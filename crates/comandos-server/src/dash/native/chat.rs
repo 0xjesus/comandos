@@ -278,6 +278,9 @@ fn next_transcript(path: &str) -> Option<String> {
     best.map(|(_, p)| p)
 }
 
+/// The token of a live agent's chat before its transcript exists.
+const FRESH: &str = "fresh";
+
 pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     let Some(body) = request.data.as_ref().and_then(Value::as_object) else {
         return error(StatusCode::BAD_REQUEST, "Expected chat request");
@@ -328,6 +331,8 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     let result = tokio::task::spawn_blocking(move || -> Value {
         let now = Instant::now();
         let mut found = None;
+        // A live agent that has no transcript yet (a new session nobody wrote to).
+        let mut fresh: Option<(String, String)> = None;
         {
             let cache = paths().lock().unwrap_or_else(|e| e.into_inner());
             for (_, pane, pid, _) in &panes {
@@ -353,11 +358,10 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                 if !matches!(agent, "claude" | "codex") {
                     continue;
                 }
-                let Ok(path) = session_configuration::snapshot_transcript_at(&home, &snapshot)
-                else {
-                    continue;
-                };
+                let path = session_configuration::snapshot_transcript_at(&home, &snapshot)
+                    .unwrap_or_default();
                 if path.is_empty() {
+                    fresh.get_or_insert_with(|| (pane.clone(), agent.to_owned()));
                     continue;
                 }
                 let path = continued(path);
@@ -368,6 +372,16 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                 found = Some((pane.clone(), path, agent.to_owned()));
                 break;
             }
+        }
+        if found.is_none()
+            && let Some((pane, agent)) = fresh
+        {
+            // An empty chat to write in, not «a terminal without an agent». No age:
+            // nothing is working yet.
+            if since == FRESH {
+                return json!({"ok":true,"unchanged":true,"token":FRESH,"pane":pane,"age":null});
+            }
+            return json!({"ok":true,"agent":agent,"pane":pane,"token":FRESH,"age":null,"messages":[]});
         }
         let Some((pane, path, agent)) = found else {
             let pane = (panes.len() == 1).then(|| panes[0].1.clone());
