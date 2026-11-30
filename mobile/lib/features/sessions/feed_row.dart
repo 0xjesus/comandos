@@ -43,7 +43,8 @@ class FeedRow extends StatelessWidget {
     final SessionSummary e = entry;
     final ProjectLook? look = icons?.look(e.session);
     final FeedMark mark = feedMark(e);
-    // «A · Calma total»: color (and tint) only for the open row or a session at work.
+    // «En sombra»: full color (and tint) only for the open row or a session at work;
+    // «Halo que respira»: a working one also gets a breathing halo.
     final bool lit = projectLit(open: active, mark: mark);
     final Color? tint = lit ? icons?.tintOf(look) : null;
     final bool ask = mark == FeedMark.waiting;
@@ -115,7 +116,14 @@ class FeedRow extends StatelessWidget {
               if (look == null)
                 FeedAvatar(label: e.label, agent: e.agent)
               else
-                ProjectBadge(size: 32, look: look, image: icons?.image(look), label: e.label, lit: lit),
+                ProjectBadge(
+                  size: 32,
+                  look: look,
+                  image: icons?.image(look),
+                  label: e.label,
+                  lit: lit,
+                  working: mark == FeedMark.working,
+                ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(

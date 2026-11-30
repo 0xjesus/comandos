@@ -604,16 +604,24 @@ fn color_ok(c: &str) -> bool {
     c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// `;--pc:#…`: the project's colour, for the halo of a working session («Halo que respira»).
+fn halo_color(look: &Look) -> String {
+    let c = if color_ok(&look.tint) { &look.tint } else { &look.mono };
+    if color_ok(c) { format!(";--pc:{c}") } else { String::new() }
+}
+
 /// The project's icon (or its letters) as a square of `px`: tabs (20) and rows (32).
 pub fn project_icon(look: &Look, px: u32) -> String {
     let radius = (px as f32 * 0.25).round() as u32;
     match look.src.as_deref().filter(|s| s.starts_with("data:image/")) {
         Some(src) => format!(
-            "<span class=\"proj-ic\" style=\"width:{px}px;height:{px}px;border-radius:{radius}px\"><img src=\"{}\" alt=\"\" draggable=\"false\"></span>",
+            "<span class=\"proj-ic\" style=\"width:{px}px;height:{px}px;border-radius:{radius}px{}\"><img src=\"{}\" alt=\"\" draggable=\"false\"></span>",
+            halo_color(look),
             esc(src)
         ),
         None => format!(
-            "<span class=\"proj-ic mono\" style=\"width:{px}px;height:{px}px;border-radius:{radius}px;background:{};font-size:{}px\">{}</span>",
+            "<span class=\"proj-ic mono\" style=\"width:{px}px;height:{px}px;border-radius:{radius}px{};background:{};font-size:{}px\">{}</span>",
+            halo_color(look),
             if color_ok(&look.mono) { look.mono.as_str() } else { "#3a4256" },
             (px as f32 * 0.4).round() as u32,
             esc(&look.letters)

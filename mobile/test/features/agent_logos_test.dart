@@ -22,8 +22,10 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 // Synthetic data only. Design «A · Protagonista»: the project's icon leads tabs
-// and rows; the tool's logo is a discreet greyscale mark. «A · Calma total»: the
-// icon (and the tint) shows its color only on the open tab/row or a working session.
+// and rows; the tool's logo is a discreet greyscale mark. «En sombra»: the icon
+// (and the tint) shows its full color only on the open tab/row or a working
+// session; otherwise its colors in shade. «Halo que respira»: a working session's icon
+// stays still while a halo of its project's color fades in and out around it.
 
 /// The six tools with a logo.
 const List<String> _agents = <String>['claude', 'codex', 'opencode', 'omp', 'agy', 'grok'];
@@ -101,6 +103,59 @@ void _expectQuiet(WidgetTester tester, Finder logo, double size) {
 ColorFilter _iconFilter(WidgetTester tester, [Finder? scope]) {
   final Finder f = find.byKey(const ValueKey<String>('proj-calm'));
   return tester.widget<ColorFiltered>(scope == null ? f : find.descendant(of: scope, matching: f)).colorFilter;
+}
+
+final Finder _haloBox = find.byKey(const ValueKey<String>('proj-halo'));
+
+/// The project icon's halo inside [scope]: null when there is none.
+BoxShadow? _halo(WidgetTester tester, [Finder? scope]) {
+  final DecoratedBox box = tester.widget(scope == null ? _haloBox : find.descendant(of: scope, matching: _haloBox));
+  final List<BoxShadow>? shadows = (box.decoration as BoxDecoration).boxShadow;
+  if (shadows == null) return null;
+  expect(shadows, hasLength(1));
+  return shadows.single;
+}
+
+/// How far the halo is to its peak: 0 (none) to 1 (55 %, blur 10, spread 2).
+double _haloLevel(WidgetTester tester, [Finder? scope]) {
+  final BoxShadow? h = _halo(tester, scope);
+  if (h == null) return 0;
+  final double level = h.color.a / projectHaloAlpha;
+  expect(h.blurRadius, closeTo(projectHaloBlur * level, 1e-6));
+  expect(h.spreadRadius, closeTo(projectHaloSpread * level, 1e-6));
+  expect(h.offset, Offset.zero);
+  return level;
+}
+
+/// The icon never moves or grows: no Transform in the badge, same rect, same
+/// full color.
+void _expectStill(WidgetTester tester, Rect rect, [Finder? scope]) {
+  final Finder badge = scope == null ? find.byType(ProjectBadge) : find.descendant(of: scope, matching: find.byType(ProjectBadge));
+  expect(find.descendant(of: badge, matching: find.byType(Transform)), findsNothing);
+  final Finder icon = find.descendant(of: badge, matching: find.byKey(const ValueKey<String>('proj-calm')));
+  expect(tester.getRect(icon), rect);
+  expect(tester.widget<ColorFiltered>(icon).colorFilter, litProjectFilter);
+}
+
+/// The halo levels of one full breath (and a bit), sampled every 50 ms; the icon
+/// stays still all along.
+Future<List<double>> _breath(WidgetTester tester, [Finder? scope]) async {
+  final Finder badge = scope == null ? find.byType(ProjectBadge) : find.descendant(of: scope, matching: find.byType(ProjectBadge));
+  final Rect rect = tester.getRect(badge);
+  final List<double> out = <double>[_haloLevel(tester, scope)];
+  for (int ms = 0; ms < projectHaloPeriod.inMilliseconds + 200; ms += 50) {
+    await tester.pump(const Duration(milliseconds: 50));
+    out.add(_haloLevel(tester, scope));
+    expect(tester.getRect(badge), rect, reason: 'the layout never changes');
+  }
+  return out;
+}
+
+/// A breath: from nothing up to the peak and back, never beyond.
+void _expectBreathes(List<double> levels) {
+  expect(levels.every((double v) => v >= 0 && v <= 1 + 1e-9), isTrue, reason: '$levels');
+  expect(levels.reduce((double a, double b) => a > b ? a : b), closeTo(1, .005));
+  expect(levels.reduce((double a, double b) => a < b ? a : b), closeTo(0, .005));
 }
 
 Finder _chipOf(String label) => find.ancestor(of: find.text(label), matching: find.byType(TabChip));
@@ -327,16 +382,19 @@ void main() {
     });
   });
 
-  group('«A · Calma total»', () {
-    testWidgets('an inactive idle tab: the icon calm (greyscale, 60 %)', (WidgetTester tester) async {
+  group('«En sombra»', () {
+    testWidgets('an inactive idle tab: the icon in shade, not grey', (WidgetTester tester) async {
       _icons(looks: <String, ProjectLook>{'s': _relotto});
       await tester.pumpWidget(_host(_chip()));
       expect(_iconFilter(tester), calmProjectFilter);
       expect(find.descendant(of: find.byKey(const ValueKey<String>('proj-calm')), matching: find.byType(Image)),
           findsOneWidget);
+      // At rest: no halo, nothing ticking.
+      expect(_halo(tester), isNull);
+      expect(tester.hasRunningAnimations, isFalse);
     });
 
-    testWidgets('an inactive idle tab without an icon: the letters calm too', (WidgetTester tester) async {
+    testWidgets('an inactive idle tab without an icon: the letters in shade too', (WidgetTester tester) async {
       _icons(looks: <String, ProjectLook>{'s': _pagos});
       await tester.pumpWidget(_host(_chip()));
       expect(_iconFilter(tester), calmProjectFilter);
@@ -350,10 +408,12 @@ void main() {
       expect((box.decoration! as BoxDecoration).color, _mono);
     });
 
-    testWidgets('an inactive idle row: the icon calm', (WidgetTester tester) async {
+    testWidgets('an inactive idle row: the icon in shade, not grey', (WidgetTester tester) async {
       _icons(looks: <String, ProjectLook>{'s': _relotto});
       await tester.pumpWidget(_host(FeedRow(entry: _session('s', 'claude'), ago: 'ahora', onTap: () {})));
       expect(_iconFilter(tester), calmProjectFilter);
+      expect(_halo(tester), isNull);
+      expect(tester.hasRunningAnimations, isFalse);
     });
 
     testWidgets('the active tab and the open row: full color', (WidgetTester tester) async {
@@ -371,7 +431,9 @@ void main() {
         expect(_iconFilter(tester), calmProjectFilter, reason: m.name);
       }
       await tester.pumpWidget(_host(_chip(mark: FeedMark.working)));
-      await tester.pumpAndSettle();
+      // The fade's ticker starts on the next frame; then it runs its 150 ms.
+      await tester.pump();
+      await tester.pump(projectLitDuration);
       expect(_iconFilter(tester), litProjectFilter);
     });
 
@@ -473,13 +535,23 @@ void main() {
       _expectQuiet(tester, find.descendant(of: _chipOf('Idle'), matching: _logo('claude')), 10);
     });
 
-    test('calm is greyscale at 60 % opacity; lit is the identity', () {
-      expect(calmProjectFilter, const ColorFilter.matrix(<double>[
-        .2126, .7152, .0722, 0, 0, //
-        .2126, .7152, .0722, 0, 0, //
-        .2126, .7152, .0722, 0, 0, //
-        0, 0, 0, .6, 0,
+    test('calm is CSS brightness(.62) saturate(.8) at full opacity; lit is the identity', () {
+      // saturate(s), Filter Effects spec; then every color channel times .62.
+      const double s = .8, b = .62;
+      final List<double> saturate = <double>[
+        .213 + .787 * s, .715 - .715 * s, .072 - .072 * s, //
+        .213 - .213 * s, .715 + .285 * s, .072 - .072 * s, //
+        .213 - .213 * s, .715 - .715 * s, .072 + .928 * s,
+      ];
+      expect(calmProjectFilter, ColorFilter.matrix(<double>[
+        b * saturate[0], b * saturate[1], b * saturate[2], 0, 0, //
+        b * saturate[3], b * saturate[4], b * saturate[5], 0, 0, //
+        b * saturate[6], b * saturate[7], b * saturate[8], 0, 0, //
+        0, 0, 0, 1, 0,
       ]));
+      // Not grey: red stays mostly red (R' ≈ .52 R, G' ≈ .03 R).
+      expect(b * saturate[0], closeTo(.5224, 1e-4));
+      expect(b * saturate[3], closeTo(.0264, 1e-4));
       expect(projectFaceFilter(0), calmProjectFilter);
       expect(projectFaceFilter(1), litProjectFilter);
       expect(projectLit(open: false, mark: FeedMark.none), isFalse);
@@ -487,6 +559,178 @@ void main() {
       expect(projectLit(open: false, mark: FeedMark.waiting), isFalse);
       expect(projectLit(open: false, mark: FeedMark.working), isTrue);
       expect(projectLit(open: true, mark: FeedMark.none), isTrue);
+      // The halo: CSS `box-shadow: 0 0 10px 2px <color 55 %>` at its peak,
+      // nothing at the ends, a 2.4 s breath.
+      expect(projectHalo(_tint, 0), isNull);
+      expect(projectHalo(_tint, 1), <BoxShadow>[
+        BoxShadow(color: _tint.withValues(alpha: .55), blurRadius: 10, spreadRadius: 2),
+      ]);
+      expect(projectHalo(_tint, .5), <BoxShadow>[
+        BoxShadow(color: _tint.withValues(alpha: .275), blurRadius: 5, spreadRadius: 1),
+      ]);
+      expect(projectHaloPeriod, const Duration(milliseconds: 2400));
+    });
+  });
+
+  group('«Halo que respira»', () {
+    testWidgets('the open idle tab: full color, still, no halo', (WidgetTester tester) async {
+      _icons(looks: <String, ProjectLook>{'s': _relotto});
+      await tester.pumpWidget(_host(_chip(on: true)));
+      await tester.pump(projectLitDuration);
+      expect(_iconFilter(tester), litProjectFilter);
+      expect(tester.hasRunningAnimations, isFalse);
+      final List<double> levels = await _breath(tester);
+      expect(levels.every((double v) => v == 0), isTrue, reason: '$levels');
+      expect(_halo(tester), isNull);
+    });
+
+    testWidgets('the open idle row: full color, still, no halo', (WidgetTester tester) async {
+      _icons(looks: <String, ProjectLook>{'s': _relotto});
+      await tester.pumpWidget(_host(FeedRow(entry: _session('s', 'claude'), ago: 'ahora', active: true, onTap: () {})));
+      await tester.pump(projectLitDuration);
+      expect(tester.hasRunningAnimations, isFalse);
+      expect(_halo(tester), isNull);
+    });
+
+    testWidgets('a working session\'s tab: the icon still, its halo breathes in the tint', (WidgetTester tester) async {
+      _icons(looks: <String, ProjectLook>{'s': _relotto});
+      await tester.pumpWidget(_host(_chip(mark: FeedMark.working)));
+      expect(tester.hasRunningAnimations, isTrue);
+      final Rect rect = tester.getRect(find.byKey(const ValueKey<String>('proj-calm')));
+      expect(rect.size, const Size(20, 20));
+      // At the start: nothing.
+      expect(_halo(tester), isNull);
+      // Half a breath: the peak, `0 0 10px 2px` in the tint at 55 %.
+      await tester.pump(projectHaloPeriod ~/ 2);
+      final BoxShadow peak = _halo(tester)!;
+      expect(peak.color, _tint.withValues(alpha: .55));
+      expect(peak.blurRadius, closeTo(10, 1e-9));
+      expect(peak.spreadRadius, closeTo(2, 1e-9));
+      expect(peak.offset, Offset.zero);
+      _expectStill(tester, rect);
+      // A full breath: nothing again.
+      await tester.pump(projectHaloPeriod ~/ 2);
+      expect(_haloLevel(tester), closeTo(0, 1e-9));
+      _expectStill(tester, rect);
+      // Ease-in-out: a quarter of the way in time is not a quarter of the way.
+      await tester.pump(projectHaloPeriod ~/ 8);
+      expect(_haloLevel(tester), lessThan(.25));
+      _expectBreathes(await _breath(tester));
+      _expectStill(tester, rect);
+    });
+
+    testWidgets('the halo paints behind the icon and nothing in the chip clips it', (WidgetTester tester) async {
+      _icons(looks: <String, ProjectLook>{'s': _relotto});
+      await tester.pumpWidget(_host(_chip(mark: FeedMark.working)));
+      // Behind: the halo box wraps the icon (its shadow paints before its child).
+      expect(find.descendant(of: _haloBox, matching: find.byKey(const ValueKey<String>('proj-calm'))), findsOneWidget);
+      expect(tester.widget<DecoratedBox>(_haloBox).position, DecorationPosition.background);
+      // No clip between the chip and the halo.
+      final Finder clips = find.ancestor(
+          of: _haloBox,
+          matching: find.byWidgetPredicate((Widget w) => w is ClipRect || w is ClipRRect || w is ClipPath || w is ClipOval));
+      expect(find.descendant(of: find.byType(TabChip), matching: clips), findsNothing);
+      // And the chip has room for it: the peak reaches blur + spread past the icon.
+      final Rect chip = tester.getRect(find.byType(TabChip));
+      final Rect icon = tester.getRect(_haloBox);
+      expect(icon.top - chip.top, greaterThanOrEqualTo(projectHaloBlur + projectHaloSpread));
+      expect(chip.bottom - icon.bottom, greaterThanOrEqualTo(projectHaloBlur + projectHaloSpread));
+    });
+
+    testWidgets('a working session\'s row: its halo breathes, in mono without a tint', (WidgetTester tester) async {
+      const ProjectLook plain = ProjectLook(project: 'Plano', letters: 'PL', mono: _mono);
+      _icons(looks: <String, ProjectLook>{'s': plain});
+      await tester.pumpWidget(_host(
+          FeedRow(entry: _session('s', 'claude', state: SessionState.work), ago: 'ahora', onTap: () {})));
+      expect(tester.hasRunningAnimations, isTrue);
+      // The letters square has its halo too.
+      expect(find.descendant(of: _haloBox, matching: find.byKey(const ValueKey<String>('proj-letters'))),
+          findsOneWidget);
+      final Rect rect = tester.getRect(find.byKey(const ValueKey<String>('proj-calm')));
+      expect(rect.size, const Size(32, 32));
+      await tester.pump(projectHaloPeriod ~/ 2);
+      expect(_halo(tester)!.color, _mono.withValues(alpha: .55));
+      _expectStill(tester, rect);
+      _expectBreathes(await _breath(tester));
+    });
+
+    testWidgets('the strip: only the working tab has a halo, not the open one', (WidgetTester tester) async {
+      _icons(looks: <String, ProjectLook>{'open': _relotto, 'busy': _relotto, 'idle': _relotto});
+      final SessionFeed feed = SessionFeed(now: 0, sessions: <SessionSummary>[
+        _session('open', 'claude'),
+        _session('busy', 'codex', state: SessionState.work),
+        _session('idle', 'claude'),
+      ]);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: TabChips(
+            tabs: const <TabEntry>[
+              TabEntry(session: 'open', label: 'Open'),
+              TabEntry(session: 'busy', label: 'Busy'),
+              TabEntry(session: 'idle', label: 'Idle'),
+            ],
+            feed: feed,
+            active: 'open',
+            onTap: (_) {},
+            onClose: (_) {},
+            onLongPress: (_) {},
+          ),
+        ),
+      ));
+      await tester.pump(projectHaloPeriod ~/ 2);
+      expect(_haloLevel(tester, _chipOf('Busy')), closeTo(1, 1e-9));
+      expect(_halo(tester, _chipOf('Open')), isNull);
+      expect(_halo(tester, _chipOf('Idle')), isNull);
+      expect(_iconFilter(tester, _chipOf('Open')), litProjectFilter);
+      expect(_iconFilter(tester, _chipOf('Busy')), litProjectFilter);
+      expect(_iconFilter(tester, _chipOf('Idle')), calmProjectFilter);
+    });
+
+    testWidgets('when the work ends the halo goes, and nothing keeps ticking', (WidgetTester tester) async {
+      _icons(looks: <String, ProjectLook>{'s': _relotto});
+      await tester.pumpWidget(_host(_chip(mark: FeedMark.working)));
+      await tester.pump(projectHaloPeriod ~/ 4);
+      expect(_haloLevel(tester), greaterThan(0));
+      await tester.pumpWidget(_host(_chip()));
+      expect(_halo(tester), isNull);
+      // The 150 ms fade back to shade, plus a frame for its ticker to stop.
+      await tester.pump(projectLitDuration * 2);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.hasRunningAnimations, isFalse);
+      expect(_iconFilter(tester), calmProjectFilter);
+    });
+
+    testWidgets('no halo with animations turned off (MediaQuery)', (WidgetTester tester) async {
+      _icons(looks: <String, ProjectLook>{'s': _relotto});
+      Widget still(Widget child) => _host(Builder(
+          builder: (BuildContext context) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(disableAnimations: true),
+                child: child,
+              )));
+      await tester.pumpWidget(still(_chip(mark: FeedMark.working)));
+      expect(tester.hasRunningAnimations, isFalse);
+      expect((await _breath(tester)).every((double v) => v == 0), isTrue);
+      expect(_iconFilter(tester), litProjectFilter, reason: 'still lit: it is at work');
+
+      await tester.pumpWidget(still(
+          FeedRow(entry: _session('s', 'claude', state: SessionState.work), ago: 'ahora', onTap: () {})));
+      expect(tester.hasRunningAnimations, isFalse);
+      expect((await _breath(tester)).every((double v) => v == 0), isTrue);
+    });
+
+    testWidgets('no halo with the platform\'s «remove animations»', (WidgetTester tester) async {
+      _icons(looks: <String, ProjectLook>{'s': _relotto});
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await tester.pumpWidget(_host(_chip(mark: FeedMark.working)));
+      expect(tester.hasRunningAnimations, isFalse);
+      expect((await _breath(tester)).every((double v) => v == 0), isTrue);
+
+      // Turned back on: the halo breathes again.
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures();
+      await tester.pump();
+      expect(tester.hasRunningAnimations, isTrue);
+      _expectBreathes(await _breath(tester));
     });
   });
 

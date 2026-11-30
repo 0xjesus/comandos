@@ -6,11 +6,14 @@ import '../../ui/web_kit.dart';
 import '../sessions/sections.dart';
 import 'project_icons.dart';
 
+// CSS `saturate(.8)` (Filter Effects spec coefficients) times `brightness(.62)`;
+// both are linear, so one matrix. Alpha untouched.
+const double _shade = .62;
 const List<double> _calm = <double>[
-  .2126, .7152, .0722, 0, 0, //
-  .2126, .7152, .0722, 0, 0, //
-  .2126, .7152, .0722, 0, 0, //
-  0, 0, 0, .6, 0,
+  _shade * (.213 + .787 * .8), _shade * (.715 - .715 * .8), _shade * (.072 - .072 * .8), 0, 0, //
+  _shade * (.213 - .213 * .8), _shade * (.715 + .285 * .8), _shade * (.072 - .072 * .8), 0, 0, //
+  _shade * (.213 - .213 * .8), _shade * (.715 - .715 * .8), _shade * (.072 + .928 * .8), 0, 0, //
+  0, 0, 0, 1, 0,
 ];
 
 const List<double> _lit = <double>[
@@ -20,7 +23,8 @@ const List<double> _lit = <double>[
   0, 0, 0, 1, 0,
 ];
 
-/// CSS `filter: grayscale(1) opacity(.6)` as one colour matrix: a calm icon.
+/// «En sombra»: CSS `filter: brightness(.62) saturate(.8)` as one colour matrix,
+/// at full opacity. A calm icon keeps its colours, in shade.
 const ColorFilter calmProjectFilter = ColorFilter.matrix(_calm);
 /// The identity matrix: a lit icon in its own colors.
 const ColorFilter litProjectFilter = ColorFilter.matrix(_lit);
@@ -28,12 +32,32 @@ const ColorFilter litProjectFilter = ColorFilter.matrix(_lit);
 /// How long a project icon takes to light up or calm down.
 const Duration projectLitDuration = Duration(milliseconds: 150);
 
+/// «Halo que respira»: one breath of a working session's halo (in and out,
+/// ease-in-out).
+const Duration projectHaloPeriod = Duration(milliseconds: 2400);
+
+/// The halo at its peak: CSS `box-shadow: 0 0 10px 2px <color 55 %>`.
+const double projectHaloBlur = 10;
+const double projectHaloSpread = 2;
+const double projectHaloAlpha = .55;
+
 /// The filter [t] of the way from calm (0) to lit (1).
 ColorFilter projectFaceFilter(double t) {
   if (t <= 0) return calmProjectFilter;
   if (t >= 1) return litProjectFilter;
   return ColorFilter.matrix(<double>[for (int i = 0; i < 20; i++) _calm[i] + (_lit[i] - _calm[i]) * t]);
 }
+
+/// The halo of [color] [b] of the way to its peak (0: none at all).
+List<BoxShadow>? projectHalo(Color color, double b) => b <= 0
+    ? null
+    : <BoxShadow>[
+        BoxShadow(
+          color: color.withValues(alpha: projectHaloAlpha * b.clamp(0.0, 1.0)),
+          blurRadius: projectHaloBlur * b.clamp(0.0, 1.0),
+          spreadRadius: projectHaloSpread * b.clamp(0.0, 1.0),
+        ),
+      ];
 
 /// Whether a session's project shows its color: its tab or row is the open one,
 /// or the session is at work. Its tint (Ajustes › teñido) follows the same rule.
@@ -45,11 +69,23 @@ bool projectLit({required bool open, required FeedMark mark}) => open || mark ==
 /// its two letters in white bold on its `mono` color. Before the desktop named a
 /// look, the initials of [label] on the neutral avatar face. Never blank.
 ///
-/// Design «A · Calma total»: calm by default, in greyscale at 60 % opacity
-/// ([calmProjectFilter]); full color only when [lit] (the open tab or row, or a
-/// session at work). The change fades in [projectLitDuration].
-class ProjectBadge extends StatelessWidget {
-  const ProjectBadge({super.key, required this.size, this.look, this.image, this.label = '', this.lit = false});
+/// «En sombra»: calm by default, its colours in shade ([calmProjectFilter]);
+/// full color only when [lit] (the open tab or row, or a session at work). The
+/// change fades in [projectLitDuration]. «Halo que respira»: while [working],
+/// the icon stays still in full color and a soft halo of the project's color
+/// (its `tint`, else `mono`) fades in and out behind it every
+/// [projectHaloPeriod], up to [projectHalo]'s peak; painted outside the square,
+/// so the layout never moves. Never with animations turned off.
+class ProjectBadge extends StatefulWidget {
+  const ProjectBadge({
+    super.key,
+    required this.size,
+    this.look,
+    this.image,
+    this.label = '',
+    this.lit = false,
+    this.working = false,
+  });
 
   final double size;
   final ProjectLook? look;
@@ -61,26 +97,90 @@ class ProjectBadge extends StatelessWidget {
   /// Full color: the open tab/row or a working session. Else calm.
   final bool lit;
 
+  /// The session is at work: its halo breathes (unless animations are off).
+  final bool working;
+
+  @override
+  State<ProjectBadge> createState() => _ProjectBadgeState();
+}
+
+class _ProjectBadgeState extends State<ProjectBadge> with TickerProviderStateMixin {
+  /// Only while the halo breathes; null (no ticker at all) otherwise.
+  AnimationController? _breath;
+  CurvedAnimation? _curve;
+  bool _still = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(ProjectBadge old) {
+    super.didUpdateWidget(old);
+    if (old.working != widget.working) _sync();
+  }
+
+  void _sync() {
+    final bool breathe = widget.working && !_still;
+    if (breathe && _breath == null) {
+      final AnimationController c = AnimationController(
+        vsync: this,
+        duration: Duration(microseconds: projectHaloPeriod.inMicroseconds ~/ 2),
+      )..repeat(reverse: true);
+      _breath = c;
+      _curve = CurvedAnimation(parent: c, curve: Curves.easeInOut);
+    } else if (!breathe && _breath != null) {
+      _curve!.dispose();
+      _breath!.dispose();
+      _breath = null;
+      _curve = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _curve?.dispose();
+    _breath?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final Widget face = _face();
-    // Always one ColorFiltered (identity when lit), so the image keeps its state.
+    final ProjectLook? look = widget.look;
+    final Color halo = look == null ? Orbita.brand : look.tint ?? look.mono;
+    final BorderRadius radius = BorderRadius.circular((widget.size * .25).roundToDouble());
+    // Always one DecoratedBox (no shadow at rest) and one ColorFiltered (identity
+    // when lit), so the image keeps its state when the session starts or stops
+    // working. The shadow paints outside the box: the layout never changes.
     return TweenAnimationBuilder<double>(
-      tween: Tween<double>(end: lit ? 1 : 0),
+      tween: Tween<double>(end: widget.lit ? 1 : 0),
       duration: projectLitDuration,
       curve: Curves.easeOut,
       child: face,
-      builder: (BuildContext context, double t, Widget? child) => ColorFiltered(
-        key: const ValueKey<String>('proj-calm'),
-        colorFilter: projectFaceFilter(t),
+      builder: (BuildContext context, double t, Widget? child) => AnimatedBuilder(
+        animation: _curve ?? kAlwaysDismissedAnimation,
         child: child,
+        builder: (BuildContext context, Widget? child) => DecoratedBox(
+          key: const ValueKey<String>('proj-halo'),
+          decoration: BoxDecoration(borderRadius: radius, boxShadow: projectHalo(halo, _curve?.value ?? 0)),
+          child: ColorFiltered(
+            key: const ValueKey<String>('proj-calm'),
+            colorFilter: projectFaceFilter(t),
+            child: child,
+          ),
+        ),
       ),
     );
   }
 
   Widget _face() {
+    final double size = widget.size;
     final BorderRadius radius = BorderRadius.circular((size * .25).roundToDouble());
-    final ProjectImage? img = look == null ? null : image;
+    final ProjectImage? img = widget.look == null ? null : widget.image;
     if (img == null) return _letters(radius);
     Widget fallback(BuildContext context, Object error, StackTrace? stack) => _letters(radius);
     return ClipRRect(
@@ -111,10 +211,11 @@ class ProjectBadge extends StatelessWidget {
   }
 
   Widget _letters(BorderRadius radius) {
-    final ProjectLook? l = look;
+    final double size = widget.size;
+    final ProjectLook? l = widget.look;
     final String text = l != null && l.letters.isNotEmpty
         ? l.letters
-        : feedInitials(l != null && l.project.isNotEmpty ? l.project : label);
+        : feedInitials(l != null && l.project.isNotEmpty ? l.project : widget.label);
     return Container(
       key: const ValueKey<String>('proj-letters'),
       width: size,

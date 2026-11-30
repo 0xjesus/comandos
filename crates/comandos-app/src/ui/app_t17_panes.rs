@@ -367,7 +367,8 @@ impl App {
         let s = |k: &str| look.get(k).and_then(Value::as_str).unwrap_or("");
         let key = s("k");
         // «Calma total»: in colour only on the open tab and while the session works.
-        let open = self.strip.borrow().selected_key().as_deref() == Some(session);
+        // The tab you are on (the one the session list marks as open).
+        let open = self.feed_open().as_deref() == Some(session);
         let working = tab.look().class == Some("k5-work");
         let lively = open || working;
         // Each borrow ends before the next one: storing the letters square below
@@ -383,7 +384,10 @@ impl App {
             Some(p)
         });
         if let Some(pixbuf) = pixbuf {
-            tab.set_project(&pixbuf, !lively);
+            // The halo takes the project's colour (its icon's, or its letters').
+            let c = if s("tint").len() == 7 { s("tint") } else { s("mono") };
+            let part = |i: usize| c.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map_or(0.55, |v| f64::from(v) / 255.0);
+            tab.set_project(&pixbuf, !lively, working, (part(1), part(3), part(5)));
         }
         let on = looks.get("tint").and_then(Value::as_bool).unwrap_or(false);
         let tint = s("tint");
@@ -409,7 +413,7 @@ impl App {
         }
     }
 
-    fn update_tab_model_labels(&self) {
+    pub(super) fn update_tab_model_labels(&self) {
         let models = self.t17.models.borrow();
         for (session, tab) in self
             .labels

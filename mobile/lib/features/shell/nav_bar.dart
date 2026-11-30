@@ -306,7 +306,8 @@ class TabChip extends StatelessWidget {
 
   Widget _build(BuildContext context, ProjectIcons? icons) {
     final ProjectLook? look = icons?.look(tab.session);
-    // «A · Calma total»: color (and tint) only for the open tab or a session at work.
+    // «En sombra»: full color (and tint) only for the open tab or a session at work;
+    // «Halo que respira»: a working one also gets a breathing halo.
     final bool lit = projectLit(open: on, mark: mark);
     final Color? tint = lit ? icons?.tintOf(look) : null;
     final bool ask = mark == FeedMark.waiting;
@@ -333,7 +334,14 @@ class TabChip extends StatelessWidget {
     final Widget row = Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        ProjectBadge(size: 20, look: look, image: icons?.image(look), label: tab.label, lit: lit),
+        ProjectBadge(
+          size: 20,
+          look: look,
+          image: icons?.image(look),
+          label: tab.label,
+          lit: lit,
+          working: mark == FeedMark.working,
+        ),
         const SizedBox(width: 8),
         ExcludeSemantics(
           child: detail == null

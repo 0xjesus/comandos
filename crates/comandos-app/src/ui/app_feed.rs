@@ -254,6 +254,11 @@ impl App {
         self.focus_refresh();
     }
 
+    /// The session of the tab you are on.
+    pub(super) fn feed_open(&self) -> Option<String> {
+        self.feed.current.borrow().clone()
+    }
+
     fn feed_current_seen(&self, key: &str) -> bool {
         self.window.is_active() && self.feed.current.borrow().as_deref() == Some(key)
     }
@@ -334,6 +339,8 @@ impl App {
         }
         self.paint_feed_tiles();
         self.focus_refresh();
+        // The open tab's project icon gets its colour right away.
+        self.update_tab_model_labels();
     }
 
     fn feed_seen_on_poll(&self) {

@@ -18,6 +18,9 @@ pub struct TabLabel {
     project_art: Rc<RefCell<Option<(gdk_pixbuf::Pixbuf, gdk_pixbuf::Pixbuf)>>>,
     project_calm: Rc<Cell<bool>>,
     hovered: Rc<Cell<bool>>,
+    /// Its session works: a halo of `halo_rgb` breathes around the icon.
+    working: Rc<Cell<bool>>,
+    halo_rgb: Rc<Cell<(f64, f64, f64)>>,
     pub name: gtk::EventBox,
     pub text: gtk::Label,
     pub favorite: Option<gtk::Button>,
@@ -134,7 +137,7 @@ impl TabLabel {
             item.connect_enter_notify_event(move |w, _| {
                 w.set_state_flags(gtk::StateFlags::PRELIGHT, false);
                 hover.set(true);
-                show_project(&image, &art, calm.get(), true);
+                show_project(&image, &art, calm.get(), true, None);
                 glib::Propagation::Proceed
             });
         }
@@ -144,7 +147,7 @@ impl TabLabel {
                 if e.detail() != gdk::NotifyType::Inferior {
                     w.unset_state_flags(gtk::StateFlags::PRELIGHT);
                     hover.set(false);
-                    show_project(&image, &art, calm.get(), false);
+                    show_project(&image, &art, calm.get(), false, None);
                 }
                 glib::Propagation::Proceed
             });
@@ -157,6 +160,8 @@ impl TabLabel {
             project_art,
             project_calm,
             hovered,
+            working: Rc::new(Cell::new(false)),
+            halo_rgb: Rc::new(Cell::new((0.55, 0.49, 1.0))),
             name,
             text,
             favorite,
@@ -182,19 +187,29 @@ impl TabLabel {
         out.paint(0.);
         out
     }
-    /// The project's icon; `calm` draws it grey and faint until the mouse is over it.
-    pub fn set_project(&self, color: &gdk_pixbuf::Pixbuf, calm: bool) {
+    /// The project's icon. `calm` draws it in shade («En sombra») until the mouse is
+    /// over it; `working` makes a halo of `rgb` breathe around it («Halo que respira»).
+    pub fn set_project(&self, color: &gdk_pixbuf::Pixbuf, calm: bool, working: bool, rgb: (f64, f64, f64)) {
         let same = self.project_art.borrow().as_ref().is_some_and(|(c, _)| c == color);
         if !same {
-            let grey = color.copy().unwrap_or_else(|| color.clone());
-            color.saturate_and_pixelate(&grey, 0.0, false);
-            *self.project_art.borrow_mut() = Some((color.clone(), grey));
-        } else if self.project_calm.get() == calm {
+            let shade = shade_pixbuf(color).unwrap_or_else(|| color.clone());
+            *self.project_art.borrow_mut() = Some((color.clone(), shade));
+        } else if self.project_calm.get() == calm && self.working.get() == working && self.halo_rgb.get() == rgb {
             return;
         }
         self.project_calm.set(calm);
-        show_project(&self.project, &self.project_art, calm, self.hovered.get());
+        self.working.set(working);
+        self.halo_rgb.set(rgb);
+        show_project(&self.project, &self.project_art, calm, self.hovered.get(), None);
         self.project.show();
+    }
+    /// One beat of the halo (the window's animation tick).
+    fn breathe(&self, seconds: f64) {
+        if !self.working.get() || self.project_art.borrow().is_none() {
+            return;
+        }
+        let glow = 0.5 - 0.5 * (std::f64::consts::TAU * seconds / 2.4).cos();
+        show_project(&self.project, &self.project_art, self.project_calm.get(), self.hovered.get(), Some((glow, self.halo_rgb.get())));
     }
     pub fn widget(&self) -> gtk::Widget {
         self.item.clone().upcast()
@@ -292,6 +307,7 @@ impl TabLabel {
         self.paint(self.last_seconds.get());
     }
     pub fn paint(&self, seconds: f64) {
+        self.breathe(seconds);
         self.last_seconds.set(seconds);
         // Hecho / Aparcado / Esperando and «¿Hecho? ✓» are retired (11-oct).
         self.sticker.hide();
@@ -459,10 +475,57 @@ pub fn tab_label(label: &str, favorite: bool) -> gtk::Box {
     tab.row.clone()
 }
 
-/// The calm icon is grey and faint; open, working or hovered it is in colour.
-fn show_project(image: &gtk::Image, art: &RefCell<Option<(gdk_pixbuf::Pixbuf, gdk_pixbuf::Pixbuf)>>, calm: bool, hovered: bool) {
-    let Some((color, grey)) = &*art.borrow() else { return };
-    let quiet = calm && !hovered;
-    image.set_from_pixbuf(Some(if quiet { grey } else { color }));
-    image.set_opacity(if quiet { 0.6 } else { 1.0 });
+/// Side of the canvas the project icon sits in: room for its halo, the same for all.
+const CANVAS: i32 = 24;
+
+/// «En sombra»: the colours stay, a bit less saturated and darker (≈ CSS
+/// `brightness(.62) saturate(.8)`).
+fn shade_pixbuf(color: &gdk_pixbuf::Pixbuf) -> Option<gdk_pixbuf::Pixbuf> {
+    let out = color.copy()?;
+    color.saturate_and_pixelate(&out, 0.8, false);
+    let (w, h, stride, n) = (out.width() as usize, out.height() as usize, out.rowstride() as usize, out.n_channels() as usize);
+    let mut bytes = out.read_pixel_bytes().to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * stride + x * n;
+            for c in 0..3 {
+                if let Some(v) = bytes.get_mut(i + c) {
+                    *v = (f64::from(*v) * 0.62).round() as u8;
+                }
+            }
+        }
+    }
+    Some(gdk_pixbuf::Pixbuf::from_bytes(&glib::Bytes::from_owned(bytes), out.colorspace(), out.has_alpha(), out.bits_per_sample(), out.width(), out.height(), out.rowstride()))
+}
+
+/// The icon centred in its canvas, in colour or in shade, with the halo's glow
+/// (0–1 and its colour) behind it when its session works.
+fn show_project(
+    image: &gtk::Image,
+    art: &RefCell<Option<(gdk_pixbuf::Pixbuf, gdk_pixbuf::Pixbuf)>>,
+    calm: bool,
+    hovered: bool,
+    halo: Option<(f64, (f64, f64, f64))>,
+) {
+    let Some((color, shade)) = &*art.borrow() else { return };
+    let icon = if calm && !hovered { shade } else { color };
+    let Ok(surface) = cairo::ImageSurface::create(cairo::Format::ARgb32, CANVAS, CANVAS) else { return };
+    if let Ok(cr) = cairo::Context::new(&surface) {
+        let mid = f64::from(CANVAS) / 2.0;
+        if let Some((glow, (r, g, b))) = halo.filter(|(g, _)| *g > 0.01) {
+            let gradient = cairo::RadialGradient::new(mid, mid, f64::from(icon.width()) / 2.0 - 1.0, mid, mid, mid);
+            gradient.add_color_stop_rgba(0.0, r, g, b, 0.75 * glow);
+            gradient.add_color_stop_rgba(1.0, r, g, b, 0.0);
+            let _ = cr.set_source(&gradient);
+            cr.arc(mid, mid, mid, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+        let (x, y) = (f64::from(CANVAS - icon.width()) / 2.0, f64::from(CANVAS - icon.height()) / 2.0);
+        cr.set_source_pixbuf(icon, x, y);
+        let _ = cr.paint();
+    }
+    if let Some(pixbuf) = gdk::pixbuf_get_from_surface(&surface, 0, 0, CANVAS, CANVAS) {
+        image.set_from_pixbuf(Some(&pixbuf));
+    }
+    image.set_opacity(1.0);
 }
