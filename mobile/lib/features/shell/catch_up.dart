@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../core/models/session_feed.dart';
 import '../chat/pane_rows.dart';
+import '../chat/queue_bar.dart';
 
 /// One split to catch up on: a pane of a session that is not busy.
 @immutable
@@ -67,6 +68,18 @@ class CatchUp extends ChangeNotifier {
 
   /// «3 de 9».
   String get position => '${_at + 1} de ${_deck.length}';
+
+  /// The bar over the message box for the current split, titled [label]
+  /// («Alfa · split 2» when [split] names one); null when the queue is off.
+  QueueBar? bar(String label, String? split) {
+    if (current == null) return null;
+    return QueueBar(
+      at: 'Al día $position',
+      sub: <String>[label, ?split].join(' · '),
+      first: _at == 0,
+      last: _at + 1 >= _deck.length,
+    );
+  }
 
   /// Starts on [deck]. False (and stays off) when there is nothing to go through.
   bool start(List<CatchUpCard> deck) {

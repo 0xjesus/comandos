@@ -1500,6 +1500,17 @@ body.chat-on .termpane{visibility:hidden}
 #cv-dock .cv-keys button[aria-pressed="true"]{border-color:var(--brand);background:color-mix(in srgb,var(--brand) 22%,var(--bg));color:var(--text)}
 #cv-dock .cv-keys svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 /* Chips de panes (celular con split, 22-oct): a quién escribes y qué chat ves; grandes para el pulgar. */
+#cv-dock .cv-queue{flex:none;display:flex;align-items:center;gap:8px;margin:8px 8px 2px;padding:6px 6px 6px 8px;border:1px solid color-mix(in srgb,var(--brand) 45%,var(--line2));border-radius:14px;background:color-mix(in srgb,var(--brand) 10%,var(--panel))}
+#cv-dock .cv-queue[hidden]{display:none}
+#cv-dock .cv-q-at{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;line-height:1.25}
+#cv-dock .cv-q-at b{font:700 14px var(--sans);color:var(--text)}
+#cv-dock .cv-q-at span{font:600 12px var(--sans);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cv-dock .cv-queue button{flex:none;height:44px;border-radius:12px;cursor:pointer;font:700 15px var(--sans)}
+#cv-dock .cv-queue .cv-q-prev{width:44px;border:1px solid var(--line2);background:var(--bg);color:var(--text);font-size:22px;line-height:1}
+#cv-dock .cv-q-prev:disabled{opacity:.35;cursor:default}
+#cv-dock .cv-q-next{padding:0 18px;border:1px solid var(--brand);background:var(--brand);color:#fff}
+#cv-dock .cv-q-next:active{filter:brightness(.9)}
+#cv-dock .cv-queue button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 #cv-dock .cv-panes{display:flex;gap:6px;overflow-x:auto;padding:8px 8px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 #cv-dock .cv-panes::-webkit-scrollbar{display:none}
 #cv-dock .cv-panes[hidden]{display:none}

@@ -12,7 +12,7 @@ pub use web::{install, tab_detail};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-use super::{CatchCard, PaneRow, Verdict, ask_drawn, ask_html, ask_signature, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
+use super::{CatchCard, PaneRow, Verdict, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
 use comandos_web_view::escape::text as esc;
 use crate::components::web_support::*;
 use comandos_web_dom::port::*;
@@ -28,7 +28,7 @@ const STORE: &str = "comandos.viewMode";
 /// A transcript request older than this no longer blocks the next refresh.
 const STUCK_MS: f64 = 15000.;
 const BUBBLE: &str = r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>"#;
-const DECK: &str = r#"<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="13" height="13" rx="2"/><path d="M8 4.5h10a2 2 0 0 1 2 2V16"/></svg>"#;
+const DECK: &str = r#"<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10"/><path d="M5 7h14"/><rect x="3" y="11" width="18" height="10" rx="2"/></svg>"#;
 const TERM: &str = r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4M12 17h7"/></svg>"#;
 
 #[derive(Default)]
@@ -76,7 +76,7 @@ struct Chat {
     advance: Cell<i32>,
 }
 /// Shared by chat and terminal: the session header (‹ name ›) above, keys and composer below.
-const BARS: &str = r#"<header id="cv-head" class="cv-head"><button type="button" data-cv="prev" aria-label="Sesión anterior">‹</button><div class="cv-title"><b></b><span></span></div><button type="button" data-cv="next" aria-label="Sesión siguiente">›</button></header><div id="cv-dock"><div class="cv-panes" role="toolbar" aria-label="Panes de la sesión" hidden></div><div class="cv-keys" role="toolbar" aria-label="Teclas y herramientas de la terminal"><button type="button" class="hot" data-key="escape">Esc</button><button type="button" class="hot" data-key="ctrlc" title="Interrumpir (Ctrl+C)" aria-label="Enviar Ctrl+C">Ctrl+C</button><button type="button" data-action="mode">Seleccionar</button><button type="button" data-action="panes">Paneles</button><button type="button" data-key="backspace" title="Borrar un carácter (Backspace)" aria-label="Borrar un carácter en la terminal">⌫</button><button type="button" data-action="history">Historial</button><button type="button" data-action="copy">Copiar</button><button type="button" data-action="paste">Pegar</button><button type="button" data-action="keyboard" title="Escribir directo en la terminal">Teclado directo</button><button type="button" data-action="ctrl">Ctrl</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="left" aria-label="Izquierda" title="Izquierda"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button type="button" data-key="up" aria-label="Arriba" title="Arriba"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button><button type="button" data-key="down" aria-label="Abajo" title="Abajo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" data-key="right" aria-label="Derecha" title="Derecha"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button><button type="button" data-cv-key="1">1</button><button type="button" data-cv-key="2">2</button></div><form class="cv-compose"><textarea rows="1" aria-label="Mensaje para la sesión" placeholder="Escribe a la sesión…"></textarea><button type="submit" aria-label="Enviar (vacío: Enter)" title="Enviar; vacío envía Enter"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form></div>"#;
+const BARS: &str = r#"<header id="cv-head" class="cv-head"><button type="button" data-cv="prev" aria-label="Sesión anterior">‹</button><div class="cv-title"><b></b><span></span></div><button type="button" data-cv="next" aria-label="Sesión siguiente">›</button></header><div id="cv-dock"><div class="cv-queue" role="group" aria-label="Ponerse al día" hidden><button type="button" class="cv-q-prev" data-cv="prev" title="Split anterior" aria-label="Split anterior">‹</button><div class="cv-q-at"><b></b><span></span></div><button type="button" class="cv-q-next" data-cv="next">Siguiente ›</button></div><div class="cv-panes" role="toolbar" aria-label="Panes de la sesión" hidden></div><div class="cv-keys" role="toolbar" aria-label="Teclas y herramientas de la terminal"><button type="button" class="hot" data-key="escape">Esc</button><button type="button" class="hot" data-key="ctrlc" title="Interrumpir (Ctrl+C)" aria-label="Enviar Ctrl+C">Ctrl+C</button><button type="button" data-action="mode">Seleccionar</button><button type="button" data-action="panes">Paneles</button><button type="button" data-key="backspace" title="Borrar un carácter (Backspace)" aria-label="Borrar un carácter en la terminal">⌫</button><button type="button" data-action="history">Historial</button><button type="button" data-action="copy">Copiar</button><button type="button" data-action="paste">Pegar</button><button type="button" data-action="keyboard" title="Escribir directo en la terminal">Teclado directo</button><button type="button" data-action="ctrl">Ctrl</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="left" aria-label="Izquierda" title="Izquierda"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button type="button" data-key="up" aria-label="Arriba" title="Arriba"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button><button type="button" data-key="down" aria-label="Abajo" title="Abajo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" data-key="right" aria-label="Derecha" title="Derecha"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button><button type="button" data-cv-key="1">1</button><button type="button" data-cv-key="2">2</button></div><form class="cv-compose"><textarea rows="1" aria-label="Mensaje para la sesión" placeholder="Escribe a la sesión…"></textarea><button type="submit" aria-label="Enviar (vacío: Enter)" title="Enviar; vacío envía Enter"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form></div>"#;
 const SKELETON: &str = "<div class=\"cv-skel\" role=\"status\" aria-label=\"Cargando conversación\"><i></i><i></i><i></i></div>";
 
 fn text(v: &JsValue) -> String {
@@ -670,7 +670,7 @@ impl Chat {
             me.deck.replace(deck);
             me.at.set(0);
             me.catch_go();
-            toast(&format!("{n} splits · desliza o envía para pasar al siguiente"));
+            toast(&format!("{n} splits · «Siguiente», deslizar o enviar pasa al siguiente"));
         });
     }
     /// Opens the current card: its session, its split as this device's target, in chat.
@@ -738,6 +738,7 @@ impl Chat {
             self.head(session);
         }
     }
+    /// The key lit and, over the message box, ‹ «Al día 3 de 9» «Siguiente».
     fn catch_paint(&self) {
         let on = self.catching();
         let key = id("tab-catchup");
@@ -745,6 +746,21 @@ impl Chat {
         let label = if on { "Salir de Ponerse al día" } else { "Ponerse al día" };
         attr(&key, "title", label);
         attr(&key, "aria-label", label);
+        let bar = query(&id("cv-dock"), ".cv-queue");
+        let _ = set(&bar, "hidden", &(!on).into());
+        let deck = self.deck.borrow();
+        let Some(card) = deck.get(self.at.get()) else { return };
+        let (at, next, first, last) = catch_bar(self.at.get(), deck.len());
+        let sub = match tab_detail(&card.session) {
+            Some(split) => format!("{} · {split}", card.label),
+            None => card.label.clone(),
+        };
+        let _ = set(&query(&bar, ".cv-q-at b"), "textContent", &at.into());
+        let _ = set(&query(&bar, ".cv-q-at span"), "textContent", &sub.into());
+        let _ = set(&query(&bar, ".cv-q-prev"), "disabled", &first.into());
+        let button = query(&bar, ".cv-q-next");
+        let _ = set(&button, "textContent", &next.into());
+        attr(&button, "title", if last { "Último split: termina Ponerse al día" } else { "Pasar al siguiente split" });
     }
     fn typing(&self) {
         // A prompt waiting for an answer is not «working».
@@ -1187,7 +1203,7 @@ pub fn install() -> Result<(), JsValue> {
         listen(&host, "click", clicks.clone());
     }
     // Tapping a key or a pane chip leaves the keyboard and the draft's focus where they were.
-    for row in [".cv-keys", ".cv-panes"] {
+    for row in [".cv-keys", ".cv-panes", ".cv-queue"] {
         listen(&query(&id("cv-dock"), row), "mousedown", function(|args| {
             let _ = call(&args.get(0), "preventDefault", &[]);
             Ok(JsValue::UNDEFINED)
@@ -1357,6 +1373,12 @@ pub fn catch_up_deck(feed: &serde_json::Value) -> Vec<CatchCard> {
 }
 /// Where ‹ › leave the queue of `len` splits at `at`: before the first it stays put, past
 /// the last one the queue ends (`None`).
+/// The queue bar over the message box: «Al día 3 de 9», the forward key's text
+/// («Terminar ✓» on the last split), and whether ‹ and that key end the queue.
+pub fn catch_bar(at: usize, len: usize) -> (String, &'static str, bool, bool) {
+    let last = at + 1 >= len;
+    (format!("Al día {} de {}", at + 1, len), if last { "Terminar ✓" } else { "Siguiente ›" }, at == 0, last)
+}
 pub fn catch_next(at: usize, len: usize, delta: i32) -> Option<usize> {
     let next = at as i64 + i64::from(delta);
     if next < 0 {
@@ -1613,6 +1635,8 @@ mod tests {
         assert_eq!(catch_next(0, 2, 1), Some(1));
         assert_eq!(catch_next(1, 2, -1), Some(0));
         assert_eq!(catch_next(1, 2, 1), None, "past the last split the queue ends");
+        assert_eq!(catch_bar(0, 3), ("Al día 1 de 3".to_owned(), "Siguiente ›", true, false));
+        assert_eq!(catch_bar(2, 3), ("Al día 3 de 3".to_owned(), "Terminar ✓", false, true));
     }
     #[test]
     fn the_tab_names_the_split_this_device_writes_to() {

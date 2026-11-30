@@ -3,7 +3,7 @@
 //! not working, those waiting for the person first (a permission, a limit), then the
 //! ones that finished, newest first. Busy splits and plain terminals stay out.
 //! Pure logic; the chat view walks it (`ui::app_chat`).
-use crate::feed::{Feed, FeedState};
+use crate::feed::{Feed, FeedState, PaneFeed};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
@@ -69,6 +69,9 @@ impl Queue {
     pub fn position(&self) -> String {
         format!("{} de {}", self.at + 1, self.deck.len())
     }
+    pub fn at(&self) -> usize {
+        self.at
+    }
     /// Starts on `deck`. False (and stays off) when there is nothing to go through.
     pub fn start(&mut self, deck: Vec<Card>) -> bool {
         if deck.is_empty() {
@@ -102,6 +105,32 @@ impl Queue {
         self.deck.clear();
         self.at = 0;
     }
+}
+
+/// The number of a pane of a session with several (1, 2…), counted like the chips.
+pub fn split_number(panes: &[PaneFeed], pane: &str) -> Option<usize> {
+    if panes.len() < 2 {
+        return None;
+    }
+    let mut numbers: Vec<u64> = panes.iter().map(|p| pane_number(&p.pane)).collect();
+    numbers.sort_unstable();
+    numbers.iter().position(|n| *n == pane_number(pane)).map(|i| i + 1)
+}
+
+/// What the bar over the message box shows for the current card (the chat page's
+/// `CV.queue`): «Al día 3 de 9», the session and its split («2 · Claude»), and
+/// whether ‹ and «Siguiente» (or «Terminar» on the last split) apply.
+pub fn bar(queue: &Queue, label: &str, split: Option<&str>) -> serde_json::Value {
+    let sub = match split {
+        Some(split) => format!("{label} · {split}"),
+        None => label.to_owned(),
+    };
+    serde_json::json!({
+        "at": format!("Al día {}", queue.position()),
+        "sub": sub,
+        "first": queue.at() == 0,
+        "last": queue.at() + 1 >= queue.len(),
+    })
 }
 
 #[cfg(test)]
@@ -146,5 +175,23 @@ mod tests {
         assert!(q.step(1).is_none());
         assert!(!q.on(), "past the last split the queue ends");
         assert!(q.current().is_none());
+    }
+
+    #[test]
+    fn the_bar_names_the_split_and_turns_next_into_finish_on_the_last() {
+        let card = |pane: &str| Card { session: "s".into(), pane: pane.into(), state: FeedState::Idle, ts: 0. };
+        let mut q = Queue::default();
+        assert!(q.start(vec![card("%1"), card("%4")]));
+        let b = bar(&q, "Alfa", Some("2 · Claude"));
+        assert_eq!(b["at"], "Al día 1 de 2");
+        assert_eq!(b["sub"], "Alfa · 2 · Claude");
+        assert_eq!((b["first"].as_bool(), b["last"].as_bool()), (Some(true), Some(false)));
+        q.step(1);
+        let b = bar(&q, "Alfa", None);
+        assert_eq!(b["sub"], "Alfa");
+        assert_eq!((b["first"].as_bool(), b["last"].as_bool()), (Some(false), Some(true)));
+        let pane = |p: &str| PaneFeed { pane: p.into(), state: FeedState::Idle, ts: 0., agent: String::new(), model: String::new(), account: String::new(), reply: String::new() };
+        assert_eq!(split_number(&[pane("%10"), pane("%9")], "%10"), Some(2));
+        assert_eq!(split_number(&[pane("%3")], "%3"), None, "one pane: no split to name");
     }
 }

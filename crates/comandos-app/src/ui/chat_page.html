@@ -160,6 +160,20 @@ button{font:inherit;color:inherit}
 .cv-body .cv-mermaid svg{max-width:100%;height:auto}
 .cv-body .cv-code.cv-under-diagram{display:none}
 
+/* «Ponerse al día»: the queue bar over the message box */
+#queue{max-width:var(--col);margin:0 auto 10px;display:flex;align-items:center;gap:10px;padding:8px 8px 8px 10px;border:1px solid color-mix(in srgb,var(--brand) 45%,var(--line2));border-radius:18px;background:color-mix(in srgb,var(--brand) 9%,var(--panel))}
+#queue[hidden]{display:none}
+#queue .at{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3}
+#queue .at b{font-size:13.5px;font-weight:700}
+#queue .at span{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#queue button{flex:none;height:40px;border-radius:12px;cursor:pointer;font-weight:700}
+#queue .prev{width:40px;border:1px solid var(--line2);background:var(--bg);color:var(--text);font-size:20px;line-height:1}
+#queue .prev:hover:not(:disabled){border-color:var(--brand)}
+#queue .prev:disabled{opacity:.35;cursor:default}
+#queue .next{padding:0 20px;border:1px solid var(--brand);background:var(--brand);color:var(--on-brand);font-size:14.5px}
+#queue .next:hover{filter:brightness(1.1)}
+#queue button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+
 /* Composer */
 #dock{flex:none;padding:6px 32px 18px;background:var(--bg)}
 #box{max-width:var(--col);margin:0 auto;background:var(--panel);border:1px solid var(--line2);border-radius:26px;padding:10px 10px 10px 18px;display:flex;flex-direction:column;gap:6px;box-shadow:0 8px 30px rgba(0,0,0,.18);transition:border-color .12s}
@@ -198,6 +212,11 @@ button{font:inherit;color:inherit}
   <div id="typing" hidden><i></i><i></i><i></i><span>Trabajando…</span></div>
 </div></div>
 <div id="dock">
+  <div id="queue" role="group" aria-label="Ponerse al día" hidden>
+    <button class="prev" id="qprev" title="Split anterior" aria-label="Split anterior">‹</button>
+    <div class="at"><b id="qat"></b><span id="qsub"></span></div>
+    <button class="next" id="qnext">Siguiente ›</button>
+  </div>
   <div id="box">
     <div id="atts"></div>
     <textarea id="ta" rows="1" placeholder="Escribe un mensaje…"></textarea>
@@ -421,6 +440,19 @@ button{font:inherit;color:inherit}
   });
   send.onclick = submit;
   stop.onclick = () => post({ type: "key", key: "Escape" });
+  $("qprev").onclick = () => post({ type: "step", delta: -1 });
+  $("qnext").onclick = () => post({ type: "step", delta: 1 });
+  // q: null (off) or {at, sub, first, last}.
+  function setQueue(q) {
+    $("queue").hidden = !q;
+    if (!q) return;
+    $("qat").textContent = q.at;
+    $("qsub").textContent = q.sub;
+    $("qprev").disabled = !!q.first;
+    const next = $("qnext");
+    next.textContent = q.last ? "Terminar ✓" : "Siguiente ›";
+    next.title = q.last ? "Último split: termina Ponerse al día" : "Pasar al siguiente split";
+  }
   $("attach").onclick = () => post({ type: "attach" });
   ta.addEventListener("paste", (e) => {
     const items = [...(e.clipboardData && e.clipboardData.items || [])].filter((i) => i.type.startsWith("image/"));
@@ -462,6 +494,7 @@ button{font:inherit;color:inherit}
     update,
     ask: setAsk,
     busy: setBusy,
+    queue: setQueue,
     theme(vars) { for (const [k, v] of Object.entries(vars)) if (v) document.documentElement.style.setProperty("--" + k, v); },
     files(list) {
       for (const f of list) if (f && f.path && !files.some((x) => x.path === f.path)) files.push(f);

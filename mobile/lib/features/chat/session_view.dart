@@ -28,6 +28,7 @@ import 'markdown.dart';
 import 'message_view.dart';
 import 'outbox_bubble.dart';
 import 'pane_rows.dart';
+import 'queue_bar.dart';
 import 'pinned_scroll.dart';
 import 'term_keys.dart';
 import 'terminal_tools.dart';
@@ -68,6 +69,7 @@ class SessionView extends StatefulWidget {
     this.onPrev,
     this.onNext,
     this.onDone,
+    this.queue,
   });
 
   /// tmux session name, e.g. "term-r23327".
@@ -88,6 +90,10 @@ class SessionView extends StatefulWidget {
   /// A message went out or a permission prompt was answered here
   /// («Ponerse al día» moves to the next split).
   final VoidCallback? onDone;
+
+  /// «Ponerse al día» is on: the bar with ‹ and «Siguiente» over the message
+  /// box (they call [onPrev] and [onNext]).
+  final QueueBar? queue;
 
   @override
   State<SessionView> createState() => _SessionViewState();
@@ -655,6 +661,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            if (w.queue case final QueueBar bar)
+              QueueBarView(bar: bar, onPrev: () => w.onPrev?.call(), onNext: () => w.onNext?.call()),
             PaneChips(rows: rows, pane: pane, onSelect: _selectPane),
             DockKeys(
               onKey: (DockKey k) => unawaited(_onKey(k)),

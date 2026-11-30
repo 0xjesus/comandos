@@ -50,9 +50,6 @@ struct View {
     chips: gtk::Box,
     toggle: gtk::Button,
     catch_key: gtk::Button,
-    /// ‹ «Al día 3 de 9» › while the queue runs.
-    nav: gtk::Box,
-    position: gtk::Label,
 }
 
 /// Where the collapsed view starts: the last agent answer (and what followed it), or
@@ -148,25 +145,6 @@ fn save_image(data_url: &str) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// ‹ «Al día 3 de 9» ›, hidden until «Ponerse al día» starts.
-fn build_nav() -> (gtk::Box, gtk::Button, gtk::Label, gtk::Button) {
-    let nav = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    nav.style_context().add_class("cv-queue");
-    let prev = ui::icons::button("chevron-left", 16, "Split anterior");
-    let next = ui::icons::button("chevron-right", 16, "Siguiente split");
-    let position = gtk::Label::new(None);
-    position.style_context().add_class("cv-queue-at");
-    for b in [&prev, &next] {
-        b.style_context().add_class("cv-queue-step");
-        b.set_can_focus(false);
-    }
-    nav.pack_start(&prev, false, false, 0);
-    nav.pack_start(&position, false, false, 0);
-    nav.pack_start(&next, false, false, 0);
-    nav.set_no_show_all(true);
-    (nav, prev, position, next)
-}
-
 /// Header: the session's name and, in a split, one chip per pane.
 fn build_head() -> (gtk::Box, gtk::Label, gtk::Box) {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -190,18 +168,6 @@ impl App {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.style_context().add_class("cv-root");
         let (bar, title, chips) = build_head();
-        let (nav, prev, position, next) = build_nav();
-        if let Some(head) = chips.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
-            head.pack_end(&nav, false, false, 0);
-        }
-        for (button, delta) in [(&prev, -1), (&next, 1)] {
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.catch_step(delta);
-                }
-            });
-        }
         let weak = Rc::downgrade(self);
         let web = chat_page::view(move |message| {
             if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
@@ -240,7 +206,7 @@ impl App {
         self.tab_layout.actions().pack_start(&toggle, false, false, 0);
         catch_key.show();
         toggle.show();
-        *self.chat.view.borrow_mut() = Some(View { stack: stack.clone(), web, title, chips, toggle, catch_key, nav, position });
+        *self.chat.view.borrow_mut() = Some(View { stack: stack.clone(), web, title, chips, toggle, catch_key });
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(1500), move || {
             let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
@@ -295,6 +261,12 @@ impl App {
                         body["text"] = text.into();
                     }
                     self.chat_post("/chat/answer", body);
+                }
+            }
+            // The queue bar over the message box: ‹ and «Siguiente».
+            "step" => {
+                if self.chat.deck.borrow().on() {
+                    self.catch_step(if message["delta"].as_i64() == Some(-1) { -1 } else { 1 });
                 }
             }
             "more" => {
@@ -570,7 +542,7 @@ impl App {
         }
         let n = self.chat.deck.borrow().len();
         self.catch_go();
-        self.status.set_text(&format!("{n} splits · ‹ › o envía para pasar al siguiente"));
+        self.status.set_text(&format!("{n} splits · «Siguiente» o enviar pasa al siguiente split"));
     }
     /// Opens the current card: its tab, its split in the chat.
     fn catch_go(self: &Rc<Self>) {
@@ -624,19 +596,29 @@ impl App {
         self.chat.deck.borrow_mut().stop();
         self.catch_paint();
     }
-    /// The key lit and the header's ‹ «Al día 3 de 9» › while the queue runs.
+    /// The key lit and, over the message box, the bar with ‹ «Al día 3 de 9» and
+    /// «Siguiente» while the queue runs.
     fn catch_paint(&self) {
-        let Some(view) = &*self.chat.view.borrow() else { return };
-        let deck = self.chat.deck.borrow();
-        let on = deck.on();
-        let ctx = view.catch_key.style_context();
-        if on { ctx.add_class("cv-on") } else { ctx.remove_class("cv-on") }
-        view.catch_key.set_tooltip_text(Some(if on { "Salir de Ponerse al día" } else { "Ponerse al día" }));
-        view.position.set_text(&if on { format!("Al día {}", deck.position()) } else { String::new() });
-        view.nav.set_visible(on);
-        if on {
-            view.nav.show_all();
-        }
+        let bar = {
+            let Some(view) = &*self.chat.view.borrow() else { return };
+            let deck = self.chat.deck.borrow();
+            let on = deck.on();
+            let ctx = view.catch_key.style_context();
+            if on { ctx.add_class("cv-on") } else { ctx.remove_class("cv-on") }
+            view.catch_key.set_tooltip_text(Some(if on { "Salir de Ponerse al día" } else { "Ponerse al día" }));
+            deck.current().map(|card| {
+                let feed = self.feed.feed.borrow();
+                let entry = feed.as_ref().and_then(|f| f.sessions.get(&card.session));
+                let label = entry.map(|e| e.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| card.session.clone());
+                let split = entry.and_then(|e| {
+                    let n = catch_up::split_number(&e.pane_list, &card.pane)?;
+                    let agent = e.pane_list.iter().find(|p| p.pane == card.pane).map(|p| p.agent.as_str()).unwrap_or("");
+                    Some(pane_label(n, agent))
+                });
+                catch_up::bar(&deck, &label, split.as_deref())
+            })
+        };
+        self.chat_js("queue", &bar.unwrap_or(Value::Null));
     }
 }
 

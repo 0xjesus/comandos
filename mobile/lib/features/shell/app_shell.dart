@@ -188,7 +188,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
     }
     if (!_shell.chatMode) _shell.toggleChat();
     _goCard(_catchUp.current!);
-    showWebToast(context, '${_catchUp.deck.length} splits · desliza o envía para pasar al siguiente');
+    showWebToast(context, '${_catchUp.deck.length} splits · «Siguiente», deslizar o enviar pasa al siguiente');
   }
 
   void _goCard(CatchUpCard c) {
@@ -415,6 +415,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
           onPrev: () => queue ? _catchStep(-1) : _step(-1),
           onNext: () => queue ? _catchStep(1) : _step(1),
           onDone: _onDone,
+          queue: queue ? _catchUp.bar(title, split) : null,
         );
       },
     );
