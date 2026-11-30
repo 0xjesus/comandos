@@ -559,6 +559,24 @@ mod web {
                 if hit_has(&hit, "data-ut-close") {
                     return close_draft();
                 }
+                // «Crear mi tema»: the editor of the theme on, ready to save as new.
+                if hit_has(&hit, "data-ut-create") {
+                    open_draft(&current_theme());
+                    render_themes()?;
+                    let open = query(&doc(), "[data-ut-open]");
+                    if truthy(&open) {
+                        let how: JsValue = js_sys::Object::new().into();
+                        let _ = set(&how, "block", &"nearest".into());
+                        let _ = set(&how, "behavior", &"smooth".into());
+                        let _ = call(&open, "scrollIntoView", &[how]);
+                    }
+                    let name = query(&doc(), "#ut-name");
+                    if truthy(&name) {
+                        let _ = call(&name, "focus", &[]);
+                        let _ = call(&name, "select", &[]);
+                    }
+                    return Ok(());
+                }
                 if let Some(tab) = data_of(&hit, "utTab") {
                     DRAFT.with(|d| {
                         if let Some(d) = d.borrow_mut().as_mut() {

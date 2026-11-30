@@ -817,6 +817,19 @@ pub fn gallery(
             true,
         );
     }
+    // Siempre a la vista: crear un tema propio a partir del que está puesto.
+    if list(prefs).len() < MAX_THEMES {
+        out.push_str(&format!(
+            "<button type=\"button\" class=\"theme-card ut-create\" data-ut-create>\n    <span class=\"theme-ico\">{}</span><span><b>{}</b><small>{}</small></span></button>",
+            icon("plus", 18),
+            tr(en, "Crear mi tema", "Create my theme"),
+            tr(
+                en,
+                "Parte del tema que tienes puesto: cambia sus colores, acabado y botones, y guárdalo con tu nombre.",
+                "Starts from the theme you have on: change its colours, finish and buttons, and save it under your name."
+            ),
+        ));
+    }
     out
 }
 

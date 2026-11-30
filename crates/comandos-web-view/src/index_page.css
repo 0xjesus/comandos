@@ -1726,3 +1726,17 @@ html body.app.tabs-rows #tabbar .apptab .fs-el{margin-left:-2px}
 /* El escritorio dibuja su propia X (nativa) en la ventana central: la de la página
    se oculta ahí para no dejar dos, y la nativa cierra aunque la página no conteste. */
 html.gtkapp.only-panel .modal-close{visibility:hidden}
+
+/* «Crear mi tema»: siempre a la vista al final de la galería. */
+.theme-card.ut-create{grid-template-columns:34px minmax(0,1fr);border-style:dashed;border-color:var(--line2);background:transparent}
+.theme-card.ut-create .theme-ico{border-style:dashed;color:var(--brand)}
+.theme-card.ut-create:hover,.theme-card.ut-create:focus-visible{border-color:var(--brand);background:color-mix(in srgb,var(--brand) 7%,transparent)}
+/* Terminal en pantalla ancha: la vista previa a la izquierda (se queda a la vista
+   al bajar) y los ajustes a la derecha; nada de columna angosta al centro. */
+@media (min-width:860px){
+  #settings .mtab-pane.active[data-mpane="term"]{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);column-gap:32px;align-content:start}
+  #settings .mtab-pane[data-mpane="term"] > *{grid-column:2;max-width:none;margin-left:0;margin-right:0}
+  #settings .mtab-pane[data-mpane="term"] > .set:first-child{grid-column:1;grid-row:1 / span 9;align-self:start;position:sticky;top:0;border-bottom:0;padding-top:14px}
+  #settings .mtab-pane[data-mpane="term"] > .set:first-child .font-preview{min-height:200px;display:flex;flex-direction:column;justify-content:flex-start;gap:6px;padding:18px 20px}
+  #settings .mtab-pane[data-mpane="term"] > .desc{margin-top:10px}
+}
