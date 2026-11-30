@@ -47,7 +47,7 @@ mod tests {
         assert_eq!(translate("unknown <text>", true), "unknown <text>");
         assert_eq!(translated_pair("es", "en", true), "en");
         assert_eq!(translated_pair("es", "en", false), "es");
-        assert_eq!(translations().as_object().unwrap().len(), 85);
+        assert_eq!(translations().as_object().unwrap().len(), 115);
     }
 }
 
@@ -135,18 +135,43 @@ mod web {
             Ok(JsValue::UNDEFINED)
         })
     }
+    /// Traduce lo fijo de la página en los dos sentidos y sin recargar: solo los
+    /// nodos de texto (los iconos de los botones se quedan) y cada uno recuerda su
+    /// texto en español para volver a él.
     fn apply_i18n() -> Result<(), JsValue> {
-        if !english_now() {
-            return Ok(());
-        }
+        let en = english_now();
+        let _ = call(&get(&doc(), "documentElement"), "setAttribute", &["lang".into(), (if en { "en" } else { "es" }).into()]);
         for el in all(
             &doc(),
-            "#settings label, #settings h3, #settings .desc, #settings .test, #servers label, #servers h3, #servers .desc, #servers .test, #srv-cancel, #remote label, #remote h3, #remote .desc, #remote .test, #remote-no-qr, .sec-label, #ssh-bar .lbl, #ssh-manage, #btn-remote, #btn-settings, .pill span",
+            "#settings label, #settings h3, #settings .desc, #settings .test, #settings .mtab, #settings option, #servers label, #servers h3, #servers .desc, #servers .test, #srv-cancel, #remote label, #remote h3, #remote .desc, #remote .test, #remote-no-qr, .sec-label, #ssh-bar .lbl, #ssh-manage, .hdr-lbl, .pill span",
         ) {
-            let key = string(&get(&el, "textContent"));
-            let val = get(&global("T_EN"), key.trim());
-            if truthy(&val) {
-                set(&el, "textContent", &val)?;
+            let nodes = get(&el, "childNodes");
+            let n = number(&get(&nodes, "length")) as u32;
+            for i in 0..n {
+                let node = call(&nodes, "item", &[i.into()])?;
+                if number(&get(&node, "nodeType")) != 3.0 {
+                    continue;
+                }
+                let saved = get(&node, "_es");
+                let original = if saved.is_string() { string(&saved) } else { string(&get(&node, "textContent")) };
+                if !saved.is_string() {
+                    set(&node, "_es", &original.clone().into())?;
+                }
+                // El HTML parte algunos textos en varias líneas: se busca con los espacios juntos.
+                let key = original.split_whitespace().collect::<Vec<_>>().join(" ");
+                if key.is_empty() {
+                    continue;
+                }
+                let val = get(&global("T_EN"), &key);
+                let wanted = if en && val.is_string() {
+                    let trimmed = original.trim();
+                    original.replacen(trimmed, &string(&val), 1)
+                } else {
+                    original.clone()
+                };
+                if string(&get(&node, "textContent")) != wanted {
+                    set(&node, "textContent", &wanted.into())?;
+                }
             }
         }
         for (selector, key, value) in [
@@ -173,11 +198,28 @@ mod web {
                 "title",
                 "Add, edit or delete (they live in ~/.ssh/config)",
             ),
+            ("#btn-settings", "title", "Settings"),
+            ("#btn-settings", "aria-label", "Settings"),
+            ("#btn-remote", "title", "Remote"),
+            ("#btn-remote", "aria-label", "Remote"),
         ] {
             let el = query(&doc(), selector);
-            if truthy(&el) {
-                set(&el, key, &value.into())?;
+            if !truthy(&el) {
+                continue;
             }
+            // El texto en español queda en `data-es-<atributo>` la primera vez.
+            let slot = format!("data-es-{key}");
+            let stored = call(&el, "getAttribute", &[slot.clone().into()])?;
+            let spanish = if stored.is_string() {
+                stored
+            } else {
+                let now = call(&el, "getAttribute", &[key.into()])?;
+                let now = if now.is_string() { now } else { "".into() };
+                call(&el, "setAttribute", &[slot.into(), now.clone()])?;
+                now
+            };
+            let wanted: JsValue = if en { value.into() } else { spanish };
+            call(&el, "setAttribute", &[key.into(), wanted])?;
         }
         Ok(())
     }

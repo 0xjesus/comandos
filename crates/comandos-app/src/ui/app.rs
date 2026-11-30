@@ -45,7 +45,7 @@ pub struct App {
     pub history_jobs: Jobs,
     pub dash: DashClient,
     pub window: gtk::ApplicationWindow,
-    english: bool,
+    english: Cell<bool>,
     t16: app_t16::Owned,
     chat: app_chat::Owned,
     t17: app_t17::Owned,
@@ -493,7 +493,7 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
         let closed = Arc::new(AtomicBool::new(false));
         let t16 = app_t16::Owned::new(cfg.mode(), closed.clone());
         Rc::new(Self {
-            english,
+            english: Cell::new(english),
             t16,
             chat: app_chat::Owned::default(),
             t17: app_t17::Owned::default(),
@@ -1003,7 +1003,7 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
         child.set_widget_name(&format!("tab-{key}"));
         self.workspace.register_tab(key, &child);
         let tab = ui::tab_label::TabLabel::new(label, key == "local", key != "local");
-        tab.set_language(self.english);
+        tab.set_language(self.english.get());
         self.attach_feed_hover(key, &tab);
         self.install_drag(key, tab.name.upcast_ref());
         self.install_drag(key, tab.item.upcast_ref());

@@ -905,6 +905,8 @@ struct AccountTurns {
 struct OpencodeTurns {
     /// Turno que añade la cuenta: fija el orden de inserción en la columna.
     seq: usize,
+    /// `opencode` u `omp`: herramientas sin cupo que la columna añade por sus turnos.
+    provider: String,
     alias: String,
     tally: Tally,
 }
@@ -957,7 +959,7 @@ impl SidebarTurns {
             )
         };
         let acc = account_id(&p, &row["account"])?;
-        let opencode = if p == "opencode" {
+        let opencode = if matches!(p.as_str(), "opencode" | "omp") {
             Some(account_of(&row["account"])?)
         } else {
             None
@@ -970,6 +972,7 @@ impl SidebarTurns {
         if let (None, Some(alias)) = (&entry.opencode, opencode) {
             entry.opencode = Some(OpencodeTurns {
                 seq,
+                provider: p.clone(),
                 alias,
                 tally: Tally::new(),
             });
@@ -1053,7 +1056,8 @@ fn sidebar_in(accounts: &[Value], limits: &[Value], turns: &SidebarTurns) -> Res
     fresh.sort_by_key(|(_, o)| o.seq);
     for (acc, o) in fresh {
         by_id.insert(acc.clone(), out.len());
-        out.push(json!({"id":acc,"provider":"opencode","cli":"OpenCode","alias":o.alias,"color":"#2fd3c0","week":null,"model":null,"h5":null}));
+        let (cli, color) = if o.provider == "omp" { ("Oh My Pi", "#f2a65a") } else { ("OpenCode", "#2fd3c0") };
+        out.push(json!({"id":acc,"provider":o.provider,"cli":cli,"alias":o.alias,"color":color,"week":null,"model":null,"h5":null}));
     }
     for (acc, tally) in groups {
         let mut group = tally.measured.clone();

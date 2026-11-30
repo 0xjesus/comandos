@@ -77,20 +77,23 @@ fn tz() -> chrono_tz::Tz {
 
 const DAYS_ES: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
 const DAYS_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS_ES: [&str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 fn local(at: f64) -> Option<chrono::DateTime<chrono_tz::Tz>> {
     tz().timestamp_opt(at as i64, 0).single()
 }
 
-/// «jue 04:45» / «Thu 04:45».
+/// «jue 4 dic 04:45» / «Thu Dec 4 04:45»: con fecha, porque la tabla abarca dos semanas.
 pub fn label(at: f64) -> Value {
     match local(at) {
         Some(t) => {
             let d = t.weekday().num_days_from_monday() as usize;
+            let m = t.month0() as usize;
             let hm = format!("{:02}:{:02}", t.hour(), t.minute());
             json!({
-                "es": format!("{} {hm}", DAYS_ES.get(d).copied().unwrap_or_default()),
-                "en": format!("{} {hm}", DAYS_EN.get(d).copied().unwrap_or_default()),
+                "es": format!("{} {} {} {hm}", DAYS_ES.get(d).copied().unwrap_or_default(), t.day(), MONTHS_ES.get(m).copied().unwrap_or_default()),
+                "en": format!("{} {} {} {hm}", DAYS_EN.get(d).copied().unwrap_or_default(), MONTHS_EN.get(m).copied().unwrap_or_default(), t.day()),
             })
         }
         None => Value::Null,
@@ -106,6 +109,30 @@ fn midnight(date: NaiveDate) -> Option<f64> {
     tz().from_local_datetime(&civil)
         .earliest()
         .map(|t| t.timestamp() as f64)
+}
+
+/// El nombre que la gente reconoce de cada herramienta.
+fn cli_name(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "grok" => "Grok",
+        "opencode" => "OpenCode",
+        "omp" => "Oh My Pi",
+        "agy" => "Antigravity",
+        other => other,
+    }
+}
+
+fn cli_color(provider: &str) -> &'static str {
+    match provider {
+        "opencode" => "#2fd3c0",
+        "omp" => "#f2a65a",
+        "agy" => "#5BD6A0",
+        "codex" => "#7A9DFF",
+        "grok" => "#c9cdd6",
+        _ => "#8A93A6",
+    }
 }
 
 fn acc_id(provider: &str, account: &str) -> String {
@@ -195,6 +222,7 @@ fn week_curve(w: &Window, turns: &[&Turn], now: f64) -> Value {
                     "at": at,
                     "es": DAYS_ES.get(i).copied().unwrap_or_default(),
                     "en": DAYS_EN.get(i).copied().unwrap_or_default(),
+                    "n": d.day(),
                 }));
             }
         }
@@ -427,6 +455,50 @@ pub fn build(input: &BoardInput<'_>) -> Value {
         }));
     }
 
+    // Herramientas sin cupo semanal (OpenCode, Oh My Pi, Antigravity sin lectura…):
+    // lo que gastaron en los últimos 7 días, para que también se vean.
+    let listed: std::collections::HashSet<String> = accounts
+        .iter()
+        .filter_map(|a| a["id"].as_str().map(str::to_owned))
+        .collect();
+    let mut metered: Vec<(f64, Value)> = Vec::new();
+    for (id, ts) in &acc_turns {
+        if listed.contains(id) {
+            continue;
+        }
+        let recent: Vec<&&Turn> = ts.iter().filter(|t| t.at >= now - WEEK && t.at <= now).collect();
+        if recent.is_empty() {
+            continue;
+        }
+        let tokens: i64 = recent.iter().map(|t| t.new_tokens()).sum();
+        let last = recent.iter().map(|t| t.at).fold(0.0, f64::max);
+        let sessions: std::collections::HashSet<&str> = recent.iter().map(|t| t.session.as_str()).collect();
+        let known = input.accounts.iter().find(|a| a["id"].as_str() == Some(id.as_str()));
+        let (provider, alias) = id.split_once(':').unwrap_or((id.as_str(), "main"));
+        let field = |k: &str| known.and_then(|a| a.get(k)).filter(|v| !v.is_null()).cloned();
+        metered.push((
+            last,
+            json!({
+                "id": id,
+                "alias": field("alias").unwrap_or_else(|| json!(alias)),
+                "cli": field("cli").unwrap_or_else(|| json!(cli_name(provider))),
+                "color": field("color").unwrap_or_else(|| json!(cli_color(provider))),
+                "plan": Value::Null,
+                "week": Value::Null,
+                "h5": Value::Null,
+                "metered": {
+                    "tokens": tokens,
+                    "turns": recent.len(),
+                    "sessions": sessions.len(),
+                    "last": last,
+                    "lastLabel": label(last),
+                },
+            }),
+        ));
+    }
+    metered.sort_by(|a, b| b.0.total_cmp(&a.0));
+    accounts.extend(metered.into_iter().map(|(_, v)| v));
+
     // Dónde hay cupo: la cuenta con más semana libre y sin el bloque agotado.
     let mut free: Vec<Value> = accounts
         .iter()
@@ -455,10 +527,12 @@ pub fn build(input: &BoardInput<'_>) -> Value {
         .filter_map(|i| {
             let d = first_day? + chrono::Days::new(i as u64);
             let w = d.weekday().num_days_from_monday() as usize;
+            let m = d.month0() as usize;
             Some(json!({
                 "date": d.to_string(),
-                "es": DAYS_ES.get(w).copied().unwrap_or_default(),
-                "en": DAYS_EN.get(w).copied().unwrap_or_default(),
+                "es": format!("{} {} {}", DAYS_ES.get(w).copied().unwrap_or_default(), d.day(), MONTHS_ES.get(m).copied().unwrap_or_default()),
+                "en": format!("{} {} {}", DAYS_EN.get(w).copied().unwrap_or_default(), MONTHS_EN.get(m).copied().unwrap_or_default(), d.day()),
+                "n": d.day(),
             }))
         })
         .collect();
@@ -600,7 +674,7 @@ mod tests {
     #[test]
     fn labels_are_local_weekday_and_time() {
         let l = label(NOW);
-        assert_eq!(l["es"], "vie 12:40");
-        assert_eq!(l["en"], "Fri 12:40");
+        assert_eq!(l["es"], "vie 20 nov 12:40");
+        assert_eq!(l["en"], "Fri Nov 20 12:40");
     }
 }

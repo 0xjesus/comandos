@@ -105,7 +105,7 @@ impl App {
                                 .unwrap_or("#AAAAAA")
                                 .to_string();
                             button.set_image(Some(&ui::icons::image("rows", 18, &color)));
-                            button.set_tooltip_text(Some(match (mode, self.english) {
+                            button.set_tooltip_text(Some(match (mode, self.english.get()) {
                                 ("rows", true) => "One row",
                                 ("rows", false) => "Una fila",
                                 (_, true) => "Several rows",

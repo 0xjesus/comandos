@@ -28,6 +28,16 @@ fn branch_priority_and_selected_invalid_branch_do_not_fall_through() {
     );
 }
 #[test]
+fn settings_tell_the_window_that_the_language_changed() {
+    for lang in ["auto", "es", "en"] {
+        assert_eq!(
+            parse_bridge(&json!({"lang": lang}).to_string()).unwrap(),
+            BridgeMsg::Lang(lang.into())
+        );
+    }
+    assert!(parse_bridge(r#"{"lang":"fr"}"#).is_err(), "only the three choices of Ajustes");
+}
+#[test]
 fn reader_and_unicode_url_bounds() {
     assert_eq!(
         parse_bridge(r#"{"type":"reader","action":"open","id":"bad"}"#).unwrap(),
@@ -62,6 +72,7 @@ fn observed(message: BridgeMsg) -> Value {
             _ => ("reader_terminal", json!([on]), json!({})),
         },
         BridgeMsg::ButtonStyle(style) => ("apply_button_style", json!([style]), json!({})),
+        BridgeMsg::Lang(lang) => ("apply_language", json!([lang]), json!({})),
         BridgeMsg::HeaderAction(action) => return json!([[action, [], {}]]),
         BridgeMsg::SidebarTerm(value) => (
             "_side_term_show",

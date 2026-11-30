@@ -1142,7 +1142,6 @@
 	  .ut-pv[data-treatment="contrast"]{border-width:2px;border-color:var(--p-line2)}.ut-pv[data-treatment="contrast"] .ut-pvside{border-right-width:2px;border-color:var(--p-line2)}
 	  .ut-ansi label span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px}
 	  /* Ajustes › Consumos: el tablero (usage_board.rs). */
-	  #settings .modal-panel:has(.mtab-pane.active:is([data-mpane="usage"],[data-mpane="appearance"])){max-width:1040px}
 	  .usage-board{min-width:0}
 	  .ub{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
 	  .ub-main{flex:999 1 560px;min-width:0;display:grid;gap:10px}
@@ -1179,7 +1178,7 @@
 	  .ub-curve .line{fill:none;stroke:var(--acc);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 	  .ub-curve .proj{stroke:var(--acc);stroke-width:2;stroke-dasharray:1 5;stroke-linecap:round}
 	  .ub-curve .now{fill:var(--acc);stroke:var(--panel);stroke-width:2}
-	  @container modal (max-width:520px){.theme-gallery{grid-template-columns:1fr}.mtabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-inline:0}.mtab{justify-content:flex-start;min-width:0}}
+	  @container modal (max-width:520px){.theme-gallery{grid-template-columns:1fr}}
 	  .mtab-pane.active ~ .mtab-pane.active{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
 	  .gc-title{display:flex;align-items:center;gap:6px;font:700 10px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px}
 	  .gc-legend{margin-left:auto;display:flex;gap:12px;text-transform:none;letter-spacing:0}
@@ -1550,3 +1549,62 @@ body.app #app-navigation #tabbar{order:9;flex:1 0 100%;display:flex;height:auto;
 /* Quick terminal and sort are retired (11-oct): «+» creates, its dialog has «Solo terminal». */
 #tab-term,#tab-sort,#btn-terminal{display:none!important}
 @media (min-width:748px){body.app.tabs-rows #app-navigation > #tab-rows{margin-left:auto}}
+/* ===== Ajustes (30-nov-2026): un solo marco para las cinco pestañas =====
+   Mismo tamaño en todas (antes cambiaba de ancho y de lugar con cada pestaña),
+   pestañas en una sola fila que se desliza, y cada pestaña con su propio scroll.
+   En el teléfono ocupa la pantalla; en la ventana del escritorio y en la app
+   (?panel=settings) llena la ventana. */
+#settings{padding:clamp(12px,4vh,40px) 16px;align-items:center;overflow:hidden}
+#settings .modal-panel{display:flex;flex-direction:column;width:min(1080px,100%);max-width:none;height:min(820px,calc(100dvh - 2 * clamp(12px,4vh,40px)));padding:0;overflow:hidden;border-radius:14px}
+#settings .modal-panel > .modal-close{top:10px;right:10px;width:34px;height:34px;z-index:2}
+#settings .mtabs{flex:none;display:flex;flex-wrap:nowrap;align-items:flex-end;gap:2px;margin:0 54px 0 0;padding:8px 8px 0 14px;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#settings .mtabs::-webkit-scrollbar{display:none}
+#settings .mtab{flex:none;display:inline-flex;align-items:center;gap:7px;height:44px;margin:0 0 -1px;padding:0 14px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--dim);font:600 13px/1 var(--sans);letter-spacing:0;text-transform:none;white-space:nowrap;cursor:pointer}
+#settings .mtab:hover{color:var(--text);background:none}
+#settings .mtab.active{color:var(--text);background:none;border-bottom-color:var(--brand)}
+#settings .mtab [data-icon],#settings .mtab .ico{width:15px;height:15px;flex:none}
+#settings .mtab:focus-visible{outline:2px solid var(--brand);outline-offset:-4px;border-radius:8px}
+#settings .mtab-pane{display:none}
+#settings .mtab-pane.active{display:block;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:22px 26px 32px;-webkit-user-select:text;user-select:text}
+#settings .mtab-pane.active ~ .mtab-pane.active{margin:0;border:0}
+/* Pestañas de opciones: una columna legible y centrada. */
+#settings .mtab-pane:is([data-mpane="term"],[data-mpane="notif"],[data-mpane="dash"]) > *{max-width:680px;margin-left:auto;margin-right:auto}
+#settings .mtab-pane .set{margin-top:0;margin-bottom:0;padding:14px 0;border-bottom:1px solid var(--line)}
+#settings .mtab-pane .set:last-child{border-bottom:0}
+#settings .mtab-pane .set > label{display:block;margin:0 0 10px;color:var(--text);font:600 13.5px/1.35 var(--sans);letter-spacing:0}
+#settings .mtab-pane .set.switch{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0}
+#settings .mtab-pane .set.switch > label{margin:0;flex:1;min-width:0}
+#settings .mtab-pane .set.switch > button{flex:none}
+#settings .mtab-pane .desc{margin:8px 0 0;color:var(--dim);font:12.5px/1.5 var(--sans)}
+#settings .mtab-pane .set > .desc:first-child{margin-top:0}
+#settings .mtab-pane .test{min-height:34px;padding:0 14px;border-radius:9px;font:600 12.5px var(--sans);display:inline-flex;align-items:center;justify-content:center}
+#settings .mtab-pane .set > div[style*="flex"]{gap:8px!important}
+#settings .mtab-pane h3{margin:0 0 4px;padding:0 0 10px;border-bottom:1px solid var(--line);color:var(--dim);font:700 11px/1.2 var(--mono);letter-spacing:.12em}
+#settings .mtab-pane input[type=range]{display:block;width:100%;margin:4px 0}
+#settings .mtab-pane select{min-height:38px;border-radius:9px;font:13px var(--sans)}
+#settings .mtab-pane .font-preview{margin-top:10px}
+#settings [data-mpane="appearance"] > .set{border-bottom:0;padding-top:0;max-width:none}
+#settings .theme-gallery{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
+/* Consumos: tabla y tarjetas comparten el ancho; sin cuota, una tarjeta más simple. */
+#settings .ub{gap:18px}
+#settings .ub-rail{align-content:start}
+.ub-acc.metered .ub-tag{margin-left:auto;padding:2px 8px;border-radius:999px;border:1px solid var(--line2);color:var(--dim);font:600 10.5px var(--sans);white-space:nowrap}
+.ub-acc .ub-big{margin:2px 0 0;font:12px var(--sans);color:var(--dim)}
+.ub-acc .ub-big b{font:800 20px var(--mono);color:var(--text);font-variant-numeric:tabular-nums;margin-right:4px}
+.ub-curve .day.n{fill:var(--dim);font-weight:700}
+/* La ventana del escritorio y la app: el panel llena la ventana. */
+html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-panel #settings,
+html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-panel #settings.open{position:fixed!important;inset:0!important;display:flex!important;padding:0!important;background:var(--panel2)!important;min-height:0}
+html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-panel #settings .modal-panel{width:100%!important;max-width:none!important;height:100%!important;max-height:none!important;border:0!important;border-radius:0!important;box-shadow:none!important;animation:none}
+@media (max-width:640px){
+  #settings{padding:0}
+  #settings .modal-panel{width:100%;height:100dvh;border:0;border-radius:0;box-shadow:none}
+  #settings .mtabs{padding:max(4px,env(safe-area-inset-top,0px)) 6px 0 4px;margin-right:48px;-webkit-mask-image:linear-gradient(to right,#000 88%,transparent);mask-image:linear-gradient(to right,#000 88%,transparent)}
+  #settings .modal-panel > .modal-close{top:max(8px,env(safe-area-inset-top,0px))}
+  #settings .mtab{height:48px;padding:0 12px;font-size:14px}
+  #settings .mtab-pane.active{padding:16px 16px calc(28px + env(safe-area-inset-bottom,0px))}
+  #settings .theme-gallery{grid-template-columns:1fr}
+  #settings .ub-main,#settings .ub-rail{flex-basis:100%}
+}
+#settings .mtab-pane [hidden]{display:none!important}
+@media (max-width:640px){#settings .ub-rail{order:-1}}

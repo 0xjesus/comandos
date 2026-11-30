@@ -535,7 +535,7 @@ impl App {
                 .get(&chip_key(&owner.session, id))
                 .map(|(_, v)| v.clone())
                 .filter(|v| v["ok"] == true);
-            let button = chip_button(alias, summary.as_ref(), self.english, &fg);
+            let button = chip_button(alias, summary.as_ref(), self.english.get(), &fg);
             button.set_valign(gtk::Align::Center);
             let weak = Rc::downgrade(self);
             let d = Rc::downgrade(owner);
@@ -582,7 +582,7 @@ impl App {
             let label = gtk::Label::new(None);
             label.set_markup(&format!(
                 "<span foreground=\"{fg}\" weight=\"bold\">{}</span>",
-                if self.english {
+                if self.english.get() {
                     "Start AI here"
                 } else {
                     "Iniciar IA aquí"
@@ -593,7 +593,7 @@ impl App {
             button.set_relief(gtk::ReliefStyle::None);
             button.style_context().add_class("pill-btn");
             button.set_sensitive(self.writable());
-            button.set_tooltip_text(Some(if self.english {
+            button.set_tooltip_text(Some(if self.english.get() {
                 "Pick CLI, engine and account: starts in THIS terminal (Ctrl+Shift+A)"
             } else {
                 "Elige CLI, motor y cuenta: arranca en ESTA terminal (Ctrl+Shift+A)"
@@ -647,7 +647,7 @@ impl App {
                 } else {
                     0.0
                 },
-                self.english,
+                self.english.get(),
             );
         }
     }
@@ -1287,7 +1287,7 @@ impl App {
         }
         // The chip updates after the list closes: a rebuild would take its anchor away.
         self.want_chip(owner, pane, harness, alias, CHIP_OPEN_FRESH_SECONDS);
-        let en = self.english;
+        let en = self.english.get();
         let data = self
             .t17
             .chips

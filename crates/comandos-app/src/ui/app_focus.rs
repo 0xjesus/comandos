@@ -35,8 +35,24 @@ impl Default for Owned {
 }
 
 impl App {
+    /// Ajustes cambió el idioma: la ventana lo toma sin reiniciarse. El tablero
+    /// de la izquierda se recarga en el idioma nuevo; las pestañas y la barra de
+    /// foco cambian sus textos, y lo que se dibuja con cada refresco ya sale así.
+    pub(super) fn apply_language(self: &Rc<Self>) {
+        let english =
+            config::ui_lang(self.cfg.hooks_dir(), std::env::var("LANG").ok().as_deref()) == "en";
+        if english == self.english.get() {
+            return;
+        }
+        self.english.set(english);
+        for tab in self.labels.borrow().values().chain(self.group_labels.borrow().values()) {
+            tab.set_language(english);
+        }
+        self.focus.shelf.set_language(english);
+        webkit2gtk::WebViewExt::reload(&self.webview);
+    }
     pub(super) fn install_focus(self: &Rc<Self>) {
-        self.focus.shelf.set_language(self.english);
+        self.focus.shelf.set_language(self.english.get());
         let weak = Rc::downgrade(self);
         self.focus.shelf.connect_card(Rc::new(move |card: &Card| {
             if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
@@ -215,7 +231,7 @@ impl App {
                 .map(|r| r.label.clone())
                 .unwrap_or_default()
         };
-        let cards = focus::cards(feed, &key, active.as_deref(), &label, self.english);
+        let cards = focus::cards(feed, &key, active.as_deref(), &label, self.english.get());
         let panes = feed
             .sessions
             .get(&key)

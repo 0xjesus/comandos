@@ -294,7 +294,7 @@ pub fn curve_svg(account: &Value, en: bool) -> String {
         let c = s(account, "color");
         if c.starts_with('#') && c.len() == 7 { c.to_string() } else { "#8A93A6".into() }
     };
-    let (vw, vh, l, r, t, b) = (300.0, 132.0, 6.0, 30.0, 10.0, 20.0);
+    let (vw, vh, l, r, t, b) = (300.0, 144.0, 6.0, 30.0, 10.0, 32.0);
     let pw = vw - l - r;
     let ph = vh - t - b;
     let top = f(w, "atReset").max(100.0).min(150.0);
@@ -334,11 +334,14 @@ pub fn curve_svg(account: &Value, en: bool) -> String {
         .flatten()
         .map(|d| {
             let ax = x(f(d, "at"));
+            // El día de la semana y, debajo, el del mes: «lun» / «30».
+            let n = d.get("n").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default();
             format!(
-                "<line x1=\"{ax:.1}\" x2=\"{ax:.1}\" y1=\"{t}\" y2=\"{:.1}\" class=\"grid\"/><text x=\"{ax:.1}\" y=\"{:.1}\" class=\"day\">{}</text>",
+                "<line x1=\"{ax:.1}\" x2=\"{ax:.1}\" y1=\"{t}\" y2=\"{:.1}\" class=\"grid\"/><text x=\"{ax:.1}\" y=\"{:.1}\" class=\"day\">{}</text><text x=\"{ax:.1}\" y=\"{:.1}\" class=\"day n\">{n}</text>",
                 t + ph,
-                vh - 6.0,
+                vh - 17.0,
                 lab(d, en),
+                vh - 5.0,
             )
         })
         .collect();
@@ -366,7 +369,32 @@ pub fn curve_svg(account: &Value, en: bool) -> String {
     )
 }
 
+/// Una herramienta sin cupo semanal (OpenCode, Oh My Pi…): lo que gastó en 7 días.
+fn metered_card(a: &Value, m: &Value, en: bool) -> String {
+    let turns = f(m, "turns");
+    let sessions = f(m, "sessions");
+    format!(
+        "<article class=\"ub-acc metered\"><header><i class=\"ub-dot\" style=\"background:{c}\"></i><b>{name}</b><small>{cli}</small><span class=\"ub-tag\">{free}</span></header>\
+<p class=\"ub-big\"><b>{tokens}</b> {tok_word}</p><p>{turns} {turn_word} · {sessions} {sess_word}</p><p class=\"ub-reset\">{last_word} <b>{last}</b></p></article>",
+        c = attr_esc(s(a, "color")),
+        name = md_esc(s(a, "alias")),
+        cli = md_esc(s(a, "cli")),
+        free = tr(en, "sin cuota", "no quota"),
+        tokens = tokens(f(m, "tokens")),
+        tok_word = tr(en, "tokens nuevos en 7 días", "new tokens in 7 days"),
+        turns = turns as i64,
+        turn_word = if turns == 1.0 { tr(en, "respuesta", "answer") } else { tr(en, "respuestas", "answers") },
+        sessions = sessions as i64,
+        sess_word = if sessions == 1.0 { tr(en, "sesión", "session") } else { tr(en, "sesiones", "sessions") },
+        last_word = tr(en, "Último uso", "Last used"),
+        last = m.get("lastLabel").map(|l| lab(l, en)).unwrap_or_default(),
+    )
+}
+
 fn account_card(a: &Value, en: bool) -> String {
+    if let Some(m) = a.get("metered").filter(|m| !m.is_null()) {
+        return metered_card(a, m, en);
+    }
     let w = a.get("week").cloned().unwrap_or(Value::Null);
     let pct = f(&w, "percent");
     let state = if pct >= 100.0 {
@@ -577,6 +605,24 @@ mod tests {
         assert!(svg.contains("class=\"proj\""));
         assert!(svg.contains(">vie</text>"));
         assert!(svg.contains("100 %"));
+    }
+
+    #[test]
+    fn a_tool_without_a_weekly_quota_shows_what_it_spent_this_week() {
+        let a = json!({"id":"omp:main","alias":"main","cli":"Oh My Pi","color":"#f2a65a","week":null,
+            "metered":{"tokens":2300000.0,"turns":804,"sessions":3,"lastLabel":{"es":"vie 27 nov 02:06","en":"Fri Nov 27 02:06"}}});
+        let es = account_card(&a, false);
+        assert!(es.contains("sin cuota") && es.contains("2.3 M") && es.contains("804 respuestas · 3 sesiones"), "{es}");
+        assert!(es.contains("vie 27 nov 02:06"));
+        assert!(account_card(&a, true).contains("no quota"));
+    }
+
+    #[test]
+    fn the_week_axis_names_the_day_and_its_date() {
+        let a = json!({"color":"#8B7CFF","week":{"start":0.0,"reset":1000.0,"percent":10.0,"curve":[[0.0,0.0]],
+            "axis":[{"at":500.0,"es":"lun","en":"Mon","n":30}]}});
+        let svg = curve_svg(&a, false);
+        assert!(svg.contains(">lun</text>") && svg.contains("class=\"day n\">30</text>"), "{svg}");
     }
 
     #[test]

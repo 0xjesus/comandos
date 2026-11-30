@@ -42,7 +42,7 @@ impl App {
     pub(super) fn install_feed(self: &Rc<Self>) {
         *self.feed.preview.borrow_mut() = Some(ui::feed_preview::FeedPreview::new(
             &self.window,
-            self.english,
+            self.english.get(),
         ));
         // Window level, before the focused terminal or web view sees the key.
         let weak = Rc::downgrade(self);
@@ -203,7 +203,7 @@ impl App {
             name
         };
         if let Some(preview) = self.feed.preview.borrow().as_ref() {
-            preview.render(&name, entry, unix_now(), self.english);
+            preview.render(&name, entry, unix_now(), self.english.get());
             preview.show_under(tab.item.upcast_ref(), &self.window);
             *self.feed.preview_key.borrow_mut() = Some(key.to_string());
         }

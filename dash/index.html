@@ -321,7 +321,7 @@
   .usage-chip{display:inline-flex;align-items:center;gap:5px}
   .acct-chip{flex:none}
   /* Popover de la app: solo el panel, ocupando toda la vista, sin sombra ni borde */
-  body.only-panel > *:not(#settings):not(#news-reader):not(#remote):not(#servers):not(#sovereignty){display:none !important}
+  body.only-panel > *:not(#settings):not(#news-reader):not(#remote):not(#servers):not(#sovereignty):not(#newsess){display:none !important}
   html:not([data-only-panel="news"]) body.only-panel #news-reader{display:none !important}
   body.only-panel{background:var(--panel)}
   html:not([data-only-panel="appearance"]):not([data-only-panel="settings"]) body.only-panel #settings{display:none!important}
@@ -494,61 +494,137 @@
   .ns-plus{width:auto;padding:0 9px;font-family:var(--mono);font-size:10px;font-weight:700;gap:4px}
   .ns-plus::after{content:" Nueva"}
   .ns-plus:hover{color:var(--brand);border-color:var(--brand);transform:scale(1.08)}
-  #newsess{position:fixed;inset:0;z-index:70;background:#0008;display:flex;
-    align-items:center;justify-content:center;backdrop-filter:blur(3px)}
+  #newsess{position:fixed;inset:0;z-index:70;background:#0009;display:flex;
+    align-items:center;justify-content:center;backdrop-filter:blur(4px);padding:16px}
   #newsess.hidden{display:none}
-  .ns-card{background:var(--panel);border:1px solid var(--line2);border-radius:16px;
-    padding:22px 24px;width:min(520px,94vw);max-height:90vh;overflow-y:auto;box-shadow:0 18px 50px #000A;
-    display:flex;flex-direction:column;gap:8px}
-  .ns-title{font-weight:700;font-size:15px;margin-bottom:4px}
+  .ns-card{background:var(--panel);border:1px solid var(--line2);border-radius:18px;
+    width:min(680px,100%);max-height:min(860px,calc(100vh - 32px));box-shadow:0 24px 60px #000B;
+    display:flex;flex-direction:column;overflow:hidden}
+  .ns-head{display:flex;align-items:center;gap:10px;padding:16px 18px 10px 22px;flex:none}
+  .ns-title{font-weight:700;font-size:16px;flex:1}
+  .ns-x{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:9px;
+    border:1px solid transparent;background:none;color:var(--dim);cursor:pointer}
+  .ns-x:hover{color:var(--text);border-color:var(--line2)}
+  .ns-body{flex:1;min-height:0;overflow-y:auto;padding:4px 22px 14px;display:flex;flex-direction:column;gap:14px}
+  .ns-sec{display:flex;flex-direction:column;gap:7px}
+  .ns-sec.hidden{display:none}
   .ns-label{font-family:var(--mono);font-size:10px;font-weight:700;color:var(--faint);
-    letter-spacing:.1em;text-transform:uppercase;margin-top:6px}
-  #ns-cwd{background:var(--bg);border:1px solid var(--line);border-radius:10px;
-    padding:9px 12px;color:var(--text);font-family:var(--mono);font-size:13px}
-  #ns-cwd:focus{outline:none;border-color:var(--brand)}
-  #ns-fs{margin-top:6px;display:flex;flex-direction:column;gap:6px}
+    letter-spacing:.1em;text-transform:uppercase}
+  .ns-label-row{display:flex;align-items:center;gap:10px;justify-content:space-between}
+  .ns-search{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line2);
+    border-radius:12px;padding:0 10px 0 12px;transition:border-color .12s}
+  .ns-search:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 18%,transparent)}
+  .ns-search.hidden{display:none}
+  .ns-search-ico{color:var(--faint);flex:none}
+  #ns-cwd{flex:1;min-width:0;background:none;border:0;outline:none;padding:11px 0;color:var(--text);
+    font-family:var(--mono);font-size:13px}
+  .ns-clear{border:0;background:none;color:var(--faint);font-size:18px;line-height:1;cursor:pointer;padding:4px}
+  .ns-clear:hover{color:var(--text)}
+  .ns-spin{width:13px;height:13px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--brand);
+    animation:ns-spin .7s linear infinite;flex:none}
+  @keyframes ns-spin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.ns-spin{animation:none}}
+  #ns-picked{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--done) 45%,var(--line2));
+    background:color-mix(in srgb,var(--done) 8%,var(--bg));border-radius:12px}
+  #ns-picked.hidden{display:none}
+  #ns-picked .ns-pk-ico{color:var(--done);display:inline-flex;flex:none}
+  #ns-picked .ns-pk-txt{flex:1;min-width:0;display:flex;flex-direction:column}
+  #ns-picked b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #ns-picked small{font-family:var(--mono);font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #ns-picked button{font-family:var(--mono);font-size:11px;font-weight:700;padding:6px 11px;border-radius:8px;
+    border:1px solid var(--line2);background:none;color:var(--text);cursor:pointer;flex:none}
+  #ns-picked button:hover{border-color:var(--brand);color:var(--brand)}
+  #ns-fs{display:flex;flex-direction:column;gap:6px}
   #ns-crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:1px;font-family:var(--mono);font-size:11px}
-  .ns-crumb{border:none;background:none;color:var(--faint);cursor:pointer;padding:1px 3px;
+  #ns-crumbs:empty{display:none}
+  .ns-crumb{border:none;background:none;color:var(--faint);cursor:pointer;padding:2px 4px;
     border-radius:5px;font:inherit}
   .ns-crumb:hover{color:var(--text);background:var(--line)}
   #ns-crumbs .ns-crumb:last-child{color:var(--text);font-weight:600}
   .ns-crumb-sep{color:var(--line2)}
-  #ns-dirlist{display:flex;flex-wrap:wrap;gap:5px;max-height:132px;overflow-y:auto}
-  .ns-dir{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);
-    border-radius:7px;background:var(--panel);color:var(--text);font-size:11px;
-    padding:3px 9px;cursor:pointer;transition:border-color .12s,transform .08s}
-  .ns-dir:hover{border-color:var(--brand)}
-  .ns-dir:active{transform:scale(.95)}
-  .ns-fs-empty{font-size:11px;color:var(--faint)}
-  #ns-fs-state{display:flex;align-items:center;gap:8px;font-size:11px;min-height:24px}
+  #ns-dirlist{display:flex;flex-direction:column;gap:2px;max-height:min(300px,38vh);overflow-y:auto;
+    border:1px solid var(--line);border-radius:12px;padding:4px;background:var(--bg)}
+  #ns-dirlist:empty{display:none}
+  .ns-group{font-family:var(--mono);font-size:9.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--faint);padding:8px 10px 4px}
+  .ns-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-radius:9px;
+    background:none;color:var(--text);padding:8px 10px;cursor:pointer;min-height:40px}
+  .ns-row:hover,.ns-row.active{background:color-mix(in srgb,var(--brand) 12%,transparent)}
+  .ns-row.active{box-shadow:inset 2px 0 0 var(--brand)}
+  .ns-row .ns-ico{display:inline-flex;color:var(--dim);flex:none}
+  .ns-row.repo .ns-ico{color:var(--brand)}
+  .ns-row .ns-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  .ns-row .ns-name{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ns-row .ns-path{font-family:var(--mono);font-size:10.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ns-row mark{background:none;color:var(--brand);font-weight:800}
+  .ns-badge{font-family:var(--mono);font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
+    color:var(--done);border:1px solid color-mix(in srgb,var(--done) 45%,transparent);border-radius:99px;padding:1px 7px;flex:none}
+  .ns-fs-empty{font-size:12px;color:var(--faint);padding:10px}
+  #ns-fs-state{display:flex;align-items:center;gap:8px;font-size:11px;flex-wrap:wrap}
+  #ns-fs-state:empty{display:none}
   .ns-ok{display:inline-flex;align-items:center;gap:4px;color:var(--done)}
   .ns-new{display:inline-flex;align-items:center;gap:4px;color:var(--waiting)}
+  .ns-hint{font-family:var(--mono);font-size:10px;color:var(--faint)}
   .ns-chips{display:flex;gap:6px;flex-wrap:wrap}
-  .ns-chips button{font-family:var(--mono);font-size:11px;font-weight:700;
-    padding:7px 14px;border-radius:99px;border:1px solid var(--line2);background:none;
-    color:var(--dim);cursor:pointer;transition:all .12s ease}
+  .ns-chips button{font-family:var(--mono);font-size:11px;font-weight:700;display:inline-flex;align-items:center;gap:5px;
+    padding:7px 13px;border-radius:99px;border:1px solid var(--line2);background:none;
+    color:var(--dim);cursor:pointer;transition:all .12s ease;min-height:32px}
   .ns-chips button:hover{border-color:var(--brand);color:var(--brand)}
   .ns-chips button.on{color:var(--brand);border-color:var(--brand);
     background:color-mix(in srgb,var(--brand) 12%,transparent)}
   .ns-chips button:disabled{opacity:.42;cursor:not-allowed;border-style:dashed}
-  .ns-chips .pmark{display:inline-flex;width:13px;height:13px;margin-right:5px;vertical-align:-2px}
-  #ns-unavailable{font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:5px}
+  .ns-chips .pmark{display:inline-flex;width:13px;height:13px;vertical-align:-2px}
+  .ns-chips .ns-tag{font-size:9px;font-weight:700;letter-spacing:.04em;color:var(--done);text-transform:uppercase}
+  .ns-chips .ns-more-models{border-style:dashed}
+  .ns-presets button{font-family:inherit;font-size:12px;font-weight:600;color:var(--text);border-radius:10px}
+  .ns-presets button.on{color:var(--brand)}
+  #ns-model{max-height:220px;overflow-y:auto}
+  .ns-model-find{background:var(--bg);border:1px solid var(--line2);border-radius:8px;padding:5px 9px;color:var(--text);
+    font-family:var(--mono);font-size:11px;width:min(240px,55%)}
+  .ns-model-find:focus{outline:none;border-color:var(--brand)}
+  .ns-model-find.hidden{display:none}
+  .ns-more{border-top:1px solid var(--line);padding-top:10px}
+  .ns-more>summary{cursor:pointer;font-family:var(--mono);font-size:11px;font-weight:700;color:var(--dim);padding:4px 0;list-style-position:inside}
+  .ns-more[open]>summary{margin-bottom:8px}
+  .ns-profile{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+  #ns-unavailable{font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:8px}
   #ns-unavailable summary{cursor:pointer;color:var(--faint);padding:4px 0}
   .ns-matrix{display:grid;gap:5px;margin-top:6px}
   .ns-matrix>div{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:7px 9px;border:1px dashed var(--line2);border-radius:8px;background:var(--bg)}
   .ns-matrix b{font-size:10px;color:var(--text)} .ns-matrix small{font-size:10px;line-height:1.35;color:var(--dim)}
-
   .ns-danger{display:flex;align-items:center;gap:8px;font-family:var(--mono);
-    font-size:11px;color:var(--dim);margin-top:8px;cursor:pointer}
-  .ns-note{font-family:var(--mono);font-size:10px;color:var(--faint);min-height:14px}
-  .ns-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+    font-size:11px;color:var(--dim);cursor:pointer}
+  .ns-note{font-family:var(--mono);font-size:10px;color:var(--faint);min-height:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ns-actions{flex:none;display:flex;flex-direction:column;gap:8px;padding:12px 22px calc(14px + env(safe-area-inset-bottom,0px));
+    border-top:1px solid var(--line);background:var(--panel)}
+  .ns-buttons{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
   .ns-actions button{font-family:var(--mono);font-size:13px;font-weight:700;
-    padding:9px 18px;border-radius:10px;border:1px solid var(--line2);background:none;
-    color:var(--text);cursor:pointer;transition:all .12s ease}
+    padding:10px 18px;border-radius:10px;border:1px solid var(--line2);background:none;
+    color:var(--text);cursor:pointer;transition:all .12s ease;min-height:42px}
   .ns-actions button:hover{border-color:var(--brand);color:var(--brand)}
   .ns-actions button:disabled{opacity:.45;cursor:not-allowed}
-  .ns-actions .primary{background:var(--brand);color:#0A0D13;border-color:var(--brand)}
+  .ns-actions .primary{background:var(--brand);color:#0A0D13;border-color:var(--brand);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .ns-actions .primary:hover{filter:brightness(1.12);color:#0A0D13}
+  #ns-cancel{margin-right:auto}
+  /* Teléfono: hoja a pantalla completa, botones grandes abajo */
+  @media (max-width:640px){
+    #newsess{padding:0;align-items:stretch}
+    .ns-card{width:100%;max-height:none;height:100%;border-radius:0;border:0}
+    .ns-head{padding:calc(12px + env(safe-area-inset-top,0px)) 12px 8px 18px}
+    .ns-body{padding:4px 16px 16px}
+    .ns-actions{padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px))}
+    .ns-buttons{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .ns-buttons .primary{grid-column:1/-1;order:-1;min-height:48px;font-size:14px}
+    #ns-cancel{margin-right:0}
+    #ns-dirlist{max-height:none}
+    .ns-row{min-height:48px}
+    .ns-chips button{min-height:38px;padding:8px 14px}
+    .ns-hint{display:none}
+    #ns-cwd{font-size:16px}
+  }
+  /* Escritorio: la ventana propia de «Nueva sesión» es el modal completo */
+  html[data-only-panel="newsess"] body.only-panel #newsess{position:fixed;inset:0;background:var(--panel);backdrop-filter:none;padding:0;align-items:stretch}
+  html[data-only-panel="newsess"] body.only-panel .ns-card{width:100%;max-height:none;height:100%;border:0;border-radius:0;box-shadow:none}
   .cx-extra{min-width:0;max-width:100%;overflow:hidden;display:flex;
     flex-direction:column;gap:10px;margin-top:12px}
   .cx-tabs{display:flex;gap:4px;background:var(--bg);border:1px solid var(--line);
@@ -1077,7 +1153,6 @@
 	  .ut-pv[data-treatment="contrast"]{border-width:2px;border-color:var(--p-line2)}.ut-pv[data-treatment="contrast"] .ut-pvside{border-right-width:2px;border-color:var(--p-line2)}
 	  .ut-ansi label span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px}
 	  /* Ajustes › Consumos: el tablero (usage_board.rs). */
-	  #settings .modal-panel:has(.mtab-pane.active:is([data-mpane="usage"],[data-mpane="appearance"])){max-width:1040px}
 	  .usage-board{min-width:0}
 	  .ub{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
 	  .ub-main{flex:999 1 560px;min-width:0;display:grid;gap:10px}
@@ -1114,7 +1189,7 @@
 	  .ub-curve .line{fill:none;stroke:var(--acc);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 	  .ub-curve .proj{stroke:var(--acc);stroke-width:2;stroke-dasharray:1 5;stroke-linecap:round}
 	  .ub-curve .now{fill:var(--acc);stroke:var(--panel);stroke-width:2}
-	  @container modal (max-width:520px){.theme-gallery{grid-template-columns:1fr}.mtabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-inline:0}.mtab{justify-content:flex-start;min-width:0}}
+	  @container modal (max-width:520px){.theme-gallery{grid-template-columns:1fr}}
 	  .mtab-pane.active ~ .mtab-pane.active{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
 	  .gc-title{display:flex;align-items:center;gap:6px;font:700 10px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px}
 	  .gc-legend{margin-left:auto;display:flex;gap:12px;text-transform:none;letter-spacing:0}
@@ -1299,6 +1374,41 @@ body.chat-on .termpane{visibility:hidden}
 #chat-view .cv-feed{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:14px 12px 20px;display:flex;flex-direction:column;gap:12px;touch-action:pan-y;-webkit-overflow-scrolling:touch}
 #chat-view .cv-list{display:flex;flex-direction:column;gap:12px;min-width:0}
 #chat-view .cv-empty{margin:auto;color:var(--dim);font-size:14px;text-align:center;max-width:32ch}
+#chat-view .cv-ask{align-self:stretch;display:flex;flex-direction:column;gap:8px;padding:12px 15px;border:1px solid var(--brand);border-radius:18px 18px 18px 4px;background:var(--panel)}
+#chat-view .cv-ask[hidden]{display:none}
+#chat-view .cv-ask-title{margin:0;font:600 12.5px var(--sans);color:var(--brand)}
+#chat-view .cv-ask-panel{margin:0;max-height:22em;overflow:auto;white-space:pre;font:12.5px/1.45 var(--mono);color:var(--text)}
+#chat-view .cv-ask-detail{margin:0;max-height:11em;overflow:auto;white-space:pre-wrap;font:12.5px/1.4 var(--mono);color:var(--dim)}
+#chat-view .cv-ask-q{margin:0;padding-left:9px;border-left:2px solid var(--brand);font:14px/1.4 var(--sans);color:var(--text)}
+#chat-view .cv-ask-opts{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+#chat-view .cv-ask-opt{display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 12px;border:1px solid var(--line2);border-radius:10px;background:var(--bg);color:var(--text);font:14px/1.3 var(--sans);text-align:left;cursor:pointer;touch-action:manipulation}
+#chat-view .cv-ask-opt b{flex:none;padding:1px 6px;border:1px solid var(--line);border-radius:4px;font:600 11px var(--sans);color:var(--dim)}
+#chat-view .cv-ask-opt.on{border-color:var(--brand)}
+#chat-view .cv-ask-opt:hover,#chat-view .cv-ask-opt:focus-visible{border-color:var(--brand);outline:none}
+#chat-view .cv-ask-opt:disabled{opacity:.55;cursor:default}
+#chat-view .cv-ask-opt span{display:flex;flex-direction:column;gap:2px;overflow:visible;-webkit-line-clamp:unset}
+#chat-view .cv-ask-opt span em{font-style:normal;font-weight:600}
+#chat-view .cv-ask-opt span small{color:var(--dim);font-size:12.5px;line-height:1.35}
+#chat-view .cv-ask-opt.chat{border-style:dashed;color:var(--dim)}
+#chat-view .cv-ask-opt.submit{justify-content:center;background:var(--brand);border-color:var(--brand);color:var(--on-brand);font-weight:700}
+#chat-view .cv-ask-opt.submit b{display:none}
+#chat-view .cv-ask-tabs{display:flex;flex-wrap:wrap;gap:6px}
+#chat-view .cv-ask-tab{padding:3px 10px;border:1px solid var(--line2);border-radius:999px;font:600 12px var(--sans);color:var(--dim)}
+#chat-view .cv-ask-tab.done{color:var(--done);border-color:color-mix(in srgb,var(--done) 45%,var(--line2))}
+#chat-view .cv-ask-free{display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 4px 4px 12px;border:1px solid var(--line2);border-radius:10px;background:var(--bg)}
+#chat-view .cv-ask-free b{flex:none;padding:1px 6px;border:1px solid var(--line);border-radius:4px;font:600 11px var(--sans);color:var(--dim)}
+#chat-view .cv-ask-free input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font:14px var(--sans);padding:8px 0}
+#chat-view .cv-ask-free button{flex:none;min-height:36px;padding:0 14px;border:0;border-radius:8px;background:var(--brand);color:var(--on-brand);font:600 13px var(--sans);cursor:pointer}
+#chat-view .cv-ask-hint{margin:0;color:var(--faint);font-size:12px}
+#chat-view .cv-body img{display:block;max-width:100%;max-height:520px;margin:6px 0;border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+#chat-view .cv-body .cv-img{display:inline-block;max-width:100%}
+#chat-view .cv-body .cv-video{display:block;max-width:100%;max-height:480px;margin:6px 0;border-radius:12px;background:#000}
+#chat-view .cv-body .cv-pdf{display:inline-flex;flex-direction:column;gap:6px;max-width:min(460px,100%);padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);vertical-align:top}
+#chat-view .cv-body .cv-pdf canvas{width:100%;height:auto;border-radius:6px;background:#fff}
+#chat-view .cv-body .cv-pdf small{color:var(--faint)}
+#chat-view .cv-body .cv-mermaid.drawn{margin:6px 0;padding:12px;overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+#chat-view .cv-body .cv-mermaid svg{max-width:100%;height:auto}
+#chat-view .cv-body .cv-code.cv-under-diagram{display:none}
 #chat-view .cv-more{flex:none;align-self:center;min-height:36px;padding:0 16px;border:1px solid var(--line2);border-radius:999px;background:var(--panel);color:var(--dim);font:600 12.5px var(--sans);cursor:pointer}
 #chat-view .cv-more:hover{color:var(--text);border-color:var(--brand)}
 #chat-view :is(.cv-more,.cv-typing)[hidden]{display:none}
@@ -1397,8 +1507,20 @@ body.chat-on .termpane{visibility:hidden}
 #cv-dock .cv-keys button{flex:none;display:grid;place-items:center;min-width:44px;height:36px;padding:0 12px;border:1px solid var(--line2);border-radius:10px;background:var(--bg);color:var(--text);font:600 13px var(--mono);white-space:nowrap;cursor:pointer;touch-action:manipulation}
 #cv-dock .cv-keys button:active{border-color:var(--brand);color:var(--brand)}
 #cv-dock .cv-keys .hot{border-color:color-mix(in srgb,var(--brand) 55%,var(--line2))}
+#cv-dock .cv-keys button[aria-pressed="true"]{border-color:var(--brand);background:color-mix(in srgb,var(--brand) 22%,var(--bg));color:var(--text)}
 #cv-dock .cv-keys svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 /* Chips de panes (celular con split, 22-oct): a quién escribes y qué chat ves; grandes para el pulgar. */
+#cv-dock .cv-queue{flex:none;display:flex;align-items:center;gap:8px;margin:8px 8px 2px;padding:6px 6px 6px 8px;border:1px solid color-mix(in srgb,var(--brand) 45%,var(--line2));border-radius:14px;background:color-mix(in srgb,var(--brand) 10%,var(--panel))}
+#cv-dock .cv-queue[hidden]{display:none}
+#cv-dock .cv-q-at{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;line-height:1.25}
+#cv-dock .cv-q-at b{font:700 14px var(--sans);color:var(--text)}
+#cv-dock .cv-q-at span{font:600 12px var(--sans);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cv-dock .cv-queue button{flex:none;height:44px;border-radius:12px;cursor:pointer;font:700 15px var(--sans)}
+#cv-dock .cv-queue .cv-q-prev{width:44px;border:1px solid var(--line2);background:var(--bg);color:var(--text);font-size:22px;line-height:1}
+#cv-dock .cv-q-prev:disabled{opacity:.35;cursor:default}
+#cv-dock .cv-q-next{padding:0 18px;border:1px solid var(--brand);background:var(--brand);color:#fff}
+#cv-dock .cv-q-next:active{filter:brightness(.9)}
+#cv-dock .cv-queue button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 #cv-dock .cv-panes{display:flex;gap:6px;overflow-x:auto;padding:8px 8px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 #cv-dock .cv-panes::-webkit-scrollbar{display:none}
 #cv-dock .cv-panes[hidden]{display:none}
@@ -1438,6 +1560,64 @@ body.app #app-navigation #tabbar{order:9;flex:1 0 100%;display:flex;height:auto;
 /* Quick terminal and sort are retired (11-oct): «+» creates, its dialog has «Solo terminal». */
 #tab-term,#tab-sort,#btn-terminal{display:none!important}
 @media (min-width:748px){body.app.tabs-rows #app-navigation > #tab-rows{margin-left:auto}}
+/* ===== Ajustes (30-nov-2026): un solo marco para las cinco pestañas =====
+   Mismo tamaño en todas (antes cambiaba de ancho y de lugar con cada pestaña),
+   pestañas en una sola fila que se desliza, y cada pestaña con su propio scroll.
+   En el teléfono ocupa la pantalla; en la ventana del escritorio y en la app
+   (?panel=settings) llena la ventana. */
+#settings{padding:clamp(12px,4vh,40px) 16px;align-items:center;overflow:hidden}
+#settings .modal-panel{display:flex;flex-direction:column;width:min(1080px,100%);max-width:none;height:min(820px,calc(100dvh - 2 * clamp(12px,4vh,40px)));padding:0;overflow:hidden;border-radius:14px}
+#settings .modal-panel > .modal-close{top:10px;right:10px;width:34px;height:34px;z-index:2}
+#settings .mtabs{flex:none;display:flex;flex-wrap:nowrap;align-items:flex-end;gap:2px;margin:0 54px 0 0;padding:8px 8px 0 14px;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#settings .mtabs::-webkit-scrollbar{display:none}
+#settings .mtab{flex:none;display:inline-flex;align-items:center;gap:7px;height:44px;margin:0 0 -1px;padding:0 14px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--dim);font:600 13px/1 var(--sans);letter-spacing:0;text-transform:none;white-space:nowrap;cursor:pointer}
+#settings .mtab:hover{color:var(--text);background:none}
+#settings .mtab.active{color:var(--text);background:none;border-bottom-color:var(--brand)}
+#settings .mtab [data-icon],#settings .mtab .ico{width:15px;height:15px;flex:none}
+#settings .mtab:focus-visible{outline:2px solid var(--brand);outline-offset:-4px;border-radius:8px}
+#settings .mtab-pane{display:none}
+#settings .mtab-pane.active{display:block;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:22px 26px 32px;-webkit-user-select:text;user-select:text}
+#settings .mtab-pane.active ~ .mtab-pane.active{margin:0;border:0}
+/* Pestañas de opciones: una columna legible y centrada. */
+#settings .mtab-pane:is([data-mpane="term"],[data-mpane="notif"],[data-mpane="dash"]) > *{max-width:680px;margin-left:auto;margin-right:auto}
+#settings .mtab-pane .set{margin-top:0;margin-bottom:0;padding:14px 0;border-bottom:1px solid var(--line)}
+#settings .mtab-pane .set:last-child{border-bottom:0}
+#settings .mtab-pane .set > label{display:block;margin:0 0 10px;color:var(--text);font:600 13.5px/1.35 var(--sans);letter-spacing:0}
+#settings .mtab-pane .set.switch{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0}
+#settings .mtab-pane .set.switch > label{margin:0;flex:1;min-width:0}
+#settings .mtab-pane .set.switch > button{flex:none}
+#settings .mtab-pane .desc{margin:8px 0 0;color:var(--dim);font:12.5px/1.5 var(--sans)}
+#settings .mtab-pane .set > .desc:first-child{margin-top:0}
+#settings .mtab-pane .test{min-height:34px;padding:0 14px;border-radius:9px;font:600 12.5px var(--sans);display:inline-flex;align-items:center;justify-content:center}
+#settings .mtab-pane .set > div[style*="flex"]{gap:8px!important}
+#settings .mtab-pane h3{margin:0 0 4px;padding:0 0 10px;border-bottom:1px solid var(--line);color:var(--dim);font:700 11px/1.2 var(--mono);letter-spacing:.12em}
+#settings .mtab-pane input[type=range]{display:block;width:100%;margin:4px 0}
+#settings .mtab-pane select{min-height:38px;border-radius:9px;font:13px var(--sans)}
+#settings .mtab-pane .font-preview{margin-top:10px}
+#settings [data-mpane="appearance"] > .set{border-bottom:0;padding-top:0;max-width:none}
+#settings .theme-gallery{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
+/* Consumos: tabla y tarjetas comparten el ancho; sin cuota, una tarjeta más simple. */
+#settings .ub{gap:18px}
+#settings .ub-rail{align-content:start}
+.ub-acc.metered .ub-tag{margin-left:auto;padding:2px 8px;border-radius:999px;border:1px solid var(--line2);color:var(--dim);font:600 10.5px var(--sans);white-space:nowrap}
+.ub-acc .ub-big{margin:2px 0 0;font:12px var(--sans);color:var(--dim)}
+.ub-acc .ub-big b{font:800 20px var(--mono);color:var(--text);font-variant-numeric:tabular-nums;margin-right:4px}
+.ub-curve .day.n{fill:var(--dim);font-weight:700}
+/* La ventana del escritorio y la app: el panel llena la ventana. */
+html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-panel #settings,
+html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-panel #settings.open{position:fixed!important;inset:0!important;display:flex!important;padding:0!important;background:var(--panel2)!important;min-height:0}
+html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-panel #settings .modal-panel{width:100%!important;max-width:none!important;height:100%!important;max-height:none!important;border:0!important;border-radius:0!important;box-shadow:none!important;animation:none}
+@media (max-width:640px){
+  #settings{padding:0}
+  #settings .modal-panel{width:100%;height:100dvh;border:0;border-radius:0;box-shadow:none}
+  #settings .mtabs{padding:max(4px,env(safe-area-inset-top,0px)) 6px 0 4px;margin-right:48px;-webkit-mask-image:linear-gradient(to right,#000 88%,transparent);mask-image:linear-gradient(to right,#000 88%,transparent)}
+  #settings .modal-panel > .modal-close{top:max(8px,env(safe-area-inset-top,0px))}
+  #settings .mtab{height:48px;padding:0 12px;font-size:14px}
+  #settings .mtab-pane.active{padding:16px 16px calc(28px + env(safe-area-inset-bottom,0px))}
+  #settings .theme-gallery{grid-template-columns:1fr}
+  #settings .ub-main,#settings .ub-rail{flex-basis:100%}
+}
+#settings .mtab-pane [hidden]{display:none!important}
 </style>
 <link rel="stylesheet" href="/workspace.css?v=sin-ia1">
 <link rel="stylesheet" href="/buttons.css?v=2">
@@ -1518,52 +1698,78 @@ body.app #app-navigation #tabbar{order:9;flex:1 0 100%;display:flex;height:auto;
 <div id="side-top">
 <div id="session-overview" hidden></div>
 
-<div id="newsess" class="hidden" role="dialog" aria-modal="true" aria-label="Nueva sesión">
+<div id="newsess" class="hidden" role="dialog" aria-modal="true" aria-labelledby="ns-title">
   <div class="ns-card">
-    <div class="ns-title">Nueva sesión</div>
-    <label class="ns-label">Carpeta del proyecto</label>
-    <input id="ns-cwd" list="ns-dirs" autocomplete="off" spellcheck="false"
-      placeholder="~/codebase/...">
-    <datalist id="ns-dirs"></datalist>
-    <div id="ns-fs">
-      <div id="ns-crumbs"></div>
-      <div id="ns-dirlist"></div>
-      <div id="ns-fs-state"></div>
+    <header class="ns-head">
+      <div class="ns-title" id="ns-title">Nueva sesión</div>
+      <button type="button" data-flat id="ns-close" class="ns-x" aria-label="Cerrar" title="Cerrar (Esc)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </header>
+    <div class="ns-body">
+      <section class="ns-sec ns-sec-folder">
+        <label class="ns-label" for="ns-cwd">Carpeta</label>
+        <div id="ns-picked" class="hidden"></div>
+        <div class="ns-search" id="ns-search">
+          <svg class="ns-search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="ns-cwd" autocomplete="off" spellcheck="false" autocapitalize="off" enterkeyhint="go"
+            role="combobox" aria-expanded="true" aria-controls="ns-dirlist" aria-autocomplete="list"
+            placeholder="Busca un proyecto o escribe una ruta (~/…)">
+          <span id="ns-spin" class="ns-spin hidden" aria-hidden="true"></span>
+          <button type="button" data-flat id="ns-clear" class="ns-clear hidden" aria-label="Borrar búsqueda">×</button>
+        </div>
+        <div id="ns-fs">
+          <div id="ns-crumbs"></div>
+          <div id="ns-dirlist" role="listbox" aria-label="Carpetas"></div>
+          <div id="ns-fs-state"></div>
+        </div>
+        <div class="ns-hint" id="ns-hint">↑↓ para moverte · Enter elige · Enter otra vez crea</div>
+      </section>
+      <section class="ns-sec hidden" id="ns-presets-wrap">
+        <label class="ns-label">Atajos</label>
+        <div class="ns-chips ns-presets" id="ns-presets"></div>
+      </section>
+      <section class="ns-sec">
+        <label class="ns-label">Agente</label>
+        <div class="ns-chips" id="ns-harness"></div>
+      </section>
+      <section class="ns-sec" id="ns-motor-wrap">
+        <label class="ns-label">Motor</label>
+        <div class="ns-chips" id="ns-motor"></div>
+      </section>
+      <section class="ns-sec" id="ns-model-wrap">
+        <div class="ns-label-row"><label class="ns-label">Modelo</label>
+          <input id="ns-model-find" class="ns-model-find hidden" autocomplete="off" spellcheck="false" placeholder="Buscar modelo"></div>
+        <div class="ns-chips" id="ns-model"></div>
+        <div class="ns-note" id="ns-model-note"></div>
+      </section>
+      <section class="ns-sec" id="ns-effort-wrap">
+        <label class="ns-label">Pensamiento</label>
+        <div class="ns-chips" id="ns-effort"></div>
+      </section>
+      <section class="ns-sec hidden" id="ns-acct-wrap">
+        <label class="ns-label">Cuenta del harness</label>
+        <div class="ns-chips" id="ns-acct"></div>
+      </section>
+      <section class="ns-sec hidden" id="ns-motor-acct-wrap">
+        <label class="ns-label">Cuenta del motor</label>
+        <div class="ns-chips" id="ns-motor-acct"></div>
+        <div class="ns-note" id="ns-motor-acct-note"></div>
+      </section>
+      <details class="ns-more" id="ns-more"><summary>Más opciones</summary>
+        <label class="ns-danger"><button type="button" class="sw" id="ns-danger" role="switch" aria-checked="false"
+          title="Apagado: el agente pide permiso antes de acciones riesgosas. Enciéndelo solo si confías en la tarea."></button>
+          <span>sin aprobaciones (dangerously)</span></label>
+        <div class="ns-profile"><span id="ns-profile-note" class="sc-note">Sin perfil</span><button type="button" id="ns-profile-open" class="sc-btn">Elegir perfil</button><button type="button" id="ns-profile-clear" class="sc-btn">Quitar perfil</button></div>
+        <details id="ns-unavailable"><summary></summary><div class="ns-matrix" id="ns-matrix"></div></details>
+      </details>
     </div>
-    <label class="ns-label">Harness</label>
-    <div class="ns-chips" id="ns-harness"></div>
-    <div id="ns-motor-wrap">
-      <label class="ns-label">Motor</label>
-      <div class="ns-chips" id="ns-motor"></div>
-    </div>
-    <div id="ns-model-wrap">
-      <label class="ns-label">Modelo</label>
-      <div class="ns-chips" id="ns-model"></div>
-    </div>
-    <div id="ns-effort-wrap">
-      <label class="ns-label">Pensamiento</label>
-      <div class="ns-chips" id="ns-effort"></div>
-    </div>
-    <div id="ns-acct-wrap" class="hidden">
-      <label class="ns-label">Cuenta del harness</label>
-      <div class="ns-chips" id="ns-acct"></div>
-    </div>
-    <div id="ns-motor-acct-wrap" class="hidden">
-      <label class="ns-label">Cuenta del motor</label>
-      <div class="ns-chips" id="ns-motor-acct"></div>
-      <div class="ns-note" id="ns-motor-acct-note"></div>
-    </div>
-    <details id="ns-unavailable"><summary></summary><div class="ns-matrix" id="ns-matrix"></div></details>
-    <label class="ns-danger"><button type="button" class="sw" id="ns-danger" role="switch" aria-checked="false"
-      title="Apagado: el agente pide permiso antes de acciones riesgosas. Enciéndelo solo si confías en la tarea."></button>
-      <span>sin aprobaciones (dangerously)</span></label>
-    <div class="ns-note" id="ns-note"></div>
-    <div class="ns-actions">
-      <button type="button" id="ns-cancel">Cancelar</button>
-      <span id="ns-profile-note" class="sc-note">Sin perfil</span><button type="button" id="ns-profile-open" class="sc-btn">Elegir perfil</button><button type="button" id="ns-profile-clear" class="sc-btn">Quitar perfil</button>
-      <button type="button" id="ns-term" title="Abrir una terminal simple en esta carpeta, sin agente">Solo terminal</button>
-      <button type="button" id="ns-go" class="primary">Crear</button>
-    </div>
+    <footer class="ns-actions">
+      <div class="ns-note" id="ns-note"></div>
+      <div class="ns-buttons">
+        <button type="button" id="ns-cancel">Cancelar</button>
+        <button type="button" id="ns-term" title="Abrir una terminal simple en esta carpeta, sin agente">Solo terminal</button>
+        <button type="button" id="ns-go" class="primary">Crear sesión</button>
+      </div>
+    </footer>
   </div>
 </div>
 

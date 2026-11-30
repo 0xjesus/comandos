@@ -2464,3 +2464,386 @@ mod tests {
         assert_eq!(seen.changed("s", &[a, b.clone()]), vec![b]);
     }
 }
+
+// ---------------------------------------------------------------- Oh My Pi
+
+/// Los archivos de una sesión de Oh My Pi (`~/.omp/agent/sessions/<carpeta>/*.jsonl`):
+/// cada respuesta del modelo trae su `usage` (entrada, salida y caché).
+pub fn record_local_omp_sessions(
+    conn: &Connection,
+    plan: &ImportPlan<'_>,
+    seen: &mut ImportSeen,
+    roots: &dyn GitRoots,
+) -> Result<usize> {
+    let top = plan.home.join(".omp/agent/sessions");
+    if !top.is_dir() {
+        return Ok(0);
+    }
+    let cutoff = plan.cutoff()?;
+    let mut files = Vec::new();
+    walk(&top, &[], &mut |path, name| {
+        // Los subdirectorios de una sesión guardan sus cambios, no turnos.
+        if !name.ends_with(".jsonl") || name == "changes.jsonl" {
+            return;
+        }
+        if let Some(m) = mtime(&path)
+            && m >= cutoff as f64
+        {
+            files.push((m, path));
+        }
+    });
+    let files = sort_and_cut(files, Some(OMP_MAX_FILES));
+    let mut sink = Sink::new(plan);
+    for (_mtime, path) in seen.changed("omp:main", &files) {
+        plan.check()?;
+        let Some(handle) = open_regular(&path) else {
+            continue;
+        };
+        seen.reads += 1;
+        let mut session = String::new();
+        let mut cwd = String::new();
+        let mut git_root = String::new();
+        for text in BufReader::new(handle).lines().map_while(std::io::Result::ok) {
+            // Casi todas las líneas son texto o herramientas: solo se parsean las que pueden contar.
+            if !text.contains("\"usage\"") && !text.contains("\"type\":\"session\"") {
+                continue;
+            }
+            let Ok(Value::Object(line)) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if line.get("type").and_then(Value::as_str) == Some("session") {
+                session = line.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                cwd = line.get("cwd").and_then(Value::as_str).unwrap_or_default().to_owned();
+                git_root = or_str(root(roots, &cwd), &cwd);
+                continue;
+            }
+            let Some(turn) = omp_turn(&line, &session, &cwd, &git_root, cutoff, plan.zone) else {
+                continue;
+            };
+            sink.turn(conn, turn)?;
+        }
+    }
+    sink.finish(conn)
+}
+
+const OMP_MAX_FILES: i64 = 400;
+
+/// Una línea de Oh My Pi con tokens: una respuesta (`message` del asistente) o una
+/// llamada auxiliar (`model_usage`, p. ej. resumir una skill).
+fn omp_turn(
+    line: &Object,
+    session: &str,
+    cwd: &str,
+    git_root: &str,
+    cutoff: i64,
+    zone: &dyn LocalZone,
+) -> Option<Turn> {
+    let kind = line.get("type").and_then(Value::as_str)?;
+    let holder = match kind {
+        "message" => line.get("message")?.as_object().filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))?,
+        "model_usage" => line,
+        _ => return None,
+    };
+    let usage = holder.get("usage")?.as_object()?;
+    let n = |k: &str| usage.get(k).and_then(Value::as_i64).unwrap_or(0).max(0);
+    let (input, output, cache_read, cache_write) = (n("input"), n("output"), n("cacheRead"), n("cacheWrite"));
+    let total = input + output + cache_read + cache_write;
+    if total <= 0 {
+        return None;
+    }
+    // `message.timestamp` va en milisegundos; la línea, en ISO.
+    let finished = match holder.get("timestamp").and_then(Value::as_i64) {
+        Some(ms) if ms > 0 => ms / 1000,
+        _ => usage_state::as_epoch(line.get("timestamp").unwrap_or(&Value::Null), zone).ok()?,
+    };
+    if finished < cutoff {
+        return None;
+    }
+    let id = line.get("id").and_then(Value::as_str).unwrap_or_default();
+    let model = holder.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let reasoning = usage.get("reasoningTokens").and_then(Value::as_i64);
+    let mut raw = Object::new();
+    raw.insert("session".into(), session.into());
+    raw.insert("id".into(), id.into());
+    raw.insert("provider".into(), holder.get("provider").cloned().unwrap_or(Value::Null));
+    raw.insert("usage".into(), Value::Object(usage.clone()));
+    Some(Turn {
+        id: format!("omp-{session}-{id}"),
+        provider: "omp".into(),
+        agent: "omp",
+        tmux_session: txt(session),
+        tmux_pane: txt(""),
+        pane_pwd: cwd.to_owned(),
+        git_root: git_root.to_owned(),
+        model,
+        reasoning_effort: String::new(),
+        started: finished,
+        finished,
+        input,
+        output,
+        cache_read,
+        cache_write,
+        total,
+        cost: 0.0,
+        source: "omp_jsonl",
+        confidence: "local",
+        raw: serde_json::to_string(&raw).ok()?,
+        harness: None,
+        motor: Some("omp"),
+        route_id: None,
+        harness_account: txt("main"),
+        motor_account: txt("main"),
+        interaction_id: txt(""),
+        duration_ms: None,
+        reasoning_tokens: reasoning,
+    })
+}
+
+// ---------------------------------------------------------------- Antigravity
+
+/// Las conversaciones de Antigravity (`~/.gemini/antigravity-cli/conversations/*.db`):
+/// cada fila de `gen_metadata` es una llamada al modelo y lleva sus tokens en un
+/// protobuf (`1.4`: 2 entrada, 3 salida, 5 leídos de caché). La hora es la del archivo:
+/// la conversación no guarda la de cada llamada.
+pub fn record_local_agy_conversations(
+    conn: &Connection,
+    plan: &ImportPlan<'_>,
+    seen: &mut ImportSeen,
+    roots: &dyn GitRoots,
+) -> Result<usize> {
+    let base = plan.home.join(".gemini/antigravity-cli");
+    let top = base.join("conversations");
+    if !top.is_dir() {
+        return Ok(0);
+    }
+    let cutoff = plan.cutoff()?;
+    let mut files = Vec::new();
+    walk(&top, &[], &mut |path, name| {
+        if !name.ends_with(".db") {
+            return;
+        }
+        if let Some(m) = mtime(&path)
+            && m >= cutoff as f64
+        {
+            files.push((m, path));
+        }
+    });
+    let files = sort_and_cut(files, Some(AGY_MAX_FILES));
+    let changed = seen.changed("agy:main", &files);
+    if changed.is_empty() {
+        return Ok(0);
+    }
+    let folders = agy_workspaces(&base.join("history.jsonl"));
+    let mut sink = Sink::new(plan);
+    for (file_mtime, path) in changed {
+        plan.check()?;
+        let (Some(path_str), Some(conv)) = (path_text(&path), path.file_stem().and_then(|s| s.to_str())) else {
+            continue;
+        };
+        seen.reads += 1;
+        let cwd = folders.get(conv).cloned().unwrap_or_default();
+        let git_root = or_str(root(roots, &cwd), &cwd);
+        let Ok(calls) = agy_calls(&format!("file:{path_str}?mode=ro")) else {
+            continue;
+        };
+        for (idx, (input, output, cache_read)) in calls {
+            let total = input + output + cache_read;
+            if total <= 0 {
+                continue;
+            }
+            let finished = file_mtime as i64;
+            sink.turn(
+                conn,
+                Turn {
+                    id: format!("agy-{conv}-{idx}"),
+                    provider: "agy".into(),
+                    agent: "agy",
+                    tmux_session: txt(conv),
+                    tmux_pane: txt(""),
+                    pane_pwd: cwd.clone(),
+                    git_root: git_root.clone(),
+                    model: "gemini".into(),
+                    reasoning_effort: String::new(),
+                    started: finished,
+                    finished,
+                    input,
+                    output,
+                    cache_read,
+                    cache_write: 0,
+                    total,
+                    cost: 0.0,
+                    source: "agy_conversation",
+                    confidence: "local",
+                    raw: format!("{{\"conversation\":\"{conv}\",\"idx\":{idx}}}"),
+                    harness: None,
+                    motor: Some("gemini"),
+                    route_id: None,
+                    harness_account: txt("main"),
+                    motor_account: txt("main"),
+                    interaction_id: txt(""),
+                    duration_ms: Some(None),
+                    reasoning_tokens: None,
+                },
+            )?;
+        }
+    }
+    sink.finish(conn)
+}
+
+const AGY_MAX_FILES: i64 = 400;
+
+/// `conversationId → workspace` del historial de Antigravity (la última que lo nombra).
+fn agy_workspaces(history: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(handle) = open_regular(history) else {
+        return out;
+    };
+    for text in BufReader::new(handle).lines().map_while(std::io::Result::ok) {
+        let Ok(Value::Object(line)) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if let (Some(id), Some(ws)) = (
+            line.get("conversationId").and_then(Value::as_str),
+            line.get("workspace").and_then(Value::as_str),
+        ) && !ws.is_empty()
+        {
+            out.insert(id.to_owned(), ws.to_owned());
+        }
+    }
+    out
+}
+
+/// `(idx, (entrada, salida, caché))` de cada llamada de una conversación.
+fn agy_calls(uri: &str) -> rusqlite::Result<Vec<(i64, (i64, i64, i64))>> {
+    let db = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut stmt = db.prepare("select idx, data from gen_metadata order by idx")?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let idx: i64 = row.get(0)?;
+        if let ValueRef::Blob(data) = row.get_ref(1)?
+            && let Some(usage) = agy_usage(data)
+        {
+            out.push((idx, usage));
+        }
+    }
+    Ok(out)
+}
+
+/// Los tokens del mensaje `1.4` de un `gen_metadata`: (2 entrada, 3 salida, 5 caché).
+fn agy_usage(data: &[u8]) -> Option<(i64, i64, i64)> {
+    let call = pb_fields(data)?.into_iter().find_map(|(f, v)| (f == 1).then_some(v).and_then(Pb::bytes))?;
+    let usage = pb_fields(call)?.into_iter().find_map(|(f, v)| (f == 4).then_some(v).and_then(Pb::bytes))?;
+    let mut got = (0i64, 0i64, 0i64);
+    for (f, v) in pb_fields(usage)? {
+        if let Pb::Varint(n) = v {
+            let n = i64::try_from(n).unwrap_or(0);
+            match f {
+                2 => got.0 = n,
+                3 => got.1 = n,
+                5 => got.2 = n,
+                _ => {}
+            }
+        }
+    }
+    Some(got)
+}
+
+/// Un campo de protobuf: entero o bytes (los de 32 y 64 bits no se usan).
+#[derive(Debug, PartialEq)]
+enum Pb<'a> {
+    Varint(u64),
+    Bytes(&'a [u8]),
+    Fixed,
+}
+
+impl<'a> Pb<'a> {
+    fn bytes(self) -> Option<&'a [u8]> {
+        match self {
+            Pb::Bytes(b) => Some(b),
+            _ => None,
+        }
+    }
+}
+
+fn pb_varint(buf: &[u8], at: &mut usize) -> Option<u64> {
+    let mut out = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *buf.get(*at)?;
+        *at += 1;
+        out |= u64::from(byte & 0x7f) << shift;
+        if byte < 0x80 {
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// Los campos de un mensaje protobuf, o `None` si no lo es.
+fn pb_fields(buf: &[u8]) -> Option<Vec<(u64, Pb<'_>)>> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < buf.len() {
+        let key = pb_varint(buf, &mut at)?;
+        let value = match key & 7 {
+            0 => Pb::Varint(pb_varint(buf, &mut at)?),
+            1 => {
+                at = at.checked_add(8).filter(|e| *e <= buf.len())?;
+                Pb::Fixed
+            }
+            2 => {
+                let len = usize::try_from(pb_varint(buf, &mut at)?).ok()?;
+                let end = at.checked_add(len).filter(|e| *e <= buf.len())?;
+                let bytes = &buf[at..end];
+                at = end;
+                Pb::Bytes(bytes)
+            }
+            5 => {
+                at = at.checked_add(4).filter(|e| *e <= buf.len())?;
+                Pb::Fixed
+            }
+            _ => return None,
+        };
+        out.push((key >> 3, value));
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod more_sources {
+    use super::*;
+
+    struct NoZone;
+    impl LocalZone for NoZone {
+        fn offset_at(&self, _: i64) -> Option<i64> {
+            Some(0)
+        }
+    }
+
+    #[test]
+    fn an_omp_answer_counts_its_tokens_in_the_session_folder() {
+        let line: Object = serde_json::from_str(r#"{"type":"message","id":"594c8b67","timestamp":"2026-11-27T00:21:55.862Z","message":{"role":"assistant","provider":"refuseless","model":"glm-5.3","usage":{"input":12599,"output":260,"cacheRead":100,"cacheWrite":0,"reasoningTokens":193},"timestamp":1795738906093}}"#).unwrap();
+        let t = omp_turn(&line, "s1", "/p/x", "/p/x", 0, &NoZone).unwrap();
+        assert_eq!((t.input, t.output, t.cache_read, t.total), (12599, 260, 100, 12959));
+        assert_eq!((t.id.as_str(), t.finished, t.model.as_str()), ("omp-s1-594c8b67", 1795738906, "glm-5.3"));
+        let user: Object = serde_json::from_str(r#"{"type":"message","id":"u","message":{"role":"user","usage":{"input":5}}}"#).unwrap();
+        assert!(omp_turn(&user, "s1", "", "", 0, &NoZone).is_none(), "only the model's answers count");
+        let empty: Object = serde_json::from_str(r#"{"type":"model_usage","id":"m","timestamp":"2026-11-27T00:21:10Z","usage":{"input":0,"output":0}}"#).unwrap();
+        assert!(omp_turn(&empty, "s1", "", "", 0, &NoZone).is_none(), "a failed call spends nothing");
+    }
+
+    #[test]
+    fn an_antigravity_call_reads_input_output_and_cache_from_its_protobuf() {
+        // 1 { 3: 7  4 { 1: 1532  2: 3603  3: 1154  5: 19299 } }
+        let usage = [0x08, 0xfc, 0x0b, 0x10, 0x93, 0x1c, 0x18, 0x82, 0x09, 0x28, 0xe3, 0x96, 0x01];
+        let mut call = vec![0x18, 0x07, 0x22, usage.len() as u8];
+        call.extend_from_slice(&usage);
+        let mut data = vec![0x0a, call.len() as u8];
+        data.extend_from_slice(&call);
+        assert_eq!(agy_usage(&data), Some((3603, 1154, 19299)));
+        assert_eq!(agy_usage(&[0xff]), None, "not a protobuf");
+    }
+}

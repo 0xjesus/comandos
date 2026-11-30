@@ -72,7 +72,7 @@ impl App {
         for (experimental, label) in [
             (
                 false,
-                if self.english {
+                if self.english.get() {
                     "New terminal here (VTE)  ·  Ctrl+T"
                 } else {
                     "Nueva terminal aquí (VTE)  ·  Ctrl+T"
@@ -80,7 +80,7 @@ impl App {
             ),
             (
                 true,
-                if self.english {
+                if self.english.get() {
                     "Experimental terminal (xterm.js, with ligatures)  ·  Ctrl+Shift+T"
                 } else {
                     "Terminal experimental (xterm.js, con ligaduras)  ·  Ctrl+Shift+T"
@@ -266,7 +266,7 @@ impl App {
             sections.push((
                 "session",
                 session.to_string(),
-                if self.english {
+                if self.english.get() {
                     "This tab"
                 } else {
                     "Esta pestaña"
@@ -277,7 +277,7 @@ impl App {
             sections.push((
                 "pane",
                 key,
-                if self.english {
+                if self.english.get() {
                     "This pane"
                 } else {
                     "Este pane"
@@ -304,7 +304,7 @@ impl App {
             };
             let item = ui::marks::menu_item(
                 "favorite",
-                if self.english {
+                if self.english.get() {
                     "Favorite"
                 } else if *scope == "pane" {
                     "Favorito"

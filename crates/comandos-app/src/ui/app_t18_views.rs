@@ -239,7 +239,7 @@ impl App {
             let title = gtk::Label::new(None);
             title.set_ellipsize(pango::EllipsizeMode::End);
             let text = title_text.chars().take(80).collect::<String>();
-            title.set_markup(&format!("<span weight=\"bold\"> 🌐 {}</span><span foreground=\"#8A8F98\" size=\"small\">  · Esc {}</span>",glib::markup_escape_text(&text),if self.english{"closes"}else{"cierra"}));
+            title.set_markup(&format!("<span weight=\"bold\"> 🌐 {}</span><span foreground=\"#8A8F98\" size=\"small\">  · Esc {}</span>",glib::markup_escape_text(&text),if self.english.get(){"closes"}else{"cierra"}));
             title.set_xalign(0.0);
             head.pack_start(&title, true, true, 8);
             let close = ui::icons::button("close", 14, "Cerrar (Esc)");
@@ -330,7 +330,7 @@ impl App {
         };
         let title = format!("🌐 {label}").chars().take(40).collect::<String>();
         let tab = ui::tab_label::TabLabel::new(&title, false, true);
-        tab.set_language(self.english);
+        tab.set_language(self.english.get());
         if let Some(button) = &tab.close {
             let weak = Rc::downgrade(self);
             let target = key.clone();
@@ -421,9 +421,9 @@ impl App {
         title.set_xalign(0.0);
         title.set_markup(&format!(
             "<span weight=\"bold\">⊞ {}</span><span foreground=\"#8A8F98\"> · {} {}</span>",
-            if self.english { "Mosaic" } else { "Mosaico" },
+            if self.english.get() { "Mosaic" } else { "Mosaico" },
             sessions.len(),
-            if self.english {
+            if self.english.get() {
                 "sessions — click a cell to type there"
             } else {
                 "sesiones — click en una celda para teclear ahí"
@@ -732,7 +732,7 @@ impl App {
         head.style_context().add_class("mosaic-head");
         let title = gtk::Label::new(None);
         title.set_xalign(0.0);
-        title.set_markup(&format!("<span weight=\"bold\"> ⛶ {}</span><span foreground=\"#8A8F98\" size=\"small\">  · Esc {}</span>",glib::markup_escape_text(&label),if self.english{"back to mosaic"}else{"para volver al mosaico"}));
+        title.set_markup(&format!("<span weight=\"bold\"> ⛶ {}</span><span foreground=\"#8A8F98\" size=\"small\">  · Esc {}</span>",glib::markup_escape_text(&label),if self.english.get(){"back to mosaic"}else{"para volver al mosaico"}));
         head.pack_start(&title, true, true, 8);
         let close = ui::icons::button("close", 14, "Volver al mosaico (Esc)");
         let weak = Rc::downgrade(self);
@@ -876,12 +876,12 @@ impl App {
                     button.set_image(Some(&ui::icons::image("panel-left", 18, &color)));
                 }
                 widget.set_tooltip_text(Some(if hidden {
-                    if self.english {
+                    if self.english.get() {
                         "Show the left panel"
                     } else {
                         "Mostrar el panel izquierdo"
                     }
-                } else if self.english {
+                } else if self.english.get() {
                     "Hide the left panel"
                 } else {
                     "Ocultar el panel izquierdo"

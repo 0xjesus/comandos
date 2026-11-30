@@ -63,6 +63,7 @@ impl App {
         }
         match message {
             BridgeMsg::ButtonStyle(value) => self.bridge_preference("button_style", &value),
+            BridgeMsg::Lang(_) => self.apply_language(),
             BridgeMsg::Theme(value) => self.bridge_preference("theme", &value),
             BridgeMsg::HeaderAction(action) => match action.as_str() {
                 "quickTerminal" => self.quick_terminal(),

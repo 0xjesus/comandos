@@ -277,7 +277,7 @@ impl App {
         );
     }
     fn open_help(self: &Rc<Self>) {
-        let frame = ui::help::panel(self.english);
+        let frame = ui::help::panel(self.english.get());
         self.mount_modal(&frame, Kind::Help, None);
     }
     fn open_switcher(self: &Rc<Self>, kind: Kind) {
@@ -341,7 +341,7 @@ impl App {
         });
         let panel = Rc::new(Panel::new(
             kind,
-            self.english,
+            self.english.get(),
             activate,
             close,
             query,

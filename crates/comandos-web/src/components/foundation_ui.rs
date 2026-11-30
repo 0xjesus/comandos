@@ -67,6 +67,24 @@ mod web {
         exported("toast", &[get(&err, "message"), true.into()])?;
         Ok(())
     }
+    /// El idioma de la página en este momento, sin recargarla: lo fijo se traduce
+    /// en su lugar y lo que se dibuja solo (sesiones, consumos) escucha
+    /// `comandos:lang` o sale así en su siguiente vuelta.
+    fn set_language(en: bool) -> Result<(), JsValue> {
+        set(&js_sys::global(), "L", &(if en { "en" } else { "es" }).into())?;
+        let labels = if en {
+            json!({"waiting":"waiting for you","done":"finished","working":"working","idle":"alive, idle","dead":"off"})
+        } else {
+            json!({"waiting":"Esperando respuesta","done":"Termino","working":"Trabajando","idle":"Viva, sin actividad","dead":"Apagada"})
+        };
+        set(&js_sys::global(), "LABEL", &from_json(&labels)?)?;
+        exported("applyI18n", &[])?;
+        let event = new("Event", &["comandos:lang".into()])?;
+        let _ = call(&js_sys::global(), "dispatchEvent", &[event]);
+        let _ = exported("tick", &[]);
+        let _ = exported("toast", &[(if en { "Language: English" } else { "Idioma: español" }).into()]);
+        Ok(())
+    }
     fn raw_callback(
         f: impl std::future::Future<Output = Result<(), JsValue>> + 'static,
     ) -> JsValue {
@@ -366,18 +384,33 @@ mod web {
                 1000.into(),
             ],
         )?;
+        // Idioma: se guarda y se aplica en el momento, sin recargar (recargar cerraba
+        // Ajustes y, en la ventana del escritorio, dejaba el tablero entero en su lugar).
         for button in all(&doc(), ".lang-btn") {
             listen(
                 &button.clone(),
                 "click",
                 function(move |_| {
+                    let lang = get(&get(&button, "dataset"), "lang");
+                    for b in all(&doc(), ".lang-btn") {
+                        classes(&b, "on", get(&get(&b, "dataset"), "lang") == lang);
+                    }
                     let body = object();
                     set(&body, "key", &"CC_LANG".into())?;
-                    set(&body, "value", &get(&get(&button, "dataset"), "lang"))?;
+                    set(&body, "value", &lang)?;
                     let requested = exported("api", &["/conf-set".into(), body]);
                     Ok(raw_callback(async move {
                         wait(requested).await?;
-                        call(&global("location"), "reload", &[])?;
+                        let conf = wait(exported("api", &["/conf".into()])).await?;
+                        let en = get(&conf, "_lang").as_string().as_deref() == Some("en");
+                        set_language(en)?;
+                        // La ventana del escritorio cambia también sus textos y su tablero.
+                        let centro = get(&get(&global("webkit"), "messageHandlers"), "centro");
+                        if truthy(&centro) {
+                            let msg = object();
+                            set(&msg, "lang", &lang)?;
+                            let _ = call(&centro, "postMessage", &[js_sys::JSON::stringify(&msg)?.into()]);
+                        }
                         Ok(())
                     }))
                 }),

@@ -442,7 +442,7 @@ impl App {
                 let weak = Rc::downgrade(&app);
                 let dialog = snippets::Dialog::new(
                     items,
-                    app.english,
+                    app.english.get(),
                     save,
                     send,
                     Rc::new(move || {
@@ -795,7 +795,7 @@ impl App {
                 }
                 let menu = gtk::Menu::new();
                 for row in ui::menu::terminal_rows(
-                    app.english,
+                    app.english.get(),
                     ctx.session.as_deref(),
                     ctx.pane.as_deref(),
                     ctx.npanes,
@@ -1170,7 +1170,7 @@ impl App {
             .and_then(Value::as_str)
             .unwrap_or("#AAAAAA")
             .to_string();
-        for (icon, label, intent) in ui::menu::link_rows(local, self.english) {
+        for (icon, label, intent) in ui::menu::link_rows(local, self.english.get()) {
             let button = gtk::Button::new();
             button.set_relief(gtk::ReliefStyle::None);
             button.style_context().add_class("link-action");

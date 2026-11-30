@@ -223,7 +223,7 @@ impl App {
         page.view.set_size_request(-1, extensions::SHELF_MIN);
         if let Some(data) = &preview {
             page.view.load_html(
-                &extensions::shadow_preview(data, &target.0, &target.1, self.english),
+                &extensions::shadow_preview(data, &target.0, &target.1, self.english.get()),
                 Some(uri),
             );
         }
@@ -278,7 +278,7 @@ impl App {
             signals.push((manager.upcast(), id));
         }
         let close = if preview.is_some() {
-            let button = gtk::Button::with_label(if self.english {
+            let button = gtk::Button::with_label(if self.english.get() {
                 "Close read-only shelf"
             } else {
                 "Cerrar estante de sólo lectura"

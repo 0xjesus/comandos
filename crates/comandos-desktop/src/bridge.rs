@@ -16,6 +16,8 @@ pub enum BridgeMsg {
         on: bool,
     },
     ButtonStyle(String),
+    /// Ajustes › General cambió el idioma (ya guardado en `cc-notify.conf`).
+    Lang(String),
     HeaderAction(String),
     SidebarTerm(Value),
     LeftPanel(String),
@@ -91,6 +93,13 @@ pub fn parse_bridge(raw: &str) -> Result<BridgeMsg, BridgeError> {
             id: if reader_id(&id) { id } else { String::new() },
             on,
         });
+    }
+    if let Some(lang) = d
+        .get("lang")
+        .and_then(Value::as_str)
+        .filter(|s| ["auto", "es", "en"].contains(s))
+    {
+        return Ok(BridgeMsg::Lang(lang.into()));
     }
     if let Some(style) = d
         .get("buttonStyle")

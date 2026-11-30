@@ -19,8 +19,9 @@ mod web {
 
     /// Cada cuánto se vuelve a pedir el tablero mientras está a la vista.
     const REFRESH_MS: f64 = 60_000.0;
-    /// Cada cuánto se comprueba si el tablero está a la vista.
-    const WATCH_MS: f64 = 1_500.0;
+    /// Cada cuánto se comprueba si el tablero está a la vista (barato: solo mira
+    /// si se ve); con 1,5 s Ajustes se quedaba en «Cargando consumos…».
+    const WATCH_MS: f64 = 400.0;
     thread_local! {
         static BOARD: RefCell<serde_json::Value> = const { RefCell::new(serde_json::Value::Null) };
         static VIEW: RefCell<view::View> = RefCell::new(view::View::default());
@@ -161,6 +162,29 @@ mod web {
                     call(&e, "preventDefault", &[])?;
                     toggle(&get(&e, "target"))?;
                 }
+                Ok(JsValue::UNDEFINED)
+            }),
+        );
+        // Se pide en cuanto la persona va a abrir Ajustes, no cuando ya está abierto.
+        let gear = id("btn-settings");
+        if truthy(&gear) {
+            listen(
+                &gear,
+                "pointerdown",
+                function(|_| {
+                    if js_sys::Date::now() - LOADED.with(Cell::get) > REFRESH_MS {
+                        let _ = load();
+                    }
+                    Ok(JsValue::UNDEFINED)
+                }),
+            );
+        }
+        // Cambió el idioma: se vuelve a dibujar con lo que ya hay.
+        listen(
+            &js_sys::global(),
+            "comandos:lang",
+            function(|_| {
+                render()?;
                 Ok(JsValue::UNDEFINED)
             }),
         );

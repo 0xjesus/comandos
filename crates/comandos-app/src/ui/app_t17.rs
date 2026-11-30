@@ -121,14 +121,14 @@ impl App {
             harness,
             instance,
             self.dash.isolated(),
-            self.english,
+            self.english.get(),
         );
         let weak = Rc::downgrade(self);
         let d = Rc::downgrade(&dialog);
         dialog.add.connect_clicked(move |_| {
             if let (Some(app), Some(dialog)) = (weak.upgrade(), d.upgrade()) {
                 if dialog.managing.get() {
-                    dialog.back(app.english, app.writable());
+                    dialog.back(app.english.get(), app.writable());
                 } else {
                     app.account_manage(&dialog, None);
                 }
@@ -180,7 +180,7 @@ impl App {
                         dialog.fill(
                             &data,
                             &current,
-                            app.english,
+                            app.english.get(),
                             app.writable(),
                             Rc::new(move |alias, ready| {
                                 if let (Some(app), Some(dialog)) = (weak.upgrade(), d.upgrade()) {
@@ -232,7 +232,7 @@ impl App {
                         let dd = Rc::downgrade(&dialog);
                         dialog.manage(
                             &data,
-                            app.english,
+                            app.english.get(),
                             app.writable(),
                             Rc::new(move |action| {
                                 let (Some(app), Some(dialog)) = (weak.upgrade(), dd.upgrade())
@@ -344,12 +344,12 @@ impl App {
         dialog.set_busy(true, true);
         dialog.note.style_context().remove_class("acct-err");
         dialog.note.set_text(if switch {
-            if self.english {
+            if self.english.get() {
                 "Moving account…"
             } else {
                 "Pasando de cuenta…"
             }
-        } else if self.english {
+        } else if self.english.get() {
             "Opening login…"
         } else {
             "Abriendo login…"
@@ -469,9 +469,9 @@ impl App {
                 .borrow()
                 .as_ref()
                 .filter(|f| f.stage == AccountStage::AwaitingLogin)
-                .map(|f| accounts::awaiting(&f.alias, self.english));
+                .map(|f| accounts::awaiting(&f.alias, self.english.get()));
             dialog.fail(
-                awaiting.as_deref().unwrap_or(if self.english {
+                awaiting.as_deref().unwrap_or(if self.english.get() {
                     "No confirmation in 3 minutes; check the pane's terminal."
                 } else {
                     "Sin confirmación en 3 minutos; revisa la terminal del pane."
@@ -534,12 +534,12 @@ impl App {
                     let mut state=dialog.flow.borrow_mut();let Some(state)=state.as_mut().filter(|f|f.alias==flow.alias&&f.operation_id==flow.operation_id) else{return;};
                     if state.adopt_response(&flow.operation_id,&data) {
                         if state.stage==AccountStage::Complete {
-                            dialog.note.set_text(&if app.english {format!("Done: this pane now continues the same conversation on {}.",state.alias)}else{format!("Listo: este pane ya sigue la misma conversación en {}.",state.alias)});
+                            dialog.note.set_text(&if app.english.get() {format!("Done: this pane now continues the same conversation on {}.",state.alias)}else{format!("Listo: este pane ya sigue la misma conversación en {}.",state.alias)});
                             let d=Rc::downgrade(&dialog);let ticket=dialog.scope.ticket();
                             *dialog.timer.borrow_mut()=Some(glib::timeout_add_local_once(Duration::from_millis(2200),move ||{if let Some(dialog)=d.upgrade(){dialog.timer.borrow_mut().take();if ticket.current(){dialog.pop.popdown();}}}));return;
                         }
                         if state.stage==AccountStage::Failed {dialog.fail("El cambio no se confirmó",true);return;}
-                        let note=accounts::stage_note(&data,&state.alias,app.english);if !note.is_empty(){dialog.note.set_text(&note);}
+                        let note=accounts::stage_note(&data,&state.alias,app.english.get());if !note.is_empty(){dialog.note.set_text(&note);}
                     }
                 },_=>{}
             }
