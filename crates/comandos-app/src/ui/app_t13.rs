@@ -110,7 +110,13 @@ impl App {
             // recognizes its messages, so they are dropped here.
             BridgeMsg::SidebarTerm(_) => {}
             // The center page says its panel was closed.
-            BridgeMsg::ChainModal(_) => self.close_window(ui::modals::CENTER),
+            // Closed after this message returns: the page that sent it is the one
+            // being destroyed.
+            BridgeMsg::ChainModal(_) => {
+                ui::event_log::note("chains closed by the page");
+                let app = self.clone();
+                glib::idle_add_local_once(move || app.close_window(ui::modals::CENTER));
+            }
             BridgeMsg::LeftPanel(action) => {
                 return self
                     .handlers

@@ -629,6 +629,10 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
         );
     }
     fn startup(self: &Rc<Self>) {
+        if self.cfg.mode() == RunMode::Live {
+            ui::event_log::note("app started");
+            ui::event_log::watch_main_loop();
+        }
         self.restore.borrow_mut().begin();
         let state = self.state.clone();
         let tmux = self.tmux.clone();

@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod column;
 pub mod confirm;
 pub mod drag;
+pub mod event_log;
 pub mod extensions;
 pub mod feed_preview;
 pub mod focus;

@@ -265,3 +265,7 @@ button.fs-rail { margin: 10px 8px; padding: 2px 10px; min-height: 22px; border-r
 button.fs-rail label { color: @DIM@; font-family: 'Inter', sans-serif; font-size: 11px; font-weight: 600; }
 button.fs-rail:hover { border-color: @BRAND@; }
 button.fs-rail:hover label { color: @TEXT@; }
+
+/* Native X of the centre window (Ajustes…), over the page's own corner. */
+button.center-close { min-width: 34px; min-height: 34px; padding: 0; border-radius: 8px; border: 1px solid transparent; background: transparent; box-shadow: none; }
+button.center-close:hover { background: alpha(@TEXT@, 0.08); border-color: alpha(@TEXT@, 0.12); }

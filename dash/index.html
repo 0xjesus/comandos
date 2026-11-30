@@ -1733,6 +1733,10 @@ html body.app.tabs-rows #tabbar .apptab .fs-el{margin-left:-2px}
 :is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work .fs-t .fs-v{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 :is(#command-sidebar .cs-feed,.fs-peek) .fs-tm-work .fs-el{font:600 11px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--pc,var(--brand));white-space:nowrap;min-width:6ch;text-align:right}
 :is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work[style*="--pc"] .fs-tm .fs-mk{border-color:color-mix(in srgb,var(--pc) 85%,transparent);border-top-color:transparent}
+
+/* El escritorio dibuja su propia X (nativa) en la ventana central: la de la página
+   se oculta ahí para no dejar dos, y la nativa cierra aunque la página no conteste. */
+html.gtkapp.only-panel .modal-close{visibility:hidden}
 </style>
 <link rel="stylesheet" href="/workspace.css?v=sin-ia1">
 <link rel="stylesheet" href="/buttons.css?v=2">

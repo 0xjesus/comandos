@@ -119,18 +119,28 @@ impl App {
             let (Some(app), Some(view)) = (weak.upgrade(), target.upgrade()) else {
                 return;
             };
-            if !ticket.current()
-                || !app.writable()
-                || view
-                    .uri()
-                    .is_none_or(|u| !ui::reader::message_owned(u.as_str(), &frozen, &base, kind))
-            {
-                return;
-            }
             let raw = result
                 .js_value()
                 .map(|v| v.to_str().to_string())
                 .unwrap_or_default();
+            let refused = if !ticket.current() {
+                Some("stale page")
+            } else if !app.writable() {
+                Some("app not writable")
+            } else if view
+                .uri()
+                .is_none_or(|u| !ui::reader::message_owned(u.as_str(), &frozen, &base, kind))
+            {
+                Some("page not owned")
+            } else {
+                None
+            };
+            if kind != "reader" {
+                ui::event_log::note(&format!("{kind} message {} {raw}", refused.unwrap_or("accepted")));
+            }
+            if refused.is_some() {
+                return;
+            }
             match ui::bridge::parse_bridge(&raw) {
                 Ok(message) => {
                     if let Err(error) = app.dispatch_bridge(message) {
@@ -277,7 +287,32 @@ impl App {
             container.pack_start(&head, false, false, 0);
         }
         container.pack_start(&view, true, true, 0);
-        window.add(&container);
+        if center {
+            // A native X over the page's own corner (the page hides its X in this
+            // window): it closes even when the page or its bridge does not answer.
+            let overlay = gtk::Overlay::new();
+            overlay.add(&container);
+            let close = ui::icons::button("close", 14, if self.english.get() { "Close (Esc)" } else { "Cerrar (Esc)" });
+            close.style_context().add_class("center-close");
+            close.set_halign(gtk::Align::End);
+            close.set_valign(gtk::Align::Start);
+            close.set_margin_top(9);
+            close.set_margin_end(10);
+            close.set_size_request(34, 34);
+            close.set_focus_on_click(false);
+            let weak = Rc::downgrade(self);
+            close.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    ui::event_log::note("chains closed by the native X");
+                    glib::idle_add_local_once(move || app.close_window(name));
+                }
+            });
+            overlay.add_overlay(&close);
+            window.add(&overlay);
+            ui::event_log::note(&format!("chains opened {}", uri.split('?').nth(1).unwrap_or("")));
+        } else {
+            window.add(&container);
+        }
         self.t18.windows.borrow_mut().insert(
             name.into(),
             super::app_t18::WindowView {
@@ -301,6 +336,7 @@ impl App {
                     && let Some(app) = weak.upgrade()
                 {
                     // After the event: closing drops this very handler.
+                    ui::event_log::note("chains closed by going back to the main window");
                     glib::idle_add_local_once(move || app.close_window(name));
                 }
                 glib::Propagation::Proceed
@@ -321,6 +357,7 @@ impl App {
                 if fade {
                     app.zoom_out();
                 } else {
+                    ui::event_log::note(&format!("{name} closed by Esc"));
                     app.close_window(name);
                 }
                 return glib::Propagation::Stop;
