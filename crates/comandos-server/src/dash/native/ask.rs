@@ -67,6 +67,14 @@ pub struct Menu {
     /// The question tabs (label, answered).
     pub tabs: Vec<(String, bool)>,
     pub rows: Vec<Row>,
+    /// The cursor moves with ←/→ (a slider like `/effort`), not ↑/↓.
+    pub across: bool,
+    /// A Claude Code panel the person opened (`/model`, `/config`…), not a question
+    /// from the agent.
+    pub opened: bool,
+    /// A panel no row reader understands, as its screen shows it: the clients draw
+    /// it and the key row works it. Empty when there are rows.
+    pub panel: Vec<String>,
 }
 
 impl Menu {
@@ -121,8 +129,8 @@ fn submit_line(line: &str) -> Option<(bool, String)> {
 
 fn is_rule(line: &str) -> bool {
     let t = line.trim();
-    t.chars().any(|c| matches!(c, '─' | '━' | '═' | '-'))
-        && t.chars().all(|c| matches!(c, '─' | '━' | '═' | '╭' | '╮' | '╰' | '╯' | '┌' | '┐' | '└' | '┘' | '-' | '│' | ' '))
+    t.chars().any(|c| matches!(c, '─' | '━' | '═' | '-' | '▔'))
+        && t.chars().all(|c| matches!(c, '─' | '━' | '═' | '▔' | '╭' | '╮' | '╰' | '╯' | '┌' | '┐' | '└' | '┘' | '-' | '│' | ' '))
 }
 
 /// Lines under a menu that are not its hints (a status line, a prompt) before it
@@ -198,6 +206,10 @@ fn kind_of(label: &str) -> Kind {
 /// A line that belongs to the menu but is not a row: a description or a wrapped label
 /// (indented), or a rule between rows.
 fn inner_line(line: &str) -> bool {
+    // `▸ More models` under `/model`'s rows is a row of its own, not a wrapped label.
+    if screen_line(line).starts_with('▸') {
+        return false;
+    }
     let indented = line.starts_with("  ") || line.starts_with('\t') || line.starts_with("│  ");
     !screen_line(line).is_empty() && (indented || is_rule(line))
 }
@@ -206,9 +218,47 @@ fn row_line(line: &str) -> bool {
     option_line(line).is_some() || submit_line(line).is_some()
 }
 
-/// The menu on an agent's screen: the last block of rows with a cursor, numbered from
-/// 1. `None` when nothing waits (a plain numbered list has no cursor).
+/// What waits on an agent's screen: a numbered menu (permissions, plans, questions,
+/// Codex), else an open Claude Code panel: a list with a cursor (`/theme`, `/config`,
+/// the folder trust check), a slider (`/effort`) or, when no row reader fits, the
+/// panel as it shows. `None` when nothing waits.
 pub fn parse(screen: &str) -> Option<Menu> {
+    let Some(mut menu) = numbered(screen) else {
+        return opened(screen);
+    };
+    // A numbered list in a panel the person opened (`/model`): its title asks, the
+    // line under it explains, and the rows read as columns. Under a `─` border (what
+    // tmux shows) it must not look like the agent asking: a permission ends in «?»,
+    // a question menu has tabs or «Type something».
+    let asking = menu.question.trim_end().ends_with('?') || !menu.tabs.is_empty() || menu.rows.iter().any(|r| r.kind != Kind::Option);
+    if let Some(title) = slash_title(screen, !asking) {
+        menu.opened = true;
+        if title != menu.question {
+            menu.detail = vec![std::mem::replace(&mut menu.question, title)];
+        }
+        for r in &mut menu.rows {
+            r.label = columns(&r.label);
+        }
+    }
+    Some(menu)
+}
+
+/// The title of an open slash-command panel: under a `▔` border, or a `─` one when
+/// [`plain`] says the menu does not ask like the agent does.
+fn slash_title(screen: &str, plain: bool) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let filled: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty()).collect();
+    let foot = *filled.iter().rev().take(3).find(|&&i| panel_hint(lines[i]))?;
+    let top = (0..foot).rev().find(|&i| {
+        let t = lines[i].trim();
+        t.chars().count() >= 10 && t.chars().all(|c| c == '▔' || (plain && c == '─'))
+    })?;
+    lines[top + 1..foot].iter().map(|l| screen_line(l)).find(|t| !t.is_empty()).map(columns)
+}
+
+/// The last block of rows with a cursor, numbered from 1 (a plain numbered list has
+/// no cursor).
+fn numbered(screen: &str) -> Option<Menu> {
     let lines: Vec<&str> = screen.lines().collect();
     let last = lines.iter().rposition(|l| row_line(l))?;
     // Walk up over rows, their descriptions and inner rules to the first row.
@@ -318,7 +368,148 @@ pub fn parse(screen: &str) -> Option<Menu> {
         }
         detail.reverse();
     }
-    Some(Menu { question, detail, tabs, rows })
+    Some(Menu { question, detail, tabs, rows, across: false, opened: false, panel: Vec::new() })
+}
+
+/// Lines a panel may show at most when no row reader fits it.
+const MAX_PANEL: usize = 30;
+/// Rows of an unnumbered list at most.
+const MAX_ROWS: usize = 40;
+
+/// The key line at the foot of a Claude Code panel (`↑/↓ to navigate · Enter to select
+/// · Esc to close`). Never the working line (`esc to interrupt`) nor the mode line.
+fn panel_hint(line: &str) -> bool {
+    let t = screen_line(line).to_lowercase();
+    ["esc to cancel", "esc to close", "esc to exit", "esc to go back", "enter to select", "enter to confirm", "enter to save", "to navigate"]
+        .iter()
+        .any(|h| t.contains(h))
+}
+
+/// Columns of a line as a terminal counts them (box drawing and arrows are one each).
+fn indent(line: &str) -> usize {
+    line.chars().take_while(|c| *c == ' ').count()
+}
+
+/// `Auto-compact          on` → `Auto-compact · on`: the columns of a row, joined.
+fn columns(text: &str) -> String {
+    text.split("  ").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// An open Claude Code panel: its top border, its body and the key line at its foot
+/// (one of the last three lines with text).
+fn opened(screen: &str) -> Option<Menu> {
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let filled: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty()).collect();
+    let foot = *filled.iter().rev().take(3).find(|&&i| panel_hint(lines[i]))?;
+    let top = (0..foot).rev().find(|&i| {
+        let t = lines[i].trim();
+        t.chars().count() >= 10 && t.chars().all(|c| matches!(c, '─' | '━' | '▔'))
+    })?;
+    let body = &lines[top + 1..foot];
+    let title = body.iter().map(|l| screen_line(l)).find(|t| !t.is_empty()).unwrap_or("").to_owned();
+    let title = columns(&title);
+    let mut menu = slider(body).or_else(|| listed(body)).unwrap_or_else(|| {
+        let mut panel: Vec<String> = body.iter().map(|l| (*l).to_owned()).collect();
+        while panel.first().is_some_and(|l| l.trim().is_empty()) {
+            panel.remove(0);
+        }
+        while panel.last().is_some_and(|l| l.trim().is_empty()) {
+            panel.pop();
+        }
+        // Common indent off, so the narrow phone keeps the columns.
+        let cut = panel.iter().filter(|l| !l.trim().is_empty()).map(|l| indent(l)).min().unwrap_or(0);
+        let mut panel: Vec<String> = panel.iter().map(|l| l.chars().skip(cut).collect()).take(MAX_PANEL).collect();
+        panel.push(screen_line(lines[foot]).to_owned());
+        Menu { question: String::new(), detail: Vec::new(), tabs: Vec::new(), rows: Vec::new(), across: false, opened: true, panel }
+    });
+    if menu.question.is_empty() {
+        menu.question = title;
+    }
+    menu.opened = true;
+    Some(menu)
+}
+
+/// A list with one cursor and no numbers (`/theme`, `/config`, the folder trust check):
+/// the rows are the lines beside the cursor's, indented past its `❯` column and no
+/// deeper than its text (two more for the `✔` of the current one: `❯   Auto` sits over
+/// `✔ Dark mode`). Two cursors (`/memory` groups) are not a list.
+fn listed(body: &[&str]) -> Option<Menu> {
+    let cursors: Vec<usize> = (0..body.len()).filter(|&i| cursor_of(body[i]).0 && !cursor_of(body[i]).1.trim().is_empty()).collect();
+    let [at] = cursors.as_slice() else { return None };
+    let at = *at;
+    let mark = body[at].chars().position(|c| CURSORS.contains(&c))?;
+    let column = mark + 1 + body[at].chars().skip(mark + 1).take_while(|c| *c == ' ').count();
+    let sibling = |l: &str| !l.trim().is_empty() && !is_rule(l) && (mark + 2..=column + 2).contains(&indent(l)) && !l.trim_start().starts_with(['╭', '│', '╰', '↓', '↑']);
+    let mut first = at;
+    while first > 0 && sibling(body[first - 1]) {
+        first -= 1;
+    }
+    let mut last = at;
+    while last + 1 < body.len() && sibling(body[last + 1]) && last - first + 1 < MAX_ROWS {
+        last += 1;
+    }
+    if last == first {
+        return None;
+    }
+    let rows: Vec<Row> = (first..=last)
+        .enumerate()
+        .map(|(n, i)| {
+            let text = if i == at { cursor_of(body[i]).1 } else { body[i].trim() };
+            let label = match text.strip_prefix('✔') {
+                Some(rest) => format!("{} ✔", columns(rest)),
+                None => columns(text),
+            };
+            Row { key: (n + 1).to_string(), label, desc: Vec::new(), cursor: i == at, checked: None, kind: Kind::Option }
+        })
+        .collect();
+    // Above the rows: the panel's title, then what it explains (not a search box).
+    let above: Vec<String> = body[..first]
+        .iter()
+        .filter(|l| !l.trim_start().starts_with(['╭', '│', '╰']))
+        .map(|l| columns(screen_line(l)))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let question = above.first().cloned().unwrap_or_default();
+    let detail = above.iter().skip(1).take(MAX_DETAIL).cloned().collect();
+    Some(Menu { question, detail, tabs: Vec::new(), rows, across: false, opened: true, panel: Vec::new() })
+}
+
+/// A slider (`/effort`): a bar with `▲` over a line of levels; the level under the
+/// mark is the cursor, ←/→ move it.
+fn slider(body: &[&str]) -> Option<Menu> {
+    let bar = body.iter().position(|l| l.contains('▲') && l.contains('─'))?;
+    let line: Vec<char> = body[bar].chars().collect();
+    let mark = line.iter().position(|c| *c == '▲')?;
+    let start = line.iter().position(|c| matches!(c, '─' | '▲'))?;
+    let end = line.iter().rposition(|c| matches!(c, '─' | '▲'))?;
+    let scale: Vec<char> = body.get(bar + 1)?.chars().collect();
+    let mut words: Vec<(usize, String)> = Vec::new();
+    let mut i = 0;
+    while i < scale.len() {
+        if scale[i] == ' ' {
+            i += 1;
+            continue;
+        }
+        let from = i;
+        while i < scale.len() && scale[i] != ' ' {
+            i += 1;
+        }
+        let center = (from + i) / 2;
+        if center + 3 >= start && center <= end + 3 {
+            words.push((center, scale[from..i].iter().collect()));
+        }
+    }
+    if words.len() < 2 {
+        return None;
+    }
+    let on = words.iter().enumerate().min_by_key(|(_, (c, _))| c.abs_diff(mark)).map(|(n, _)| n)?;
+    let rows = words
+        .into_iter()
+        .enumerate()
+        .map(|(n, (_, label))| Row { key: (n + 1).to_string(), label, desc: Vec::new(), cursor: n == on, checked: None, kind: Kind::Option })
+        .collect();
+    let question = body[..bar].iter().map(|l| screen_line(l)).find(|t| !t.is_empty()).unwrap_or("").to_owned();
+    Some(Menu { question, detail: Vec::new(), tabs: Vec::new(), rows, across: true, opened: true, panel: Vec::new() })
 }
 
 /// Identity of a menu: what it asks and offers, not where the cursor is nor what is
@@ -330,6 +521,10 @@ pub fn signature(m: &Menu) -> String {
         text.push_str(&r.key);
         text.push(':');
         text.push_str(if r.kind == Kind::Free { "free" } else { &r.label });
+    }
+    for l in &m.panel {
+        text.push('\u{2}');
+        text.push_str(l);
     }
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.bytes() {
@@ -347,6 +542,9 @@ pub fn to_json(m: &Menu) -> Value {
         "tabs": m.tabs.iter().map(|(l, d)| json!({"label": l, "done": d})).collect::<Vec<_>>(),
         "multi": m.multi(),
         "sig": signature(m),
+        "opened": m.opened,
+        "across": m.across,
+        "panel": m.panel,
         "options": m.rows.iter().map(|r| json!({
             "key": r.key,
             "label": r.label,
@@ -365,7 +563,12 @@ pub fn moves(m: &Menu, row: usize) -> Option<Vec<&'static str>> {
     if row >= m.rows.len() {
         return None;
     }
-    let key = if row > cursor { "Down" } else { "Up" };
+    let key = match (m.across, row > cursor) {
+        (true, true) => "Right",
+        (true, false) => "Left",
+        (false, true) => "Down",
+        (false, false) => "Up",
+    };
     Some(std::iter::repeat_n(key, row.abs_diff(cursor)).collect())
 }
 
@@ -418,19 +621,39 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         if signature(&menu) != sig {
             return Err("La pregunta cambió; no respondí");
         }
-        let Some(keys) = moves(&menu, row) else {
+        let Some(mut keys) = moves(&menu, row) else {
             return Err("Esa opción ya no está; no respondí");
         };
         if text.is_some() != (menu.rows[row].kind == Kind::Free) {
             return Err("Esa opción no lleva texto");
         }
-        if !keys.is_empty() {
+        let wanted = menu.rows[row].label.clone();
+        // A panel's cursor may skip a line read as a row (a note in `/config`): the
+        // screen is read again after each move and Enter goes only on the chosen row.
+        for _ in 0..4 {
+            if keys.is_empty() {
+                break;
+            }
             let mut args = vec!["send-keys", "-t", pane];
-            args.extend(keys);
+            args.extend(std::mem::take(&mut keys));
             if !tmux.run(&args).await.is_ok_and(|o| o.ok) {
                 return Err("tmux no pudo mover la selección");
             }
             tokio::time::sleep(Duration::from_millis(120)).await;
+            if !menu.opened {
+                break;
+            }
+            let now = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map_err(|_| "No pude leer el pane")?;
+            let Some(seen) = parse(&now.stdout) else {
+                return Err("El menú se cerró; no respondí");
+            };
+            let Some(target) = seen.rows.iter().position(|r| r.label == wanted) else {
+                return Err("Esa opción ya no se ve; no respondí");
+            };
+            keys = moves(&seen, target).unwrap_or_default();
+        }
+        if !keys.is_empty() {
+            return Err("No pude llevar el cursor a esa opción; no respondí");
         }
         if let Some(t) = text {
             if !tmux.run(&["send-keys", "-t", pane, "-l", t]).await.is_ok_and(|o| o.ok) {
@@ -495,6 +718,193 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 
 Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 ";
+
+    /// Claude Code's slash panels and its folder check, as tmux captured them.
+    const TRUST: &str = "\
+────────────────────────────────────────
+ Accessing workspace:
+
+ /srv/proyecto
+
+ Quick safety check: Is this a project you created or one you trust?
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+";
+    const THEME: &str = "\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Theme
+
+  Choose the text style that looks best with your terminal
+
+      Auto (match terminal)
+  ❯ ✔ Dark mode
+      Light mode
+      Dark mode (colorblind-friendly)
+
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   1  function greet() {
+   3  }
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   Syntax theme: Monokai Extended (ctrl+t to disable)
+
+  Enter to select · Esc to cancel
+";
+    const CONFIG: &str = "\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  ╭──────────────────────────────╮
+  │ ⌕ Search settings…           │
+  ╰──────────────────────────────╯
+
+  ❯ Auto-compact                                on
+    Idle compaction                             on
+    Thinking can't be turned off for Fable 5.2
+    Prompt suggestions                          on
+    ↓ 19 more
+
+  ↓ to navigate · ↑ to switch tabs · Esc to go back
+";
+    const EFFORT: &str = "\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Effort
+
+                   Faster                             Smarter
+                   ────────────────────▲─────────────────────      Ultracode  off
+                   low     medium     high     xhigh      max      Tab to toggle
+
+  ←/→ to adjust · s to use this session only · Enter to save · Esc to cancel
+";
+    const MODEL: &str = "\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For other models, use --model.
+
+    1.  Default (recommended)  Opus 5.5 · Best for everyday, complex tasks
+    2.  Opus 5.5               For complex work and everyday tasks
+  ❯ 3.  Fable 5.2 ✔            For your toughest challenges
+    4.  Haiku 5.5              Fastest for quick answers
+    ▸   More models
+
+  ● High effort ←/→ to adjust
+
+  s to use this session only · Enter to save · Esc to cancel
+";
+    const MEMORY: &str = "\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Memory
+
+  ❯ Auto-memory  on
+
+  ❯ User instructions      Saved in ~/.claude/CLAUDE.md
+    Project instructions   Saved in ./CLAUDE.md
+    Open auto-memory folder
+
+  ↑/↓ to navigate · Enter to select · Esc to close
+";
+    /// The prompt box with nothing open, and an agent at work.
+    const IDLE: &str = "\
+────────────────────────────────────────
+❯ 
+────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+";
+    const WORKING: &str = "\
+✻ Pensando… (12s · esc to interrupt)
+────────────────────────────────────────
+❯ 
+────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+";
+
+    fn labels(m: &Menu) -> Vec<&str> {
+        m.rows.iter().map(|r| r.label.as_str()).collect()
+    }
+
+    #[test]
+    fn an_unnumbered_list_with_one_cursor_is_a_menu() {
+        let m = parse(TRUST).expect("trust check");
+        assert_eq!(labels(&m), ["No, exit", "Yes, I trust this folder"]);
+        assert_eq!(m.question, "Accessing workspace:");
+        assert!(m.detail.iter().any(|d| d.starts_with("Quick safety check")));
+        assert_eq!((m.cursor(), m.opened, m.across), (Some(0), true, false));
+        assert_eq!(moves(&m, 1), Some(vec!["Down"]));
+
+        let m = parse(THEME).expect("theme");
+        assert_eq!(m.question, "Theme");
+        assert_eq!(labels(&m), ["Auto (match terminal)", "Dark mode ✔", "Light mode", "Dark mode (colorblind-friendly)"]);
+        assert_eq!(moves(&m, 0), Some(vec!["Up"]));
+        // The cursor on another row pushes its text right of the `✔` row's.
+        let moved = THEME.replace("      Auto (match terminal)\n  ❯ ✔ Dark mode", "  ❯   Auto (match terminal)\n    ✔ Dark mode");
+        let m = parse(&moved).expect("theme, cursor moved");
+        assert_eq!(labels(&m), ["Auto (match terminal)", "Dark mode ✔", "Light mode", "Dark mode (colorblind-friendly)"]);
+        assert_eq!(m.cursor(), Some(0));
+    }
+
+    #[test]
+    fn settings_read_as_name_and_value_without_the_search_box_or_the_more_line() {
+        let m = parse(CONFIG).expect("config");
+        assert_eq!(m.rows[0].label, "Auto-compact · on");
+        assert_eq!(m.rows.len(), 4, "{:?}", labels(&m));
+        assert!(m.rows.iter().all(|r| !r.label.contains("more") && !r.label.contains('⌕')));
+        assert_eq!(m.question, "Settings · Status · Config · Usage · Stats");
+    }
+
+    #[test]
+    fn the_effort_slider_is_a_row_per_level_moved_across() {
+        let m = parse(EFFORT).expect("effort");
+        assert_eq!(m.question, "Effort");
+        assert_eq!(labels(&m), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!((m.cursor(), m.across), (Some(2), true));
+        assert_eq!(moves(&m, 4), Some(vec!["Right", "Right"]));
+        assert_eq!(moves(&m, 0), Some(vec!["Left", "Left"]));
+    }
+
+    #[test]
+    fn the_model_picker_takes_its_title_and_keeps_more_models_apart() {
+        let m = parse(MODEL).expect("model");
+        assert_eq!(m.question, "Select model");
+        assert!(m.detail[0].starts_with("Your pick is the default"));
+        assert_eq!(m.rows.len(), 4);
+        assert_eq!(m.rows[2].label, "Fable 5.2 ✔ · For your toughest challenges");
+        assert_eq!(m.rows[3].label, "Haiku 5.5 · Fastest for quick answers");
+        assert!(m.opened && m.cursor() == Some(2));
+        // tmux shows the border as `─`: still the picker.
+        let m = parse(&MODEL.replace('▔', "─")).expect("model under ─");
+        assert_eq!((m.question.as_str(), m.opened), ("Select model", true));
+        // A permission under the same border stays the agent asking.
+        let perm = "────────────────────\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel";
+        let m = parse(perm).expect("permission");
+        assert_eq!((m.question.as_str(), m.opened), ("Do you want to proceed?", false));
+    }
+
+    #[test]
+    fn a_panel_no_reader_fits_is_shown_as_it_is() {
+        let m = parse(MEMORY).expect("memory");
+        assert!(m.rows.is_empty(), "two cursors: no guessing");
+        assert_eq!(m.question, "Memory");
+        assert_eq!(m.panel.first().map(String::as_str), Some("Memory"));
+        assert!(m.panel.iter().any(|l| l.contains("Project instructions")));
+        assert_eq!(m.panel.last().map(String::as_str), Some("↑/↓ to navigate · Enter to select · Esc to close"));
+        assert_eq!(moves(&m, 0), None, "nothing to pick: the key row works it");
+        let v = to_json(&m);
+        assert_eq!((v["opened"].as_bool(), v["panel"].as_array().map(Vec::len)), (Some(true), Some(m.panel.len())));
+        // Moving the cursor redraws the panel: another card.
+        assert_ne!(signature(&m), signature(&parse(&MEMORY.replace("❯ User", "  User").replace("  Project", "❯ Project")).unwrap()));
+    }
+
+    #[test]
+    fn the_prompt_box_and_a_working_agent_are_not_panels() {
+        assert_eq!(parse(IDLE), None);
+        assert_eq!(parse(WORKING), None);
+    }
 
     #[test]
     fn a_question_menu_with_descriptions_a_rule_and_tabs_is_read_whole() {

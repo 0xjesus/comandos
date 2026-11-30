@@ -62,6 +62,39 @@ void main() {
       await t.pump();
       expect(answered, <(int, String?)>[(1, null), (2, 'GIFs también')]);
     });
+
+    testWidgets('a panel the person opened shows as it is, or as rows to tap', (WidgetTester t) async {
+      final AskPrompt memory = AskPrompt.tryParse(<String, Object?>{
+        'question': 'Memory',
+        'sig': 'm1',
+        'opened': true,
+        'options': <Object?>[],
+        'panel': <String>['Memory', '', '❯ User instructions', '↑/↓ to navigate · Esc to close'],
+      })!;
+      expect(memory.onlyPanel, isTrue);
+      expect(memory.choices, isEmpty, reason: 'nothing for the car to read out');
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: AskCard(ask: memory, onAnswer: (AskOption o, String? text) {}))),
+      ));
+      expect(find.text('Menú abierto'), findsOneWidget);
+      expect(find.textContaining('❯ User instructions'), findsOneWidget);
+
+      Map<String, Object?> effort(int on) => <String, Object?>{
+            'question': 'Effort',
+            'sig': 'e1',
+            'opened': true,
+            'options': <Object?>[
+              for (final (int i, String l) in <String>['low', 'high'].indexed)
+                <String, Object?>{'key': '${i + 1}', 'label': l, 'on': i == on, 'kind': 'option'},
+            ],
+          };
+      final AskPrompt a = AskPrompt.tryParse(effort(1))!;
+      final AskPrompt b = AskPrompt.tryParse(effort(0))!;
+      expect(a.onlyPanel, isFalse);
+      expect(a.signature, b.signature, reason: 'the same menu to answer');
+      expect(a.look == b.look, isFalse, reason: 'the card redraws as the cursor moves');
+      expect(AskPrompt.tryParse(<String, Object?>{'question': 'q', 'options': <Object?>[]}), isNull);
+    });
   });
 
   group('media', () {

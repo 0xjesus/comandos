@@ -191,7 +191,8 @@ class OrchestratorCall extends ChangeNotifier {
     final String? reply = await _reply(base, text, gen);
     if (gen != _gen || _ended) return;
     final AskPrompt? ask = _link.now.ask;
-    if (ask != null) {
+    // A panel with nothing to say a number for (`/memory`) is not a question.
+    if (ask != null && ask.choices.isNotEmpty) {
       await _answerOwnQuestion(ask, gen);
       return;
     }
@@ -242,7 +243,7 @@ class OrchestratorCall extends ChangeNotifier {
       _link.poke();
       await _changed(const Duration(milliseconds: 800));
       final OrchSnapshot now = _link.now;
-      if (now.ask != null) return null;
+      if (now.ask?.choices.isNotEmpty ?? false) return null;
       final List<ChatMessage>? fresh = answerTo(now.messages, base, sent);
       final int count = fresh?.length ?? -1;
       if (count != seen) {

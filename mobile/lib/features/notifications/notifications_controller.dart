@@ -384,7 +384,7 @@ class NotificationsController extends ChangeNotifier implements NotificationsHoo
             .transcript(session: session, pane: a.pane)
             .timeout(const Duration(seconds: 3));
         final AskPrompt? ask = t.ask;
-        if (ask != null) alert = a.withSpeech(askCarText(ask), askSig: ask.signature, pane: t.pane);
+        if (ask != null && ask.choices.isNotEmpty) alert = a.withSpeech(askCarText(ask), askSig: ask.signature, pane: t.pane);
       } catch (_) {
         // Unreachable: the plain notice goes out; a car reply re-reads anyway.
       }

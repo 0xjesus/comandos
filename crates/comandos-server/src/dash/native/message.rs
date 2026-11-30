@@ -460,7 +460,7 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
         return rejected(
             StatusCode::CONFLICT,
             "prompt_open",
-            "La sesión espera que respondas un permiso; respóndelo antes de enviar.",
+            "La sesión tiene un menú o permiso abierto; respóndelo o ciérralo con Esc antes de enviar.",
         );
     }
     if !native.typing.locks.acquire(&pane) {

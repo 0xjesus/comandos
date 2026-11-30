@@ -12,7 +12,7 @@ pub use web::{install, tab_detail};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-use super::{CatchCard, PaneRow, Verdict, ask_html, ask_signature, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
+use super::{CatchCard, PaneRow, Verdict, ask_drawn, ask_html, ask_signature, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
 use comandos_web_view::escape::text as esc;
 use crate::components::web_support::*;
 use comandos_web_dom::port::*;
@@ -63,6 +63,8 @@ struct Chat {
     sending: Cell<bool>,
     /// Signature of the permission prompt drawn under the messages (empty: none).
     ask: RefCell<String>,
+    /// What the drawn card shows ([`ask_drawn`]): the menu plus its cursor.
+    ask_drawn: RefCell<String>,
     /// An answer to it is on its way.
     answering: Cell<bool>,
     /// The pane the drawn menu is on (the transcript's).
@@ -583,9 +585,11 @@ impl Chat {
     /// per option. Redrawn only when it changes.
     fn ask_card(&self, ask: &serde_json::Value) {
         let sig = ask_signature(ask);
-        if *self.ask.borrow() == sig {
+        let drawn = ask_drawn(ask);
+        if *self.ask.borrow() == sig && *self.ask_drawn.borrow() == drawn {
             return;
         }
+        self.ask_drawn.replace(drawn);
         let host = query(&el(), ".cv-ask");
         let feed = query(&el(), ".cv-feed");
         let near = number(&get(&feed, "scrollHeight")) - number(&get(&feed, "scrollTop")) - number(&get(&feed, "clientHeight")) < 120.;
@@ -1405,10 +1409,20 @@ fn ask_detail(ask: &serde_json::Value) -> Vec<String> {
 /// Tells «the same menu» from one that replaced it: the server's `sig` (what it asks
 /// and offers, not the cursor nor the ticks). Empty when there is nothing to answer.
 pub fn ask_signature(ask: &serde_json::Value) -> String {
-    if ask_rows(ask).len() < 2 {
+    if ask_rows(ask).len() < 2 && ask_panel(ask).is_empty() {
         return String::new();
     }
     ask["sig"].as_str().unwrap_or("").to_owned()
+}
+/// The menu and where its cursor is: a panel the person works with the key row
+/// (`/theme`, `/effort`) redraws its card as the cursor moves.
+pub fn ask_drawn(ask: &serde_json::Value) -> String {
+    let at = ask_rows(ask).iter().position(|r| r.on).map_or(String::new(), |i| i.to_string());
+    format!("{}:{at}", ask_signature(ask))
+}
+/// A Claude Code panel no row reader fits (`/memory`, `/mcp`), as its screen shows it.
+pub fn ask_panel(ask: &serde_json::Value) -> Vec<String> {
+    ask["panel"].as_array().map(|d| d.iter().filter_map(|l| l.as_str()).map(str::to_owned).collect()).unwrap_or_default()
 }
 /// The card for the menu an agent waits on, as the terminal draws it: its tabs, the
 /// command or context, the question, every row (description under it, a box when it
@@ -1417,13 +1431,26 @@ pub fn ask_signature(ask: &serde_json::Value) -> String {
 pub fn ask_html(ask: &serde_json::Value) -> String {
     use comandos_web_view::escape::text as esc;
     let rows = ask_rows(ask);
+    let opened = ask["opened"] == true;
     if rows.len() < 2 {
-        return String::new();
+        let panel = ask_panel(ask);
+        if panel.is_empty() {
+            return String::new();
+        }
+        return format!(
+            "<p class=\"cv-ask-title\">Menú abierto</p><pre class=\"cv-ask-panel\">{}</pre><p class=\"cv-ask-hint\">Muévete con las flechas y Tab de la barra; Enviar vacío es Enter y Esc lo cierra.</p>",
+            esc(&panel.join("\n"))
+        );
     }
     let detail = ask_detail(ask);
     let question = ask["question"].as_str().filter(|q| !q.trim().is_empty()).unwrap_or("El agente espera tu respuesta");
     let permission = ["proceed", "permit", "allow", "want to", "make this edit", "run"].iter().any(|w| question.to_lowercase().contains(w));
-    let mut html = format!("<p class=\"cv-ask-title\">{}</p>", if permission { "Pide permiso" } else { "Te pregunta" });
+    let title = match (opened, permission) {
+        (true, _) => "Menú abierto",
+        (false, true) => "Pide permiso",
+        (false, false) => "Te pregunta",
+    };
+    let mut html = format!("<p class=\"cv-ask-title\">{title}</p>");
     if let Some(tabs) = ask["tabs"].as_array().filter(|t| t.len() > 1) {
         html += "<div class=\"cv-ask-tabs\">";
         for t in tabs {
@@ -1626,6 +1653,25 @@ mod tests {
         assert!(m.contains("☑") && m.contains("☐") && m.contains("cv-ask-opt submit on"));
         assert_eq!(ask_signature(&serde_json::Value::Null), "");
         assert_eq!(ask_options(&multi).len(), 2, "unnumbered rows are not digits");
+    }
+    #[test]
+    fn a_panel_the_person_opened_draws_its_rows_or_its_screen() {
+        let effort = serde_json::json!({"question":"Effort","sig":"e1","opened":true,"across":true,"panel":[],"options":[
+            {"key":"1","label":"low","kind":"option","on":false},
+            {"key":"2","label":"high","kind":"option","on":true}]});
+        let html = ask_html(&effort);
+        assert!(html.contains("Menú abierto") && html.contains("cv-ask-opt on"));
+        let moved = serde_json::json!({"question":"Effort","sig":"e1","opened":true,"options":[
+            {"key":"1","label":"low","kind":"option","on":true},
+            {"key":"2","label":"high","kind":"option","on":false}]});
+        assert_eq!(ask_signature(&moved), ask_signature(&effort), "same menu to answer");
+        assert_ne!(ask_drawn(&moved), ask_drawn(&effort), "but the card follows the cursor");
+        let memory = serde_json::json!({"question":"Memory","sig":"m1","opened":true,"options":[],
+            "panel":["Memory","","❯ User <instructions>","↑/↓ to navigate · Esc to close"]});
+        assert_eq!(ask_signature(&memory), "m1");
+        let html = ask_html(&memory);
+        assert!(html.contains("cv-ask-panel") && html.contains("❯ User &lt;instructions&gt;"));
+        assert!(!html.contains("data-cv-ask="), "nothing to tap: the key row works it");
     }
     fn m(r: &str, t: &str) -> (String, String) {
         (r.into(), t.into())

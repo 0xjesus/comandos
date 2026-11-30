@@ -177,9 +177,9 @@ class ChatController extends ChangeNotifier {
       _age = r.age;
       _ageAtMs = DateTime.now().millisecondsSinceEpoch;
     }
-    final String? oldAsk = _ask?.signature;
+    final String? oldAsk = _ask?.look;
     _ask = r.ask;
-    if (oldAsk != _ask?.signature) notify = true;
+    if (oldAsk != _ask?.look) notify = true;
     _token = r.token;
 
     if (!r.unchanged) {

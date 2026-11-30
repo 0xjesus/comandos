@@ -80,6 +80,8 @@ class AskPrompt {
     this.tabs = const <(String, bool)>[],
     this.multi = false,
     this.sig = '',
+    this.opened = false,
+    this.panel = const <String>[],
   });
 
   final String question;
@@ -97,6 +99,17 @@ class AskPrompt {
   /// The server's identity of this menu (ignores the cursor and the ticks).
   final String sig;
 
+  /// A Claude Code panel the person opened (`/model`, `/theme`, `/effort`…),
+  /// not a question from the agent.
+  final bool opened;
+
+  /// A panel no row reader fits (`/memory`, `/mcp`), as its screen shows it:
+  /// the card draws it and the key row works it. Empty when there are rows.
+  final List<String> panel;
+
+  /// Something to show without rows to tap.
+  bool get onlyPanel => options.isEmpty && panel.isNotEmpty;
+
   /// The rows a voice can name: numbered, and not free text.
   List<AskOption> get choices =>
       <AskOption>[for (final AskOption o in options) if (o.key.isNotEmpty && o.kind != AskKind.free) o];
@@ -106,6 +119,10 @@ class AskPrompt {
       ? sig
       : '$question\u0001${detail.join('\n')}\u0001${options.map((AskOption o) => '${o.key}:${o.label}').join('|')}';
 
+  /// What the card shows: the menu and where its cursor is (a panel worked
+  /// with the key row redraws as its cursor moves).
+  String get look => '$signature:${options.indexWhere((AskOption o) => o.highlighted)}';
+
   static AskPrompt? tryParse(Object? json) {
     final Map<String, Object?>? m = asMap(json);
     if (m == null) return null;
@@ -114,7 +131,12 @@ class AskPrompt {
       for (final (int i, Map<String, Object?> o) in raw.indexed)
         if (AskOption.tryParse(o, row: i) case final AskOption opt) opt,
     ];
-    if (options.where((AskOption o) => o.key.isNotEmpty).isEmpty) return null;
+    final Object? p = m['panel'];
+    final List<String> panel = p is List ? <String>[for (final Object? s in p) if (s is String) s] : const <String>[];
+    if (options.where((AskOption o) => o.key.isNotEmpty).isEmpty) {
+      if (panel.isEmpty) return null;
+      options.clear();
+    }
     final Object? d = m['detail'];
     return AskPrompt(
       question: readString(m, 'question'),
@@ -125,6 +147,8 @@ class AskPrompt {
       ],
       multi: readBool(m, 'multi'),
       sig: readString(m, 'sig'),
+      opened: readBool(m, 'opened'),
+      panel: panel,
     );
   }
 }

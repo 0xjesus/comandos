@@ -26,6 +26,21 @@ class AskCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final List<String> detail = ask.detail.where((String l) => l.trim().isNotEmpty).toList();
+    final String title = ask.opened
+        ? 'Menú abierto'
+        : _permission
+            ? 'Pide permiso'
+            : 'Te pregunta';
+    if (ask.onlyPanel) {
+      return _Frame(children: <Widget>[
+        _Title(title),
+        const SizedBox(height: 6),
+        _Panel(lines: ask.panel),
+        const SizedBox(height: 8),
+        const Text('Muévete con las flechas y Tab de la barra; Enviar vacío es Enter y Esc lo cierra.',
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.faint)),
+      ]);
+    }
     return Container(
       padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
       decoration: const BoxDecoration(
@@ -43,7 +58,7 @@ class AskCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Text(
-            _permission ? 'Pide permiso' : 'Te pregunta',
+            title,
             style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: Orbita.brand),
           ),
           const SizedBox(height: 6),
@@ -97,6 +112,62 @@ class AskCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The card's frame, for a panel shown as it is.
+class _Frame extends StatelessWidget {
+  const _Frame({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
+        decoration: const BoxDecoration(
+          color: Orbita.panel,
+          border: Border.fromBorderSide(BorderSide(color: Orbita.brand)),
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(18),
+            topRight: Radius.circular(18),
+            bottomRight: Radius.circular(18),
+            bottomLeft: Radius.circular(4),
+          ),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: children),
+      );
+}
+
+class _Title extends StatelessWidget {
+  const _Title(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(text,
+      style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: Orbita.brand));
+}
+
+/// A panel as the terminal shows it: monospace, its columns kept (it scrolls
+/// sideways on a narrow phone).
+class _Panel extends StatelessWidget {
+  const _Panel({required this.lines});
+  final List<String> lines;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+        decoration: BoxDecoration(
+          color: Orbita.bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Orbita.line),
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Text(
+            lines.join('\n'),
+            softWrap: false,
+            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: Orbita.text),
+          ),
+        ),
+      );
 }
 
 class _Tab extends StatelessWidget {
