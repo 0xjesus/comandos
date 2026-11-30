@@ -63,6 +63,54 @@ void main() {
       expect(answered, <(int, String?)>[(1, null), (2, 'GIFs también')]);
     });
 
+    testWidgets('the card draws the web card: amber title, numbered rows 8 px apart, no shadows', (WidgetTester t) async {
+      final AskPrompt permit = AskPrompt.tryParse(<String, Object?>{
+        'question': 'Do you want to proceed?',
+        'sig': 'p1',
+        'options': <Object?>[
+          <String, Object?>{'key': '1', 'label': 'Yes', 'on': true, 'kind': 'option'},
+          <String, Object?>{'key': '2', 'label': 'Yes, and don’t ask again', 'desc': <String>['for this folder'], 'on': false, 'kind': 'option'},
+          <String, Object?>{'key': '3', 'label': 'No', 'on': false, 'kind': 'option'},
+        ],
+      })!;
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: AskCard(ask: permit, onAnswer: (AskOption o, String? text) {}))),
+      ));
+      expect(find.text('PIDE PERMISO'), findsOneWidget);
+      expect(find.text('Pide permiso'), findsNothing);
+
+      Finder row(int i) => find.byKey(ValueKey<String>('ask-opt-$i'));
+      for (final (int i, String key) in <String>['1', '2', '3'].indexed) {
+        final Finder badge = find.descendant(of: row(i), matching: find.text(key));
+        expect(badge, findsOneWidget, reason: 'row $i shows its number');
+        expect(t.getSize(find.ancestor(of: badge, matching: find.byType(Container)).first), const Size(24, 24));
+        expect(t.getSize(row(i)).height, greaterThanOrEqualTo(46));
+      }
+      for (int i = 1; i < 3; i++) {
+        expect(t.getRect(row(i)).top - t.getRect(row(i - 1)).bottom, 8, reason: 'rows never touch');
+      }
+      final Iterable<BoxDecoration> decorations = <Widget>[
+        for (int i = 0; i < 3; i++) ...t.widgetList(find.descendant(of: row(i), matching: find.byType(Container))),
+      ].whereType<Container>().map((Container c) => c.decoration).whereType<BoxDecoration>();
+      expect(decorations, isNotEmpty);
+      expect(decorations.every((BoxDecoration d) => d.boxShadow == null || d.boxShadow!.isEmpty), isTrue,
+          reason: 'a shadow made one row look stuck to the next');
+
+      // The multiple-choice menu: boxes, the field's number and the same gap.
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SingleChildScrollView(child: AskCard(ask: AskPrompt.tryParse(_question)!, onAnswer: (AskOption o, String? text) {}))),
+      ));
+      expect(find.text('TE PREGUNTA'), findsOneWidget);
+      expect(find.descendant(of: row(0), matching: find.text('☑')), findsOneWidget);
+      expect(find.descendant(of: row(1), matching: find.text('☐')), findsOneWidget);
+      expect(find.descendant(of: row(2), matching: find.text('3')), findsOneWidget);
+      expect(find.descendant(of: row(4), matching: find.text('4')), findsOneWidget);
+      for (int i = 1; i < 5; i++) {
+        expect(t.getRect(row(i)).top - t.getRect(row(i - 1)).bottom, 8);
+      }
+    });
+
     testWidgets('a panel the person opened shows as it is, or as rows to tap', (WidgetTester t) async {
       final AskPrompt memory = AskPrompt.tryParse(<String, Object?>{
         'question': 'Memory',
@@ -76,7 +124,7 @@ void main() {
       await t.pumpWidget(MaterialApp(
         home: Scaffold(body: SingleChildScrollView(child: AskCard(ask: memory, onAnswer: (AskOption o, String? text) {}))),
       ));
-      expect(find.text('Menú abierto'), findsOneWidget);
+      expect(find.text('MENÚ ABIERTO'), findsOneWidget, reason: 'the title in capitals, as on the web');
       expect(find.textContaining('❯ User instructions'), findsOneWidget);
 
       Map<String, Object?> effort(int on) => <String, Object?>{
@@ -166,6 +214,29 @@ void main() {
       expect(diff.map(((Tok, String) p) => p.$1), containsAll(<Tok>[Tok.meta, Tok.removed, Tok.added]));
 
       expect(codeTokens('brainfuck', '+-.'), <(Tok, String)>[(Tok.plain, '+-.')]);
+    });
+  });
+
+  group('markdown view', () {
+    testWidgets('«10.» stays on one line in the numbers column, tables fill the bubble, code chips are rounded',
+        (WidgetTester t) async {
+      final String list = <String>[for (int i = 1; i <= 10; i++) '$i. paso'].join('\n');
+      final String md = '$list\n\n| Nombre | Total |\n|---|---:|\n| a | 12 |\n\nUsa `cargo` aquí.';
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: SizedBox(width: 360, child: MarkdownView(parseMarkdown(md))))),
+      ));
+      expect(t.takeException(), isNull);
+      final double line = t.getSize(find.text('9.')).height;
+      expect(t.getSize(find.text('10.')).height, line, reason: '«10.» never wraps');
+      expect(t.getRect(find.text('9.')).right, t.getRect(find.text('10.')).right, reason: 'numbers end in one column');
+
+      final Rect table = t.getRect(find.byType(Table));
+      expect(table.width, 360 - 2, reason: 'a narrow table still reaches the right edge of its frame');
+      final Text total = t.widget<Text>(find.text('12'));
+      expect(total.textAlign, TextAlign.right);
+
+      final Container chip = t.widget<Container>(find.ancestor(of: find.text('cargo'), matching: find.byType(Container)).first);
+      expect((chip.decoration! as BoxDecoration).borderRadius, BorderRadius.circular(5));
     });
   });
 }

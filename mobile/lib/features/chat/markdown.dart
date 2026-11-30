@@ -432,12 +432,22 @@ List<InlineSpan> inlineSpans(String text, TextStyle base, [MdInk? ink]) {
     if (m.start < last) continue;
     plain(text.substring(last, m.start));
     if (m.group(2) != null) {
-      spans.add(TextSpan(
-        text: ' ${m.group(2)!.trim()} ',
-        style: TextStyle(
-          fontFamily: Orbita.mono,
-          fontSize: (base.fontSize ?? 15) * .86,
-          backgroundColor: k.codeBg,
+      // `:not(pre)>code`: .86em mono, padding 1×5, radius 5, a subtle face.
+      spans.add(WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+          decoration: BoxDecoration(color: k.codeBg, borderRadius: BorderRadius.circular(5)),
+          child: Text(
+            m.group(2)!.trim(),
+            style: base.copyWith(
+              fontFamily: Orbita.mono,
+              fontSize: (base.fontSize ?? 15) * .86,
+              height: 1.25,
+              decoration: TextDecoration.none,
+            ),
+          ),
         ),
       ));
     } else if (m.group(3) != null || m.group(4) != null) {
@@ -511,23 +521,42 @@ class MarkdownView extends StatelessWidget {
   }
 }
 
+/// Room for an ordered marker: 26 px holds «9.»; each digit more adds one.
+double _numberWidth(int chars, double fontSize) => 26 + (chars > 2 ? (chars - 2) * fontSize * .62 : 0);
+
 const List<double> _headingSize = <double>[20, 18, 16.5, 15.5, 14.5, 13.5];
 
 Widget _blocks(List<MdBlock> blocks, TextStyle base, MdInk ink, {double gap = 10}) {
   final List<Widget> children = <Widget>[];
+  // Widest number of each run of list items (per depth), so «9.» and «10.»
+  // keep their text in one column and «10.» never wraps.
+  final List<int> numberChars = List<int>.filled(blocks.length, 0);
+  for (int i = 0; i < blocks.length;) {
+    int j = i;
+    final Map<int, int> widest = <int, int>{};
+    while (j < blocks.length && blocks[j] is MdListItem) {
+      final MdListItem l = blocks[j] as MdListItem;
+      if (l.marker != '•' && l.marker.length > (widest[l.indent] ?? 0)) widest[l.indent] = l.marker.length;
+      j++;
+    }
+    for (int k = i; k < j; k++) {
+      numberChars[k] = widest[(blocks[k] as MdListItem).indent] ?? 0;
+    }
+    i = j > i ? j : i + 1;
+  }
   MdBlock? prev;
-  for (final MdBlock b in blocks) {
+  for (final (int n, MdBlock b) in blocks.indexed) {
     if (children.isNotEmpty) {
       // List items of one list are 5 px apart (`ul{gap:5px}`).
       children.add(SizedBox(height: prev is MdListItem && b is MdListItem ? 5 : gap));
     }
-    children.add(_block(b, base, ink));
+    children.add(_block(b, base, ink, numberChars: numberChars[n]));
     prev = b;
   }
   return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: children);
 }
 
-Widget _block(MdBlock b, TextStyle base, MdInk ink) {
+Widget _block(MdBlock b, TextStyle base, MdInk ink, {int numberChars = 0}) {
   switch (b) {
     case MdParagraph(:final String text, :final int heading):
       if (heading == 0) return _withMedia(b, text, Text.rich(TextSpan(style: base, children: inlineSpans(text, base, ink))));
@@ -559,13 +588,13 @@ Widget _block(MdBlock b, TextStyle base, MdInk ink) {
                     ),
                   ),
                 )
-              : Text(marker, style: base.copyWith(color: ink.marker), textAlign: TextAlign.right);
+              : Text(marker, style: base.copyWith(color: ink.marker), textAlign: TextAlign.right, maxLines: 1, softWrap: false);
       return Padding(
         padding: EdgeInsets.only(left: indent * 24.0),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            SizedBox(width: checked != null ? 24 : (bullet ? 24 : 26), child: Align(alignment: Alignment.topRight, child: Padding(padding: const EdgeInsets.only(right: 8), child: mark))),
+            SizedBox(width: checked != null || bullet ? 24 : _numberWidth(numberChars, base.fontSize!), child: Align(alignment: Alignment.topRight, child: Padding(padding: const EdgeInsets.only(right: 8), child: mark))),
             Expanded(child: _withMedia(b, text, Text.rich(TextSpan(style: base, children: inlineSpans(text, base, ink))))),
           ],
         ),
@@ -764,7 +793,7 @@ class _TableView extends StatelessWidget {
       return TableCell(
         child: Container(
           constraints: const BoxConstraints(minWidth: 94),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           color: head ? Orbita.line2.withValues(alpha: .35) : null,
           child: Text.rich(
             TextSpan(style: st, children: inlineSpans(text, st, ink)),
@@ -778,20 +807,27 @@ class _TableView extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(borderRadius: BorderRadius.circular(10), border: Border.all(color: Orbita.line)),
       clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        dragStartBehavior: DragStartBehavior.down,
-        child: Table(
-          defaultColumnWidth: const IntrinsicColumnWidth(),
-          border: const TableBorder(
-            horizontalInside: BorderSide(color: Orbita.line),
-            verticalInside: BorderSide(color: Orbita.line),
+      // `table{min-width:100%}`: a narrow table still fills the frame, so the
+      // header row and the lines reach its right edge.
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints box) => SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          dragStartBehavior: DragStartBehavior.down,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: box.maxWidth.isFinite ? box.maxWidth : 0),
+            child: Table(
+              defaultColumnWidth: const IntrinsicColumnWidth(),
+              border: const TableBorder(
+                horizontalInside: BorderSide(color: Orbita.line),
+                verticalInside: BorderSide(color: Orbita.line),
+              ),
+              children: <TableRow>[
+                TableRow(children: <Widget>[for (final (int c, String h) in pad(t.header).indexed) cell(h, c, head: true)]),
+                for (final List<String> r in t.rows)
+                  TableRow(children: <Widget>[for (final (int c, String v) in pad(r).indexed) cell(v, c)]),
+              ],
+            ),
           ),
-          children: <TableRow>[
-            TableRow(children: <Widget>[for (final (int c, String h) in pad(t.header).indexed) cell(h, c, head: true)]),
-            for (final List<String> r in t.rows)
-              TableRow(children: <Widget>[for (final (int c, String v) in pad(r).indexed) cell(v, c)]),
-          ],
         ),
       ),
     );

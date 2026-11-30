@@ -1507,7 +1507,7 @@ pub fn ask_html(ask: &serde_json::Value) -> String {
     for (i, r) in rows.iter().enumerate() {
         if r.kind == "free" {
             html += &format!(
-                "<div class=\"cv-ask-free\"><b>{}</b><input type=\"text\" aria-label=\"{}\" placeholder=\"Escribe tu respuesta…\" maxlength=\"2000\"><button type=\"button\" data-cv-ask-free=\"{i}\">Enviar</button></div>",
+                "<div class=\"cv-ask-free\"><b>{}</b><input type=\"text\" aria-label=\"{}\" placeholder=\"Escribe tu respuesta…\" maxlength=\"2000\"><button type=\"button\" data-flat data-cv-ask-free=\"{i}\">Enviar</button></div>",
                 esc(if r.key.is_empty() { "✎" } else { &r.key }),
                 esc(&r.label)
             );
@@ -1527,7 +1527,7 @@ pub fn ask_html(ask: &serde_json::Value) -> String {
         let label = if r.kind == "chat" { "Hablar de esto en el chat".to_owned() } else { esc(&r.label) };
         let desc: String = r.desc.iter().map(|d| format!("<small>{}</small>", esc(d))).collect();
         html += &format!(
-            "<button type=\"button\" class=\"cv-ask-opt{class}{}\" data-cv-ask=\"{i}\"><b>{mark}</b><span><em>{label}</em>{desc}</span></button>",
+            "<button type=\"button\" class=\"cv-ask-opt{class}{}\" data-flat data-cv-ask=\"{i}\"><b>{mark}</b><span><em>{label}</em>{desc}</span></button>",
             if r.on { " on" } else { "" }
         );
     }

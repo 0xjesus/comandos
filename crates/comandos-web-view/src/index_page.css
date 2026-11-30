@@ -1740,3 +1740,22 @@ html.gtkapp.only-panel .modal-close{visibility:hidden}
   #settings .mtab-pane[data-mpane="term"] > .set:first-child .font-preview{min-height:200px;display:flex;flex-direction:column;justify-content:flex-start;gap:6px;padding:18px 20px}
   #settings .mtab-pane[data-mpane="term"] > .desc{margin-top:10px}
 }
+/* Pregunta de Claude Code en el chat: la misma tarjeta que el escritorio
+   (ámbar, «TE PREGUNTA», opciones separadas con su número). Sin la sombra del
+   estilo de botones, que pegaba visualmente una opción con la siguiente. */
+#chat-view .cv-ask{gap:12px;padding:16px 18px;border:1px solid color-mix(in srgb,var(--waiting) 55%,var(--line));border-radius:16px;background:color-mix(in srgb,var(--waiting) 6%,var(--panel))}
+#chat-view .cv-ask-title{display:flex;align-items:center;gap:8px;font:700 12px/1 var(--sans);letter-spacing:.04em;text-transform:uppercase;color:var(--waiting)}
+#chat-view .cv-ask-title::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--waiting);box-shadow:0 0 0 4px color-mix(in srgb,var(--waiting) 20%,transparent)}
+#chat-view .cv-ask-q{padding:0;border:0;font:650 15.5px/1.4 var(--sans);color:var(--text)}
+#chat-view .cv-ask-opts{gap:8px;margin-top:0}
+#chat-view .cv-ask-opt,#chat-view .cv-ask-opt.on{box-shadow:none;transform:none;margin:0;gap:12px;min-height:46px;padding:9px 14px;border:1px solid var(--line2);border-radius:12px;background:var(--bg);line-height:1.4;transition:border-color .12s,background .12s}
+#chat-view .cv-ask-opt.on{border-color:color-mix(in srgb,var(--brand) 55%,var(--line2))}
+#chat-view .cv-ask-opt:hover,#chat-view .cv-ask-opt:focus-visible{border-color:var(--brand);background:var(--panel2)}
+#chat-view .cv-ask-opt:active{transform:translateY(1px)}
+#chat-view .cv-ask-opt b,#chat-view .cv-ask-free b{flex:none;display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:1px solid var(--line2);border-radius:7px;background:var(--panel);font:600 12px/1 var(--mono);color:var(--dim)}
+#chat-view .cv-ask-opt.submit,#chat-view .cv-ask-opt.submit:hover{justify-content:center;background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+#chat-view .cv-ask-opt.chat{border-style:dashed}
+#chat-view .cv-ask-free{gap:12px;min-height:46px;padding:5px 5px 5px 14px;border-radius:12px;transition:border-color .12s}
+#chat-view .cv-ask-free:focus-within{border-color:var(--brand)}
+#chat-view .cv-ask-free button{box-shadow:none;min-height:36px;border-radius:9px}
+#chat-view .cv-ask-hint{font-size:12px;color:var(--faint)}
