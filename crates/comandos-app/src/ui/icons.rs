@@ -84,7 +84,51 @@ pub fn data_pixbuf(src: &str, pixels: i32) -> Option<gdk_pixbuf::Pixbuf> {
     if pixbuf.width() == pixels && pixbuf.height() == pixels {
         return Some(pixbuf);
     }
-    pixbuf.scale_simple(pixels, pixels, gdk_pixbuf::InterpType::Bilinear)
+    // Keep its proportions: a wide logo is not squashed into a square.
+    let (w, h) = (pixbuf.width().max(1), pixbuf.height().max(1));
+    let k = f64::from(pixels) / f64::from(w.max(h));
+    let (nw, nh) = (((f64::from(w) * k).round() as i32).max(1), ((f64::from(h) * k).round() as i32).max(1));
+    pixbuf.scale_simple(nw, nh, gdk_pixbuf::InterpType::Bilinear)
+}
+
+/// The rounded square every project icon lives in («H · como Android»): 30 % corners.
+fn rounded_square(cr: &cairo::Context, w: f64) {
+    let rad = w * 0.3;
+    cr.new_sub_path();
+    cr.arc(w - rad, rad, rad, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(w - rad, w - rad, rad, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(rad, w - rad, rad, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+    cr.arc(rad, rad, rad, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
+    cr.close_path();
+}
+
+/// A project icon as an Android launcher icon: `full` (it has its own background)
+/// fills the rounded square to the edges; a bare logo goes at 78 % on a square of
+/// the project's colour mixed into the dark panel (26 %), like the web and the phone.
+/// A bare logo in dark ink (`dark`) goes on a light square instead.
+pub fn shaped_pixbuf(icon: &gdk_pixbuf::Pixbuf, pixels: i32, full: bool, dark: bool, color: &str) -> Option<gdk_pixbuf::Pixbuf> {
+    let hex = |i: usize| color.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map_or(0.55, |v| f64::from(v) / 255.0);
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, pixels, pixels).ok()?;
+    {
+        let cr = cairo::Context::new(&surface).ok()?;
+        let w = f64::from(pixels);
+        rounded_square(&cr, w);
+        if !full {
+            let (k, base) = if dark { (0.10, (238.0, 241.0, 246.0)) } else { (0.26, (16.0, 20.0, 29.0)) };
+            let mix = |c: f64, b: f64| b / 255.0 + (c - b / 255.0) * k;
+            cr.set_source_rgb(mix(hex(1), base.0), mix(hex(3), base.1), mix(hex(5), base.2));
+            cr.fill_preserve().ok()?;
+        }
+        cr.clip();
+        let (iw, ih) = (f64::from(icon.width().max(1)), f64::from(icon.height().max(1)));
+        let target = if full { w } else { w * 0.78 };
+        let scale = if full { (target / iw).max(target / ih) } else { (target / iw).min(target / ih) };
+        cr.translate((w - iw * scale) / 2.0, (w - ih * scale) / 2.0);
+        cr.scale(scale, scale);
+        cr.set_source_pixbuf(icon, 0.0, 0.0);
+        cr.paint().ok()?;
+    }
+    gdk::pixbuf_get_from_surface(&surface, 0, 0, pixels, pixels)
 }
 
 /// A project without an icon: its two letters on its colour, rounded like an icon.
@@ -94,13 +138,8 @@ pub fn letters_pixbuf(letters: &str, color: &str, pixels: i32) -> Option<gdk_pix
     let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, pixels, pixels).ok()?;
     {
         let cr = cairo::Context::new(&surface).ok()?;
-        let (w, rad) = (f64::from(pixels), f64::from(pixels) * 0.25);
-        cr.new_sub_path();
-        cr.arc(w - rad, rad, rad, -std::f64::consts::FRAC_PI_2, 0.0);
-        cr.arc(w - rad, w - rad, rad, 0.0, std::f64::consts::FRAC_PI_2);
-        cr.arc(rad, w - rad, rad, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-        cr.arc(rad, rad, rad, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
-        cr.close_path();
+        let w = f64::from(pixels);
+        rounded_square(&cr, w);
         cr.set_source_rgb(r, g, b);
         cr.fill().ok()?;
         // Pango, so an emoji is drawn in colour too.

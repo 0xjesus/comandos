@@ -197,7 +197,7 @@ void main() {
       expect(logo.center.dy, closeTo(model.center.dy, 1.5));
     });
 
-    testWidgets('the project icon leads the name: 20 px, radius 5', (WidgetTester tester) async {
+    testWidgets('the project icon leads the name: 20 px, radius 6 (30 %)', (WidgetTester tester) async {
       _icons(looks: <String, ProjectLook>{'s': _relotto});
       await tester.pumpWidget(_host(_chip()));
       final Finder badge = find.byType(ProjectBadge);
@@ -205,7 +205,7 @@ void main() {
       expect(tester.widget<ProjectBadge>(badge).size, 20);
       expect(find.descendant(of: badge, matching: find.byType(Image)), findsOneWidget);
       final ClipRRect clip = tester.widget(find.descendant(of: badge, matching: find.byType(ClipRRect)));
-      expect(clip.borderRadius, BorderRadius.circular(5));
+      expect(clip.borderRadius, BorderRadius.circular(6));
       final Rect icon = tester.getRect(badge);
       final Rect name = tester.getRect(find.text('Tienda'));
       expect(icon.size, const Size(20, 20));
@@ -227,7 +227,7 @@ void main() {
       final Container box = tester.widget(find.byKey(const ValueKey<String>('proj-letters')));
       final BoxDecoration d = box.decoration! as BoxDecoration;
       expect(d.color, _mono);
-      expect(d.borderRadius, BorderRadius.circular(5));
+      expect(d.borderRadius, BorderRadius.circular(6));
       expect(tester.getSize(badge), const Size(20, 20));
     });
 
@@ -326,7 +326,7 @@ void main() {
         expect(tester.getSize(badge), const Size(32, 32));
         expect(find.descendant(of: badge, matching: find.byType(Image)), findsOneWidget);
         final ClipRRect clip = tester.widget(find.descendant(of: badge, matching: find.byType(ClipRRect)));
-        expect(clip.borderRadius, BorderRadius.circular(8));
+        expect(clip.borderRadius, BorderRadius.circular(10));
         expect(tester.getRect(badge).right, lessThan(tester.getRect(find.textContaining('Sesión s', findRichText: true)).left));
       });
     }

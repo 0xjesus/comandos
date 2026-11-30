@@ -63,13 +63,29 @@ List<BoxShadow>? projectHalo(Color color, double b) => b <= 0
 /// desktop named a look. The halo, the working ring and its time use it.
 Color projectColor(ProjectLook? look) => look == null ? Orbita.brand : look.tint ?? look.mono;
 
+/// «H · como Android»: a project icon is a rounded square whose corner radius is
+/// 30 % of its side, in whole pixels like the web (20 → 6, 32 → 10).
+double projectRadius(double size) => (size * .3).roundToDouble();
+
+/// A bare (transparent) logo's side, as a share of its square.
+const double projectBareScale = .78;
+
+/// The square behind a bare logo: the project's color mixed 26 % into #10141D
+/// (CSS `color-mix(in srgb, <color> 26%, #10141d)`). A logo in dark ink goes on
+/// a light square instead: 10 % into #EEF1F6, like the web.
+Color projectBareColor(ProjectLook? look) => look != null && look.dark
+    ? Color.lerp(const Color(0xFFEEF1F6), projectColor(look), .10)!
+    : Color.lerp(const Color(0xFF10141D), projectColor(look), .26)!;
+
 /// Whether a session's project shows its color: its tab or row is the open one,
 /// or the session is at work. Its tint (Ajustes › teñido) follows the same rule.
 bool projectLit({required bool open, required FeedMark mark}) => open || mark == FeedMark.working;
 
 /// `.proj-ic` (crates/comandos-web-view/src/session_feed.rs `project_icon`): the
-/// project's icon as a rounded square of [size] (radius a quarter of it): 20 in a
-/// tab chip, 32 in a «Sesiones» row. Without an icon, or when it does not decode,
+/// project's icon as a rounded square of [size] ([projectRadius]: 30 % of it): 20
+/// in a tab chip, 32 in a «Sesiones» row. «H · como Android»: a `full` icon fills
+/// the square edge to edge (cover); a bare logo sits centred at
+/// [projectBareScale] of it on [projectBareColor]. Without an icon, or when it does not decode,
 /// its two letters in white bold on its `mono` color. Before the desktop named a
 /// look, the initials of [label] on the neutral avatar face. Never blank.
 ///
@@ -156,7 +172,7 @@ class _ProjectBadgeState extends State<ProjectBadge> with TickerProviderStateMix
     final Widget face = _face();
     final ProjectLook? look = widget.look;
     final Color halo = projectColor(look);
-    final BorderRadius radius = BorderRadius.circular((widget.size * .25).roundToDouble());
+    final BorderRadius radius = BorderRadius.circular(projectRadius(widget.size));
     // Always one DecoratedBox (no shadow at rest) and one ColorFiltered (identity
     // when lit), so the image keeps its state when the session starts or stops
     // working. The shadow paints outside the box: the layout never changes.
@@ -183,34 +199,48 @@ class _ProjectBadgeState extends State<ProjectBadge> with TickerProviderStateMix
 
   Widget _face() {
     final double size = widget.size;
-    final BorderRadius radius = BorderRadius.circular((size * .25).roundToDouble());
-    final ProjectImage? img = widget.look == null ? null : widget.image;
-    if (img == null) return _letters(radius);
+    final BorderRadius radius = BorderRadius.circular(projectRadius(size));
+    final ProjectLook? look = widget.look;
+    final ProjectImage? img = look == null ? null : widget.image;
+    if (look == null || img == null) return _letters(radius);
     Widget fallback(BuildContext context, Object error, StackTrace? stack) => _letters(radius);
+    // «H · como Android»: full → cover, edge to edge; bare → contain at 78 % on
+    // the project's color.
+    final bool full = look.full;
+    final double side = full ? size : size * projectBareScale;
+    final BoxFit fit = full ? BoxFit.cover : BoxFit.contain;
+    final Widget picture = img.svg
+        ? SvgPicture.memory(
+            img.bytes,
+            width: side,
+            height: side,
+            fit: fit,
+            excludeFromSemantics: true,
+            errorBuilder: fallback,
+          )
+        : Image.memory(
+            img.bytes,
+            width: side,
+            height: side,
+            fit: fit,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+            excludeFromSemantics: true,
+            errorBuilder: fallback,
+          );
     return ClipRRect(
       key: const ValueKey<String>('proj-img'),
       borderRadius: radius,
-      child: SizedBox.square(
-        dimension: size,
-        child: img.svg
-            ? SvgPicture.memory(
-                img.bytes,
-                width: size,
-                height: size,
-                excludeFromSemantics: true,
-                errorBuilder: fallback,
-              )
-            : Image.memory(
-                img.bytes,
-                width: size,
-                height: size,
-                fit: BoxFit.contain,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.medium,
-                excludeFromSemantics: true,
-                errorBuilder: fallback,
-              ),
-      ),
+      child: full
+          ? SizedBox.square(dimension: size, child: picture)
+          : Container(
+              key: const ValueKey<String>('proj-bare'),
+              width: size,
+              height: size,
+              alignment: Alignment.center,
+              color: projectBareColor(look),
+              child: picture,
+            ),
     );
   }
 

@@ -12,7 +12,8 @@ import '../../core/polling/poller.dart';
 
 // Each session's project icon (crates/comandos-server/src/dash/native/project_icons.rs):
 // `GET /project-icons` names, per tmux session, the key of the project's icon file
-// (or null), its two letters, its `mono` color and its `tint`; `POST /project-icon
+// (or null), its two letters, its `mono` color, its `tint` and whether the icon is
+// `full` (fills its square) or a bare logo; `POST /project-icon
 // {"k"}` hands the file as a `data:` URL. A key changes when the file does, so an
 // image is fetched once per key and kept (in memory and on disk).
 
@@ -26,7 +27,15 @@ Color? parseHexColor(Object? value) {
 /// How one session's project shows itself.
 @immutable
 class ProjectLook {
-  const ProjectLook({this.key, this.project = '', this.letters = '', this.mono = fallbackMono, this.tint});
+  const ProjectLook({
+    this.key,
+    this.project = '',
+    this.letters = '',
+    this.mono = fallbackMono,
+    this.tint,
+    this.full = true,
+    this.dark = false,
+  });
 
   /// Key of the icon file, or null when the project has none.
   final String? key;
@@ -39,6 +48,14 @@ class ProjectLook {
   /// The icon's own color (rows and tabs take it when Ajustes asks); null when the
   /// server's was not a color.
   final Color? tint;
+
+  /// «H · como Android»: the icon has its own background and fills its square
+  /// edge to edge. False for a bare (transparent) logo, drawn smaller on a square
+  /// of the project's color. An older server says nothing: full.
+  final bool full;
+
+  /// A bare logo drawn in dark ink: it goes on a light square, not a dark one.
+  final bool dark;
 
   /// The web's fallback when `mono` is not a real color.
   static const Color fallbackMono = Color(0xFF3A4256);
@@ -54,6 +71,8 @@ class ProjectLook {
       letters: letters is String ? letters : '',
       mono: parseHexColor(json['mono']) ?? fallbackMono,
       tint: parseHexColor(json['tint']),
+      full: json['full'] != false,
+      dark: json['dark'] == true,
     );
   }
 
@@ -64,10 +83,12 @@ class ProjectLook {
       other.project == project &&
       other.letters == letters &&
       other.mono == mono &&
-      other.tint == tint;
+      other.tint == tint &&
+      other.full == full &&
+      other.dark == dark;
 
   @override
-  int get hashCode => Object.hash(key, project, letters, mono, tint);
+  int get hashCode => Object.hash(key, project, letters, mono, tint, full, dark);
 }
 
 /// One icon file: PNG and ICO go to `Image.memory`, SVG to `SvgPicture.memory`.

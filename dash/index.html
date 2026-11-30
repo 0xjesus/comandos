@@ -1651,6 +1651,12 @@ html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-p
    la herramienta queda gris y chico junto al modelo. */
 .proj-ic{display:inline-grid;place-items:center;flex:none;overflow:hidden;background:var(--panel2);line-height:0}
 .proj-ic img{width:100%;height:100%;object-fit:contain;display:block}
+/* «H · como Android»: el ícono llena su cuadrito hasta el borde; un logo
+   transparente va al 78 % sobre un cuadrito de su color. */
+.proj-ic.full img{object-fit:cover}
+.proj-ic.bare{background:color-mix(in srgb,var(--pc,var(--brand)) 26%,#10141d)}
+.proj-ic.bare img{width:78%;height:78%}
+.proj-ic.bare.dark{background:color-mix(in srgb,var(--pc,var(--brand)) 10%,#EEF1F6)}
 .proj-ic.mono{color:#fff;font:700 10px/1 var(--sans);letter-spacing:.02em;line-height:1}
 .apptab .tlogo{margin-right:7px}
 .apptab .mdl .plogo,#cv-head .cv-title span .plogo,#cv-dock .cv-pane .plogo{filter:grayscale(1) brightness(1.35);opacity:.55}

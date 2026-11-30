@@ -613,6 +613,11 @@ pub struct Look {
     pub letters: String,
     pub mono: String,
     pub tint: String,
+    /// The icon fills its square («H · como Android»): edge to edge. A bare logo
+    /// goes smaller on a square of its colour.
+    pub full: bool,
+    /// A bare logo in dark ink: it goes on a light square.
+    pub dark: bool,
 }
 
 /// Every session's [`Look`] and whether rows and tabs are tinted.
@@ -633,11 +638,14 @@ fn halo_color(look: &Look) -> String {
 }
 
 /// The project's icon (or its letters) as a square of `px`: tabs (20) and rows (32).
+/// «H · como Android»: a rounded square every icon fills to the edge; a bare
+/// (transparent) logo sits at 78 % on a square of its colour.
 pub fn project_icon(look: &Look, px: u32) -> String {
-    let radius = (px as f32 * 0.25).round() as u32;
+    let radius = (px as f32 * 0.3).round() as u32;
     match look.src.as_deref().filter(|s| s.starts_with("data:image/")) {
         Some(src) => format!(
-            "<span class=\"proj-ic\" style=\"width:{px}px;height:{px}px;border-radius:{radius}px{}\"><img src=\"{}\" alt=\"\" draggable=\"false\"></span>",
+            "<span class=\"proj-ic{}\" style=\"width:{px}px;height:{px}px;border-radius:{radius}px{}\"><img src=\"{}\" alt=\"\" draggable=\"false\"></span>",
+            if look.full { " full" } else if look.dark { " bare dark" } else { " bare" },
             halo_color(look),
             esc(src)
         ),
@@ -743,7 +751,7 @@ mod tests {
     fn rows_show_the_project_icon_or_its_letters_and_tint_only_when_asked() {
         let e = Entry { session: "s1".into(), label: "Relotto".into(), agent: "claude".into(), ..Default::default() };
         let mut looks = Looks::default();
-        looks.by_session.insert("s1".into(), Look { src: Some("data:image/png;base64,AAA".into()), letters: "RE".into(), mono: "#8d3835".into(), tint: "#39752e".into() });
+        looks.by_session.insert("s1".into(), Look { src: Some("data:image/png;base64,AAA".into()), letters: "RE".into(), mono: "#8d3835".into(), tint: "#39752e".into(), full: true, dark: false });
         let row = row_with_look(&e, 0.0, false, false, false, &looks);
         assert!(row.contains("<img src=\"data:image/png;base64,AAA\""), "{row}");
         assert!(!row.contains("fs-ag") && !row.contains("--ptint") && row.contains("style=\"--pc:#39752e\""), "no tool badge, no tint: {row}");
@@ -752,7 +760,15 @@ mod tests {
         looks.by_session.get_mut("s1").unwrap().src = None;
         let fallback = row_with_look(&e, 0.0, false, false, false, &looks);
         assert!(fallback.contains("proj-ic mono") && fallback.contains("background:#8d3835") && fallback.contains(">RE</span>"), "{fallback}");
-        assert!(project_icon(&Look { src: Some("javascript:x".into()), letters: "X".into(), mono: "red;x".into(), tint: String::new() }, 20).contains("background:#3a4256"), "only data images and real colors");
+        // «H · como Android»: an icon with its own background fills the square; a bare
+        // logo goes on a square of its colour.
+        let mut logo = Look { src: Some("data:image/svg+xml;base64,AA".into()), letters: "ME".into(), mono: "#556677".into(), tint: "#c9d400".into(), full: true, dark: false };
+        assert!(project_icon(&logo, 20).contains("class=\"proj-ic full\"") && project_icon(&logo, 20).contains("border-radius:6px"));
+        logo.full = false;
+        assert!(project_icon(&logo, 32).contains("class=\"proj-ic bare\"") && project_icon(&logo, 32).contains("--pc:#c9d400"));
+        logo.dark = true;
+        assert!(project_icon(&logo, 32).contains("class=\"proj-ic bare dark\""));
+        assert!(project_icon(&Look { src: Some("javascript:x".into()), letters: "X".into(), mono: "red;x".into(), tint: String::new(), full: false, dark: false }, 20).contains("background:#3a4256"), "only data images and real colors");
     }
     use scraper::{Html, Selector};
     use serde_json::json;

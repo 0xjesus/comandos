@@ -348,7 +348,21 @@ impl App {
                 app.t17.looks_busy.set(false);
                 let Some((looks, images)) = result else { return };
                 for (key, src) in images {
-                    if let Some(pixbuf) = ui::icons::data_pixbuf(&src, 18) {
+                    // «H · como Android»: the session's look says whether the icon
+                    // fills its square or is a bare logo on its colour.
+                    let look = looks
+                        .get("icons")
+                        .and_then(Value::as_object)
+                        .and_then(|all| all.values().find(|v| v.get("k").and_then(Value::as_str) == Some(key.as_str())));
+                    let full = look.and_then(|l| l.get("full")).and_then(Value::as_bool).unwrap_or(true);
+                    let dark = look.and_then(|l| l.get("dark")).and_then(Value::as_bool).unwrap_or(false);
+                    let color = look
+                        .and_then(|l| l.get("tint").and_then(Value::as_str).filter(|c| c.len() == 7).or_else(|| l.get("mono").and_then(Value::as_str)))
+                        .unwrap_or("#8B7CFF")
+                        .to_owned();
+                    if let Some(raw) = ui::icons::data_pixbuf(&src, 36)
+                        && let Some(pixbuf) = ui::icons::shaped_pixbuf(&raw, 18, full, dark, &color)
+                    {
                         app.t17.icons.borrow_mut().insert(key, pixbuf);
                     }
                 }

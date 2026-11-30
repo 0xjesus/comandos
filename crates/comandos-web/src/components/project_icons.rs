@@ -110,7 +110,7 @@ mod web {
                 if !key.is_empty() {
                     keys.insert(session.clone(), key.clone());
                 }
-                by_session.insert(session.clone(), Look { src: src.get(&key).cloned(), letters: s("letters"), mono: s("mono"), tint: s("tint") });
+                by_session.insert(session.clone(), Look { src: src.get(&key).cloned(), letters: s("letters"), mono: s("mono"), tint: s("tint"), full: v.get("full").and_then(serde_json::Value::as_bool).unwrap_or(true), dark: v.get("dark").and_then(serde_json::Value::as_bool).unwrap_or(false) });
             }
         }
         let tint = list.get("tint").and_then(serde_json::Value::as_bool).unwrap_or(false);
@@ -303,7 +303,7 @@ mod web {
             return;
         };
         let preview = match e.kind.as_str() {
-            "letters" | "emoji" => project_icon(&Look { src: None, letters: e.text.clone(), mono: e.color.clone(), tint: e.color.clone() }, 40),
+            "letters" | "emoji" => project_icon(&Look { src: None, letters: e.text.clone(), mono: e.color.clone(), tint: e.color.clone(), full: true, dark: false }, 40),
             "image" if !e.data.is_empty() => project_icon(&Look { src: Some(e.data.clone()), ..Default::default() }, 40),
             "folder" => e.candidates.iter().find(|c| c.0 == e.file).map(|c| project_icon(&Look { src: Some(c.2.clone()), ..Default::default() }, 40)).unwrap_or_else(|| "<span class=\"pi-empty\">?</span>".into()),
             _ => looks().and_then(|l| l.by_session.get(&e.session).cloned()).map(|l| project_icon(&l, 40)).unwrap_or_default(),
@@ -462,7 +462,7 @@ mod web {
                     let Some(e) = EDIT.with(|e| e.borrow().clone()) else { return Ok(JsValue::UNDEFINED) };
                     let head = query(&id("pi-editor"), ".pi-head .proj-ic");
                     if truthy(&head) {
-                        let html = project_icon(&Look { src: None, letters: e.text.clone(), mono: e.color.clone(), tint: String::new() }, 40);
+                        let html = project_icon(&Look { src: None, letters: e.text.clone(), mono: e.color.clone(), tint: String::new(), full: true, dark: false }, 40);
                         let _ = set(&head, "outerHTML", &html.into());
                     }
                 }

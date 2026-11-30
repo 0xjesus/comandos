@@ -111,11 +111,17 @@ pub struct Look {
     pub letters: String,
     pub mono: String,
     pub tint: String,
+    /// The icon fills its square to the edges (a favicon or app icon with its own
+    /// background, or letters): it is shown edge to edge, like an Android icon.
+    /// A transparent logo is not: it goes, smaller, on a square of its colour.
+    pub full: bool,
+    /// A bare logo drawn in dark ink: it goes on a light square, not a dark one.
+    pub dark: bool,
 }
 
 impl Look {
     fn json(&self) -> Value {
-        json!({"k": self.key, "project": self.project, "letters": self.letters, "mono": self.mono, "tint": self.tint, "custom": self.custom})
+        json!({"k": self.key, "project": self.project, "letters": self.letters, "mono": self.mono, "tint": self.tint, "custom": self.custom, "full": self.full, "dark": self.dark})
     }
 }
 
@@ -191,6 +197,165 @@ fn dominant(pixels: impl Iterator<Item = (u8, u8, u8, u8)>) -> Option<String> {
         w += weight;
     }
     (w > 0.5).then(|| hex(r / w, g / w, b / w))
+}
+
+/// Whether an image covers its square: the middle of each edge (a little inside,
+/// so rounded corners do not count) is opaque on at least three sides.
+fn edges_opaque(w: usize, h: usize, alpha: impl Fn(usize, usize) -> u8) -> bool {
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let (ix, iy) = ((w / 25).max(1).min(w - 1), (h / 25).max(1).min(h - 1));
+    let points = [(w / 2, iy), (w / 2, h - 1 - iy), (ix, h / 2), (w - 1 - ix, h / 2)];
+    points.iter().filter(|&&(x, y)| alpha(x, y) >= 200).count() >= 3
+}
+
+/// Whether the visible pixels are dark on average (relative luminance under 0.35).
+fn ink_dark(pixels: impl Iterator<Item = (u8, u8, u8, u8)>) -> bool {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for (r, g, b, a) in pixels {
+        if a < 128 {
+            continue;
+        }
+        sum += (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0;
+        n += 1.0;
+    }
+    n > 0.0 && sum / n < 0.35
+}
+
+fn png_pixels(bytes: &[u8]) -> Option<Vec<(u8, u8, u8, u8)>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..info.buffer_size()];
+    Some(match info.color_type {
+        png::ColorType::Rgba => data.chunks_exact(4).map(|p| (p[0], p[1], p[2], p[3])).collect(),
+        png::ColorType::Rgb => data.chunks_exact(3).map(|p| (p[0], p[1], p[2], 255)).collect(),
+        png::ColorType::GrayscaleAlpha => data.chunks_exact(2).map(|p| (p[0], p[0], p[0], p[1])).collect(),
+        png::ColorType::Grayscale => data.iter().map(|&v| (v, v, v, 255)).collect(),
+        _ => return None,
+    })
+}
+
+/// An SVG drawn in dark ink: the colours it names are dark on average, or it names
+/// none (SVG paints black by default).
+fn svg_dark(text: &str) -> bool {
+    let mut lum = Vec::new();
+    for (i, _) in text.match_indices('#') {
+        let run: String = text[i + 1..].chars().take_while(char::is_ascii_hexdigit).collect();
+        let full = match run.len() {
+            6 => run,
+            3 => run.chars().flat_map(|c| [c, c]).collect(),
+            _ => continue,
+        };
+        if i > 0 && text.as_bytes()[i - 1] == b'(' {
+            continue;
+        }
+        let v = |k: usize| u8::from_str_radix(&full[k..k + 2], 16).map(f64::from).unwrap_or(0.0) / 255.0;
+        lum.push(0.2126 * v(0) + 0.7152 * v(2) + 0.0722 * v(4));
+    }
+    let white = ["fill=\"white\"", "fill=\"#fff\"", "fill:white", "currentColor"].iter().any(|w| text.contains(w));
+    if lum.is_empty() {
+        return !white;
+    }
+    lum.iter().sum::<f64>() / (lum.len() as f64) < 0.35
+}
+
+fn icon_dark(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("svg") => svg_dark(&String::from_utf8_lossy(&bytes)),
+        Some("ico") => false,
+        _ => png_pixels(&bytes).is_some_and(|p| ink_dark(p.into_iter())),
+    }
+}
+
+fn png_full(bytes: &[u8]) -> Option<bool> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let step = match info.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::GrayscaleAlpha => 2,
+        _ => return Some(true),
+    };
+    let data = &buf[..info.buffer_size()];
+    Some(edges_opaque(w, h, |x, y| data.get((y * w + x) * step + step - 1).copied().unwrap_or(0)))
+}
+
+/// An SVG covers its square when its first shape is a rectangle (or a circle) as
+/// big as the drawing.
+fn svg_full(text: &str) -> bool {
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let at = tag.find(&format!(" {name}="))? + name.len() + 2;
+        let quote = tag[at..].chars().next()?;
+        let rest = &tag[at + 1..];
+        Some(rest[..rest.find(quote)?].to_owned())
+    };
+    let num = |v: Option<String>| v.and_then(|v| v.trim_end_matches("px").parse::<f64>().ok());
+    let Some(open) = text.find("<svg") else { return false };
+    let head = &text[open..open + text[open..].find('>').unwrap_or(0)];
+    let (vw, vh) = match attr(head, "viewBox").map(|v| v.split([' ', ',']).filter(|p| !p.is_empty()).filter_map(|p| p.parse::<f64>().ok()).collect::<Vec<_>>()) {
+        Some(v) if v.len() == 4 => (v[2], v[3]),
+        _ => (num(attr(head, "width")).unwrap_or(0.0), num(attr(head, "height")).unwrap_or(0.0)),
+    };
+    let body = &text[open + head.len()..];
+    let shape = ["<rect", "<circle", "<path", "<g", "<ellipse", "<polygon", "<text", "<image", "<use"]
+        .iter()
+        .filter_map(|t| body.find(t).map(|i| (i, *t)))
+        .min_by_key(|(i, _)| *i);
+    let Some((i, kind)) = shape else { return false };
+    let tag = &body[i..i + body[i..].find('>').unwrap_or(0)];
+    let big = |v: Option<String>, whole: f64| match v {
+        Some(v) if v.trim().ends_with('%') => v.trim().trim_end_matches('%').parse::<f64>().is_ok_and(|p| p >= 90.0),
+        v => whole > 0.0 && num(v).is_some_and(|n| n >= whole * 0.9),
+    };
+    match kind {
+        "<rect" => big(attr(tag, "width"), vw) && big(attr(tag, "height"), vh),
+        "<circle" => num(attr(tag, "r")).is_some_and(|r| vw > 0.0 && r * 2.0 >= vw * 0.9),
+        _ => false,
+    }
+}
+
+fn ico_full(bytes: &[u8]) -> Option<bool> {
+    let count = u16::from_le_bytes([*bytes.get(4)?, *bytes.get(5)?]) as usize;
+    let mut best: Option<(u32, usize, usize)> = None;
+    for i in 0..count.min(32) {
+        let e = bytes.get(6 + i * 16..6 + i * 16 + 16)?;
+        let side = if e[0] == 0 { 256 } else { u32::from(e[0]) };
+        let size = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
+        let at = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
+        if best.is_none_or(|(s, _, _)| side > s) {
+            best = Some((side, at, size));
+        }
+    }
+    let (_, at, size) = best?;
+    let img = bytes.get(at..at.checked_add(size)?)?;
+    if img.starts_with(b"\x89PNG") {
+        return png_full(img);
+    }
+    let header = u32::from_le_bytes(img.get(0..4)?.try_into().ok()?) as usize;
+    let bpp = u16::from_le_bytes(img.get(14..16)?.try_into().ok()?);
+    if bpp != 32 {
+        return Some(true);
+    }
+    let w = i32::from_le_bytes(img.get(4..8)?.try_into().ok()?).unsigned_abs() as usize;
+    let pixels = img.get(header..header + w * w * 4)?;
+    Some(edges_opaque(w, w, |x, y| pixels.get((y * w + x) * 4 + 3).copied().unwrap_or(0)))
+}
+
+fn icon_full(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("svg") => svg_full(&String::from_utf8_lossy(&bytes)),
+        Some("ico") => ico_full(&bytes).unwrap_or(false),
+        _ => png_full(&bytes).unwrap_or(false),
+    }
 }
 
 fn png_color(bytes: &[u8]) -> Option<String> {
@@ -306,14 +471,17 @@ pub fn look(cwd: &Path, home: &Path, custom: Option<&Value>) -> (Look, Option<Pa
             let shown: String = text("text").trim().chars().take(if kind == "emoji" { 8 } else { 2 }).collect();
             let shown = if kind == "letters" { shown.to_uppercase() } else { shown };
             let c = color.unwrap_or_else(|| mono.clone());
-            return (Look { key: None, custom: kind.into(), letters: shown, project, mono: c.clone(), tint: c }, None);
+            let full = kind == "letters";
+            return (Look { key: None, custom: kind.into(), letters: shown, project, mono: c.clone(), tint: c, full, dark: false }, None);
         }
         "file" => {
             let path = PathBuf::from(text("file"));
             if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_BYTES) {
                 let key = key_of(&path);
                 let tint = color.clone().or_else(|| icon_color(&path)).unwrap_or_else(|| mono.clone());
-                return (Look { key, custom: "file".into(), letters: letters(&project), project, mono: color.unwrap_or(mono), tint }, Some(path));
+                let full = icon_full(&path);
+                let dark = !full && icon_dark(&path);
+                return (Look { key, custom: "file".into(), letters: letters(&project), project, mono: color.unwrap_or(mono), tint, full, dark }, Some(path));
             }
         }
         _ => {}
@@ -321,7 +489,10 @@ pub fn look(cwd: &Path, home: &Path, custom: Option<&Value>) -> (Look, Option<Pa
     let icon = find_icon(&root);
     let key = icon.as_deref().and_then(key_of);
     let tint = icon.as_deref().and_then(icon_color).unwrap_or_else(|| mono.clone());
-    (Look { key, custom: String::new(), letters: letters(&project), project, mono, tint }, icon)
+    // No icon: the letters on their colour fill the square.
+    let full = icon.as_deref().is_none_or(icon_full);
+    let dark = !full && icon.as_deref().is_some_and(icon_dark);
+    (Look { key, custom: String::new(), letters: letters(&project), project, mono, tint, full, dark }, icon)
 }
 
 #[derive(Default)]
@@ -616,6 +787,37 @@ mod tests {
             w.write_image_data(&[47, 111, 224, 255, 0, 0, 0, 0]).unwrap();
         }
         assert_eq!(png_color(&png_bytes).as_deref(), Some("#2f6fe0"));
+    }
+
+    #[test]
+    fn an_icon_with_its_own_background_fills_the_square_and_a_bare_logo_does_not() {
+        // A square with rounded corners counts as filling it; a bare mark does not.
+        assert!(svg_full(r##"<svg viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#1FA463"/><path d="M1 1"/></svg>"##));
+        assert!(svg_full(r##"<svg xmlns="x" viewBox="0 0 512 512"><defs></defs><rect width="100%" height="100%" fill="#111"/></svg>"##));
+        assert!(svg_full(r##"<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#000"/></svg>"##));
+        assert!(!svg_full(r##"<svg viewBox="0 0 24 24"><path d="M1 17l5-9" stroke="#E5F21A"/></svg>"##));
+        assert!(!svg_full(r##"<svg viewBox="0 0 24 24"><rect x="8" y="8" width="8" height="8"/></svg>"##));
+        // A black mark goes on a light square; a white or bright one on a dark one.
+        assert!(svg_dark(r##"<svg viewBox="0 0 24 24"><path d="M1 1"/></svg>"##));
+        assert!(svg_dark(r##"<svg><path fill="#111" d="M1 1"/></svg>"##));
+        assert!(svg_dark(r##"<svg><path fill="#000" d="M1 1"/></svg>"##));
+        assert!(!svg_dark(r##"<svg><path fill="#E5F21A" d="M1 1"/></svg>"##));
+        assert!(!svg_dark(r##"<svg><path fill="white" d="M1 1"/></svg>"##));
+        assert!(ink_dark([(10, 10, 10, 255), (0, 0, 0, 0)].into_iter()));
+        assert!(!ink_dark([(240, 240, 240, 255)].into_iter()));
+        let png_of = |w: u32, h: u32, px: &[u8]| {
+            let mut out = Vec::new();
+            let mut e = png::Encoder::new(&mut out, w, h);
+            e.set_color(png::ColorType::Rgba);
+            e.set_depth(png::BitDepth::Eight);
+            e.write_header().unwrap().write_image_data(px).unwrap();
+            out
+        };
+        let solid: Vec<u8> = (0..25 * 25).flat_map(|_| [10, 20, 30, 255]).collect();
+        assert_eq!(png_full(&png_of(25, 25, &solid)), Some(true));
+        let mut dot = vec![0u8; 25 * 25 * 4];
+        dot[(12 * 25 + 12) * 4 + 3] = 255;
+        assert_eq!(png_full(&png_of(25, 25, &dot)), Some(false));
     }
 
     #[test]
