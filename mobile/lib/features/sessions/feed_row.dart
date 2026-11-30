@@ -24,12 +24,17 @@ class FeedRow extends StatelessWidget {
     required this.onTap,
     this.active = false,
     this.quoteLines = 3,
+    this.workFor,
   });
 
   final SessionSummary entry;
 
   /// Already formatted («ahora», «5 min», «3 h»).
   final String ago;
+
+  /// While it works: how long it has been at it («12 min», [feedWorkFor]),
+  /// shown instead of [ago] after the ring. Null: [ago] as always.
+  final String? workFor;
   final bool active;
   final VoidCallback onTap;
 
@@ -51,6 +56,7 @@ class FeedRow extends StatelessWidget {
     final bool strong = e.unread || ask;
     final String quote = feedQuote(e);
     final String prompt = feedPrompt(e);
+    final String? working = mark == FeedMark.working ? workFor : null;
     final Color quoteBar = switch (mark) {
       FeedMark.waiting => Orbita.brand,
       FeedMark.unread => Orbita.brand.withValues(alpha: .55),
@@ -79,25 +85,29 @@ class FeedRow extends StatelessWidget {
             style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, height: 1.35, color: Orbita.dim),
           ),
         ),
-        const SizedBox(width: 8),
-        Text(
-          ago,
-          style: TextStyle(
-            fontFamily: Orbita.sans,
-            fontSize: 11.5,
-            color: e.unread
-                ? Orbita.text
-                : mark == FeedMark.working
-                    ? Orbita.dim
-                    : Orbita.faint,
+        // At work, «cuánto lleva» takes the place of the age: ring + time,
+        // one group 6 px after the name that never shrinks.
+        if (working == null) ...<Widget>[
+          const SizedBox(width: 8),
+          Text(
+            ago,
+            style: TextStyle(
+              fontFamily: Orbita.sans,
+              fontSize: 11.5,
+              color: e.unread
+                  ? Orbita.text
+                  : mark == FeedMark.working
+                      ? Orbita.dim
+                      : Orbita.faint,
+            ),
           ),
-        ),
+        ],
         if (mark == FeedMark.unread) ...<Widget>[
           const SizedBox(width: 6),
           const _Dot(size: 6),
         ] else if (mark == FeedMark.working) ...<Widget>[
           const SizedBox(width: 6),
-          const WorkRing(size: 8),
+          WorkClock(key: const ValueKey<String>('work-clock'), color: projectColor(look), time: working),
         ],
       ],
     );
@@ -261,39 +271,147 @@ class _Dot extends StatelessWidget {
       );
 }
 
-/// The «working» K5 mark: a faint violet ring with a gap at the top. The web
-/// spins it; here it is still (no ticker: an idle feed schedules no frames).
-class WorkRing extends StatelessWidget {
+/// The «working» K5 mark: a ring with a gap at the top, in [color] (the
+/// project's, [projectColor]; else the faint violet). It turns once every
+/// [workRingPeriod] while it is on screen, which is only while its session
+/// works; still when animations are turned off.
+class WorkRing extends StatefulWidget {
   const WorkRing({super.key, this.size = 8, this.color});
 
   final double size;
   final Color? color;
 
   @override
+  State<WorkRing> createState() => _WorkRingState();
+}
+
+/// One turn of the working ring (the web's `fs-spin 1.1s linear infinite`).
+const Duration workRingPeriod = Duration(milliseconds: 1100);
+
+class _WorkRingState extends State<WorkRing> with SingleTickerProviderStateMixin {
+  /// Only while it spins; null (no ticker at all) with animations off.
+  AnimationController? _turn;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (!still && _turn == null) {
+      _turn = AnimationController(vsync: this, duration: workRingPeriod)..repeat();
+    } else if (still && _turn != null) {
+      _turn!.dispose();
+      _turn = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _turn?.dispose();
+    super.dispose();
+  }
+
+  // The turn only repaints the ring (CustomPaint's `repaint`): no widget
+  // rebuilds while it spins.
+  @override
   Widget build(BuildContext context) => SizedBox.square(
-        dimension: size,
-        child: CustomPaint(painter: _RingPainter(color ?? Orbita.brand.withValues(alpha: .6))),
+        dimension: widget.size,
+        child: CustomPaint(painter: _RingPainter(widget.color ?? Orbita.brand.withValues(alpha: .6), _turn)),
       );
 }
 
-class _RingPainter extends CustomPainter {
-  const _RingPainter(this.color);
+/// «F · Anillo del color + cuánto lleva»: a working session's mark — the
+/// spinning [WorkRing] in the project's [color] and, 4 px after it, how long it
+/// has been working ([feedWorkFor]) in the same color. One group that never
+/// shrinks or wraps; the text before it gives way instead.
+class WorkClock extends StatelessWidget {
+  const WorkClock({super.key, required this.color, this.ringSize = 8, this.time});
 
   final Color color;
+  final double ringSize;
+
+  /// «<1 min», «7 min», «1 h 05»; null: the ring alone.
+  final String? time;
+
+  /// 10.5 px mono with tabular figures, so the minutes never shift the layout.
+  static TextStyle style(Color color) => TextStyle(
+        fontFamily: Orbita.mono,
+        fontSize: 10.5,
+        height: 1.2,
+        color: color,
+        fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+      );
+
+  /// The widest time under an hour: the text keeps at least its width.
+  static const String widest = '59 min';
+
+  @override
+  Widget build(BuildContext context) {
+    final String? t = time;
+    final Widget ring = SizedBox.square(
+      dimension: ringSize,
+      child: Center(child: WorkRing(key: const ValueKey<String>('work-ring'), size: ringSize, color: color)),
+    );
+    if (t == null) return ring;
+    final TextStyle st = style(color);
+    final TextPainter tp = TextPainter(
+      // Measured as the Text below lays it out: over the inherited style.
+      text: TextSpan(text: widest, style: DefaultTextStyle.of(context).style.merge(st)),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final double minWidth = tp.width.ceilToDouble();
+    tp.dispose();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        ring,
+        const SizedBox(width: 4),
+        ConstrainedBox(
+          constraints: BoxConstraints(minWidth: minWidth),
+          child: Text(
+            t,
+            key: const ValueKey<String>('work-time'),
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.visible,
+            style: st,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RingPainter extends CustomPainter {
+  _RingPainter(this.color, this.turn) : super(repaint: turn);
+
+  final Color color;
+
+  /// How far into its turn (0–1); null: still, the gap at the top.
+  final Animation<double>? turn;
 
   @override
   void paint(Canvas canvas, Size size) {
     const double w = 1.5;
+    const double pi = 3.141592653589793;
+    final double a = (turn?.value ?? 0) * 2 * pi;
+    if (a != 0) {
+      final Offset c = size.center(Offset.zero);
+      canvas
+        ..translate(c.dx, c.dy)
+        ..rotate(a)
+        ..translate(-c.dx, -c.dy);
+    }
     final Rect r = (Offset.zero & size).deflate(w / 2);
     final Paint p = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = w;
     // border-top transparent: the quarter around 12 o'clock is missing.
-    const double pi = 3.141592653589793;
     canvas.drawArc(r, -pi / 4, pi * 1.5, false, p);
   }
 
   @override
-  bool shouldRepaint(_RingPainter old) => old.color != color;
+  bool shouldRepaint(_RingPainter old) => old.color != color || old.turn != turn;
 }

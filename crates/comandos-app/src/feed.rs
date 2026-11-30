@@ -73,6 +73,8 @@ pub struct FeedEntry {
     pub ask: Option<Ask>,
     /// Every agent pane of the session (`paneList`), for the focus shelf.
     pub pane_list: Vec<PaneFeed>,
+    /// Since when it works (epoch seconds, 0 when it does not): «cuánto lleva».
+    pub work_since: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +179,7 @@ pub fn parse_feed(value: &Value) -> Option<Feed> {
             reply: text(item, "reply"),
             ask: item.get("ask").and_then(parse_ask),
             pane_list: parse_panes(item.get("paneList")),
+            work_since: number(item, "workSince"),
             session: session.clone(),
         };
         out.sessions.insert(session, entry);
@@ -211,6 +214,20 @@ impl TileLook {
 
 /// K5: one violet, more intense = more urgent. `current_seen` is true when the
 /// session is the open tab of a focused window: its «unread» is being read now.
+/// How long a working session has been at it: «<1 min», «12 min», «1 h 05»
+/// (the same words as the web row and the phone).
+pub fn worked(now: f64, since: f64) -> String {
+    if since <= 0. || now <= 0. {
+        return String::new();
+    }
+    let minutes = ((now - since).max(0.) / 60.).floor() as u64;
+    match minutes {
+        0 => "<1 min".into(),
+        m if m < 60 => format!("{m} min"),
+        m => format!("{} h {:02}", m / 60, m % 60),
+    }
+}
+
 pub fn tile_look(feed: Option<&Feed>, session: &str, current_seen: bool) -> TileLook {
     let Some(feed) = feed else {
         return TileLook::TODAY;

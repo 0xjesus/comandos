@@ -354,6 +354,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       active: _shell.panelOpen ? null : _shell.active,
                       activeDetail: _activeDetail(),
                       activeAgent: _activeAgent(),
+                      activePane: _shell.pane,
                       onTap: (String s) {
                         // Picking a tab by hand leaves the queue.
                         _advance?.cancel();

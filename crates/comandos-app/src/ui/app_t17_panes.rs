@@ -387,7 +387,15 @@ impl App {
             // The halo takes the project's colour (its icon's, or its letters').
             let c = if s("tint").len() == 7 { s("tint") } else { s("mono") };
             let part = |i: usize| c.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map_or(0.55, |v| f64::from(v) / 255.0);
-            tab.set_project(&pixbuf, !lively, working, (part(1), part(3), part(5)));
+            let rgb = (part(1), part(3), part(5));
+            tab.set_project(&pixbuf, !lively, working, rgb);
+            // F · the ring in the project's colour and «cuánto lleva» after it.
+            let since = if working {
+                self.feed.feed.borrow().as_ref().and_then(|f| f.sessions.get(session)).map_or(0., |e| e.work_since)
+            } else {
+                0.
+            };
+            tab.set_work(since, Some(rgb));
         }
         let on = looks.get("tint").and_then(Value::as_bool).unwrap_or(false);
         let tint = s("tint");

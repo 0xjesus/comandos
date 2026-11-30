@@ -302,12 +302,41 @@ pub fn unread(draft: &Draft, seen: f64) -> bool {
         || (draft.state != State::Work && draft.ts > seen && !draft.reply.is_empty())
 }
 
+/// Cuándo empezó a trabajar cada sesión y cada pane («cuánto lleva»), recordado
+/// entre una lectura y otra. La primera vez que se ve trabajando se toma su último
+/// evento (`ts`); al dejar de trabajar se olvida.
+fn work_tracker() -> &'static std::sync::Mutex<HashMap<String, f64>> {
+    static WORK: std::sync::OnceLock<std::sync::Mutex<HashMap<String, f64>>> = std::sync::OnceLock::new();
+    WORK.get_or_init(Default::default)
+}
+
+fn work_since(map: &mut HashMap<String, f64>, key: String, working: bool, ts: f64, now: f64) -> Value {
+    if !working {
+        map.remove(&key);
+        return Value::Null;
+    }
+    let since = *map.entry(key).or_insert_with(|| if ts > 0.0 { ts.min(now) } else { now });
+    json!(since)
+}
+
 /// El cuerpo de GET `/session-feed`.
 pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Value {
+    let mut work = work_tracker().lock().unwrap_or_else(|e| e.into_inner());
     let sessions: Vec<Value> = drafts
         .iter()
         .map(|d| {
             let seen_at = seen.get(&d.session).copied().unwrap_or(0.0);
+            let since = work_since(&mut work, d.session.clone(), d.state == State::Work, d.ts, now);
+            let panes: Vec<Value> = d.pane_list.iter().map(|p| json!({
+                "pane": p.pane,
+                "state": p.state.name(),
+                "ts": p.ts,
+                "workSince": work_since(&mut work, format!("{}|{}", d.session, p.pane), p.state == State::Work, p.ts, now),
+                "agent": p.agent,
+                "model": p.model,
+                "account": p.account,
+                "reply": p.reply,
+            })).collect();
             json!({
                 "session": d.session,
                 "label": d.label,
@@ -322,15 +351,8 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
                 "prompt": d.prompt,
                 "reply": d.reply,
                 "ask": d.ask,
-                "paneList": d.pane_list.iter().map(|p| json!({
-                    "pane": p.pane,
-                    "state": p.state.name(),
-                    "ts": p.ts,
-                    "agent": p.agent,
-                    "model": p.model,
-                    "account": p.account,
-                    "reply": p.reply,
-                })).collect::<Vec<_>>(),
+                "workSince": since,
+                "paneList": panes,
             })
         })
         .collect();
@@ -673,13 +695,24 @@ mod tests {
             keys,
             [
                 "session", "label", "state", "unread", "ts", "seen", "pane", "panes", "agent",
-                "model", "prompt", "reply", "ask", "paneList"
+                "model", "prompt", "reply", "ask", "workSince", "paneList"
             ]
         );
         let panes = entry["paneList"].as_array().unwrap();
         assert_eq!(panes.len(), 1);
         assert_eq!(panes[0]["pane"], "%1");
         assert_eq!(panes[0]["state"], "ask");
+    }
+
+    #[test]
+    fn work_since_is_kept_while_it_works_and_forgotten_after() {
+        let mut map = HashMap::new();
+        // First seen working: its last event; later polls keep that start.
+        assert_eq!(work_since(&mut map, "s".into(), true, 100.0, 130.0), json!(100.0));
+        assert_eq!(work_since(&mut map, "s".into(), true, 125.0, 160.0), json!(100.0));
+        // It stops: forgotten; working again starts a new count.
+        assert_eq!(work_since(&mut map, "s".into(), false, 170.0, 170.0), Value::Null);
+        assert_eq!(work_since(&mut map, "s".into(), true, 0.0, 200.0), json!(200.0));
     }
 
     #[test]

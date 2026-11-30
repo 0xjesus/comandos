@@ -21,6 +21,7 @@ pub struct TabLabel {
     /// Its session works: a halo of `halo_rgb` breathes around the icon.
     working: Rc<Cell<bool>>,
     halo_rgb: Rc<Cell<(f64, f64, f64)>>,
+    glow_level: Rc<Cell<u8>>,
     pub name: gtk::EventBox,
     pub text: gtk::Label,
     pub favorite: Option<gtk::Button>,
@@ -32,6 +33,11 @@ pub struct TabLabel {
     pub marker: gtk::DrawingArea,
     look: Rc<Cell<crate::feed::TileLook>>,
     ring_angle: Rc<Cell<f64>>,
+    /// The working ring takes the project's colour (F · «Anillo del color»).
+    ring_rgb: Rc<Cell<Option<(f64, f64, f64)>>>,
+    /// «cuánto lleva»: minutes since the session started working, after the ring.
+    elapsed: gtk::Label,
+    work_since: Rc<Cell<f64>>,
     sticker: gtk::Label,
     state: Rc<RefCell<String>>,
     mark: Rc<RefCell<String>>,
@@ -69,20 +75,29 @@ impl TabLabel {
         text.set_xalign(0.);
         text.set_ellipsize(pango::EllipsizeMode::End);
         text.set_max_width_chars(24);
+        // The name keeps up to 10 letters when the tab is narrow; the model gives
+        // way first (it ellipsizes down to «…»).
+        text.set_width_chars(text.text().chars().count().min(10) as i32);
         text.style_context().add_class("tab-name");
         let name = gtk::EventBox::new();
         name.set_visible_window(false);
         name.add(&text);
-        row.pack_start(&name, true, true, 0);
+        // The name never takes the spare room: a spacer does, so a narrow tab cuts the
+        // model (ellipsized) only when there is really no room left, never with a gap.
+        row.pack_start(&name, false, false, 0);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        row.pack_start(&spacer, true, true, 0);
         let model_icon = gtk::Image::new();
         model_icon.set_no_show_all(true);
         row.pack_start(&model_icon, false, false, 0);
         let model = gtk::Label::new(None);
         model.set_xalign(0.);
         model.style_context().add_class("tab-model");
+        model.set_ellipsize(pango::EllipsizeMode::End);
         row.pack_start(&model, false, false, 0);
         let look = Rc::new(Cell::new(crate::feed::TileLook::TODAY));
         let ring_angle = Rc::new(Cell::new(0.));
+        let ring_rgb: Rc<Cell<Option<(f64, f64, f64)>>> = Rc::new(Cell::new(None));
         let marker = gtk::DrawingArea::new();
         marker.set_size_request(crate::feed::MARKER_SIZE, crate::feed::MARKER_SIZE);
         marker.set_valign(gtk::Align::Center);
@@ -91,12 +106,25 @@ impl TabLabel {
         {
             let look = look.clone();
             let angle = ring_angle.clone();
+            let rgb = ring_rgb.clone();
             marker.connect_draw(move |area, cr| {
-                draw_marker(area, cr, look.get().marker, angle.get());
+                draw_marker(area, cr, look.get().marker, angle.get(), rgb.get());
                 glib::Propagation::Stop
             });
         }
-        row.pack_start(&marker, false, false, 0);
+        // Ring and time are one group that never shrinks: the row's 8 px from the
+        // model, 4 px between ring and time, a fixed width so the digits do not jump.
+        let work = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        work.set_valign(gtk::Align::Center);
+        work.pack_start(&marker, false, false, 0);
+        let elapsed = gtk::Label::new(None);
+        elapsed.set_xalign(0.);
+        elapsed.set_width_chars(6);
+        elapsed.set_valign(gtk::Align::Center);
+        elapsed.style_context().add_class("tab-elapsed");
+        elapsed.set_no_show_all(true);
+        work.pack_start(&elapsed, false, false, 0);
+        row.pack_start(&work, false, false, 0);
         let sticker = gtk::Label::new(None);
         sticker.set_valign(gtk::Align::Center);
         sticker.style_context().add_class("tab-sticker");
@@ -162,6 +190,7 @@ impl TabLabel {
             hovered,
             working: Rc::new(Cell::new(false)),
             halo_rgb: Rc::new(Cell::new((0.55, 0.49, 1.0))),
+            glow_level: Rc::new(Cell::new(u8::MAX)),
             name,
             text,
             favorite,
@@ -172,6 +201,9 @@ impl TabLabel {
             marker,
             look,
             ring_angle,
+            ring_rgb,
+            elapsed,
+            work_since: Rc::new(Cell::new(0.)),
             sticker,
             state: Rc::new(RefCell::new(String::new())),
             mark: Rc::new(RefCell::new("none".into())),
@@ -200,6 +232,7 @@ impl TabLabel {
         self.project_calm.set(calm);
         self.working.set(working);
         self.halo_rgb.set(rgb);
+        self.glow_level.set(u8::MAX);
         show_project(&self.project, &self.project_art, calm, self.hovered.get(), None);
         self.project.show();
     }
@@ -208,7 +241,15 @@ impl TabLabel {
         if !self.working.get() || self.project_art.borrow().is_none() {
             return;
         }
+        // Ten levels of glow: the icon is redrawn only when the level changes (about
+        // 8 times a second), not on every tick; a smooth breath for a fraction of
+        // the CPU.
         let glow = 0.5 - 0.5 * (std::f64::consts::TAU * seconds / 2.4).cos();
+        let level = (glow * 10.).round() as u8;
+        if self.glow_level.replace(level) == level {
+            return;
+        }
+        let glow = f64::from(level) / 10.;
         show_project(&self.project, &self.project_art, self.project_calm.get(), self.hovered.get(), Some((glow, self.halo_rgb.get())));
     }
     pub fn widget(&self) -> gtk::Widget {
@@ -221,6 +262,7 @@ impl TabLabel {
     }
     pub fn set_text(&self, text: &str) {
         self.text.set_text(text);
+        self.text.set_width_chars(text.chars().count().min(10) as i32);
     }
     pub fn set_favorite(&self, value: bool) {
         if let Some(b) = &self.favorite {
@@ -283,6 +325,57 @@ impl TabLabel {
             context.remove_class(crate::feed::HIGHLIGHT_CLASS);
         }
     }
+    /// F · the ring in the project's colour and how long it has been working.
+    /// `since` is 0 when the session does not work (the time hides).
+    pub fn set_work(&self, since: f64, rgb: Option<(f64, f64, f64)>) {
+        if self.ring_rgb.replace(rgb) != rgb {
+            self.marker.queue_draw();
+        }
+        self.work_since.set(since);
+        self.show_elapsed();
+    }
+    pub fn ring_color(&self) -> Option<(f64, f64, f64)> {
+        self.ring_rgb.get()
+    }
+    fn show_elapsed(&self) {
+        let since = self.work_since.get();
+        let working = since > 0. && self.look.get().marker == crate::feed::Marker::Ring;
+        if !working {
+            if self.elapsed.is_visible() {
+                self.elapsed.hide();
+            }
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0., |d| d.as_secs_f64());
+        let text = crate::feed::worked(now, since);
+        // Painted in the project's colour, like the ring (markup, no provider per tab).
+        let markup = match self.ring_rgb.get() {
+            Some((r, g, b)) => {
+                let hex = |v: f64| (v.clamp(0., 1.) * 255.).round() as u8;
+                format!(
+                    "<span foreground=\"#{:02X}{:02X}{:02X}\">{}</span>",
+                    hex(r),
+                    hex(g),
+                    hex(b),
+                    glib::markup_escape_text(&text)
+                )
+            }
+            None => glib::markup_escape_text(&text).to_string(),
+        };
+        if self.elapsed.label() != markup {
+            self.elapsed.set_markup(&markup);
+            self.elapsed.set_tooltip_text(Some(&if self.english.get() {
+                format!("Working for {text}")
+            } else {
+                format!("Lleva {text} trabajando")
+            }));
+        }
+        if !self.elapsed.is_visible() {
+            self.elapsed.show();
+        }
+    }
     /// Advance the working ring; only redraws the 9 px slot.
     pub fn spin(&self, angle: f64) -> bool {
         if self.look.get().marker != crate::feed::Marker::Ring {
@@ -308,6 +401,9 @@ impl TabLabel {
     }
     pub fn paint(&self, seconds: f64) {
         self.breathe(seconds);
+        if self.work_since.get() > 0. {
+            self.show_elapsed();
+        }
         self.last_seconds.set(seconds);
         // Hecho / Aparcado / Esperando and «¿Hecho? ✓» are retired (11-oct).
         self.sticker.hide();
@@ -435,6 +531,7 @@ fn draw_marker(
     cr: &cairo::Context,
     marker: crate::feed::Marker,
     angle: f64,
+    project: Option<(f64, f64, f64)>,
 ) {
     use crate::feed::Marker;
     if marker == Marker::None {
@@ -453,13 +550,17 @@ fn draw_marker(
             let _ = cr.fill();
         }
         Marker::Ring => {
-            // 9 px ring, 1.5 px line, 60 % opacity, a quarter missing at the top.
-            cr.set_source_rgba(
-                color.red(),
-                color.green(),
-                color.blue(),
-                color.alpha() * 0.6,
-            );
+            // 9 px ring, 1.5 px line, a quarter missing at the top: in the
+            // project's colour at 85 %, or the theme's at 60 % without one.
+            match project {
+                Some((r, g, b)) => cr.set_source_rgba(r, g, b, 0.85),
+                None => cr.set_source_rgba(
+                    color.red(),
+                    color.green(),
+                    color.blue(),
+                    color.alpha() * 0.6,
+                ),
+            }
             cr.set_line_width(1.5);
             let quarter = std::f64::consts::FRAC_PI_4;
             let start = -quarter + angle;

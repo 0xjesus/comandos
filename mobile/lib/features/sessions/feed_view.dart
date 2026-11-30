@@ -4,6 +4,7 @@ import '../../core/api/api_errors.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import '../chat/pane_rows.dart';
 import 'feed_row.dart';
 import 'sections.dart';
 import 'sessions_controller.dart';
@@ -36,14 +37,16 @@ class _FeedViewState extends State<FeedView> {
 
   Widget _row(SessionSummary e, double now) {
     final String ago = feedAgo(now, e.ts);
+    final String? workFor = splitWorkFor(e, e.pane, now);
     final bool active = e.session == widget.active;
-    final String sig = '${SessionsController.feedSignature(e)}\u0002$ago\u0002$active';
+    final String sig = '${SessionsController.feedSignature(e)}\u0002$ago\u0002$workFor\u0002$active';
     final (String, Widget)? cached = _rows[e.session];
     if (cached != null && cached.$1 == sig) return cached.$2;
     final Widget w = FeedRow(
       key: ValueKey<String>('r:${e.session}'),
       entry: e,
       ago: ago,
+      workFor: workFor,
       active: active,
       onTap: () => widget.onOpen(e),
     );

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../core/api/api_client.dart';
 import '../../core/connection.dart';
 import '../../core/models/session_feed.dart';
+import '../sessions/sections.dart';
 
 /// One live pane of a session, from `GET /state?live=1` (the rows the web page
 /// polls as `S.list`; `chat_view.rs` `rows()`).
@@ -137,7 +138,7 @@ void savePane(String session, String pane) {
 /// «2 · Claude · opus-5.5»: the split [pane] of [e] the phone talks to (the
 /// number only on a split), else the feed's pane. Null without agent or model.
 String? splitLabel(SessionSummary e, String? pane) {
-  final (int i, int n, PaneRow r) = _splitPane(e, pane);
+  final (int i, int n, PaneRow r, _) = _splitPane(e, pane);
   final String l = paneLabel(r);
   if (n == 0) return l == 'Terminal' ? null : l;
   return n > 1 ? '${i + 1} · $l' : l;
@@ -147,17 +148,30 @@ String? splitLabel(SessionSummary e, String? pane) {
 /// for a plain terminal.
 String splitAgent(SessionSummary e, String? pane) => _splitPane(e, pane).$3.agent;
 
-/// Index, count and row of the split [pane] of [e] (count 0: no pane list,
-/// the feed's own pane).
-(int, int, PaneRow) _splitPane(SessionSummary e, String? pane) {
+/// Since when the split [pane] of [e] (the one [splitLabel] names) has been
+/// working, else since when the session has; null when neither works.
+double? splitWorkSince(SessionSummary e, String? pane) => _splitPane(e, pane).$4 ?? e.workSince;
+
+/// «cuánto lleva»: how long the split [pane] of [e] (else the session) has been
+/// working at [now] (the feed's clock), as [feedWorkFor] writes it. Null when
+/// the session is not working or the server does not say since when.
+String? splitWorkFor(SessionSummary e, String? pane, double now) {
+  if (feedMark(e) != FeedMark.working) return null;
+  final double? since = splitWorkSince(e, pane);
+  return since == null ? null : feedWorkFor(now, since);
+}
+
+/// Index, count, row and work start of the split [pane] of [e] (count 0: no
+/// pane list, the feed's own pane).
+(int, int, PaneRow, double?) _splitPane(SessionSummary e, String? pane) {
   final List<PaneSummary> panes = <PaneSummary>[...e.paneList]
     ..sort((PaneSummary a, PaneSummary b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
-  if (panes.isEmpty) return (0, 0, PaneRow(pane: e.pane ?? '', agent: e.agent, model: e.model));
+  if (panes.isEmpty) return (0, 0, PaneRow(pane: e.pane ?? '', agent: e.agent, model: e.model), e.workSince);
   int i = panes.indexWhere((PaneSummary p) => p.pane == pane);
   if (i < 0) i = panes.indexWhere((PaneSummary p) => p.pane == e.pane);
   if (i < 0) i = 0;
   final PaneSummary p = panes[i];
-  return (i, panes.length, PaneRow(pane: p.pane, agent: p.agent, model: p.model));
+  return (i, panes.length, PaneRow(pane: p.pane, agent: p.agent, model: p.model), p.workSince);
 }
 
 /// Polls the pane rows of one session while visible. The web page polls

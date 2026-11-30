@@ -10,6 +10,7 @@ import '../../core/models/ask_prompt.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import '../chat/pane_rows.dart';
 import '../sessions/feed_row.dart';
 import '../sessions/sections.dart';
 
@@ -110,7 +111,13 @@ class _PeekCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     IgnorePointer(
-                      child: FeedRow(entry: entry, ago: feedAgo(now, entry.ts), quoteLines: 4, onTap: () {}),
+                      child: FeedRow(
+                        entry: entry,
+                        ago: feedAgo(now, entry.ts),
+                        workFor: splitWorkFor(entry, entry.pane, now),
+                        quoteLines: 4,
+                        onTap: () {},
+                      ),
                     ),
                     if (options.isNotEmpty)
                       Padding(

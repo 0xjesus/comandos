@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -148,6 +150,7 @@ class TabChips extends StatefulWidget {
     required this.active,
     this.activeDetail,
     this.activeAgent,
+    this.activePane,
     required this.onTap,
     required this.onClose,
     required this.onLongPress,
@@ -163,6 +166,10 @@ class TabChips extends StatefulWidget {
   /// The tool of that split (its discreet mark on the active chip); the other
   /// chips take the pane the phone last picked, else the feed's.
   final String? activeAgent;
+
+  /// The split the phone talks to on the active chip when none was picked (its
+  /// «cuánto lleva» follows it, like [activeAgent]).
+  final String? activePane;
   final ValueChanged<String> onTap;
   final ValueChanged<TabEntry> onClose;
   final ValueChanged<String> onLongPress;
@@ -228,6 +235,7 @@ class _TabChipsState extends State<TabChips> {
         : e == null
             ? ''
             : splitAgent(e, savedPanes[t.session]);
+    final String? pane = savedPanes[t.session] ?? (on ? widget.activePane : null);
     return TabChip(
       key: _keys.putIfAbsent(t.session, GlobalKey.new),
       tab: t,
@@ -235,6 +243,7 @@ class _TabChipsState extends State<TabChips> {
       on: on,
       detail: on ? widget.activeDetail : null,
       agent: agent,
+      workFor: e == null ? null : splitWorkFor(e, pane, widget.feed!.now),
       onTap: () => widget.onTap(t.session),
       onClose: () => widget.onClose(t),
       onLongPress: () => widget.onLongPress(t.session),
@@ -282,6 +291,7 @@ class TabChip extends StatelessWidget {
     required this.on,
     this.detail,
     this.agent = '',
+    this.workFor,
     required this.onTap,
     required this.onClose,
     required this.onLongPress,
@@ -297,6 +307,10 @@ class TabChip extends StatelessWidget {
   /// The tool of the session (`claude`, `codex`…): its discreet mark. Empty: a
   /// plain terminal, no mark.
   final String agent;
+
+  /// While it works: how long it has been at it («12 min», [feedWorkFor]),
+  /// after the ring. Null: the ring alone.
+  final String? workFor;
   final VoidCallback onTap;
   final VoidCallback onClose;
   final VoidCallback onLongPress;
@@ -325,8 +339,8 @@ class TabChip extends StatelessWidget {
     final Widget? markWidget = switch (mark) {
       FeedMark.waiting => const _MarkDot(color: Orbita.onBrand),
       FeedMark.unread => const _MarkDot(color: Orbita.brand),
-      FeedMark.working => const WorkRing(size: 9),
-      FeedMark.none => null,
+      // Working: [WorkClock], below.
+      FeedMark.working || FeedMark.none => null,
     };
     final Widget? logo = agentMark(agent, size: 10);
     final TextStyle nameStyle =
@@ -343,51 +357,78 @@ class TabChip extends StatelessWidget {
           working: mark == FeedMark.working,
         ),
         const SizedBox(width: 8),
-        ExcludeSemantics(
-          child: detail == null
-              ? Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(tab.label, maxLines: 1, style: nameStyle),
-                    if (logo != null) ...<Widget>[
-                      const SizedBox(width: 6),
-                      logo,
-                    ],
-                  ],
-                )
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      tab.label,
-                      maxLines: 1,
-                      style: TextStyle(
-                          fontFamily: Orbita.sans, fontSize: 13, height: 1.15, fontWeight: FontWeight.w700, color: ink),
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        if (logo != null) ...<Widget>[
-                          logo,
-                          const SizedBox(width: 4),
-                        ],
-                        Text(
-                          detail!,
+        // Flex: the name and model are the part that gives way (the model's
+        // line ellipsizes; the name only when even it does not fit); the marks
+        // after them never shrink.
+        Flexible(
+          child: ExcludeSemantics(
+            child: detail == null
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          tab.label,
                           maxLines: 1,
-                          style: TextStyle(
-                              fontFamily: Orbita.sans,
-                              fontSize: 11,
-                              height: 1.15,
-                              fontWeight: FontWeight.w500,
-                              color: ask ? Orbita.onBrand.withValues(alpha: .8) : Orbita.dim),
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: nameStyle,
                         ),
+                      ),
+                      if (logo != null) ...<Widget>[
+                        const SizedBox(width: 6),
+                        logo,
                       ],
-                    ),
-                  ],
-                ),
+                    ],
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        tab.label,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontFamily: Orbita.sans,
+                            fontSize: 13,
+                            height: 1.15,
+                            fontWeight: FontWeight.w700,
+                            color: ink),
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (logo != null) ...<Widget>[
+                            logo,
+                            const SizedBox(width: 4),
+                          ],
+                          Flexible(
+                            child: Text(
+                              detail!,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontFamily: Orbita.sans,
+                                  fontSize: 11,
+                                  height: 1.15,
+                                  fontWeight: FontWeight.w500,
+                                  color: ask ? Orbita.onBrand.withValues(alpha: .8) : Orbita.dim),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+          ),
         ),
-        if (markWidget != null) ...<Widget>[
+        if (mark == FeedMark.working) ...<Widget>[
+          // «F · Anillo del color + cuánto lleva»: ring + time, one group.
+          const SizedBox(width: 6),
+          WorkClock(key: const ValueKey<String>('work-clock'), color: projectColor(look), ringSize: 9, time: workFor),
+        ] else if (markWidget != null) ...<Widget>[
           const SizedBox(width: 6),
           SizedBox.square(dimension: 9, child: Center(child: markWidget)),
         ],
@@ -435,6 +476,9 @@ class TabChip extends StatelessWidget {
         },
         child: Container(
           height: 44,
+          // Never wider than the strip (inside its 10 px sides), so the flex
+          // above has a bound to give way against.
+          constraints: BoxConstraints(maxWidth: math.max(0, MediaQuery.sizeOf(context).width - 20)),
           decoration: BoxDecoration(
             color: face,
             borderRadius: BorderRadius.circular(999),

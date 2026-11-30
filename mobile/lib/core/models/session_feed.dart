@@ -41,6 +41,7 @@ class PaneSummary {
     this.model = '',
     this.account = '',
     this.reply = '',
+    this.workSince,
   });
 
   final String pane;
@@ -50,6 +51,10 @@ class PaneSummary {
   final String model;
   final String account;
   final String reply;
+
+  /// Since when this pane has been working, seconds since epoch (server
+  /// clock); null when it is not working.
+  final double? workSince;
 
   static PaneSummary? tryParse(Map<String, Object?> m) {
     final String pane = readString(m, 'pane');
@@ -62,6 +67,7 @@ class PaneSummary {
       model: readString(m, 'model'),
       account: readString(m, 'account'),
       reply: readString(m, 'reply'),
+      workSince: readDoubleOrNull(m, 'workSince'),
     );
   }
 }
@@ -82,6 +88,7 @@ class SessionSummary {
     this.prompt = '',
     this.reply = '',
     this.ask,
+    this.workSince,
     this.paneList = const <PaneSummary>[],
   });
 
@@ -100,6 +107,10 @@ class SessionSummary {
   final String prompt;
   final String reply;
   final AskPrompt? ask;
+
+  /// Since when the session has been working, seconds since epoch (server
+  /// clock); null when it is not working.
+  final double? workSince;
   final List<PaneSummary> paneList;
 
   /// "claude · opus-5", or whichever part is known.
@@ -109,7 +120,7 @@ class SessionSummary {
   /// Everything a row shows. Equal signatures ⇒ the row need not rebuild.
   String get signature =>
       '$label\u0001${state.name}\u0001$unread\u0001${ts.floor()}\u0001$agent\u0001$model'
-      '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}';
+      '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince';
 
   static SessionSummary? tryParse(Map<String, Object?> m) {
     final String session = readString(m, 'session');
@@ -129,6 +140,7 @@ class SessionSummary {
       prompt: readString(m, 'prompt'),
       reply: readString(m, 'reply'),
       ask: AskPrompt.tryParse(m['ask']),
+      workSince: readDoubleOrNull(m, 'workSince'),
       paneList: <PaneSummary>[
         for (final Map<String, Object?> p in readMapList(m, 'paneList'))
           if (PaneSummary.tryParse(p) case final PaneSummary ps) ps,

@@ -297,17 +297,27 @@ fn paint() {
 /// K5 classes and mark of one top-bar tile; `make_tab` calls it after each render too.
 pub fn decorate(tile: &JsValue, session: &JsValue) {
     let session = text(session);
-    let (on, cls, hl) = with(|s| {
+    let (on, cls, hl, worked) = with(|s| {
         let e = s
             .data
             .as_ref()
             .and_then(|d| d.sessions.iter().find(|e| e.session == session));
+        let now = s.data.as_ref().map_or(0.0, |d| d.now);
         (
             s.data.is_some(),
             e.map(|e| view::mark_class(view::mark(e))).unwrap_or(""),
             !s.hover.is_empty() && s.hover == session,
+            e.filter(|e| e.state == view::State::Work).map(|e| view::worked(now, e.work_since)).unwrap_or_default(),
         )
     });
+    // «F»: the ring in the project's colour and, after it, how long it has been working.
+    let pc = crate::components::project_icons::project_color(&session);
+    let style = get(tile, "style");
+    if pc.is_empty() {
+        let _ = call(&style, "removeProperty", &["--pc".into()]);
+    } else {
+        let _ = call(&style, "setProperty", &["--pc".into(), pc.into()]);
+    }
     for c in view::TILE_CLASSES {
         classes(tile, c, c == cls);
     }
@@ -330,6 +340,21 @@ pub fn decorate(tile: &JsValue, session: &JsValue) {
         } else {
             call(tile, "appendChild", &[el])
         };
+    }
+    let time = query(tile, ".fs-el");
+    if worked.is_empty() {
+        if truthy(&time) {
+            let _ = call(&time, "remove", &[]);
+        }
+    } else if truthy(&time) {
+        if text(&get(&time, "textContent")) != worked {
+            let _ = set(&time, "textContent", &worked.into());
+        }
+    } else if let Ok(el) = call(&doc(), "createElement", &["span".into()]) {
+        set_class(&el, "fs-el");
+        let _ = set(&el, "textContent", &worked.into());
+        let mark = query(tile, ".fs-mk");
+        let _ = call(&mark, "after", &[el]);
     }
 }
 fn set_class(el: &JsValue, name: &str) {

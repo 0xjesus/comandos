@@ -10,7 +10,7 @@ pub fn attach() -> Result<(), wasm_bindgen::JsValue> {
     Ok(())
 }
 #[cfg(target_arch = "wasm32")]
-pub use web::{attach, looks, mount, tab_icon, tab_style};
+pub use web::{attach, looks, mount, project_color, tab_icon, tab_style};
 #[cfg(target_arch = "wasm32")]
 mod web {
     use crate::components::web_support::*;
@@ -56,6 +56,18 @@ mod web {
     pub fn looks() -> Option<Looks> {
         LOOKS.with(|l| l.borrow().clone())
     }
+    /// The project's colour (its icon's, or its letters'): the working ring and time.
+    pub fn project_color(session: &str) -> String {
+        LOOKS.with(|l| {
+            l.borrow()
+                .as_ref()
+                .and_then(|l| l.by_session.get(session))
+                .map(|look| if look.tint.len() == 7 { look.tint.clone() } else { look.mono.clone() })
+                .filter(|c| c.len() == 7 && c.starts_with('#'))
+                .unwrap_or_default()
+        })
+    }
+
     /// The tab's project icon (20 px), or nothing until it loads.
     pub fn tab_icon(session: &str) -> String {
         LOOKS.with(|l| l.borrow().as_ref().and_then(|l| l.by_session.get(session).map(|look| project_icon(look, 20)))).unwrap_or_default()

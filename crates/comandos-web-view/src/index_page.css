@@ -1649,8 +1649,17 @@ html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-p
 :is(#command-sidebar .cs-feed,.fs-peek) .fs-av.proj .proj-ic{width:32px;height:32px}
 #settings [data-mpane="appearance"] > .set.switch{max-width:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 /* El nombre del proyecto gana el espacio; el modelo es lo que se recorta. */
-html body #tabbar .apptab .lbl{flex:0 1 auto;min-width:min(7em,45%)}
-html body #tabbar .apptab .mdl{flex:1 1 0;min-width:0;overflow:hidden;justify-content:flex-end}
+/* Orden al encoger (flex): primero el texto del modelo, después el nombre; el anillo
+   con «cuánto lleva» y la X nunca encogen. */
+html body #tabbar .apptab .lbl{flex:0 1 auto;min-width:0}
+html body #tabbar .apptab .mdl{flex:0 100 auto;min-width:0;margin-left:auto;overflow:hidden;justify-content:flex-end}
+html body #tabbar .apptab .mdl .plogo{flex:none}
+html body #tabbar .apptab :is(.tlogo,.fs-mk,.x){flex:none}
+/* Pestaña de rejilla angosta trabajando: el texto del modelo se va completo (sin «op…»). */
+@media (min-width:748px){
+  body.app.tabs-rows #tabbar .apptab{container-type:inline-size}
+  @container (max-width:250px){body.app.tabs-rows #tabbar .apptab.fs-work .mdl .mdl-t{display:none}}
+}
 .apptab .mdl .mdl-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* «Calma total» + «En sombra» (30-nov-2026): los íconos de proyecto en penumbra, con su color;
    se iluminan en la pestaña abierta, al pasar el mouse y mientras su sesión trabaja. El tinte
@@ -1662,7 +1671,11 @@ html body #command-sidebar .cs-feed .fs-row:is(.on,.fs-work)[style*="--ptint"]{b
 /* «Halo que respira»: mientras su sesión trabaja, el ícono queda quieto y a su alrededor
    aparece y se desvanece un halo suave del color del proyecto. */
 @keyframes proj-halo{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 10px 2px color-mix(in srgb,var(--pc,var(--brand)) 55%,transparent)}}
-#tabbar .apptab.fs-work .tlogo .proj-ic,:is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work .fs-av.proj .proj-ic{animation:proj-halo 2.4s ease-in-out infinite}
+/* Rendimiento: el escritorio (WebKitGTK) pinta con CPU; animar a 60 cuadros por
+   segundo el halo y los anillos lo tenía en ~60 % de CPU todo el tiempo. Con pasos
+   (≈5-11 repintados por segundo) el movimiento lento se ve igual. */
+#tabbar .apptab.fs-work .tlogo .proj-ic,:is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work .fs-av.proj .proj-ic{animation:proj-halo 2.4s steps(6) infinite}
+html body.app[class] #tabbar .apptab.fs-work .fs-mk::after,html body :is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work .fs-tm .fs-mk{animation-timing-function:steps(12)}
 @media (prefers-reduced-motion:reduce){#tabbar .apptab .tlogo .proj-ic,:is(#command-sidebar .cs-feed,.fs-peek) .fs-av.proj .proj-ic{transition:none;animation:none}}
 /* Ajustes › Temas › Íconos de proyecto: la lista y el editor. */
 #settings .pi-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px;margin-top:10px}
@@ -1688,3 +1701,18 @@ html body #command-sidebar .cs-feed .fs-row:is(.on,.fs-work)[style*="--ptint"]{b
 .pi-sw{width:26px;height:26px;border-radius:8px;border:2px solid transparent;cursor:pointer}
 .pi-sw.on{border-color:var(--text)}
 .pi-empty{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:10px;border:1px dashed var(--line2);color:var(--faint)}
+/* «F · Anillo del color + cuánto lleva» (30-nov-2026): mientras trabaja, el anillo toma el color
+   del proyecto y junto lleva el tiempo que lleva trabajando. Un solo grupo que no se encoge
+   (anillo · 4 px · tiempo), a 6 px del modelo; el modelo es lo que se recorta; el tiempo con
+   cifras tabulares y ancho fijo para que la pestaña no brinque al cambiar el minuto. */
+html[data-feed] body.app #tabbar .apptab.fs-work .fs-mk{margin-left:0}
+html[data-feed] body.app #tabbar .apptab.fs-work[style*="--pc"] .fs-mk::after{border-color:color-mix(in srgb,var(--pc) 85%,transparent);border-top-color:transparent}
+html body #tabbar .apptab .fs-el{flex:none;margin-left:-4px;min-width:6ch;font:600 10.5px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--pc,var(--brand));white-space:nowrap;text-align:left}
+html body.app.tabs-rows #tabbar .apptab .fs-el{margin-left:-2px}
+:is(#command-sidebar .cs-feed,.fs-peek) .fs-tm.fs-tm-work{display:inline-flex;align-items:center;gap:4px;flex:none}
+/* Fila que trabaja en una sola línea: cede primero el verbo, luego el nombre; el tiempo no. */
+:is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work .fs-t{display:flex;gap:.3em;min-width:0;overflow:hidden;white-space:nowrap}
+:is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work .fs-t b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+:is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work .fs-t .fs-v{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+:is(#command-sidebar .cs-feed,.fs-peek) .fs-tm-work .fs-el{font:600 11px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--pc,var(--brand));white-space:nowrap;min-width:6ch;text-align:right}
+:is(#command-sidebar .cs-feed,.fs-peek) .fs-row.fs-work[style*="--pc"] .fs-tm .fs-mk{border-color:color-mix(in srgb,var(--pc) 85%,transparent);border-top-color:transparent}

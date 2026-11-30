@@ -23,11 +23,15 @@ pub fn message_owned(current: &str, owned: &str, base: &str, kind: &str) -> bool
     if current != owned || crate::config::loopback_only(base).is_err() {
         return false;
     }
-    let panel = match kind {
-        "reader" => "news",
-        super::modals::CENTER => "chains",
+    // The centre window shows Ajustes and the rest (`chains`) and the project
+    // icon editor (`appearance`): its X has to reach the app in both.
+    let panels: &[&str] = match kind {
+        "reader" => &["news"],
+        super::modals::CENTER => &["chains", "appearance"],
         _ => return false,
     };
-    let prefix = format!("{}/?panel={panel}&", base.trim_end_matches('/'));
-    owned.starts_with(&prefix)
+    let root = base.trim_end_matches('/');
+    panels
+        .iter()
+        .any(|panel| owned.starts_with(&format!("{root}/?panel={panel}&")))
 }

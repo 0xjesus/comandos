@@ -49,6 +49,15 @@ String feedAgo(double now, double ts) {
   return '${(hours / 24).round()} d';
 }
 
+/// «cuánto lleva» trabajando, from [since] to [now] (seconds since epoch):
+/// `<1 min`, `7 min` (1–59), `1 h 05` from an hour on.
+String feedWorkFor(double now, double since) {
+  final int m = ((now - since) < 0 ? 0 : (now - since)) ~/ 60;
+  if (m < 1) return '<1 min';
+  if (m < 60) return '$m min';
+  return '${m ~/ 60} h ${(m % 60).toString().padLeft(2, '0')}';
+}
+
 enum FeedGroup {
   now('Ahora'),
   lastHour('Última hora'),

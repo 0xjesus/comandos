@@ -12,7 +12,7 @@ fn pane(id: &str, state: FeedState, account: &str, reply: &str) -> PaneFeed {
 }
 fn entry(session: &str, label: &str, state: FeedState, reply: &str, panes: Vec<PaneFeed>) -> FeedEntry {
     FeedEntry { session: session.into(), label: label.into(), state, unread: true, ts: 900., seen: 0., pane: "%1".into(),
-        panes: panes.len() as u64, agent: "claude".into(), model: "opus-5".into(), prompt: String::new(), reply: reply.into(), ask: None, pane_list: panes }
+        panes: panes.len() as u64, agent: "claude".into(), model: "opus-5".into(), prompt: String::new(), reply: reply.into(), ask: None, pane_list: panes, work_since: 0. }
 }
 
 fn main() {

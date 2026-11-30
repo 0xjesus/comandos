@@ -232,7 +232,10 @@ impl App {
         self.close_window(name);
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_transient_for(Some(&self.window));
-        window.set_modal(true);
+        // The centre panels (Ajustes…) never lock the main window: when the page
+        // stalls or its X does not arrive, a modal window froze the whole app.
+        // Going back to the main window closes them, like clicking outside a dialog.
+        window.set_modal(!center);
         window.set_decorated(false);
         window.style_context().add_class("mosaic-zoom");
         let (w, h) = self.window.size();
@@ -290,6 +293,22 @@ impl App {
             self.bind_aux_bridge(&view, &ticket, uri, name);
         }
         self.bind_window_close(name, &window, false);
+        if center {
+            let weak = Rc::downgrade(self);
+            let opened = std::time::Instant::now();
+            let signal = self.window.connect_focus_in_event(move |_, _| {
+                if opened.elapsed() > std::time::Duration::from_millis(600)
+                    && let Some(app) = weak.upgrade()
+                {
+                    // After the event: closing drops this very handler.
+                    glib::idle_add_local_once(move || app.close_window(name));
+                }
+                glib::Propagation::Proceed
+            });
+            if let Some(owner) = self.t18.windows.borrow_mut().get_mut(name) {
+                owner.signals.push((self.window.clone().upcast(), signal));
+            }
+        }
         window.show_all();
         Ok(())
     }

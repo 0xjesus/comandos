@@ -15,6 +15,12 @@ double readDouble(Map<String, Object?> m, String k, [double fallback = 0]) {
   return v is num ? v.toDouble() : fallback;
 }
 
+/// A number, or null when it is missing, `null` or not a number.
+double? readDoubleOrNull(Map<String, Object?> m, String k) {
+  final Object? v = m[k];
+  return v is num ? v.toDouble() : null;
+}
+
 int readInt(Map<String, Object?> m, String k, [int fallback = 0]) {
   final Object? v = m[k];
   return v is num ? v.toInt() : fallback;

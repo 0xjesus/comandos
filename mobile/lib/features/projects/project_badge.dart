@@ -59,6 +59,10 @@ List<BoxShadow>? projectHalo(Color color, double b) => b <= 0
         ),
       ];
 
+/// A project's own color: its `tint`, else its `mono`; the brand's before the
+/// desktop named a look. The halo, the working ring and its time use it.
+Color projectColor(ProjectLook? look) => look == null ? Orbita.brand : look.tint ?? look.mono;
+
 /// Whether a session's project shows its color: its tab or row is the open one,
 /// or the session is at work. Its tint (Ajustes › teñido) follows the same rule.
 bool projectLit({required bool open, required FeedMark mark}) => open || mark == FeedMark.working;
@@ -151,7 +155,7 @@ class _ProjectBadgeState extends State<ProjectBadge> with TickerProviderStateMix
   Widget build(BuildContext context) {
     final Widget face = _face();
     final ProjectLook? look = widget.look;
-    final Color halo = look == null ? Orbita.brand : look.tint ?? look.mono;
+    final Color halo = projectColor(look);
     final BorderRadius radius = BorderRadius.circular((widget.size * .25).roundToDouble());
     // Always one DecoratedBox (no shadow at rest) and one ColorFiltered (identity
     // when lit), so the image keeps its state when the session starts or stops

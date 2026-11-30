@@ -270,6 +270,8 @@ impl App {
         for (key, tab) in self.labels.borrow().iter() {
             let look: TileLook = feed::tile_look(feed.as_ref(), key, self.feed_current_seen(key));
             tab.set_look(look);
+            let since = feed.as_ref().and_then(|f| f.sessions.get(key.split(':').next().unwrap_or(key))).map_or(0., |e| e.work_since);
+            tab.set_work(if look.marker == feed::Marker::Ring { since } else { 0. }, tab.ring_color());
             if look.marker == feed::Marker::Ring {
                 spinning = true;
                 if !animate {

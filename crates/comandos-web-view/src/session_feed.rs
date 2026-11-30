@@ -55,6 +55,8 @@ pub struct Entry {
     pub reply: String,
     pub question: String,
     pub options: Vec<Opt>,
+    /// When it started working (`workSince`), 0 when it does not work.
+    pub work_since: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,6 +123,7 @@ pub fn parse(v: &Value) -> Option<Feed> {
                 reply: s(x, "reply").trim().into(),
                 question: ask.map(|a| one_line(&s(a, "question"))).unwrap_or_default(),
                 options,
+                work_since: n(x, "workSince"),
             })
         })
         .collect();
@@ -184,6 +187,19 @@ pub fn verb(e: &Entry, en: bool) -> &'static str {
         }
         (State::Idle, false) => "respondió",
         (State::Idle, true) => "replied",
+    }
+}
+
+/// «cuánto lleva» trabajando: `<1 min`, `7 min`, `1 h 05`. Empty when unknown.
+pub fn worked(now: f64, since: f64) -> String {
+    if since <= 0.0 || now <= 0.0 {
+        return String::new();
+    }
+    let minutes = ((now - since).max(0.0) / 60.0).floor() as u64;
+    match minutes {
+        0 => "<1 min".into(),
+        1..=59 => format!("{minutes} min"),
+        m => format!("{} h {:02}", m / 60, m % 60),
     }
 }
 
@@ -408,11 +424,17 @@ fn quote_text(e: &Entry) -> &str {
 }
 
 fn head(e: &Entry, now: f64, en: bool) -> String {
+    // Working: the ring and how long it has been working («F»), in the project colour.
+    let worked = if e.state == State::Work { worked(now, e.work_since) } else { String::new() };
+    let time = if worked.is_empty() {
+        format!("<span class=\"fs-tm\">{}<i class=\"fs-mk\" aria-hidden=\"true\"></i></span>", esc(&ago(now, e.ts, en)))
+    } else {
+        format!("<span class=\"fs-tm fs-tm-work\"><i class=\"fs-mk\" aria-hidden=\"true\"></i><span class=\"fs-el\">{}</span></span>", esc(&worked))
+    };
     format!(
-        "<div class=\"fs-l1\"><span class=\"fs-t\"><b>{}</b> <span class=\"fs-v\">{}</span></span><span class=\"fs-tm\">{}<i class=\"fs-mk\" aria-hidden=\"true\"></i></span></div>",
+        "<div class=\"fs-l1\"><span class=\"fs-t\"><b>{}</b> <span class=\"fs-v\">{}</span></span>{time}</div>",
         esc(&e.label),
         verb(e, en),
-        esc(&ago(now, e.ts, en))
     )
 }
 
@@ -632,11 +654,17 @@ pub fn project_icon(look: &Look, px: u32) -> String {
 /// The row's tint when Ajustes asks for it: the project's color (`--ptint`), which the
 /// CSS fades to the right only on the open row and working ones («Calma total»).
 pub fn row_tint(looks: &Looks, session: &str) -> String {
-    match looks.by_session.get(session) {
-        // The colour only; the CSS paints it on the open row and working ones.
-        Some(l) if looks.tint && color_ok(&l.tint) => format!(" style=\"--ptint:{}\"", l.tint),
-        _ => String::new(),
+    let Some(l) = looks.by_session.get(session) else { return String::new() };
+    // `--pc` colours the working ring and its time; `--ptint` the row when Ajustes asks.
+    let pc = if color_ok(&l.tint) { &l.tint } else { &l.mono };
+    let mut style = String::new();
+    if color_ok(pc) {
+        style.push_str(&format!("--pc:{pc}"));
     }
+    if looks.tint && color_ok(&l.tint) {
+        style.push_str(&format!(";--ptint:{}", l.tint));
+    }
+    if style.is_empty() { style } else { format!(" style=\"{}\"", style.trim_start_matches(';')) }
 }
 
 /// What the feed paints: chips, the pinned «TE ESPERA · N» and the grouped scroll.
@@ -699,15 +727,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_working_row_says_how_long_it_has_been_working() {
+        assert_eq!(worked(1000.0, 990.0), "<1 min");
+        assert_eq!(worked(1000.0, 1000.0 - 7.0 * 60.0), "7 min");
+        assert_eq!(worked(10_000.0, 10_000.0 - 3900.0), "1 h 05");
+        assert_eq!(worked(1000.0, 0.0), "");
+        let e = Entry { session: "s".into(), label: "Relotto".into(), state: State::Work, ts: 990.0, work_since: 1000.0 - 120.0, ..Default::default() };
+        let h = head(&e, 1000.0, false);
+        assert!(h.contains("<span class=\"fs-tm fs-tm-work\"><i class=\"fs-mk\" aria-hidden=\"true\"></i><span class=\"fs-el\">2 min</span></span>"), "{h}");
+        let idle = Entry { state: State::Idle, ..e };
+        assert!(!head(&idle, 1000.0, false).contains("fs-el"));
+    }
+
+    #[test]
     fn rows_show_the_project_icon_or_its_letters_and_tint_only_when_asked() {
         let e = Entry { session: "s1".into(), label: "Relotto".into(), agent: "claude".into(), ..Default::default() };
         let mut looks = Looks::default();
         looks.by_session.insert("s1".into(), Look { src: Some("data:image/png;base64,AAA".into()), letters: "RE".into(), mono: "#8d3835".into(), tint: "#39752e".into() });
         let row = row_with_look(&e, 0.0, false, false, false, &looks);
         assert!(row.contains("<img src=\"data:image/png;base64,AAA\""), "{row}");
-        assert!(!row.contains("fs-ag") && !row.contains("--ptint"), "no tool badge, no tint: {row}");
+        assert!(!row.contains("fs-ag") && !row.contains("--ptint") && row.contains("style=\"--pc:#39752e\""), "no tool badge, no tint: {row}");
         looks.tint = true;
-        assert!(row_with_look(&e, 0.0, false, false, false, &looks).contains("style=\"--ptint:#39752e\""));
+        assert!(row_with_look(&e, 0.0, false, false, false, &looks).contains("style=\"--pc:#39752e;--ptint:#39752e\""));
         looks.by_session.get_mut("s1").unwrap().src = None;
         let fallback = row_with_look(&e, 0.0, false, false, false, &looks);
         assert!(fallback.contains("proj-ic mono") && fallback.contains("background:#8d3835") && fallback.contains(">RE</span>"), "{fallback}");

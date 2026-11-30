@@ -393,6 +393,7 @@ mod tests {
             reply: format!("reply of {session}"),
             ask: None,
             pane_list: panes,
+            work_since: 0.,
         }
     }
 

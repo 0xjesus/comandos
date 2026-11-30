@@ -59,6 +59,10 @@ fn reader_bridge_accepts_only_its_exact_owned_local_page() {
     assert!(message_owned(&news, &news, base, "reader"));
     assert!(message_owned(&chains, &chains, base, "chains"));
     assert!(!message_owned(&chains, &chains, base, "reader"));
+    // The project icon editor shares the centre window: its X must reach the app.
+    let icon = format!("{base}/?panel=appearance&icon=ComandOS&v=test");
+    assert!(message_owned(&icon, &icon, base, "chains"));
+    assert!(!message_owned(&icon, &icon, base, "reader"));
     assert!(!message_owned(
         &format!("{news}#changed"),
         &news,
