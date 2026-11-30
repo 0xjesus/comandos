@@ -18,6 +18,7 @@ import '../../core/polling/app_visibility.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../car/car_mode.dart';
+import '../usage/usage_logos.dart';
 import '../voice/chat_voice.dart';
 import '../webpanel/terminal_pane.dart';
 import 'ask_card.dart';
@@ -65,6 +66,7 @@ class SessionView extends StatefulWidget {
     required this.session,
     required this.title,
     this.subtitle,
+    this.agent = '',
     required this.terminal,
     this.onPrev,
     this.onNext,
@@ -80,6 +82,10 @@ class SessionView extends StatefulWidget {
 
   /// Model line under the title, e.g. "fable-5-2 +1".
   final String? subtitle;
+
+  /// The tool of the pane shown (`claude`, `codex`…), from the feed until the
+  /// live pane rows arrive: its discreet mark leads the model line. Empty: a terminal.
+  final String agent;
 
   /// false = chat feed, true = live terminal.
   final bool terminal;
@@ -160,6 +166,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// The pane the dock targets: the one chosen here, else what the server read.
   String? get _pane => savedPanes[session] ?? _chat.pane;
   bool get _split => _panes.rows.length > 1;
+
+  /// The tool of [_pane] (the header's mark): the live row's, else the feed's.
+  String get _agent {
+    final String? p = _pane;
+    for (final PaneRow r in _panes.rows) {
+      if (r.pane == p) return r.agent;
+    }
+    return w.agent;
+  }
 
   @override
   void initState() {
@@ -518,7 +533,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (!w.terminal) _Head(title: w.title, subtitle: w.subtitle, onPrev: w.onPrev, onNext: w.onNext),
+          if (!w.terminal)
+            _Head(title: w.title, subtitle: w.subtitle, agent: _agent, onPrev: w.onPrev, onNext: w.onNext),
           Expanded(
             child: w.terminal
                 ? TerminalPane(session: session, pane: _pane, label: w.title)
@@ -586,7 +602,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (_chat.noAgent) {
       empty = _split
           ? 'Este pane es una terminal sin agente con historial. Elige otro pane arriba del teclado o usa la terminal.'
-          : 'Esta sesión no tiene un agente con historial (Claude o Codex). Usa la terminal.';
+          : 'Esta sesión no tiene un agente con conversación (Claude Code, Codex, OpenCode, Oh My Pi o Antigravity). Usa la terminal.';
     } else if (msgs.isEmpty && mine.isEmpty) {
       empty = 'Sin conversación todavía. Escribe abajo o vuelve a la terminal.';
     }
@@ -728,9 +744,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 /// `#cv-head`: ‹ (40 px, radius 12) · centred bold title over the mono model
 /// line · ›, on `--panel` with a bottom rule.
 class _Head extends StatelessWidget {
-  const _Head({required this.title, this.subtitle, this.onPrev, this.onNext});
+  const _Head({required this.title, this.subtitle, this.agent = '', this.onPrev, this.onNext});
   final String title;
   final String? subtitle;
+
+  /// Its discreet mark leads the model line (or stands alone without one).
+  final String agent;
   final VoidCallback? onPrev, onNext;
 
   @override
@@ -745,6 +764,7 @@ class _Head extends StatelessWidget {
           ink: Orbita.text,
           child: Text(glyph, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 22, height: 1, color: Orbita.text)),
         );
+    final Widget? logo = agentMark(agent);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: const BoxDecoration(
@@ -764,13 +784,24 @@ class _Head extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w600, color: Orbita.text)),
-                if (subtitle != null && subtitle!.isNotEmpty) ...<Widget>[
+                if ((subtitle != null && subtitle!.isNotEmpty) || logo != null) ...<Widget>[
                   const SizedBox(height: 1),
-                  Text(subtitle!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      ?logo,
+                      if (logo != null && subtitle != null && subtitle!.isNotEmpty) const SizedBox(width: 5),
+                      if (subtitle != null && subtitle!.isNotEmpty)
+                        Flexible(
+                          child: Text(subtitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
+                        ),
+                    ],
+                  ),
                 ],
               ],
             ),

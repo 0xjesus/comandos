@@ -41,6 +41,82 @@ pub fn image(name: &str, pixels: i32, color: &str) -> gtk::Image {
     }
     gtk::Image::from_icon_name(Some(name), gtk::IconSize::SmallToolbar)
 }
+/// The logo of a tool (Claude, Codex, OpenCode, Oh My Pi, Antigravity, Grok), the
+/// same files the web draws. `None` for a terminal or an unknown tool.
+pub fn logo_svg(agent: &str) -> Option<&'static str> {
+    Some(match agent {
+        "claude" => include_str!("../../../../dash/icons/logo-claude.svg"),
+        "codex" => include_str!("../../../../dash/icons/logo-codex.svg"),
+        "grok" => include_str!("../../../../dash/icons/logo-grok.svg"),
+        "opencode" => include_str!("../../../../dash/icons/logo-opencode.svg"),
+        "agy" => include_str!("../../../../dash/icons/logo-agy.svg"),
+        "omp" => include_str!("../../../../dash/icons/logo-omp.svg"),
+        _ => return None,
+    })
+}
+
+pub fn logo_pixbuf(agent: &str, pixels: i32, color: &str) -> Option<gdk_pixbuf::Pixbuf> {
+    let svg = logo_svg(agent)?.replace("currentColor", color);
+    let loader = gdk_pixbuf::PixbufLoader::with_type("svg").ok()?;
+    loader.set_size(pixels, pixels);
+    loader.write(svg.as_bytes()).ok()?;
+    loader.close().ok()?;
+    loader.pixbuf()
+}
+
+/// A `data:image/…;base64,…` project icon as a square pixbuf of `pixels`.
+pub fn data_pixbuf(src: &str, pixels: i32) -> Option<gdk_pixbuf::Pixbuf> {
+    use base64::Engine;
+    let (head, body) = src.strip_prefix("data:")?.split_once(";base64,")?;
+    let kind = match head {
+        "image/svg+xml" => "svg",
+        "image/x-icon" => "ico",
+        _ => "png",
+    };
+    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
+    let loader = gdk_pixbuf::PixbufLoader::with_type(kind).ok()?;
+    if kind == "svg" {
+        loader.set_size(pixels, pixels);
+    }
+    loader.write(&bytes).ok()?;
+    loader.close().ok()?;
+    let pixbuf = loader.pixbuf()?;
+    if pixbuf.width() == pixels && pixbuf.height() == pixels {
+        return Some(pixbuf);
+    }
+    pixbuf.scale_simple(pixels, pixels, gdk_pixbuf::InterpType::Bilinear)
+}
+
+/// A project without an icon: its two letters on its colour, rounded like an icon.
+pub fn letters_pixbuf(letters: &str, color: &str, pixels: i32) -> Option<gdk_pixbuf::Pixbuf> {
+    let hex = |i: usize| color.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map(|v| f64::from(v) / 255.0);
+    let (r, g, b) = (hex(1)?, hex(3)?, hex(5)?);
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, pixels, pixels).ok()?;
+    {
+        let cr = cairo::Context::new(&surface).ok()?;
+        let (w, rad) = (f64::from(pixels), f64::from(pixels) * 0.25);
+        cr.new_sub_path();
+        cr.arc(w - rad, rad, rad, -std::f64::consts::FRAC_PI_2, 0.0);
+        cr.arc(w - rad, w - rad, rad, 0.0, std::f64::consts::FRAC_PI_2);
+        cr.arc(rad, w - rad, rad, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+        cr.arc(rad, rad, rad, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
+        cr.close_path();
+        cr.set_source_rgb(r, g, b);
+        cr.fill().ok()?;
+        // Pango, so an emoji is drawn in colour too.
+        let layout = pangocairo::functions::create_layout(&cr);
+        let mut font = pango::FontDescription::from_string("Sans Bold");
+        font.set_absolute_size(w * 0.42 * f64::from(pango::SCALE));
+        layout.set_font_description(Some(&font));
+        layout.set_text(letters);
+        let (_, logical) = layout.pixel_extents();
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.move_to((w - f64::from(logical.width())) / 2.0 - f64::from(logical.x()), (w - f64::from(logical.height())) / 2.0 - f64::from(logical.y()));
+        pangocairo::functions::show_layout(&cr, &layout);
+    }
+    gdk::pixbuf_get_from_surface(&surface, 0, 0, pixels, pixels)
+}
+
 pub fn button(name: &str, pixels: i32, tooltip: &str) -> gtk::Button {
     let button = gtk::Button::new();
     button.set_widget_name(name);

@@ -47,7 +47,7 @@ mod tests {
         assert_eq!(translate("unknown <text>", true), "unknown <text>");
         assert_eq!(translated_pair("es", "en", true), "en");
         assert_eq!(translated_pair("es", "en", false), "es");
-        assert_eq!(translations().as_object().unwrap().len(), 115);
+        assert_eq!(translations().as_object().unwrap().len(), 118);
     }
 }
 

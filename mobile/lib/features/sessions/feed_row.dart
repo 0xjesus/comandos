@@ -3,12 +3,19 @@ import 'package:flutter/material.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import '../projects/project_badge.dart';
+import '../projects/project_icons.dart';
 import 'sections.dart';
 
-/// One G4 row of the «Sesiones» feed (`.fs-row`, coarse pointer): avatar with
-/// initials and agent badge, name + verb + age + K5 mark, «Tú: …» in one line and
-/// the quoted question or reply (3 lines). Immutable: the feed reuses the same
-/// instance while nothing it draws changed, so Flutter skips its rebuild.
+/// One G4 row of the «Sesiones» feed (`.fs-row`, coarse pointer): the project's
+/// icon (32 px; `row_with_look` in session_feed.rs), name + verb + age + K5 mark,
+/// «Tú: …» in one line and the quoted question or reply (3 lines). Before the
+/// desktop named the project, the avatar with initials and agent badge. With
+/// Ajustes › teñido, the project's color fades from the left (18 % → 0 at 65 %).
+/// The icon is calm (greyscale, 60 %) and the row untinted unless it is the open
+/// one or its session is at work ([projectLit]).
+/// Immutable: the feed reuses the same instance while nothing it draws changed,
+/// so Flutter skips its rebuild; only a change of project icons rebuilds it.
 class FeedRow extends StatelessWidget {
   const FeedRow({
     super.key,
@@ -30,9 +37,15 @@ class FeedRow extends StatelessWidget {
   final int quoteLines;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ProjectIconsBuilder(builder: _build);
+
+  Widget _build(BuildContext context, ProjectIcons? icons) {
     final SessionSummary e = entry;
+    final ProjectLook? look = icons?.look(e.session);
     final FeedMark mark = feedMark(e);
+    // «A · Calma total»: color (and tint) only for the open row or a session at work.
+    final bool lit = projectLit(open: active, mark: mark);
+    final Color? tint = lit ? icons?.tintOf(look) : null;
     final bool ask = mark == FeedMark.waiting;
     final bool strong = e.unread || ask;
     final String quote = feedQuote(e);
@@ -95,16 +108,14 @@ class FeedRow extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minHeight: 44),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-          decoration: active
-              ? BoxDecoration(
-                  color: Orbita.text.withValues(alpha: .05),
-                  borderRadius: BorderRadius.circular(10),
-                )
-              : null,
+          decoration: _face(tint),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              FeedAvatar(label: e.label, agent: e.agent),
+              if (look == null)
+                FeedAvatar(label: e.label, agent: e.agent)
+              else
+                ProjectBadge(size: 32, look: look, image: icons?.image(look), label: e.label, lit: lit),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -148,6 +159,21 @@ class FeedRow extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+  /// `.on` (5 % text) and the tint's gradient (`row_tint` in session_feed.rs).
+  BoxDecoration? _face(Color? tint) {
+    final Color? on = active ? Orbita.text.withValues(alpha: .05) : null;
+    if (tint == null) {
+      return on == null ? null : BoxDecoration(color: on, borderRadius: BorderRadius.circular(10));
+    }
+    final Color end = on ?? tint.withValues(alpha: 0);
+    return BoxDecoration(
+      borderRadius: BorderRadius.circular(10),
+      gradient: LinearGradient(
+        colors: <Color>[Color.alphaBlend(tint.withValues(alpha: .18), on ?? Colors.transparent), end],
+        stops: const <double>[0, .65],
       ),
     );
   }

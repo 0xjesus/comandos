@@ -7,6 +7,12 @@ pub(super) struct Owned {
     pub boxes: RefCell<BTreeMap<String, Rc<ui::overlays::PaneOverlay>>>,
     pub models: RefCell<Value>,
     pub models_busy: Cell<bool>,
+    /// `GET /project-icons` (each session's project look and the tint setting).
+    pub looks: RefCell<Value>,
+    pub looks_at: Cell<f64>,
+    pub looks_busy: Cell<bool>,
+    /// Project icons by key, decoded.
+    pub icons: RefCell<BTreeMap<String, gdk_pixbuf::Pixbuf>>,
     /// Header chip summaries per `session|pane`: when they were read and the answer.
     pub chips: RefCell<BTreeMap<String, (f64, Value)>>,
     pub chips_busy: RefCell<BTreeSet<String>>,
@@ -25,6 +31,10 @@ impl Default for Owned {
             boxes: RefCell::new(BTreeMap::new()),
             models: RefCell::new(Value::Null),
             models_busy: Cell::new(false),
+            looks: RefCell::new(Value::Null),
+            looks_at: Cell::new(0.0),
+            looks_busy: Cell::new(false),
+            icons: RefCell::new(BTreeMap::new()),
             chips: RefCell::new(BTreeMap::new()),
             chips_busy: RefCell::new(BTreeSet::new()),
             chip_open: RefCell::new(None),

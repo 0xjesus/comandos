@@ -64,7 +64,7 @@ fn cut(messages: &[Message]) -> usize {
 
 /// Agents whose transcript the chat can show.
 pub(super) fn is_agent(command: &str) -> bool {
-    matches!(command, "claude" | "codex")
+    matches!(command, "claude" | "codex" | "opencode" | "omp" | "agy")
 }
 
 /// Chip text for a pane: its number and what runs there.
@@ -72,6 +72,9 @@ fn pane_label(n: usize, command: &str) -> String {
     let what = match command {
         "claude" => "Claude".to_owned(),
         "codex" => "Codex".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "omp" => "Oh My Pi".to_owned(),
+        "agy" => "Antigravity".to_owned(),
         c if ui::overlays::is_shell(c) => "Terminal".to_owned(),
         c => c.to_owned(),
     };
@@ -447,7 +450,7 @@ impl App {
                     let note = if app.chat.chips.borrow().contains("Terminal") {
                         "Este pane es una terminal sin Claude ni Codex. Elige otro pane arriba o vuelve a la terminal."
                     } else {
-                        "Sin conversación de Claude o Codex en esta sesión. Usa la terminal."
+                        "Esta sesión no tiene un agente con conversación (Claude Code, Codex, OpenCode, Oh My Pi o Antigravity). Usa la terminal."
                     };
                     app.chat_js("update", &json!({"reset": true, "messages": [], "note": note}));
                     return;

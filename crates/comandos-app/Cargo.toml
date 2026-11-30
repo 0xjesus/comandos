@@ -40,6 +40,8 @@ cairo-rs = "=0.18.5"
 pango = "=0.18.3"
 pangocairo = "=0.18.0"
 gdk-pixbuf = "=0.18.5"
+# Íconos de proyecto (`/project-icon` llega como `data:` en base64).
+base64 = "=0.22.1"
 pty-process = "=0.5.3"
 pulldown-cmark = { version = "=0.13.4", default-features = false }
 async-channel = "=2.5.0"

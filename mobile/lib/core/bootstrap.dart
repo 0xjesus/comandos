@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../features/car/car_mode.dart';
 import '../features/notifications/notifications_hook.dart';
+import '../features/projects/project_icons.dart';
 import '../features/voice/voice.dart';
 import 'connection.dart';
 import 'config/credential_store.dart';
@@ -48,7 +49,9 @@ Future<void> _bootstrap() async {
     ..register<Connection>(connection)
     ..register<Outbox>(outbox)
     ..register<DraftStore>(drafts)
-    ..register<ConnectivityWatch>(connectivity);
+    ..register<ConnectivityWatch>(connectivity)
+    // Polled only while the shell is on screen (it calls setVisible).
+    ..register<ProjectIcons>(ProjectIcons(() => connection.api, disk: FileProjectIconDisk()));
 
   // Feature hooks. The voice, car and notifications work replaces these
   // registrations inside their own register functions; nothing else changes.

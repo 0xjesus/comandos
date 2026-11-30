@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import '../usage/usage_logos.dart';
 import 'pane_rows.dart';
 
 /// The keys of `#cv-dock .cv-keys`, in the web's order (`chat_view.rs` `BARS`).
@@ -162,6 +163,7 @@ class PaneChips extends StatelessWidget {
             key: ValueKey<String>(r.pane),
             number: i + 1,
             label: paneLabel(r),
+            agent: r.agent,
             status: r.status,
             on: r.pane == pane,
             onTap: () => onSelect(r.pane),
@@ -173,10 +175,21 @@ class PaneChips extends StatelessWidget {
 }
 
 class PaneChip extends StatelessWidget {
-  const PaneChip({super.key, required this.number, required this.label, required this.status, required this.on, required this.onTap});
+  const PaneChip({
+    super.key,
+    required this.number,
+    required this.label,
+    this.agent = '',
+    required this.status,
+    required this.on,
+    required this.onTap,
+  });
 
   final int number;
   final String label;
+
+  /// The pane's tool: its discreet mark leads [label]. Empty: a terminal, none.
+  final String agent;
   final String status;
   final bool on;
   final VoidCallback onTap;
@@ -189,6 +202,7 @@ class PaneChip extends StatelessWidget {
       'done' => Orbita.done,
       _ => Orbita.line2,
     };
+    final Widget? logo = agentMark(agent);
     return Semantics(
       selected: on,
       child: WebButton(
@@ -216,6 +230,10 @@ class PaneChip extends StatelessWidget {
             Text('$number',
                 style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700, color: on ? Colors.white : Orbita.faint)),
             const SizedBox(width: 7),
+            if (logo != null) ...<Widget>[
+              logo,
+              const SizedBox(width: 6),
+            ],
             Text(label,
                 maxLines: 1,
                 softWrap: false,

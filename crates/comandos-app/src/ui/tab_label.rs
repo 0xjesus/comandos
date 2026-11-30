@@ -9,6 +9,15 @@ use std::{
 pub struct TabLabel {
     pub item: gtk::EventBox,
     pub row: gtk::Box,
+    /// The project's icon (or its letters), before the name.
+    pub project: gtk::Image,
+    /// The project's tint when Ajustes asks for it.
+    pub tint: Rc<RefCell<Option<(String, gtk::CssProvider)>>>,
+    /// The project icon in colour and in calm grey, and whether it is calm now
+    /// («Calma total»: grey unless open, working or under the mouse).
+    project_art: Rc<RefCell<Option<(gdk_pixbuf::Pixbuf, gdk_pixbuf::Pixbuf)>>>,
+    project_calm: Rc<Cell<bool>>,
+    hovered: Rc<Cell<bool>>,
     pub name: gtk::EventBox,
     pub text: gtk::Label,
     pub favorite: Option<gtk::Button>,
@@ -49,6 +58,10 @@ impl TabLabel {
         // Status lights are retired (11-oct): the AI indicator never shows.
         dot.set_no_show_all(true);
         row.pack_start(&dot, false, false, 0);
+        let project = gtk::Image::new();
+        project.set_no_show_all(true);
+        project.set_valign(gtk::Align::Center);
+        row.pack_start(&project, false, false, 0);
         let text = gtk::Label::new(Some(text));
         text.set_xalign(0.);
         text.set_ellipsize(pango::EllipsizeMode::End);
@@ -113,19 +126,37 @@ impl TabLabel {
                 | gdk::EventMask::LEAVE_NOTIFY_MASK
                 | gdk::EventMask::BUTTON_PRESS_MASK,
         );
-        item.connect_enter_notify_event(|w, _| {
-            w.set_state_flags(gtk::StateFlags::PRELIGHT, false);
-            glib::Propagation::Proceed
-        });
-        item.connect_leave_notify_event(|w, e| {
-            if e.detail() != gdk::NotifyType::Inferior {
-                w.unset_state_flags(gtk::StateFlags::PRELIGHT);
-            }
-            glib::Propagation::Proceed
-        });
+        let project_art: Rc<RefCell<Option<(gdk_pixbuf::Pixbuf, gdk_pixbuf::Pixbuf)>>> = Rc::new(RefCell::new(None));
+        let project_calm = Rc::new(Cell::new(true));
+        let hovered = Rc::new(Cell::new(false));
+        {
+            let (art, calm, hover, image) = (project_art.clone(), project_calm.clone(), hovered.clone(), project.clone());
+            item.connect_enter_notify_event(move |w, _| {
+                w.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+                hover.set(true);
+                show_project(&image, &art, calm.get(), true);
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let (art, calm, hover, image) = (project_art.clone(), project_calm.clone(), hovered.clone(), project.clone());
+            item.connect_leave_notify_event(move |w, e| {
+                if e.detail() != gdk::NotifyType::Inferior {
+                    w.unset_state_flags(gtk::StateFlags::PRELIGHT);
+                    hover.set(false);
+                    show_project(&image, &art, calm.get(), false);
+                }
+                glib::Propagation::Proceed
+            });
+        }
         let out = Self {
             item,
             row,
+            project,
+            tint: Rc::new(RefCell::new(None)),
+            project_art,
+            project_calm,
+            hovered,
             name,
             text,
             favorite,
@@ -150,6 +181,20 @@ impl TabLabel {
         out.item.show_all();
         out.paint(0.);
         out
+    }
+    /// The project's icon; `calm` draws it grey and faint until the mouse is over it.
+    pub fn set_project(&self, color: &gdk_pixbuf::Pixbuf, calm: bool) {
+        let same = self.project_art.borrow().as_ref().is_some_and(|(c, _)| c == color);
+        if !same {
+            let grey = color.copy().unwrap_or_else(|| color.clone());
+            color.saturate_and_pixelate(&grey, 0.0, false);
+            *self.project_art.borrow_mut() = Some((color.clone(), grey));
+        } else if self.project_calm.get() == calm {
+            return;
+        }
+        self.project_calm.set(calm);
+        show_project(&self.project, &self.project_art, calm, self.hovered.get());
+        self.project.show();
     }
     pub fn widget(&self) -> gtk::Widget {
         self.item.clone().upcast()
@@ -412,4 +457,12 @@ pub fn tab_label(label: &str, favorite: bool) -> gtk::Box {
     let tab = TabLabel::new(label, false, true);
     tab.set_favorite(favorite);
     tab.row.clone()
+}
+
+/// The calm icon is grey and faint; open, working or hovered it is in colour.
+fn show_project(image: &gtk::Image, art: &RefCell<Option<(gdk_pixbuf::Pixbuf, gdk_pixbuf::Pixbuf)>>, calm: bool, hovered: bool) {
+    let Some((color, grey)) = &*art.borrow() else { return };
+    let quiet = calm && !hovered;
+    image.set_from_pixbuf(Some(if quiet { grey } else { color }));
+    image.set_opacity(if quiet { 0.6 } else { 1.0 });
 }

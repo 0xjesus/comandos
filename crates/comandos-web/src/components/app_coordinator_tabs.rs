@@ -59,7 +59,7 @@ fn make_tab(
     }
     if !truthy(&query(t, ".lbl")) || get(t, "_closable") != closable {
         set(t, "_closable", &closable.into())?;
-        set(t,"innerHTML",&format!("<span class=\"dot\"></span><span class=\"lbl\"></span><span class=\"mdl\"></span><span class=\"ws-count\" hidden></span>{}",if closable{"<span class=\"x\">×</span>"}else{""}).into())?;
+        set(t,"innerHTML",&format!("<span class=\"dot\"></span><span class=\"tlogo\"></span><span class=\"lbl\"></span><span class=\"mdl\"></span><span class=\"ws-count\" hidden></span>{}",if closable{"<span class=\"x\">×</span>"}else{""}).into())?;
         let tab = t.clone();
         set(
             t,
@@ -135,6 +135,25 @@ fn make_tab(
     if get(&lbl, "textContent") != label {
         set(&lbl, "textContent", &label)?;
     }
+    // The project's icon leads the tab; its tint only when Ajustes asks for it.
+    let logo = query(t, ".tlogo");
+    if truthy(&logo) {
+        let html = crate::components::project_icons::tab_icon(&text(&session));
+        if text(&get(&logo, "__icon")) != html {
+            set(&logo, "innerHTML", &html.clone().into())?;
+            set(&logo, "__icon", &html.into())?;
+        }
+        let tint = crate::components::project_icons::tab_style(&text(&session));
+        if text(&get(t, "__tint")) != tint {
+            let style = get(t, "style");
+            if tint.is_empty() {
+                call(&style, "removeProperty", &["--ptint".into()])?;
+            } else {
+                call(&style, "setProperty", &["--ptint".into(), tint.clone().into()])?;
+            }
+            set(t, "__tint", &tint.into())?;
+        }
+    }
     let mdl = query(t, ".mdl");
     if truthy(&mdl) {
         let models = state_list()
@@ -163,8 +182,16 @@ fn make_tab(
         } else {
             String::new()
         };
-        if get(&mdl, "textContent") != js(&short) {
-            set(&mdl, "textContent", &js(&short))?;
+        // The tool, discreet: a small grey mark before the model.
+        let agent = crate::components::chat_view::tab_agent(&text(&session));
+        let html = if short.is_empty() {
+            String::new()
+        } else {
+            format!("{}<span class=\"mdl-t\">{}</span>", comandos_web_view::command_sidebar::logo_mark(&agent), comandos_web_view::escape::text(&short))
+        };
+        if text(&get(&mdl, "__html")) != html {
+            set(&mdl, "innerHTML", &html.clone().into())?;
+            set(&mdl, "__html", &html.into())?;
         }
         set(&mdl, "hidden", &short.is_empty().into())?;
     }

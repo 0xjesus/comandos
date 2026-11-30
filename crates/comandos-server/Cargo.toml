@@ -37,6 +37,8 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"]
 nix = { version = "0.31", features = ["signal", "process", "user", "fs", "resource"] }
 # Expresiones fijas de `read_states` (pista de Codex, Claude ocupado, modelos caros).
 regex = "=1.13.1"
+# El color de un ícono de proyecto (`project_icons`): ya está en el árbol vía gtk/webkit.
+png = "=0.18.1"
 
 pulldown-cmark = "=0.13.4"
 ammonia = "=4.2.0"

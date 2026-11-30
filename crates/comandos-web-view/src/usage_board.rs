@@ -159,8 +159,8 @@ fn session_label(row: &Value, board: &Value, en: bool) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     format!(
-        "<i class=\"ub-dot\" style=\"background:{}\"></i>{} <small>{}{}</small>",
-        color_of(board, acc),
+        "{}{} <small>{}{}</small>",
+        provider_logo(acc, &color_of(board, acc)),
         row.get("lastLabel").map(|l| lab(l, en)).unwrap_or_default(),
         md_esc(&name_of(board, acc)),
         if model.is_empty() { String::new() } else { format!(" · {}", md_esc(&model)) },
@@ -369,14 +369,23 @@ pub fn curve_svg(account: &Value, en: bool) -> String {
     )
 }
 
+/// El logo de la herramienta de una cuenta (`claude:main` → Claude) con el color de
+/// la cuenta debajo, el mismo de sus barras en la tabla.
+fn provider_logo(account: &str, color: &str) -> String {
+    let provider = account.split(':').next().unwrap_or_default();
+    let mark = crate::command_sidebar::logo_mark(provider);
+    let dot = format!("<i class=\"ub-dot\" style=\"background:{}\"></i>", attr_esc(color));
+    if mark.is_empty() { dot } else { format!("<span class=\"ub-who\">{mark}{dot}</span>") }
+}
+
 /// Una herramienta sin cupo semanal (OpenCode, Oh My Pi…): lo que gastó en 7 días.
 fn metered_card(a: &Value, m: &Value, en: bool) -> String {
     let turns = f(m, "turns");
     let sessions = f(m, "sessions");
     format!(
-        "<article class=\"ub-acc metered\"><header><i class=\"ub-dot\" style=\"background:{c}\"></i><b>{name}</b><small>{cli}</small><span class=\"ub-tag\">{free}</span></header>\
+        "<article class=\"ub-acc metered\"><header>{logo}<b>{name}</b><small>{cli}</small><span class=\"ub-tag\">{free}</span></header>\
 <p class=\"ub-big\"><b>{tokens}</b> {tok_word}</p><p>{turns} {turn_word} · {sessions} {sess_word}</p><p class=\"ub-reset\">{last_word} <b>{last}</b></p></article>",
-        c = attr_esc(s(a, "color")),
+        logo = provider_logo(s(a, "id"), s(a, "color")),
         name = md_esc(s(a, "alias")),
         cli = md_esc(s(a, "cli")),
         free = tr(en, "sin cuota", "no quota"),
@@ -439,10 +448,10 @@ fn account_card(a: &Value, en: bool) -> String {
     };
     let plan = s(a, "plan");
     format!(
-        "<article class=\"ub-acc {state}\"><header><i class=\"ub-dot\" style=\"background:{c}\"></i><b>{name}</b><small>{cli}{plan}</small><span class=\"ub-pct\">{pct:.0} %</span></header>\
+        "<article class=\"ub-acc {state}\"><header>{logo}<b>{name}</b><small>{cli}{plan}</small><span class=\"ub-pct\">{pct:.0} %</span></header>\
 {svg}<p class=\"ub-fore\">{forecast}</p><p class=\"ub-reset\">{} <b>{reset}</b></p>{block}{estimated}{stale}</article>",
         tr(en, "Reinicio", "Reset"),
-        c = attr_esc(s(a, "color")),
+        logo = provider_logo(s(a, "id"), s(a, "color")),
         name = md_esc(s(a, "alias")),
         cli = md_esc(s(a, "cli")),
         plan = if plan.is_empty() { String::new() } else { format!(" · {}", md_esc(plan)) },
@@ -522,6 +531,40 @@ fn free_tile(board: &Value, en: bool) -> String {
     )
 }
 
+/// «Lo que conviene saber»: las conclusiones de la semana, en palabras, antes que la tabla.
+fn insights(board: &Value, en: bool) -> String {
+    let cards: String = board
+        .get("insights")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|i| {
+            let kind = s(i, "kind");
+            let tag = match kind {
+                "runout" => tr(en, "Cupo", "Room"),
+                "spike" => tr(en, "Pico raro", "Spike"),
+                "idle" => tr(en, "Sin usar", "Unused"),
+                _ => tr(en, "En qué se va", "Where it goes"),
+            };
+            let words = i.get(if en { "en" } else { "es" }).cloned().unwrap_or(Value::Null);
+            format!(
+                "<article class=\"ub-in {level}\" data-kind=\"{kind}\"><span class=\"ub-in-tag\">{tag}</span><b>{title}</b><p>{text}</p></article>",
+                level = attr_esc(s(i, "level")),
+                kind = attr_esc(kind),
+                title = md_esc(s(&words, "title")),
+                text = md_esc(s(&words, "text")),
+            )
+        })
+        .collect();
+    if cards.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<section class=\"ub-ins\" aria-label=\"{label}\"><h3>{label}</h3><div class=\"ub-ins-grid\">{cards}</div></section>",
+        label = tr(en, "Lo que conviene saber", "Worth knowing"),
+    )
+}
+
 /// El tablero entero.
 pub fn board(board: &Value, view: &View, en: bool) -> String {
     let accounts: String = board
@@ -540,7 +583,8 @@ pub fn board(board: &Value, view: &View, en: bool) -> String {
         accounts
     };
     format!(
-        "<div class=\"ub\"><div class=\"ub-main\"><h3>{}</h3>{}{}</div><aside class=\"ub-rail\" aria-label=\"{}\">{rail}</aside></div>",
+        "{}<div class=\"ub\"><div class=\"ub-main\"><h3>{}</h3>{}{}</div><aside class=\"ub-rail\" aria-label=\"{}\">{rail}</aside></div>",
+        insights(board, en),
         tr(en, "¿En qué se va? · 14 días", "Where does it go? · 14 days"),
         table(board, view, en),
         free_tile(board, en),
@@ -623,6 +667,16 @@ mod tests {
             "axis":[{"at":500.0,"es":"lun","en":"Mon","n":30}]}});
         let svg = curve_svg(&a, false);
         assert!(svg.contains(">lun</text>") && svg.contains("class=\"day n\">30</text>"), "{svg}");
+    }
+
+    #[test]
+    fn insights_come_first_in_plain_words() {
+        let mut b = sample();
+        b["insights"] = json!([{"kind":"runout","level":"warn","es":{"title":"«main» (Claude) se agota antes de reiniciar","text":"Va en 70 %."},"en":{"title":"x","text":"y"}}]);
+        let html = board(&b, &View::default(), false);
+        assert!(html.starts_with("<section class=\"ub-ins\""), "{html}");
+        assert!(html.contains("<span class=\"ub-in-tag\">Cupo</span><b>«main» (Claude) se agota antes de reiniciar</b><p>Va en 70 %.</p>"));
+        assert!(!board(&sample(), &View::default(), false).contains("ub-ins"), "nothing to say: no section");
     }
 
     #[test]

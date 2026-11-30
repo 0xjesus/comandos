@@ -374,9 +374,13 @@ pub fn mark_seen(e: &mut Entry, now: f64) {
 }
 
 fn avatar(e: &Entry) -> String {
-    let ag = glyph(&e.agent)
-        .map(|(g, cls)| format!("<i class=\"fs-ag {cls}\">{g}</i>"))
-        .unwrap_or_default();
+    // The tool's logo on the avatar's corner (Claude, Codex, OpenCode, Oh My Pi…).
+    let svg = crate::command_sidebar::logo(&e.agent);
+    let ag = if svg.is_empty() {
+        glyph(&e.agent).map(|(g, cls)| format!("<i class=\"fs-ag {cls}\">{g}</i>")).unwrap_or_default()
+    } else {
+        format!("<i class=\"fs-ag plogo\" data-a=\"{}\">{svg}</i>", esc(&e.agent))
+    };
     format!(
         "<span class=\"fs-av\" aria-hidden=\"true\">{}{ag}</span>",
         esc(&initials(&e.label))
@@ -443,6 +447,29 @@ pub fn row_html(e: &Entry, now: f64, en: bool, hl: bool, active: bool) -> String
         row_classes(e, &[("hl", hl), ("on", active)]),
         esc(&e.session),
         avatar(e),
+        head(e, now, en),
+        you(e, en),
+    )
+}
+
+/// A row with its project's icon as the avatar (no tool badge: the project is what
+/// tells sessions apart) and, if Ajustes asks, its project's tint.
+pub fn row_with_look(e: &Entry, now: f64, en: bool, hl: bool, active: bool, looks: &Looks) -> String {
+    let Some(look) = looks.by_session.get(&e.session) else {
+        return row_html(e, now, en, hl, active);
+    };
+    let q = quote_text(e);
+    let quote = if q.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"fs-q\">{}</div>", esc(q))
+    };
+    format!(
+        "<div class=\"{}\" data-session=\"{}\" role=\"button\" tabindex=\"0\"{}><span class=\"fs-av proj\" aria-hidden=\"true\">{}</span><div class=\"fs-bd\">{}{}{quote}</div></div>",
+        row_classes(e, &[("hl", hl), ("on", active)]),
+        esc(&e.session),
+        row_tint(looks, &e.session),
+        project_icon(look, 32),
         head(e, now, en),
         you(e, en),
     )
@@ -556,6 +583,54 @@ pub fn chips_html(c: &Counts, chip: Chip, en: bool) -> String {
     )
 }
 
+/// How a project shows itself (`GET /project-icons`): its icon (a `data:` URL once
+/// loaded), or its two letters on its color; `tint` colors its row when Ajustes asks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub src: Option<String>,
+    pub letters: String,
+    pub mono: String,
+    pub tint: String,
+}
+
+/// Every session's [`Look`] and whether rows and tabs are tinted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Looks {
+    pub tint: bool,
+    pub by_session: std::collections::HashMap<String, Look>,
+}
+
+fn color_ok(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The project's icon (or its letters) as a square of `px`: tabs (20) and rows (32).
+pub fn project_icon(look: &Look, px: u32) -> String {
+    let radius = (px as f32 * 0.25).round() as u32;
+    match look.src.as_deref().filter(|s| s.starts_with("data:image/")) {
+        Some(src) => format!(
+            "<span class=\"proj-ic\" style=\"width:{px}px;height:{px}px;border-radius:{radius}px\"><img src=\"{}\" alt=\"\" draggable=\"false\"></span>",
+            esc(src)
+        ),
+        None => format!(
+            "<span class=\"proj-ic mono\" style=\"width:{px}px;height:{px}px;border-radius:{radius}px;background:{};font-size:{}px\">{}</span>",
+            if color_ok(&look.mono) { look.mono.as_str() } else { "#3a4256" },
+            (px as f32 * 0.4).round() as u32,
+            esc(&look.letters)
+        ),
+    }
+}
+
+/// The row's tint when Ajustes asks for it: the project's color (`--ptint`), which the
+/// CSS fades to the right only on the open row and working ones («Calma total»).
+pub fn row_tint(looks: &Looks, session: &str) -> String {
+    match looks.by_session.get(session) {
+        // The colour only; the CSS paints it on the open row and working ones.
+        Some(l) if looks.tint && color_ok(&l.tint) => format!(" style=\"--ptint:{}\"", l.tint),
+        _ => String::new(),
+    }
+}
+
 /// What the feed paints: chips, the pinned «TE ESPERA · N» and the grouped scroll.
 pub struct View<'a> {
     pub chip: Chip,
@@ -565,12 +640,17 @@ pub struct View<'a> {
     pub hl: &'a str,
     /// Session open right now (its row gets `.on`).
     pub active: &'a str,
+    /// Each project's icon and the tint setting; `None` until they load.
+    pub looks: Option<&'a Looks>,
 }
 
 pub fn feed_html(feed: &Feed, v: &View) -> String {
     let c = counts(&feed.sessions);
     let lay = layout(&feed.sessions, v.chip, feed.now, v.day_start);
-    let row = |e: &&Entry| row_html(e, feed.now, v.en, e.session == v.hl, e.session == v.active);
+    let row = |e: &&Entry| match v.looks {
+        Some(looks) => row_with_look(e, feed.now, v.en, e.session == v.hl, e.session == v.active, looks),
+        None => row_html(e, feed.now, v.en, e.session == v.hl, e.session == v.active),
+    };
     let pinned = if lay.pinned.is_empty() {
         String::new()
     } else {
@@ -609,6 +689,22 @@ pub fn feed_html(feed: &Feed, v: &View) -> String {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_show_the_project_icon_or_its_letters_and_tint_only_when_asked() {
+        let e = Entry { session: "s1".into(), label: "Relotto".into(), agent: "claude".into(), ..Default::default() };
+        let mut looks = Looks::default();
+        looks.by_session.insert("s1".into(), Look { src: Some("data:image/png;base64,AAA".into()), letters: "RE".into(), mono: "#8d3835".into(), tint: "#39752e".into() });
+        let row = row_with_look(&e, 0.0, false, false, false, &looks);
+        assert!(row.contains("<img src=\"data:image/png;base64,AAA\""), "{row}");
+        assert!(!row.contains("fs-ag") && !row.contains("--ptint"), "no tool badge, no tint: {row}");
+        looks.tint = true;
+        assert!(row_with_look(&e, 0.0, false, false, false, &looks).contains("style=\"--ptint:#39752e\""));
+        looks.by_session.get_mut("s1").unwrap().src = None;
+        let fallback = row_with_look(&e, 0.0, false, false, false, &looks);
+        assert!(fallback.contains("proj-ic mono") && fallback.contains("background:#8d3835") && fallback.contains(">RE</span>"), "{fallback}");
+        assert!(project_icon(&Look { src: Some("javascript:x".into()), letters: "X".into(), mono: "red;x".into(), tint: String::new() }, 20).contains("background:#3a4256"), "only data images and real colors");
+    }
     use scraper::{Html, Selector};
     use serde_json::json;
 
@@ -807,6 +903,7 @@ mod tests {
             en: false,
             hl: "lola",
             active: "deep",
+            looks: None,
         };
         let doc = Html::parse_fragment(&feed_html(&f, &v));
         let chips: Vec<String> = doc
@@ -850,8 +947,10 @@ mod tests {
                 .unwrap()
                 .text()
                 .collect::<String>(),
-            "FE✻"
+            "FE"
         );
+        // The tool's logo on the avatar's corner, not a letter.
+        assert_eq!(fer.select(&sel(".fs-av .fs-ag.plogo[data-a=claude] svg")).count(), 1);
         // No reply and idle: no quoted block.
         let old = doc
             .select(&sel(".fs-row[data-session=old]"))
@@ -876,6 +975,7 @@ mod tests {
                 en: true,
                 hl: "",
                 active: "",
+                looks: None,
             },
         );
         assert!(!html.contains("<img>"));
@@ -893,6 +993,7 @@ mod tests {
             en: false,
             hl: "",
             active: "",
+            looks: None,
         };
         let doc = Html::parse_fragment(&feed_html(&f, &v));
         assert_eq!(doc.select(&sel(".fs-empty")).count(), 1);
@@ -961,6 +1062,7 @@ mod tests {
             en: false,
             hl: "lola",
             active: "",
+            looks: None,
         };
         let page = format!(
             "<!doctype html><html data-feed=\"1\"><head><meta charset=\"utf-8\"><style>{page_css}</style><style>{feed_css}</style><style>body{{display:block;overflow:auto}}.fx{{display:flex;gap:16px;padding:16px;align-items:flex-start}}.fx>div{{position:relative}}.fs-peek{{position:static;width:320px}}</style></head><body class=\"app tabs-rows\"><div id=\"app-navigation\"><div id=\"tabbar\">{tiles}</div></div><div class=\"fx\"><div id=\"command-sidebar\" style=\"width:300px;height:640px;display:flex;flex-direction:column\"><div class=\"cs-tools\"><button type=\"button\" data-flat class=\"tb\"><span class=\"lb\">Archivos</span></button><button type=\"button\" data-flat class=\"tb on\"><span class=\"lb\">Sesiones</span><b class=\"fs-n\">2</b></button></div><div class=\"cs-empty-terms\" style=\"flex:1\"><div class=\"cs-feed\">{}</div></div></div><div class=\"fs-peek\">{}</div><div class=\"fs-peek\">{}</div><div class=\"fs-peek touch\">{}</div></div></body></html>",

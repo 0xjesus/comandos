@@ -38,6 +38,8 @@ pub mod settings;
 pub mod snippets;
 pub mod sidebar;
 mod chat;
+mod chat_sources;
+mod project_icons;
 pub mod ssh;
 pub mod state;
 pub mod states;
@@ -118,6 +120,10 @@ pub enum NativeRoute {
     /// `/chat/answer`: responde el menú que espera un agente (solo nativa).
     ChatAnswer,
     AutoSession,
+    ProjectIcons,
+    ProjectIcon,
+    ProjectIconSet,
+    ProjectIconCandidates,
     // Cortes de la 2f (D2): cada variante pertenece a un `Cut` (ver `cut`).
     Tabs(tabs::TabsRoute),
     Sessions(sessions::SessionsRoute),
@@ -194,7 +200,11 @@ impl NativeRoute {
             | NativeRoute::Feed(_)
             | NativeRoute::Tts
             | NativeRoute::ChatAnswer
-            | NativeRoute::AutoSession => Cut::Base,
+            | NativeRoute::AutoSession
+            | NativeRoute::ProjectIcons
+            | NativeRoute::ProjectIcon
+            | NativeRoute::ProjectIconSet
+            | NativeRoute::ProjectIconCandidates => Cut::Base,
         }
     }
 }
@@ -319,6 +329,7 @@ const TABLES: &[&[Entry]] = &[
     retired::ROUTES,
     sidebar::ROUTES,
     chat::ROUTES,
+    project_icons::ROUTES,
     feed::ROUTES,
     message::ROUTES,
     tts::ROUTES,
@@ -342,7 +353,7 @@ const TABLES: &[&[Entry]] = &[
 /// Cuántas tablas de `TABLES` son de la base (2b–2e): las primeras, antes de
 /// las de los cortes de la 2f. Quien añada una tabla de base lo sube aquí.
 #[cfg(test)]
-const BASE_TABLES: usize = 22;
+const BASE_TABLES: usize = 23;
 
 pub fn route(method: &Method, target: &str) -> Option<NativeRoute> {
     if *method == Method::GET
@@ -1060,6 +1071,10 @@ impl Native {
             NativeRoute::Tts => tts::answer(self, request).await,
             NativeRoute::ChatAnswer => ask::answer(self, request).await,
             NativeRoute::AutoSession => auto::session(self, request).await,
+            NativeRoute::ProjectIcons => project_icons::list(self).await,
+            NativeRoute::ProjectIcon => project_icons::one(request).await,
+            NativeRoute::ProjectIconSet => project_icons::set_icon(self, request).await,
+            NativeRoute::ProjectIconCandidates => project_icons::list_candidates(self, request).await,
             NativeRoute::Feed(route) => feed::answer(self, route, request).await,
             NativeRoute::Light(route) => light::answer(self, route, request).await,
             NativeRoute::Events => events::answer(self, request).await,
@@ -1174,7 +1189,7 @@ mod scaffold_tests {
         // la apaga) y toda entrada de las tablas de la 2f, a su corte. La lista
         // explícita cubre las tablas de ambos carriles (2f-1 y 2f-3/2f-4); el
         // recuento debe igualar `TABLES.len()`.
-        let base: [&[Entry]; 22] = [
+        let base: [&[Entry]; 23] = [
             light::ROUTES,
             events::ROUTES,
             notices::ROUTES,
@@ -1192,6 +1207,7 @@ mod scaffold_tests {
             retired::ROUTES,
             sidebar::ROUTES,
             chat::ROUTES,
+            project_icons::ROUTES,
             feed::ROUTES,
             message::ROUTES,
             tts::ROUTES,

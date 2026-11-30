@@ -576,7 +576,7 @@ mod tests {
         assert_eq!(by["term-a"].panes, 3);
         assert_eq!(by["term-a"].ask["options"][1]["label"], "No");
         assert_eq!(by["term-a"].label, "Proyecto");
-        assert_eq!(by["term-a"].model, "opus-5");
+        assert_eq!(by["term-a"].model, "opus-5.5", "Opus 5.5 keeps its .5");
         assert_eq!(by["term-a"].reply, "Listo en %2");
         assert_eq!(by["term-a"].sid, "sid2");
         // Trabajando gana a un `done` más reciente.

@@ -224,7 +224,7 @@ fn row_line(line: &str) -> bool {
 /// panel as it shows. `None` when nothing waits.
 pub fn parse(screen: &str) -> Option<Menu> {
     let Some(mut menu) = numbered(screen) else {
-        return opened(screen);
+        return opened(screen).or_else(|| bare(screen));
     };
     // A numbered list in a panel the person opened (`/model`): its title asks, the
     // line under it explains, and the rows read as columns. Under a `─` border (what
@@ -317,6 +317,12 @@ fn numbered(screen: &str) -> Option<Menu> {
             }
         }
     }
+    // Codex lays a row out in columns (`Switch to x      Fast and affordable…`).
+    for r in &mut rows {
+        if r.label.contains("  ") {
+            r.label = columns(&r.label);
+        }
+    }
     let numbered: Vec<&Row> = rows.iter().filter(|r| !r.key.is_empty()).collect();
     let in_order = numbered.iter().enumerate().all(|(n, r)| r.key == (n + 1).to_string());
     if numbered.len() < 2 || !in_order || !rows.iter().any(|r| r.cursor) {
@@ -325,6 +331,7 @@ fn numbered(screen: &str) -> Option<Menu> {
     // Above the rows: the question (skipping blanks), then its context up to a rule.
     let mut tabs = Vec::new();
     let mut question = String::new();
+    let mut paragraph_rest: Option<String> = None;
     let mut at = first;
     while at > 0 {
         at -= 1;
@@ -344,6 +351,28 @@ fn numbered(screen: &str) -> Option<Menu> {
                 at -= 1;
                 question = format!("{} {question}", screen_line(lines[at]));
             }
+            // Codex wraps a paragraph whose question comes first («Trust this
+            // folder? Codex can read…»): the whole paragraph, cut at its «?».
+            if !question.ends_with('?') && !quoted(lines[at]) {
+                let col = indent(lines[at]);
+                let mut start = at;
+                while start > 0 && start + 8 > at {
+                    let up = lines[start - 1];
+                    if screen_line(up).is_empty() || is_rule(up) || indent(up) != col || tabs_line(up).is_some() {
+                        break;
+                    }
+                    start -= 1;
+                }
+                if start < at {
+                    let paragraph = lines[start..=at].iter().map(|l| screen_line(l)).collect::<Vec<_>>().join(" ");
+                    if let Some(q) = paragraph.find('?') {
+                        let rest = paragraph[q + 1..].trim().to_owned();
+                        question = paragraph[..=q].trim().to_owned();
+                        paragraph_rest = Some(rest).filter(|r| !r.is_empty());
+                        at = start;
+                    }
+                }
+            }
         }
         break;
     }
@@ -361,12 +390,18 @@ fn numbered(screen: &str) -> Option<Menu> {
             if text.is_empty() && detail.is_empty() {
                 continue;
             }
+            // Two blank lines in a row: what is above is earlier output, not the
+            // question's context (Codex has no border to stop at).
+            if text.is_empty() && detail.last().is_some_and(String::is_empty) {
+                break;
+            }
             detail.push(text.to_owned());
         }
         while detail.last().is_some_and(String::is_empty) {
             detail.pop();
         }
         detail.reverse();
+        detail.extend(paragraph_rest);
     }
     Some(Menu { question, detail, tabs, rows, across: false, opened: false, panel: Vec::new() })
 }
@@ -380,7 +415,7 @@ const MAX_ROWS: usize = 40;
 /// · Esc to close`). Never the working line (`esc to interrupt`) nor the mode line.
 fn panel_hint(line: &str) -> bool {
     let t = screen_line(line).to_lowercase();
-    ["esc to cancel", "esc to close", "esc to exit", "esc to go back", "enter to select", "enter to confirm", "enter to save", "to navigate"]
+    ["esc to cancel", "esc to close", "esc to exit", "esc to go back", "enter to select", "enter to confirm", "enter to save", "to navigate", "enter confirm", "↑/↓ navigate"]
         .iter()
         .any(|h| t.contains(h))
 }
@@ -406,6 +441,15 @@ fn opened(screen: &str) -> Option<Menu> {
         t.chars().count() >= 10 && t.chars().all(|c| matches!(c, '─' | '━' | '▔'))
     })?;
     let body = &lines[top + 1..foot];
+    // Antigravity's input box while it works (`>` between two rules over «esc to
+    // cancel») is not a panel: nothing in it but the prompt.
+    let prompt_only = |l: &&str| {
+        let t = screen_line(l);
+        t.is_empty() || is_rule(l) || t.chars().all(|c| CURSORS.contains(&c) || c == ' ')
+    };
+    if body.iter().all(prompt_only) {
+        return None;
+    }
     let title = body.iter().map(|l| screen_line(l)).find(|t| !t.is_empty()).unwrap_or("").to_owned();
     let title = columns(&title);
     let mut menu = slider(body).or_else(|| listed(body)).unwrap_or_else(|| {
@@ -472,6 +516,36 @@ fn listed(body: &[&str]) -> Option<Menu> {
     let question = above.first().cloned().unwrap_or_default();
     let detail = above.iter().skip(1).take(MAX_DETAIL).cloned().collect();
     Some(Menu { question, detail, tabs: Vec::new(), rows, across: false, opened: true, panel: Vec::new() })
+}
+
+/// A list with no border (Antigravity's folder trust check): the `>` row and its
+/// siblings right above the key line (`↑/↓ Navigate · enter Confirm`). The question
+/// is the line above that ends in «?»; what sits between explains it.
+fn bare(screen: &str) -> Option<Menu> {
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let filled: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty()).collect();
+    let foot = *filled.iter().rev().take(3).find(|&&i| panel_hint(lines[i]))?;
+    let from = foot.saturating_sub(16);
+    let from = (from..foot).rev().find(|&i| is_rule(lines[i])).map_or(from, |i| i + 1);
+    let body = &lines[from..foot];
+    let mut menu = listed(body)?;
+    // The first row: the cursor's line or a sibling above it with the first label.
+    let label = menu.rows.first().map(|r| r.label.clone()).unwrap_or_default();
+    let first = from + body.iter().position(|l| cursor_of(l).0 || (!label.is_empty() && screen_line(l) == label))?;
+    let above: Vec<String> = lines[from..first].iter().map(|l| screen_line(l).to_owned()).filter(|t| !t.is_empty()).collect();
+    match above.iter().rposition(|t| t.ends_with('?')) {
+        Some(q) => {
+            menu.question = above[q].clone();
+            menu.detail = above[q + 1..].iter().take(MAX_DETAIL).cloned().collect();
+        }
+        None => {
+            menu.question = above.last().cloned().unwrap_or_default();
+            menu.detail = Vec::new();
+        }
+    }
+    // The agent asks: not a panel the person opened.
+    menu.opened = false;
+    Some(menu)
 }
 
 /// A slider (`/effort`): a bar with `▲` over a line of levels; the level under the
@@ -677,6 +751,72 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Antigravity's folder trust check: no border, `>` cursor, its own key line.
+    const AGY_TRUST: &str = "\
+Accessing workspace:
+/tmp/demo/prueba
+
+Do you trust the contents of this project?
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+                                                  auto · Gemini 3.8 Flash · high
+";
+
+    /// Codex's folder trust check: the question opens a wrapped paragraph.
+    const CODEX_TRUST: &str = "\
+  Folder access
+  /tmp/demo/prueba
+
+  Trust this folder? Codex can read, edit, and run files here, subject to your
+  permission settings. Folder settings can run code automatically, even
+  without a model request. Continue only if you trust these files. Your trust
+  decision will be saved.
+
+› 1. Trust and continue
+  2. Back to Agent Command Center
+
+  enter continue · esc back
+";
+
+    #[test]
+    fn antigravity_working_input_box_is_not_a_menu() {
+        let screen = "● Ran (find . -maxdepth 1 -type f | wc -l) (ctrl+o to expand)\n⣽  Initial evaluation reveals a single visible file...\n└ Tip: View and review artifacts with /artifact.\n────────────────────────────────────────\n>\n────────────────────────────────────────\nesc to cancel                                     auto · Gemini 3.8 Flash · high\n";
+        assert!(parse(screen).is_none());
+    }
+
+    #[test]
+    fn codex_rate_limit_menu_keeps_only_its_own_context() {
+        let screen = "› Responde en una línea: ¿cuántos archivos hay en esta carpeta? Usa una\n  herramienta para contarlos.\n\n\n■ The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT\naccount.\n\n\n  Approaching rate limits\n  Switch to gpt-6-luna for lower credit usage?\n\n› 1. Switch to gpt-6-luna                   Fast and affordable model for easier\n                                            tasks.\n  2. Keep current model\n  3. Keep current model (never show again)  Hide future rate limit reminders\n                                            about switching models\n\n  enter select · esc back\n";
+        let m = parse(screen).expect("codex menu");
+        assert_eq!(m.question, "Switch to gpt-6-luna for lower credit usage?");
+        assert_eq!(m.detail, vec!["Approaching rate limits"]);
+        assert_eq!(m.rows[0].label, "Switch to gpt-6-luna · Fast and affordable model for easier tasks.");
+        assert_eq!(m.rows[1].label, "Keep current model");
+    }
+
+    #[test]
+    fn antigravity_asks_with_a_bare_list() {
+        let m = parse(AGY_TRUST).expect("agy trust");
+        assert_eq!(m.question, "Do you trust the contents of this project?");
+        assert_eq!(m.detail, vec!["Antigravity CLI requires permission to read, edit, and execute files here."]);
+        let labels: Vec<&str> = m.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, vec!["Yes, I trust this folder", "No, exit"]);
+        assert!(m.rows[0].cursor && !m.opened);
+        assert_eq!(moves(&m, 1), Some(vec!["Down"]));
+    }
+
+    #[test]
+    fn codex_question_is_the_start_of_its_paragraph() {
+        let m = parse(CODEX_TRUST).expect("codex trust");
+        assert_eq!(m.question, "Trust this folder?");
+        assert!(m.detail.last().is_some_and(|d| d.starts_with("Codex can read, edit, and run files here") && d.ends_with("decision will be saved.")), "{:?}", m.detail);
+        assert_eq!(m.rows.len(), 2);
+    }
 
     /// Claude Code's question menu, as tmux captured it (two questions, the first).
     const QUESTION: &str = "\

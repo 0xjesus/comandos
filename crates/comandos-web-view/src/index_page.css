@@ -1608,3 +1608,78 @@ html:is([data-only-panel="settings"],[data-only-panel="appearance"]) body.only-p
 }
 #settings .mtab-pane [hidden]{display:none!important}
 @media (max-width:640px){#settings .ub-rail{order:-1}}
+/* Logos de las herramientas (30-nov-2026): Claude, Codex, OpenCode, Oh My Pi, Antigravity y
+   Grok junto a su nombre en pestañas, cabecera del chat, chips de panes, lista y Consumos. */
+.plogo{display:inline-flex;flex:none;width:14px;height:14px;vertical-align:-2px;line-height:0}
+.plogo svg{width:100%!important;height:100%!important;display:block}
+.apptab .tlogo:empty{display:none}
+.apptab .tlogo{display:inline-flex;flex:none;margin-right:6px;align-self:center}
+#cv-head .cv-title span{display:inline-flex;align-items:center;justify-content:center;gap:5px}
+#cv-head .cv-title span .plogo{width:12px;height:12px}
+#cv-dock .cv-pane .plogo{width:15px;height:15px}
+.fs-ag.plogo{padding:1px}
+.fs-ag.plogo svg{width:11px!important;height:11px!important}
+.ub-who{display:inline-flex;align-items:center;gap:3px;margin-right:6px;vertical-align:-2px}
+.ub-who .ub-dot{margin-right:0;width:6px;height:6px}
+.ub-acc header .ub-who .plogo{width:15px;height:15px}
+/* Consumos › Lo que conviene saber: conclusiones en palabras, antes de la tabla. */
+.ub-ins{margin:0 0 18px}
+.ub-ins h3{margin:0 0 10px}
+.ub-ins-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px}
+.ub-in{display:grid;gap:6px;align-content:start;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.ub-in b{font:700 13.5px/1.35 var(--sans);color:var(--text)}
+.ub-in p{margin:0;font:12.5px/1.5 var(--sans);color:var(--dim)}
+.ub-in-tag{justify-self:start;padding:2px 8px;border-radius:999px;font:700 10.5px/1.4 var(--sans);letter-spacing:.02em;color:var(--dim);background:color-mix(in srgb,var(--dim) 14%,transparent)}
+.ub-in.warn{border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
+.ub-in.warn .ub-in-tag{color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent)}
+.ub-in.crit{border-color:color-mix(in srgb,var(--err) 50%,var(--line))}
+.ub-in.crit .ub-in-tag{color:var(--err);background:color-mix(in srgb,var(--err) 14%,transparent)}
+.ub-in.good .ub-in-tag{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.ub-in.info .ub-in-tag{color:var(--brand);background:color-mix(in srgb,var(--brand) 14%,transparent)}
+/* Ícono del proyecto (30-nov-2026, diseño «Protagonista»): manda en pestañas y lista; el de
+   la herramienta queda gris y chico junto al modelo. */
+.proj-ic{display:inline-grid;place-items:center;flex:none;overflow:hidden;background:var(--panel2);line-height:0}
+.proj-ic img{width:100%;height:100%;object-fit:contain;display:block}
+.proj-ic.mono{color:#fff;font:700 10px/1 var(--sans);letter-spacing:.02em;line-height:1}
+.apptab .tlogo{margin-right:7px}
+.apptab .mdl .plogo,#cv-head .cv-title span .plogo,#cv-dock .cv-pane .plogo{filter:grayscale(1) brightness(1.35);opacity:.55}
+.apptab .mdl{display:inline-flex;align-items:center;gap:4px}
+.apptab .mdl .plogo{width:10px;height:10px}
+:is(#command-sidebar .cs-feed,.fs-peek) .fs-av.proj{background:none;width:32px;height:32px}
+:is(#command-sidebar .cs-feed,.fs-peek) .fs-av.proj .proj-ic{width:32px;height:32px}
+#settings [data-mpane="appearance"] > .set.switch{max-width:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+/* El nombre del proyecto gana el espacio; el modelo es lo que se recorta. */
+html body #tabbar .apptab .lbl{flex:0 1 auto;min-width:min(7em,45%)}
+html body #tabbar .apptab .mdl{flex:1 1 0;min-width:0;overflow:hidden;justify-content:flex-end}
+.apptab .mdl .mdl-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* «Calma total» (30-nov-2026): los íconos de proyecto en gris tenue; recuperan su color en la
+   pestaña abierta, al pasar el mouse y mientras su sesión trabaja. El tinte sigue la misma regla. */
+#tabbar .apptab .tlogo .proj-ic,:is(#command-sidebar .cs-feed,.fs-peek) .fs-av.proj .proj-ic{filter:grayscale(1);opacity:.6;transition:filter .15s ease,opacity .15s ease}
+#tabbar .apptab:is(.on,.fs-work,:hover) .tlogo .proj-ic,:is(#command-sidebar .cs-feed,.fs-peek) .fs-row:is(.on,.fs-work,:hover) .fs-av.proj .proj-ic{filter:none;opacity:1}
+html body #tabbar .apptab:is(.on,.fs-work)[style*="--ptint"]{background:color-mix(in srgb,var(--ptint) 16%,var(--panel));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ptint) 30%,transparent)}
+html body #command-sidebar .cs-feed .fs-row:is(.on,.fs-work)[style*="--ptint"]{background:linear-gradient(90deg,color-mix(in srgb,var(--ptint) 18%,transparent),transparent 65%)}
+@media (prefers-reduced-motion:reduce){#tabbar .apptab .tlogo .proj-ic,:is(#command-sidebar .cs-feed,.fs-peek) .fs-av.proj .proj-ic{transition:none}}
+/* Ajustes › Temas › Íconos de proyecto: la lista y el editor. */
+#settings .pi-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px;margin-top:10px}
+.pi-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.pi-name{flex:1;min-width:0;display:grid}
+.pi-name b{font:600 13px var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pi-name small{color:var(--faint);font-size:11.5px}
+#settings .pi-editor{margin-top:10px;padding:14px;border:1px solid color-mix(in srgb,var(--brand) 45%,var(--line2));border-radius:12px;background:var(--panel2);display:grid;gap:12px}
+#settings .pi-editor[hidden]{display:none}
+.pi-head{display:flex;align-items:center;gap:12px}
+.pi-head b{font:700 14px var(--sans)}
+.pi-kinds,.pi-acts{display:flex;flex-wrap:wrap;gap:6px}
+.pi-acts{justify-content:flex-end}
+#settings .pi-editor .pi-save{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+.pi-in{width:100%;max-width:320px;padding:8px 10px;border-radius:9px;border:1px solid var(--line2);background:var(--bg);color:var(--text);font:15px var(--sans)}
+.pi-cands{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
+.pi-cand{display:grid;justify-items:center;gap:6px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--dim);font:11px var(--mono);cursor:pointer;min-width:0}
+.pi-cand img{width:36px;height:36px;object-fit:contain}
+.pi-cand span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pi-cand.on{border-color:var(--brand);color:var(--text)}
+.pi-colors{display:grid;gap:6px}
+.pi-colors>div{display:flex;flex-wrap:wrap;gap:6px}
+.pi-sw{width:26px;height:26px;border-radius:8px;border:2px solid transparent;cursor:pointer}
+.pi-sw.on{border-color:var(--text)}
+.pi-empty{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:10px;border:1px dashed var(--line2);color:var(--faint)}

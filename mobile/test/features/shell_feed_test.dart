@@ -285,14 +285,15 @@ void main() {
       ));
       await tester.pump();
       expect(find.text('×'), findsOneWidget, reason: 'only the open chip shows ×');
-      final TabChip a = tester.widget<TabChip>(find.ancestor(of: find.text('A'), matching: find.byType(TabChip)));
+      // The name, not the project badge's initials (the same letter here).
+      final TabChip a = tester.widget<TabChip>(find.ancestor(of: find.text('A').last, matching: find.byType(TabChip)));
       expect(a.mark, FeedMark.waiting);
-      await tester.tap(find.text('A'));
+      await tester.tap(find.text('A').last);
       await tester.longPress(find.text('⌂ local'));
       await tester.tap(find.text('×'));
       expect(log, <String>['tap a', 'long local', 'close b']);
       final Container chip = tester.widget<Container>(
-          find.descendant(of: find.ancestor(of: find.text('B'), matching: find.byType(TabChip)), matching: find.byType(Container)).first);
+          find.descendant(of: find.ancestor(of: find.text('B').last, matching: find.byType(TabChip)), matching: find.byType(Container)).first);
       expect((chip.decoration! as BoxDecoration).border, Border.all(color: Orbita.brand));
     });
   });

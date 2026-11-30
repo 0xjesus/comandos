@@ -780,7 +780,27 @@ impl App {
         self.set_work_mark("session", key, &json!(mark));
     }
     pub(super) fn tab_menu(self: &Rc<Self>, key: &str, event: &gdk::EventButton) {
-        self.mark_menu(key, None, event);
+        let menu = gtk::Menu::new();
+        self.append_mark_menu(&menu, key, None);
+        // The project's icon: Ajustes › Temas opens with this project's editor.
+        if key != "local" {
+            let item = gtk::MenuItem::with_label(if self.english.get() { "Change icon…" } else { "Cambiar ícono…" });
+            let weak = Rc::downgrade(self);
+            let session = key.to_string();
+            item.connect_activate(move |_| {
+                if let Some(app) = weak.upgrade()
+                    && let Err(error) = app.open_icon_editor(&session)
+                {
+                    app.status.set_text(&format!("Ícono: {error}"));
+                }
+            });
+            menu.append(&item);
+        }
+        if menu.children().is_empty() {
+            return;
+        }
+        menu.show_all();
+        menu.popup_at_pointer(Some(event));
     }
     pub(super) fn sort_menu(self: &Rc<Self>, button: Option<&gtk::Widget>) {
         let menu = gtk::Menu::new();

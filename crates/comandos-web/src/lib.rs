@@ -72,6 +72,7 @@ pub mod components {
     pub mod foundation_tail;
     pub mod foundation_ui;
     pub mod news_reader;
+    pub mod project_icons;
     pub mod push_settings;
     pub mod quick_terminal;
     pub mod servers;

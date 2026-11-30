@@ -11,6 +11,7 @@ impl App {
                 };
                 if app.presence_visible.get() {
                     app.refresh_pane_models();
+                    app.refresh_project_icons();
                 }
                 glib::ControlFlow::Continue
             },
@@ -308,6 +309,106 @@ impl App {
             },
         );
     }
+    /// Each session's project look, every 30 s; icons only for keys not seen yet.
+    fn refresh_project_icons(self: &Rc<Self>) {
+        let now = glib::monotonic_time() as f64 / 1e6;
+        if self.t17.looks_busy.get() || now - self.t17.looks_at.get() < 30.0 {
+            return;
+        }
+        self.t17.looks_busy.set(true);
+        self.t17.looks_at.set(now);
+        let dash = self.dash.clone();
+        let known: BTreeSet<String> = self.t17.icons.borrow().keys().cloned().collect();
+        let weak = Rc::downgrade(self);
+        self.jobs.spawn(
+            move || {
+                let looks = dash.get("/project-icons", Duration::from_secs(5)).ok()?;
+                let mut keys: BTreeSet<String> = looks
+                    .get("icons")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, v)| v.get("k").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
+                keys.retain(|k| !known.contains(k));
+                let mut images = Vec::new();
+                for key in keys {
+                    if let Ok((200, got)) = dash.post("/project-icon", &json!({"k": key}), Duration::from_secs(5))
+                        && let Some(src) = got.get("src").and_then(Value::as_str)
+                    {
+                        images.push((key, src.to_owned()));
+                    }
+                }
+                Some((looks, images))
+            },
+            move |result| {
+                let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
+                    return;
+                };
+                app.t17.looks_busy.set(false);
+                let Some((looks, images)) = result else { return };
+                for (key, src) in images {
+                    if let Some(pixbuf) = ui::icons::data_pixbuf(&src, 18) {
+                        app.t17.icons.borrow_mut().insert(key, pixbuf);
+                    }
+                }
+                *app.t17.looks.borrow_mut() = looks;
+                app.update_tab_model_labels();
+            },
+        );
+    }
+
+    /// The project's icon (or letters) and tint on each tab.
+    fn paint_tab_project(&self, session: &str, tab: &ui::tab_label::TabLabel) {
+        let looks = self.t17.looks.borrow();
+        let Some(look) = looks.get("icons").and_then(|i| i.get(session)) else {
+            return;
+        };
+        let s = |k: &str| look.get(k).and_then(Value::as_str).unwrap_or("");
+        let key = s("k");
+        // «Calma total»: in colour only on the open tab and while the session works.
+        let open = self.strip.borrow().selected_key().as_deref() == Some(session);
+        let working = tab.look().class == Some("k5-work");
+        let lively = open || working;
+        // Each borrow ends before the next one: storing the letters square below
+        // while a read was still open crashed the window («already borrowed»).
+        let letters_key = format!("letters|{}|{}", s("letters"), s("mono"));
+        let cached = {
+            let icons = self.t17.icons.borrow();
+            icons.get(key).or_else(|| icons.get(&letters_key)).cloned()
+        };
+        let pixbuf = cached.or_else(|| {
+            let p = ui::icons::letters_pixbuf(s("letters"), s("mono"), 18)?;
+            self.t17.icons.borrow_mut().insert(letters_key.clone(), p.clone());
+            Some(p)
+        });
+        if let Some(pixbuf) = pixbuf {
+            tab.set_project(&pixbuf, !lively);
+        }
+        let on = looks.get("tint").and_then(Value::as_bool).unwrap_or(false);
+        let tint = s("tint");
+        let wanted = if on && lively && tint.len() == 7 && tint.starts_with('#') { tint.to_owned() } else { String::new() };
+        let mut current = tab.tint.borrow_mut();
+        if current.as_ref().map(|(c, _)| c.as_str()).unwrap_or("") != wanted {
+            if let Some((_, old)) = current.take() {
+                tab.item.style_context().remove_provider(&old);
+            }
+            if !wanted.is_empty() {
+                let css = gtk::CssProvider::new();
+                let (r, g, b) = (
+                    u8::from_str_radix(&wanted[1..3], 16).unwrap_or(0),
+                    u8::from_str_radix(&wanted[3..5], 16).unwrap_or(0),
+                    u8::from_str_radix(&wanted[5..7], 16).unwrap_or(0),
+                );
+                let text = format!("* {{ background-color: rgba({r},{g},{b},0.16); box-shadow: inset 0 0 0 1px rgba({r},{g},{b},0.30); }}");
+                if css.load_from_data(text.as_bytes()).is_ok() {
+                    tab.item.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_USER);
+                    *current = Some((wanted, css));
+                }
+            }
+        }
+    }
+
     fn update_tab_model_labels(&self) {
         let models = self.t17.models.borrow();
         for (session, tab) in self
@@ -336,12 +437,39 @@ impl App {
                     }
                 )
             });
+            self.paint_tab_project(session.split(':').next().unwrap_or(session), tab);
+            // The tool's logo before the model (the first pane with one).
+            let agent = panes
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.get("harness").and_then(Value::as_str))
+                .find(|h| ui::icons::logo_svg(h).is_some())
+                .unwrap_or("");
             for widget in tab.row.children() {
                 if widget.style_context().has_class("tab-model")
                     && let Some(label) = widget.downcast_ref::<gtk::Label>()
                     && label.text() != text
                 {
                     label.set_text(&text);
+                }
+                // The image's name remembers which logo it shows.
+                // The tool, discreet: small, grey and faint before the model.
+                if let Some(image) = widget.downcast_ref::<gtk::Image>()
+                    && image != &tab.project
+                {
+                    let name = format!("logo-{agent}");
+                    if image.widget_name() != name {
+                        match ui::icons::logo_pixbuf(agent, 10, "#C9CDD6") {
+                            Some(pixbuf) => {
+                                pixbuf.saturate_and_pixelate(&pixbuf, 0.0, false);
+                                image.set_from_pixbuf(Some(&pixbuf));
+                                image.set_opacity(0.55);
+                                image.show();
+                            }
+                            None => image.hide(),
+                        }
+                        image.set_widget_name(&name);
+                    }
                 }
             }
         }

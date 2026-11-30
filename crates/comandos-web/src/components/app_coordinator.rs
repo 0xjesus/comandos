@@ -44,15 +44,29 @@ pub fn tab_model_short(model: &str) -> String {
         .unwrap_or(model)
         .replacen("claude-", "", 1);
     let suffix = model.rsplit_once('-');
-    if let Some((stem, tail)) = suffix
-        && (tail == "5"
-            || tail.len() == 8
-                && tail.starts_with("202")
-                && tail.bytes().all(|b| b.is_ascii_digit()))
+    let model = if let Some((stem, tail)) = suffix
+        && tail.len() == 8
+        && tail.starts_with("202")
+        && tail.bytes().all(|b| b.is_ascii_digit())
     {
-        stem.into()
+        stem.to_owned()
     } else {
         model
+    };
+    // `opus-5-5` → `opus-5.5` (it used to cut a final `-5`: Opus 5.5 read «opus-5»).
+    let parts: Vec<&str> = model.split('-').collect();
+    match parts.as_slice() {
+        [head @ .., major, minor]
+            if !head.is_empty()
+                && head.iter().all(|p| p.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
+                && (1..=2).contains(&major.len())
+                && major.bytes().all(|b| b.is_ascii_digit())
+                && (1..=2).contains(&minor.len())
+                && minor.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            format!("{}-{major}.{minor}", head.join("-"))
+        }
+        _ => model,
     }
 }
 #[cfg(not(target_arch = "wasm32"))]

@@ -23,6 +23,7 @@ import 'package:comandos_mobile/features/chat/pane_rows.dart';
 import 'package:comandos_mobile/features/chat/session_view.dart';
 import 'package:comandos_mobile/features/chat/term_keys.dart';
 import 'package:comandos_mobile/features/chat/transcript_merge.dart';
+import 'package:comandos_mobile/features/usage/usage_logos.dart';
 import 'package:comandos_mobile/ui/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -373,7 +374,7 @@ void main() {
       }
     }
 
-    Future<void> pumpView(WidgetTester tester, {bool terminal = false, VoidCallback? onNext}) async {
+    Future<void> pumpView(WidgetTester tester, {bool terminal = false, VoidCallback? onNext, String agent = ''}) async {
       tester.view.physicalSize = const Size(412 * 2, 915 * 2);
       tester.view.devicePixelRatio = 2;
       addTearDown(tester.view.reset);
@@ -383,7 +384,8 @@ void main() {
         navigatorObservers: <NavigatorObserver>[AppNavigator.routes],
         home: Scaffold(
           body: SafeArea(
-            child: SessionView(session: 'term-r1', title: 'Tienda', subtitle: 'fable-5-2 +1', terminal: terminal, onNext: onNext),
+            child: SessionView(
+                session: 'term-r1', title: 'Tienda', subtitle: 'fable-5-2 +1', agent: agent, terminal: terminal, onNext: onNext),
           ),
         ),
       ));
@@ -456,6 +458,57 @@ void main() {
       expect(find.text('Editado solo aquí'), findsNothing);
       expect(calls.where(((String, Map<String, Object?>) c) => c.$1 == '/session/message'), isEmpty,
           reason: 'the agent never sees an edit');
+      await leave(tester);
+    });
+
+    Finder headLogo(String agent) => find.descendant(
+        of: find.ancestor(of: find.text('fable-5-2 +1'), matching: find.byType(Row)).first,
+        matching: find.byWidgetPredicate((Widget w) => w is UsageLogo && w.provider == agent));
+
+    for (final String agent in <String>['claude', 'codex', 'opencode', 'omp', 'agy', 'grok']) {
+      testWidgets('the header leads the model line with the $agent logo, discreet', (WidgetTester tester) async {
+        stateRows = <Map<String, Object?>>[
+          <String, Object?>{'session': 'term-r1', 'pane': '%1', 'agent': agent, 'model': 'm-1', 'status': 'idle', 'alive': true, 'paneActive': true},
+        ];
+        await pumpView(tester);
+        expect(headLogo(agent), findsOneWidget);
+        final Rect logo = tester.getRect(headLogo(agent));
+        final Rect line = tester.getRect(find.text('fable-5-2 +1'));
+        expect(logo.right, lessThanOrEqualTo(line.left));
+        expect(logo.center.dy, closeTo(line.center.dy, 1.5));
+        // Greyscale at 55 %, 12 px: the project leads, the tool is a mark.
+        expect(logo.width, 12);
+        final ColorFiltered quiet = tester.widget(find.ancestor(of: headLogo(agent), matching: find.byType(ColorFiltered)).first);
+        expect(quiet.colorFilter, quietLogoFilter);
+        await leave(tester);
+      });
+    }
+
+    testWidgets('the header logo follows the pane picked, and a terminal pane has none', (WidgetTester tester) async {
+      stateRows = <Map<String, Object?>>[
+        <String, Object?>{'session': 'term-r1', 'pane': '%1', 'agent': 'claude', 'model': 'claude-fable-5-2', 'status': 'idle', 'alive': true, 'paneActive': true},
+        <String, Object?>{'session': 'term-r1', 'pane': '%2', 'agent': 'codex', 'model': 'gpt-6-luna', 'status': 'idle', 'alive': true},
+        <String, Object?>{'session': 'term-r1', 'pane': '%3', 'agent': '', 'model': '', 'status': 'idle', 'alive': true},
+      ];
+      // Before the live rows: the feed's tool.
+      await pumpView(tester, agent: 'claude');
+      expect(headLogo('claude'), findsOneWidget);
+      // The pane chips carry their own.
+      expect(find.descendant(of: find.byType(PaneChips), matching: find.byType(UsageLogo)), findsNWidgets(2));
+      final Finder chip2 = find.byWidgetPredicate((Widget w) => w is PaneChip && w.number == 2);
+      await tester.ensureVisible(chip2);
+      await tester.pump();
+      await tester.tap(chip2);
+      await settle(tester);
+      expect(headLogo('codex'), findsOneWidget);
+      expect(headLogo('claude'), findsNothing);
+      final Finder chip3 = find.byWidgetPredicate((Widget w) => w is PaneChip && w.number == 3);
+      await tester.ensureVisible(chip3);
+      await tester.pump();
+      await tester.tap(chip3);
+      await settle(tester);
+      expect(find.descendant(of: find.ancestor(of: find.text('fable-5-2 +1'), matching: find.byType(Row)).first,
+          matching: find.byType(UsageLogo)), findsNothing);
       await leave(tester);
     });
 

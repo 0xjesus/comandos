@@ -171,6 +171,15 @@ fn start() -> Result<JsValue, JsValue> {
         "setInterval",
         &[function(|_| tick()), POLL_MS.into()],
     )?;
+    // The project icons arrived or the tint changed: paint the list again.
+    listen(
+        &js_sys::global(),
+        "comandos:looks",
+        function(|_| {
+            paint_feed();
+            Ok(JsValue::UNDEFINED)
+        }),
+    );
     listen(
         &doc(),
         "visibilitychange",
@@ -351,6 +360,7 @@ fn paint_feed() {
                     en: english(),
                     hl: &s.hover,
                     active: &active,
+                    looks: crate::components::project_icons::looks().as_ref(),
                 },
             )
         })

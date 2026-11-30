@@ -1,6 +1,7 @@
-//! Chat view of a session: the last turns of its Claude/Codex transcript. Read-only,
+//! Chat view of a session: the last turns of its Claude Code, Codex, Oh My Pi, OpenCode
+//! or Antigravity conversation (`chat_sources`). Read-only,
 //! bounded tail, and cheap to poll: an unchanged transcript answers `unchanged`.
-use super::{Answer, Entry, Key, Native, NativeRoute, Verb, reply};
+use super::{Answer, Entry, Key, Native, NativeRoute, Verb, chat_sources::{self, Source}, reply};
 use crate::Request;
 use comandos_runtime::{
     pane_snapshot::{PaneInspector, PaneRef},
@@ -13,7 +14,6 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -28,7 +28,7 @@ const TAIL: u64 = 1536 * 1024;
 /// them fill [`TAIL`] and the chat showed one answer for as long as the agent kept
 /// taking them. The window grows (×4) until it holds [`MAX_MESSAGES`], up to this.
 const MAX_TAIL: u64 = 24 * 1024 * 1024;
-const MAX_MESSAGES: usize = 80;
+pub(super) const MAX_MESSAGES: usize = 80;
 const MAX_TEXT: usize = 6000;
 /// Inspecting processes is the expensive part; a pane keeps its transcript while its pid does.
 const PATH_TTL: Duration = Duration::from_secs(20);
@@ -47,7 +47,7 @@ fn error(status: StatusCode, message: &str) -> Answer {
     reply(status, &json!({"error":message}))
 }
 
-fn clip(text: &str) -> String {
+pub(super) fn clip(text: &str) -> String {
     let text = text.trim();
     match text.char_indices().nth(MAX_TEXT) {
         Some((i, _)) => format!("{}…", &text[..i]),
@@ -55,19 +55,48 @@ fn clip(text: &str) -> String {
     }
 }
 /// Injected context, slash-command plumbing and reminders are not conversation.
-fn noise(text: &str) -> bool {
+pub(super) fn noise(text: &str) -> bool {
     let t = text.trim_start();
     t.is_empty()
         || t.starts_with('<')
+        // Codex puts the project's AGENTS.md in front of the first prompt.
+        || t.starts_with("# AGENTS.md instructions")
         || t.starts_with("Caveat:")
         || t.starts_with("[Request interrupted")
 }
-fn tool_line(name: &str, input: &Value) -> String {
+/// Codex's `exec` sends code (`tools.exec_command({cmd:"ls -la", …})`): the command
+/// in it, or the code's first line.
+fn code_command(code: &str) -> String {
+    for key in ["cmd:", "\"cmd\":", "command:"] {
+        if let Some(at) = code.find(key) {
+            let rest = code[at + key.len()..].trim_start();
+            if let Some(body) = rest.strip_prefix('"') {
+                let mut out = String::new();
+                let mut chars = body.chars();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            if let Some(n) = chars.next() {
+                                out.push(if n == 'n' { ' ' } else { n });
+                            }
+                        }
+                        '"' => return out,
+                        c => out.push(c),
+                    }
+                }
+            }
+        }
+    }
+    code.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned()
+}
+
+pub(super) fn tool_line(name: &str, input: &Value) -> String {
     let input = match input {
-        Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| serde_json::json!({ "command": code_command(s) })),
         v => v.clone(),
     };
-    let pick = ["command", "file_path", "path", "pattern", "query", "url", "description", "cmd"]
+    // Claude/Codex/OpenCode/Oh My Pi use these keys; Antigravity capitalises its own.
+    let pick = ["command", "file_path", "path", "pattern", "query", "url", "description", "cmd", "filePath", "CommandLine", "AbsolutePath", "Path", "SearchPath", "Query", "Url"]
         .iter()
         .find_map(|k| match &input[*k] {
             Value::String(s) => Some(s.clone()),
@@ -130,6 +159,36 @@ pub fn parse(records: &str) -> Vec<(&'static str, String)> {
                     let name = p["name"].as_str().unwrap_or("tool");
                     let args = if p["arguments"].is_null() { &p["input"] } else { &p["arguments"] };
                     push("t", tool_line(name, args));
+                }
+                _ => {}
+            }
+            continue;
+        }
+        // Oh My Pi: `{"type":"message","message":{"role":…,"content":[…]}}`.
+        if record["type"] == "message" {
+            let m = &record["message"];
+            let role = match m["role"].as_str() {
+                Some("user") => "u",
+                Some("assistant") => "a",
+                _ => continue,
+            };
+            match &m["content"] {
+                Value::String(text) if !noise(text) => push(role, clip(text)),
+                Value::Array(parts) => {
+                    for part in parts {
+                        match part["type"].as_str() {
+                            Some("text") => {
+                                if let Some(text) = part["text"].as_str().filter(|t| !noise(t)) {
+                                    push(role, clip(text));
+                                }
+                            }
+                            Some("toolCall") => push(
+                                "t",
+                                tool_line(part["name"].as_str().unwrap_or("tool"), &part["arguments"]),
+                            ),
+                            _ => {}
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -355,16 +414,22 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                     continue;
                 };
                 let agent = snapshot.get("agent").and_then(Value::as_str).unwrap_or("");
-                if !matches!(agent, "claude" | "codex") {
+                if !matches!(agent, "claude" | "codex" | "omp" | "opencode" | "agy") {
                     continue;
                 }
-                let path = session_configuration::snapshot_transcript_at(&home, &snapshot)
-                    .unwrap_or_default();
+                let path = if matches!(agent, "claude" | "codex") {
+                    let path = session_configuration::snapshot_transcript_at(&home, &snapshot)
+                        .unwrap_or_default();
+                    if path.is_empty() { path } else { continued(path) }
+                } else {
+                    chat_sources::locate(&home, &proc_root, &snapshot)
+                        .map(|s| s.key())
+                        .unwrap_or_default()
+                };
                 if path.is_empty() {
                     fresh.get_or_insert_with(|| (pane.clone(), agent.to_owned()));
                     continue;
                 }
-                let path = continued(path);
                 paths()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -387,16 +452,20 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             let pane = (panes.len() == 1).then(|| panes[0].1.clone());
             return json!({"ok":true,"agent":null,"pane":pane,"messages":[]});
         };
-        let Ok(meta) = std::fs::metadata(&path) else {
+        let source = Source::from_key(&path);
+        // Seconds since the conversation last moved; clients show «working» while it is fresh.
+        let Some((token, age)) = source.stamp() else {
             return json!({"ok":true,"agent":null,"messages":[]});
         };
-        let token = format!("{}:{}:{}", meta.ino(), meta.len(), meta.mtime_nsec());
-        // Seconds since the transcript last moved; clients show «working» while it is fresh.
-        let age = meta.modified().ok().and_then(|m| m.elapsed().ok()).map_or(0, |d| d.as_secs());
         if token == since {
             return json!({"ok":true,"unchanged":true,"token":token,"pane":pane,"age":age});
         }
-        let messages: Vec<Value> = recent(&path)
+        let turns = match &source {
+            Source::File(path) => recent(path),
+            Source::OpenCode { db, session } => chat_sources::opencode_messages(db, session),
+            Source::Agy(db) => chat_sources::agy_messages(db),
+        };
+        let messages: Vec<Value> = turns
             .into_iter()
             .map(|(r, t)| json!({"r":r,"h":bubble(r, &t),"t":t}))
             .collect();
@@ -452,6 +521,29 @@ mod tests {
             "<div class=\"cv-me\"><div class=\"cv-body\"><p>hola</p></div><div class=\"cv-acts\"><button type=\"button\" class=\"cv-act\" data-cv-act=\"copy\" aria-label=\"Copiar\"></button></div></div>"
         );
         assert_eq!(bubble("t", "Bash · ls <x>\nRead · a.rs"), "<div class=\"cv-tool\"><span>Bash · ls &lt;x&gt;</span><span>Read · a.rs</span></div>");
+    }
+    #[test]
+    fn codex_exec_shows_the_command_inside_its_code() {
+        let input = serde_json::Value::String("const r = await tools.exec_command({cmd:\"find . -maxdepth 1 -type f | wc -l\",workdir:\"/tmp/x\"}); text(r.output)\n".into());
+        assert_eq!(super::tool_line("exec", &input), "exec · find . -maxdepth 1 -type f | wc -l");
+        assert_eq!(super::tool_line("exec", &serde_json::Value::String("print(1)".into())), "exec · print(1)");
+    }
+    #[test]
+    fn oh_my_pi_turns_tools_and_noise() {
+        let rows = [
+            r#"{"type":"session","id":"s","cwd":"/p"}"#,
+            r#"{"type":"message","message":{"role":"developer","content":[{"type":"text","text":"<system-reminder>x</system-reminder>"}]}}"#,
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"haz el mapa"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"},{"type":"toolCall","name":"bash","arguments":{"command":"ls","i":"Inspecting"}}]}}"#,
+            r#"{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"a\nb"}]}}"#,
+            r#"{"type":"custom_message","customType":"mid-run-todo-nudge","content":"<system-reminder>todo</system-reminder>"}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Listo."}]}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            parse(&rows),
+            vec![("u", "haz el mapa".into()), ("t", "bash · ls".into()), ("a", "Listo.".into())]
+        );
     }
     #[test]
     fn claude_turns_tools_and_noise() {

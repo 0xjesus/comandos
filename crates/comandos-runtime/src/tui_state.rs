@@ -34,7 +34,7 @@ const EFFORTS: [&str; 10] = [
     "ultracode",
     "auto",
 ];
-const MODEL: &str = r"(?:gpt-[a-z0-9.\-]+|claude-[a-z0-9.\-]+|grok-[a-z0-9.\-]+|(?:opus|sonnet|haiku|fable)(?:-[a-z0-9.]+)?)(?:\[1m\])?";
+const MODEL: &str = r"(?:gpt-[a-z0-9.\-]+|claude-[a-z][a-z0-9.\-]*|grok-[a-z0-9.\-]+|(?:opus|sonnet|haiku|fable)(?:-[a-z0-9.]+)?)(?:\[1m\])?";
 
 /// Profundidad de anidamiento a partir de la cual `json.loads` de CPython 3.10
 /// puede acabar en `RecursionError`: el resultado del Python es desconocido.
@@ -1480,6 +1480,14 @@ fn find_summaries(root: &Path, sid: &str) -> Result<Vec<PathBuf>, Unsure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_named_claude_something_is_not_a_model() {
+        let find = get(&MODEL_FIND).unwrap();
+        let path = "/srv/claude-1000/demo:main  ⊙ 1 MCP /status  1.19.6";
+        assert!(find.find(path).is_none(), "{:?}", find.find(path));
+        assert_eq!(find.find("Model: claude-opus-5-5 · high").map(|m| m.as_str()), Some("claude-opus-5-5"));
+    }
 
     #[test]
     fn patterns_compile() {

@@ -2754,14 +2754,14 @@ fn agy_usage(data: &[u8]) -> Option<(i64, i64, i64)> {
 
 /// Un campo de protobuf: entero o bytes (los de 32 y 64 bits no se usan).
 #[derive(Debug, PartialEq)]
-enum Pb<'a> {
+pub enum Pb<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
     Fixed,
 }
 
 impl<'a> Pb<'a> {
-    fn bytes(self) -> Option<&'a [u8]> {
+    pub fn bytes(self) -> Option<&'a [u8]> {
         match self {
             Pb::Bytes(b) => Some(b),
             _ => None,
@@ -2783,7 +2783,7 @@ fn pb_varint(buf: &[u8], at: &mut usize) -> Option<u64> {
 }
 
 /// Los campos de un mensaje protobuf, o `None` si no lo es.
-fn pb_fields(buf: &[u8]) -> Option<Vec<(u64, Pb<'_>)>> {
+pub fn pb_fields(buf: &[u8]) -> Option<Vec<(u64, Pb<'_>)>> {
     let mut at = 0;
     let mut out = Vec::new();
     while at < buf.len() {

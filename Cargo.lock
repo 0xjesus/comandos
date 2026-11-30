@@ -369,6 +369,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
+ "base64 0.22.1",
  "cairo-rs",
  "chrono",
  "comandos-core",
@@ -611,6 +612,7 @@ dependencies = [
  "hyper-util",
  "linkify",
  "nix",
+ "png",
  "pty-process",
  "pulldown-cmark",
  "regex",

@@ -162,7 +162,7 @@ void main() {
   testWidgets('«no agent here» is said on screen; a short gap keeps the conversation', (WidgetTester tester) async {
     answer = noAgent;
     await open(tester);
-    final Finder note = find.textContaining('no tiene un agente con historial');
+    final Finder note = find.textContaining('no tiene un agente con conversación');
     expect(note, findsOneWidget);
     final Rect screen = tester.getRect(find.byType(ChatScreen));
     expect(screen.contains(tester.getCenter(note)), isTrue, reason: 'in view, not below the fold');

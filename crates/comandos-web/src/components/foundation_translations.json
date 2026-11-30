@@ -113,5 +113,8 @@
   "Opacidad del fondo:": "Background opacity:",
   "Valen para todos los temas. En la app se ven al momento; en el navegador, al abrir una pestaña nueva.": "They apply to every theme. In the app you see them right away; in the browser, when you open a new tab.",
   "Worktrees automáticos (repo ocupado → sesión aislada)": "Automatic worktrees (busy repo → isolated session)",
-  "Refresco:": "Refresh:"
+  "Refresco:": "Refresh:",
+  "Teñir pestañas y sesiones con el color de su proyecto": "Tint tabs and sessions with their project color",
+  "Íconos de proyecto": "Project icons",
+  "Cada pestaña muestra el favicon o logo de la carpeta de su proyecto, o sus letras. Cámbialo si no tiene o no te gusta.": "Each tab shows the favicon or logo from its project folder, or its letters. Change it if it has none or you don't like it."
 }

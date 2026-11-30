@@ -19,6 +19,7 @@ import '../car/car_mode.dart';
 import '../chat/pane_rows.dart';
 import '../chat/session_view.dart';
 import '../new_session/new_session.dart';
+import '../projects/project_icons.dart';
 import '../sessions/sections.dart';
 import '../sessions/sessions_controller.dart';
 import '../usage/usage_summary.dart';
@@ -60,6 +61,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
   late final SessionsController _feed = SessionsController(sl.get<Connection>());
   late final TabsController _tabs = TabsController(sl.get<Connection>());
   final AppVisibility _appVisible = sl.get<AppVisibility>();
+  final ProjectIcons? _icons = ProjectIcons.current;
   final GlobalKey _menuKey = GlobalKey();
   final GlobalKey _navKey = GlobalKey();
   final CatchUp _catchUp = CatchUp();
@@ -100,6 +102,8 @@ class _AppShellState extends State<AppShell> with RouteAware {
     if (AppNavigator.visibleChat.value == _shell.active) AppNavigator.visibleChat.value = null;
     _feed.dispose();
     _tabs.dispose();
+    // App-wide (bootstrap owns it): only stop asking.
+    _icons?.setVisible(false);
     _shell.dispose();
     _advance?.cancel();
     _catchUp.dispose();
@@ -121,6 +125,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
   void _syncVisible() {
     _feed.setVisible(_visible);
     _tabs.setVisible(_visible);
+    _icons?.setVisible(_visible);
     _syncSeen(force: false);
   }
 
@@ -128,6 +133,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
     if (sl.get<ConnectivityWatch>().online.value) {
       _feed.poke();
       _tabs.poke();
+      _icons?.poke();
     }
   }
 
@@ -298,6 +304,14 @@ class _AppShellState extends State<AppShell> with RouteAware {
     return e == null ? null : splitLabel(e, savedPanes[a] ?? _shell.pane);
   }
 
+  /// The tool of that split (the logo of the active chip).
+  String? _activeAgent() {
+    final String? a = _shell.panelOpen ? null : _shell.active;
+    if (a == null) return null;
+    final SessionSummary? e = _feed.entry(a);
+    return e == null ? null : splitAgent(e, savedPanes[a] ?? _shell.pane);
+  }
+
   // ---- build ----------------------------------------------------------------
 
   @override
@@ -339,6 +353,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       feed: _feed.feed,
                       active: _shell.panelOpen ? null : _shell.active,
                       activeDetail: _activeDetail(),
+                      activeAgent: _activeAgent(),
                       onTap: (String s) {
                         // Picking a tab by hand leaves the queue.
                         _advance?.cancel();
@@ -408,6 +423,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
           key: ValueKey<String>('sv:$session'),
           session: session,
           title: title,
+          agent: e == null ? '' : splitAgent(e, savedPanes[session] ?? _shell.pane),
           subtitle: queue
               ? <String>['Al día ${_catchUp.position}', ?split].join(' · ')
               : (model.isEmpty ? null : model),

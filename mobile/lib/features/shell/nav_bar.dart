@@ -4,8 +4,12 @@ import 'package:flutter/material.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import '../chat/pane_rows.dart';
+import '../projects/project_badge.dart';
+import '../projects/project_icons.dart';
 import '../sessions/feed_row.dart';
 import '../sessions/sections.dart';
+import '../usage/usage_logos.dart';
 import 'tabs_controller.dart';
 
 /// `#app-navigation` at phone width (max-width:747px): one row of 42 px keys —
@@ -143,6 +147,7 @@ class TabChips extends StatefulWidget {
     required this.feed,
     required this.active,
     this.activeDetail,
+    this.activeAgent,
     required this.onTap,
     required this.onClose,
     required this.onLongPress,
@@ -154,6 +159,10 @@ class TabChips extends StatefulWidget {
 
   /// Under the active chip's name: the split and model the phone talks to.
   final String? activeDetail;
+
+  /// The tool of that split (its discreet mark on the active chip); the other
+  /// chips take the pane the phone last picked, else the feed's.
+  final String? activeAgent;
   final ValueChanged<String> onTap;
   final ValueChanged<TabEntry> onClose;
   final ValueChanged<String> onLongPress;
@@ -214,12 +223,18 @@ class _TabChipsState extends State<TabChips> {
   Widget _chip(TabEntry t) {
     final SessionSummary? e = _entry(t.session);
     final bool on = t.session == widget.active;
+    final String agent = on && widget.activeAgent != null
+        ? widget.activeAgent!
+        : e == null
+            ? ''
+            : splitAgent(e, savedPanes[t.session]);
     return TabChip(
       key: _keys.putIfAbsent(t.session, GlobalKey.new),
       tab: t,
       mark: e == null ? FeedMark.none : feedMark(e),
       on: on,
       detail: on ? widget.activeDetail : null,
+      agent: agent,
       onTap: () => widget.onTap(t.session),
       onClose: () => widget.onClose(t),
       onLongPress: () => widget.onLongPress(t.session),
@@ -253,7 +268,12 @@ class _TabChipsState extends State<TabChips> {
   }
 }
 
-/// One `.apptab` chip.
+/// One `.apptab` chip: the project's icon (20 px) leads the name; the tool's
+/// logo is only a discreet 10 px mark before the model text (after the name on
+/// a chip without one). With Ajustes › teñido, the project's color tints the
+/// face (13 %) and draws a thin inset ring (30 %). The icon is calm (greyscale,
+/// 60 %) and the chip untinted unless it is the open tab or its session is at
+/// work ([projectLit]).
 class TabChip extends StatelessWidget {
   const TabChip({
     super.key,
@@ -261,6 +281,7 @@ class TabChip extends StatelessWidget {
     required this.mark,
     required this.on,
     this.detail,
+    this.agent = '',
     required this.onTap,
     required this.onClose,
     required this.onLongPress,
@@ -272,29 +293,121 @@ class TabChip extends StatelessWidget {
 
   /// Second line («2 · Claude · opus-5.5»), on the active chip only.
   final String? detail;
+
+  /// The tool of the session (`claude`, `codex`…): its discreet mark. Empty: a
+  /// plain terminal, no mark.
+  final String agent;
   final VoidCallback onTap;
   final VoidCallback onClose;
   final VoidCallback onLongPress;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ProjectIconsBuilder(builder: _build);
+
+  Widget _build(BuildContext context, ProjectIcons? icons) {
+    final ProjectLook? look = icons?.look(tab.session);
+    // «A · Calma total»: color (and tint) only for the open tab or a session at work.
+    final bool lit = projectLit(open: on, mark: mark);
+    final Color? tint = lit ? icons?.tintOf(look) : null;
     final bool ask = mark == FeedMark.waiting;
     final Color ink = ask
         ? Orbita.onBrand
         : (on || mark == FeedMark.unread)
             ? Orbita.text
             : Orbita.dim;
-    final Color face = ask
+    final Color plain = ask
         ? Orbita.brand
         : on
             ? webMix(Orbita.panel, .65, Orbita.line2)
             : Colors.transparent;
+    final Color face = tint == null ? plain : Color.alphaBlend(tint.withValues(alpha: .13), plain);
     final Widget? markWidget = switch (mark) {
       FeedMark.waiting => const _MarkDot(color: Orbita.onBrand),
       FeedMark.unread => const _MarkDot(color: Orbita.brand),
       FeedMark.working => const WorkRing(size: 9),
       FeedMark.none => null,
     };
+    final Widget? logo = agentMark(agent, size: 10);
+    final TextStyle nameStyle =
+        TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: ink);
+    final Widget row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        ProjectBadge(size: 20, look: look, image: icons?.image(look), label: tab.label, lit: lit),
+        const SizedBox(width: 8),
+        ExcludeSemantics(
+          child: detail == null
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(tab.label, maxLines: 1, style: nameStyle),
+                    if (logo != null) ...<Widget>[
+                      const SizedBox(width: 6),
+                      logo,
+                    ],
+                  ],
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      tab.label,
+                      maxLines: 1,
+                      style: TextStyle(
+                          fontFamily: Orbita.sans, fontSize: 13, height: 1.15, fontWeight: FontWeight.w700, color: ink),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (logo != null) ...<Widget>[
+                          logo,
+                          const SizedBox(width: 4),
+                        ],
+                        Text(
+                          detail!,
+                          maxLines: 1,
+                          style: TextStyle(
+                              fontFamily: Orbita.sans,
+                              fontSize: 11,
+                              height: 1.15,
+                              fontWeight: FontWeight.w500,
+                              color: ask ? Orbita.onBrand.withValues(alpha: .8) : Orbita.dim),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+        ),
+        if (markWidget != null) ...<Widget>[
+          const SizedBox(width: 6),
+          SizedBox.square(dimension: 9, child: Center(child: markWidget)),
+        ],
+        if (on && tab.closable) ...<Widget>[
+          const SizedBox(width: 4),
+          Semantics(
+            button: true,
+            label: 'Cerrar pestaña',
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onClose,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                child: Text(
+                  '×',
+                  style: TextStyle(
+                    fontSize: 16,
+                    height: 1,
+                    color: ask ? Orbita.onBrand.withValues(alpha: .62) : Orbita.faint,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+    final EdgeInsets padding = EdgeInsets.only(left: 11, right: on && tab.closable ? 9 : 17);
     return Semantics(
       button: true,
       selected: on,
@@ -314,73 +427,22 @@ class TabChip extends StatelessWidget {
         },
         child: Container(
           height: 44,
-          padding: EdgeInsets.only(left: 18, right: on && tab.closable ? 10 : 18),
           decoration: BoxDecoration(
             color: face,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(color: on ? Orbita.brand : Orbita.line),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              ExcludeSemantics(
-                child: detail == null
-                    ? Text(
-                        tab.label,
-                        maxLines: 1,
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: ink),
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            tab.label,
-                            maxLines: 1,
-                            style: TextStyle(
-                                fontFamily: Orbita.sans, fontSize: 13, height: 1.15, fontWeight: FontWeight.w700, color: ink),
-                          ),
-                          Text(
-                            detail!,
-                            maxLines: 1,
-                            style: TextStyle(
-                                fontFamily: Orbita.sans,
-                                fontSize: 11,
-                                height: 1.15,
-                                fontWeight: FontWeight.w500,
-                                color: ask ? Orbita.onBrand.withValues(alpha: .8) : Orbita.dim),
-                          ),
-                        ],
-                      ),
-              ),
-              if (markWidget != null) ...<Widget>[
-                const SizedBox(width: 6),
-                SizedBox.square(dimension: 9, child: Center(child: markWidget)),
-              ],
-              if (on && tab.closable) ...<Widget>[
-                const SizedBox(width: 4),
-                Semantics(
-                  button: true,
-                  label: 'Cerrar pestaña',
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onClose,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-                      child: Text(
-                        '×',
-                        style: TextStyle(
-                          fontSize: 16,
-                          height: 1,
-                          color: ask ? Orbita.onBrand.withValues(alpha: .62) : Orbita.faint,
-                        ),
-                      ),
-                    ),
+          // Inside the 1 px border: the tint's inset ring.
+          child: tint == null
+              ? Padding(padding: padding, child: row)
+              : DecoratedBox(
+                  key: const ValueKey<String>('tab-tint'),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: tint.withValues(alpha: .30)),
                   ),
+                  child: Padding(padding: padding, child: row),
                 ),
-              ],
-            ],
-          ),
         ),
       ),
     );

@@ -536,13 +536,188 @@ pub fn build(input: &BoardInput<'_>) -> Value {
             }))
         })
         .collect();
+    let insights = insights(now, &accounts, &free, input.turns);
     json!({
         "now": now,
         "days": days,
         "accounts": accounts,
         "projects": project_rows,
         "free": free,
+        "insights": insights,
     })
+}
+
+/// «25 M», «872 k», «950».
+fn fmt_tokens(n: f64) -> String {
+    if n >= 1e6 {
+        let m = n / 1e6;
+        if m >= 10.0 { format!("{m:.0} M") } else { format!("{m:.1} M") }
+    } else if n >= 1e3 {
+        format!("{:.0} k", n / 1e3)
+    } else {
+        format!("{n:.0}")
+    }
+}
+
+/// «main (Claude)»: dos herramientas pueden tener una cuenta con el mismo nombre.
+fn acc_name(a: &Value) -> String {
+    let alias = a["alias"].as_str().unwrap_or_default();
+    let cli = a["cli"].as_str().unwrap_or_default();
+    if cli.is_empty() { format!("«{alias}»") } else { format!("«{alias}» ({cli})") }
+}
+
+fn lab_of(v: &Value, en: bool) -> String {
+    v[if en { "en" } else { "es" }].as_str().unwrap_or_default().to_owned()
+}
+
+fn insight(kind: &str, level: &str, es: (String, String), en: (String, String)) -> Value {
+    json!({"kind": kind, "level": level, "es": {"title": es.0, "text": es.1}, "en": {"title": en.0, "text": en.1}})
+}
+
+/// Lo que conviene saber de la semana, en palabras: qué cuenta se agota antes de
+/// reiniciar y a cuál pasarse, qué proyecto y modelo gastan más (contra la semana
+/// anterior), picos raros de una sesión (un bucle) y cupo que se va a perder.
+pub fn insights(now: f64, accounts: &[Value], free: &[Value], turns: &[Turn]) -> Vec<Value> {
+    let mut out = Vec::new();
+    let by_id = |id: &str| accounts.iter().find(|a| a["id"].as_str() == Some(id));
+    // A dónde pasarse: la de más semana libre, sin el bloque agotado.
+    let spare = |not: &str| {
+        free.iter()
+            .filter(|f| f["account"].as_str() != Some(not) && !f["blocked"].as_bool().unwrap_or(false))
+            .find(|f| f["left"].as_f64().unwrap_or(0.0) >= 25.0)
+            .and_then(|f| Some((by_id(f["account"].as_str()?)?, f["left"].as_f64()?)))
+    };
+
+    // 1. Dónde te quedas sin cupo primero.
+    let mut weekly: Vec<&Value> = accounts.iter().filter(|a| a["week"].is_object()).collect();
+    weekly.sort_by(|a, b| {
+        let at = |v: &Value| v["week"]["out"].as_f64().unwrap_or(f64::MAX);
+        at(a).total_cmp(&at(b))
+    });
+    let mut warned = 0;
+    for a in &weekly {
+        let w = &a["week"];
+        let pct = w["percent"].as_f64().unwrap_or(0.0);
+        let name = acc_name(a);
+        let id = a["id"].as_str().unwrap_or_default();
+        let alt = spare(id);
+        let alt_es = alt.map(|(b, left)| format!(" Para seguir, usa {} (le queda {left:.0} %).", acc_name(b))).unwrap_or_default();
+        let alt_en = alt.map(|(b, left)| format!(" To keep going, use {} ({left:.0} % left).", acc_name(b))).unwrap_or_default();
+        if pct >= 100.0 {
+            out.push(insight("runout", "crit",
+                (format!("{name} está agotada"), format!("No tiene cupo hasta el {}.{alt_es}", lab_of(&w["resetLabel"], false))),
+                (format!("{name} is used up"), format!("No room until {}.{alt_en}", lab_of(&w["resetLabel"], true)))));
+            warned += 1;
+        } else if w["out"].is_number() && warned < 2 {
+            out.push(insight("runout", "warn",
+                (format!("{name} se agota antes de reiniciar"),
+                 format!("Va en {pct:.0} %. Al ritmo de las últimas 24 h llega al 100 % el {} y reinicia hasta el {}.{alt_es}", lab_of(&w["outLabel"], false), lab_of(&w["resetLabel"], false))),
+                (format!("{name} runs out before its reset"),
+                 format!("At {pct:.0} %. At the pace of the last 24 h it hits 100 % on {} and resets on {}.{alt_en}", lab_of(&w["outLabel"], true), lab_of(&w["resetLabel"], true)))));
+            warned += 1;
+        }
+    }
+    if warned == 0
+        && let Some(top) = weekly.iter().max_by(|a, b| a["week"]["percent"].as_f64().unwrap_or(0.0).total_cmp(&b["week"]["percent"].as_f64().unwrap_or(0.0)))
+    {
+        let w = &top["week"];
+        let pct = w["percent"].as_f64().unwrap_or(0.0);
+        let at = w["atReset"].as_f64().unwrap_or(pct).max(pct);
+        out.push(insight("runout", "good",
+            ("Ninguna cuenta se agota antes de reiniciar".into(),
+             format!("La más usada es {} con {pct:.0} %; a este ritmo llegará a ≈ {at:.0} % cuando reinicie el {}.", acc_name(top), lab_of(&w["resetLabel"], false))),
+            ("No account runs out before its reset".into(),
+             format!("The busiest is {} at {pct:.0} %; at this pace it reaches ≈ {at:.0} % when it resets on {}.", acc_name(top), lab_of(&w["resetLabel"], true)))));
+    }
+
+    // 2. Picos raros: una hora de una sesión muy por encima de su hora normal.
+    let mut hours: HashMap<&str, BTreeMap<i64, (f64, usize, &Turn)>> = HashMap::new();
+    for t in turns.iter().filter(|t| t.at >= now - 7.0 * DAY && !t.session.is_empty()) {
+        let slot = hours.entry(t.session.as_str()).or_default().entry((t.at / HOUR) as i64).or_insert((0.0, 0, t));
+        slot.0 += t.new_tokens() as f64;
+        slot.1 += 1;
+    }
+    let mut spikes: Vec<(f64, Value)> = Vec::new();
+    for slots in hours.values() {
+        let recent = slots.iter().filter(|(h, _)| (**h as f64) * HOUR >= now - DAY).max_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        let Some((hour, (tokens, answers, t))) = recent else { continue };
+        let mut others: Vec<f64> = slots.iter().filter(|(h, _)| *h != hour).map(|(_, v)| v.0).collect();
+        if others.len() < 3 {
+            continue;
+        }
+        others.sort_by(f64::total_cmp);
+        let normal = others[others.len() / 2].max(1.0);
+        let times = tokens / normal;
+        // Un bucle: muchas respuestas en una hora, o una hora que multiplica la normal.
+        if !((*tokens >= 3e6 && times >= 4.0) || *answers >= 200) {
+            continue;
+        }
+        let proj = project(&t.git_root, &t.pane_pwd);
+        let when = label(*hour as f64 * HOUR);
+        let acc = by_id(&acc_id(&t.provider, &t.account)).map(acc_name).unwrap_or_else(|| format!("«{}»", t.account));
+        spikes.push((times, insight("spike", "warn",
+            (format!("Pico raro en {proj}"),
+             format!("Una sesión de {acc} gastó {} tokens en la hora del {} ({answers} respuestas), {times:.0} veces su hora normal. Si sigue así, revisa que no esté atorada en un bucle.", fmt_tokens(*tokens), lab_of(&when, false))),
+            (format!("Unusual spike in {proj}"),
+             format!("A {acc} session spent {} tokens in the hour of {} ({answers} answers), {times:.0}× its usual hour. If it keeps going, check it is not stuck in a loop.", fmt_tokens(*tokens), lab_of(&when, true))))));
+    }
+    spikes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    out.extend(spikes.into_iter().take(2).map(|(_, v)| v));
+
+    // 3. Cupo que se va a perder: poca semana usada y reinicio cerca.
+    for a in &weekly {
+        let w = &a["week"];
+        let pct = w["percent"].as_f64().unwrap_or(0.0);
+        let reset = w["reset"].as_f64().unwrap_or(0.0);
+        if pct < 15.0 && reset > now && reset - now <= 3.0 * DAY {
+            out.push(insight("idle", "info",
+                (format!("Cupo sin usar en {}", acc_name(a)),
+                 format!("Va en {pct:.0} % y reinicia el {}: lo que no uses se pierde. Mándale trabajo pesado antes.", lab_of(&w["resetLabel"], false))),
+                (format!("Unused room on {}", acc_name(a)),
+                 format!("At {pct:.0} % and it resets on {}: what you don't use is lost. Send it heavy work first.", lab_of(&w["resetLabel"], true)))));
+        }
+    }
+
+    // 4. En qué se va: el proyecto y el modelo que más gastan, contra la semana anterior.
+    let mut this: HashMap<String, f64> = HashMap::new();
+    let mut last: HashMap<String, f64> = HashMap::new();
+    let mut models: HashMap<String, f64> = HashMap::new();
+    for t in turns {
+        let n = t.new_tokens() as f64;
+        if t.at >= now - WEEK {
+            *this.entry(project(&t.git_root, &t.pane_pwd)).or_default() += n;
+            if !t.model.is_empty() {
+                *models.entry(t.model.clone()).or_default() += n;
+            }
+        } else if t.at >= now - 2.0 * WEEK {
+            *last.entry(project(&t.git_root, &t.pane_pwd)).or_default() += n;
+        }
+    }
+    let total: f64 = this.values().sum();
+    if let Some((proj, tokens)) = this.iter().max_by(|a, b| a.1.total_cmp(b.1))
+        && total > 0.0
+    {
+        let share = tokens / total * 100.0;
+        let before = last.get(proj).copied().unwrap_or(0.0);
+        let (vs_es, vs_en) = if before <= 0.0 {
+            ("la semana anterior no tuvo uso".to_owned(), "it had no use the week before".to_owned())
+        } else {
+            let d = (tokens / before - 1.0) * 100.0;
+            if d >= 0.0 {
+                (format!("{d:.0} % más que la semana anterior"), format!("{d:.0} % more than the week before"))
+            } else {
+                (format!("{:.0} % menos que la semana anterior", -d), format!("{:.0} % less than the week before", -d))
+            }
+        };
+        let model = models.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(m, n)| (m.trim_start_matches("claude-").to_owned(), n / models.values().sum::<f64>() * 100.0));
+        let (m_es, m_en) = model.map(|(m, p)| (format!(" El modelo que más gasta es {m} ({p:.0} % de los tokens)."), format!(" The model that spends the most is {m} ({p:.0} % of tokens)."))).unwrap_or_default();
+        out.push(insight("burn", "info",
+            (format!("En qué se va: {proj}"),
+             format!("{} tokens nuevos en 7 días, el {share:.0} % de todo; {vs_es}.{m_es}", fmt_tokens(*tokens))),
+            (format!("Where it goes: {proj}"),
+             format!("{} new tokens in 7 days, {share:.0} % of everything; {vs_en}.{m_en}", fmt_tokens(*tokens)))));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -669,6 +844,38 @@ mod tests {
         // Free room: the blocked 5 h account goes last.
         assert_eq!(b["free"][0]["account"], "claude:work");
         assert_eq!(b["free"][0]["left"], 90.0);
+    }
+
+    #[test]
+    fn insights_say_who_runs_out_where_it_goes_spikes_and_idle_room() {
+        let acc = |id: &str, alias: &str, pct: f64, out: Option<f64>, reset: f64| json!({
+            "id": id, "alias": alias, "cli": "Claude",
+            "week": {"percent": pct, "out": out, "outLabel": out.map(label), "reset": reset, "resetLabel": label(reset), "atReset": pct * 2.0}
+        });
+        let accounts = vec![
+            acc("claude:main", "main", 70.0, Some(NOW + DAY), NOW + 3.0 * DAY),
+            acc("claude:work", "work", 5.0, None, NOW + 2.0 * DAY),
+        ];
+        let free = vec![json!({"account":"claude:work","left":95.0,"blocked":false}), json!({"account":"claude:main","left":30.0,"blocked":false})];
+        let t = |session: &str, at: f64, tokens: i64, proj: &str| Turn {
+            provider: "claude".into(), account: "main".into(), git_root: format!("/p/{proj}"), session: session.into(),
+            at, input: tokens, model: "claude-opus-5-5".into(), ..Default::default()
+        };
+        let mut turns = vec![];
+        for h in 1..6 {
+            turns.push(t("s1", NOW - (h as f64) * 5.0 * HOUR, 200_000, "alfa"));
+        }
+        turns.push(t("s1", NOW - 0.5 * HOUR, 9_000_000, "alfa"));
+        turns.push(t("s2", NOW - 9.0 * DAY, 1_000_000, "alfa"));
+        let got = insights(NOW, &accounts, &free, &turns);
+        let kinds: Vec<&str> = got.iter().map(|i| i["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, vec!["runout", "spike", "idle", "burn"], "{got:#?}");
+        let runout = got[0]["es"]["text"].as_str().unwrap();
+        assert!(runout.contains("Va en 70 %") && runout.contains("usa «work» (Claude) (le queda 95 %)"), "{runout}");
+        assert!(got[1]["es"]["text"].as_str().unwrap().contains("9.0 M tokens"), "{}", got[1]);
+        assert!(got[2]["es"]["title"].as_str().unwrap().contains("«work»"));
+        let burn = got[3]["es"]["text"].as_str().unwrap();
+        assert!(burn.contains("10 M tokens nuevos en 7 días, el 100 % de todo") && burn.contains("900 % más que la semana anterior") && burn.contains("opus-5-5"), "{burn}");
     }
 
     #[test]

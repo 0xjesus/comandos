@@ -169,6 +169,27 @@ impl App {
             "ComandOS",
         )
     }
+    /// Ajustes › Temas › Íconos de proyecto, with this session's project open.
+    pub(super) fn open_icon_editor(self: &Rc<Self>, session: &str) -> Result<(), CommandError> {
+        let base = self
+            .cfg
+            .dash_url()
+            .ok_or_else(|| CommandError::Refused("dashboard unavailable".into()))?
+            .to_string();
+        let session: String = session
+            .bytes()
+            .map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+            .collect();
+        self.open_window_page(
+            &format!(
+                "{}/?panel=appearance&icon={session}&v={}",
+                base.trim_end_matches('/'),
+                env!("CARGO_PKG_VERSION")
+            ),
+            ui::modals::CENTER,
+            "Ícono del proyecto",
+        )
+    }
     /// «Nueva sesión» en la ventana del centro (`?panel=chains&open=newsess`):
     /// el tablero toma el contexto que dejó la barra lateral en
     /// `cc-center-panel` (un pane para «IA aquí», la carpeta, el borrador).

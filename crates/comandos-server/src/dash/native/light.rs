@@ -181,7 +181,7 @@ fn mouse_error(message: &str) -> Answer {
 
 // ---------------------------------------------------------------- preferencias
 
-fn prefs_defaults() -> [(&'static str, Value); 10] {
+fn prefs_defaults() -> [(&'static str, Value); 11] {
     [
         ("theme", json!("noche")),
         ("font_family", json!("Ubuntu Sans Mono")),
@@ -193,6 +193,8 @@ fn prefs_defaults() -> [(&'static str, Value); 10] {
         ("ligatures", json!(true)),
         ("button_style", json!("sutil")),
         ("tabs_layout", json!("row")),
+        // Ajustes › Temas: pestañas y lista teñidas con el color de su proyecto.
+        ("project_tint", json!(false)),
     ]
 }
 
@@ -505,6 +507,9 @@ fn update_prefs(
     }
     if let Some(layout) = is_one_of(data.get("tabs_layout"), &["row", "rows"]) {
         prefs.insert("tabs_layout".into(), json!(layout));
+    }
+    if let Some(Value::Bool(tint)) = data.get("project_tint") {
+        prefs.insert("project_tint".into(), json!(tint));
     }
     if let Some(Value::String(family)) = data.get("font_family") {
         let family = py::take_chars(family, 120);

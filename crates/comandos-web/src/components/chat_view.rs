@@ -8,7 +8,7 @@
 //! «Ponerse al día» (the deck key beside the chat's, like the APK): a queue of the
 //! splits that wait or finished, walked with ‹ › and swipe; sending or answering moves on.
 #[cfg(target_arch = "wasm32")]
-pub use web::{install, tab_detail};
+pub use web::{install, tab_agent, tab_detail};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -185,6 +185,17 @@ pub fn tab_detail(session: &str) -> Option<String> {
     }
     split_label(&rows, &choose(&rows, &saved(session)).0)
 }
+/// The tool a session's tab shows: its chosen split's, or its first agent's. Empty
+/// for a terminal. Works on the desktop too (it only reads the state).
+pub fn tab_agent(session: &str) -> String {
+    let rows = rows(session);
+    let chosen = choose(&rows, &saved(session)).0;
+    rows.iter()
+        .find(|r| r.pane == chosen && !r.agent.is_empty())
+        .or_else(|| rows.iter().find(|r| !r.agent.is_empty()))
+        .map(|r| r.agent.clone())
+        .unwrap_or_default()
+}
 fn closest(node: &JsValue, selector: &str) -> JsValue {
     if !truthy(node) {
         return JsValue::NULL;
@@ -348,10 +359,11 @@ impl Chat {
                 .map(|(i, r)| {
                     let on = r.pane == pane;
                     format!(
-                        "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\"><i class=\"{}\"></i><b>{}</b>{}</button>",
+                        "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\"><i class=\"{}\"></i><b>{}</b>{}{}</button>",
                         esc(&r.pane),
                         esc(&r.status),
                         i + 1,
+                        comandos_web_view::command_sidebar::logo_mark(&r.agent),
                         esc(&pane_label(r))
                     )
                 })
@@ -405,9 +417,11 @@ impl Chat {
         } else {
             field(".mdl")
         };
+        let logo = comandos_web_view::command_sidebar::logo_mark(&tab_agent(&session));
         let name = Some(field(".lbl")).filter(|n| !n.is_empty()).unwrap_or(session);
         let _ = set(&query(&id("cv-head"), ".cv-title b"), "textContent", &name.into());
-        let _ = set(&query(&id("cv-head"), ".cv-title span"), "textContent", &model.into());
+        // The tool's logo before «Codex · gpt-6-luna».
+        let _ = set(&query(&id("cv-head"), ".cv-title span"), "innerHTML", &format!("{logo}{}", esc(&model)).into());
     }
     fn show(self: &Rc<Self>, on: bool) {
         self.on.set(on);
@@ -505,7 +519,7 @@ impl Chat {
                 let empty = if rows.len() > 1 {
                     "<p class=\"cv-empty\">Este pane es una terminal sin agente con historial. Elige otro pane arriba del teclado o usa la terminal.</p>"
                 } else {
-                    "<p class=\"cv-empty\">Esta sesión no tiene un agente con historial (Claude o Codex). Usa la terminal.</p>"
+                    "<p class=\"cv-empty\">Esta sesión no tiene un agente con conversación (Claude Code, Codex, OpenCode, Oh My Pi o Antigravity). Usa la terminal.</p>"
                 };
                 let _ = set(&query(&el(), ".cv-list"), "innerHTML", &empty.into());
                 return;
@@ -1529,6 +1543,9 @@ pub fn pane_label(row: &PaneRow) -> String {
         "" => return "Terminal".into(),
         "claude" => "Claude".to_owned(),
         "codex" => "Codex".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "omp" => "Oh My Pi".to_owned(),
+        "agy" => "Antigravity".to_owned(),
         other => {
             let mut c = other.chars();
             c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()

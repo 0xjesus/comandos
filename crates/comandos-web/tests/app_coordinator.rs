@@ -22,7 +22,10 @@ fn pane_identity_and_model_labels_match_source() {
         app_coordinator::tab_model_short("claude-sonnet-20250929[1m]"),
         "sonnet"
     );
-    assert_eq!(app_coordinator::tab_model_short("claude-opus-5"), "opus");
+    assert_eq!(app_coordinator::tab_model_short("claude-opus-5"), "opus-5");
+    assert_eq!(app_coordinator::tab_model_short("claude-opus-5-5"), "opus-5.5");
+    assert_eq!(app_coordinator::tab_model_short("claude-fable-5-2[1m]"), "fable-5.2");
+    assert_eq!(app_coordinator::tab_model_short("gpt-6-luna"), "gpt-6-luna");
     assert_eq!(app_coordinator::tab_model_short("x-2025bad1"), "x-2025bad1");
     assert_eq!(
         app_coordinator::tab_model_short("x[abc\nlast"),
@@ -34,7 +37,7 @@ fn pane_identity_and_model_labels_match_source() {
     );
     assert_eq!(
         app_coordinator::tab_model_short("claude-x-claude-5"),
-        "x-claude"
+        "x-claude-5"
     );
     #[cfg(not(target_arch = "wasm32"))]
     for mount in [

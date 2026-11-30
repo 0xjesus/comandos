@@ -45,16 +45,28 @@ fn strip_date(s: &str) -> String {
         && bytes
             .get(bytes.len() - 9..)
             .is_some_and(|t| t.starts_with(b"-202") && t.iter().skip(4).all(u8::is_ascii_digit));
-    let cut = if dated {
-        Some(bytes.len() - 9)
-    } else if body.ends_with("-5") {
-        Some(bytes.len() - 2)
-    } else {
-        None
-    };
-    match cut {
-        Some(at) => format!("{}{newline}", body.get(..at).unwrap_or("")),
-        None => s.to_owned(),
+    let body = if dated { body.get(..bytes.len() - 9).unwrap_or("") } else { body };
+    format!("{}{newline}", dotted(body))
+}
+
+/// `opus-5-5` → `opus-5.5`, `fable-5-2` → `fable-5.2`: the version as people say it.
+/// (It used to cut a final `-5`, which turned Opus 5.5 into «opus-5».)
+pub(crate) fn dotted(model: &str) -> String {
+    let parts: Vec<&str> = model.split('-').collect();
+    match parts.as_slice() {
+        [head @ .., major, minor]
+            if !head.is_empty()
+                && head.iter().all(|p| p.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
+                && !major.is_empty()
+                && major.len() <= 2
+                && major.bytes().all(|b| b.is_ascii_digit())
+                && !minor.is_empty()
+                && minor.len() <= 2
+                && minor.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            format!("{}-{major}.{minor}", head.join("-"))
+        }
+        _ => model.to_owned(),
     }
 }
 
@@ -261,11 +273,14 @@ mod tests {
         assert_eq!(strip_context("a[x\nb\n"), "a[x\nb\n");
         assert_eq!(strip_context("plain"), "plain");
         assert_eq!(strip_date("opus-5-20251101"), "opus-5");
-        assert_eq!(strip_date("fable-5"), "fable");
-        assert_eq!(strip_date("fable-5\n"), "fable\n");
+        assert_eq!(strip_date("fable-5"), "fable-5");
+        assert_eq!(strip_date("fable-5\n"), "fable-5\n");
         assert_eq!(strip_date("x-2019123"), "x-2019123");
-        assert_eq!(strip_date("x-20251101-5"), "x-20251101");
-        assert_eq!(strip_date("-5"), "");
+        assert_eq!(strip_date("-5"), "-5");
+        // The version as people say it: Opus 5.5 is «opus-5.5», not «opus-5».
+        assert_eq!(short_model("claude-opus-5-5"), "opus-5.5");
+        assert_eq!(short_model("claude-fable-5-2[1m]"), "fable-5.2");
+        assert_eq!(short_model("gpt-6-luna"), "gpt-6-luna");
         assert_eq!(capitalize("codex").unwrap(), "Codex");
         assert_eq!(capitalize("gROK").unwrap(), "Grok");
         assert_eq!(capitalize("").unwrap(), "");
