@@ -16,25 +16,36 @@ import 'speech.dart';
 import 'tts_cache.dart';
 import 'voice_settings.dart';
 
-/// The audio of one chunk of «Leer»: OpenAI's voice with a key; without one it is
-/// free, Edge's voice rendered by the paired desktop (`POST /tts`, the one Modo
-/// auto speaks with). When Edge cannot answer ([edge] gives null: not paired, or
-/// «voz del teléfono» chosen; or it fails) this throws `missingKey`, and the
-/// caller reads with the phone's own voice.
+/// The audio of one chunk of «Leer». By default it is free: Edge's voice rendered
+/// by the paired desktop (`POST /tts`, the one Modo auto speaks with). OpenAI's
+/// voice reads only when the person chose it ([preferKeyed]) and has a key; when
+/// OpenAI fails (no balance, a model it no longer serves…) Edge reads instead.
+/// When nothing can ([edge] gives null: not paired, or «voz del teléfono» chosen;
+/// or it fails) this throws OpenAI's error, or `missingKey`, and the caller reads
+/// with the phone's own voice.
 Synthesizer keyedOrFree({
   required Future<String?> Function() key,
   required Synthesizer keyed,
   required Future<Uint8List> Function(String text)? Function() edge,
+  required bool Function() preferKeyed,
 }) =>
     (String text, Future<void> abort) async {
-      if (await key() != null) return keyed(text, abort);
-      final Future<Uint8List> Function(String text)? free = edge();
-      if (free == null) throw const OpenAiException(OpenAiErrorKind.missingKey);
-      try {
-        return await free(text);
-      } catch (_) {
-        throw const OpenAiException(OpenAiErrorKind.missingKey);
+      OpenAiException? failed;
+      if (preferKeyed() && await key() != null) {
+        try {
+          return await keyed(text, abort);
+        } on OpenAiException catch (e) {
+          if (e.kind == OpenAiErrorKind.aborted) rethrow;
+          failed = e;
+        }
       }
+      final Future<Uint8List> Function(String text)? free = edge();
+      if (free != null) {
+        try {
+          return await free(text);
+        } catch (_) {}
+      }
+      throw failed ?? const OpenAiException(OpenAiErrorKind.missingKey);
     };
 
 /// Everything voice, built on FIRST USE (opening a chat with a key, the
@@ -84,6 +95,7 @@ class VoiceServices {
     speech = SpeechService(
       synth: keyedOrFree(
         key: keys.read,
+        preferKeyed: () => settings.value.readWithOpenAi,
         keyed: (String text, Future<void> abort) => openai.speech(text, tts(), abort: abort),
         edge: () {
           final ComandosApi? api = sl.maybe<Connection>()?.api;
@@ -94,7 +106,9 @@ class VoiceServices {
         },
       ),
       cache: TtsCache(() async => '${await cache()}/tts'),
-      voiceSignature: () => keys.status.value.present ? tts().signature : 'edge|${settings.value.carVoice}',
+      voiceSignature: () => settings.value.readWithOpenAi && keys.status.value.present
+          ? tts().signature
+          : 'edge|${settings.value.carVoice}',
       audio: JustAudioOut(),
       settings: () => settings.value,
     );

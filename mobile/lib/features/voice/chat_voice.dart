@@ -310,8 +310,9 @@ class ReadAloudAct extends StatelessWidget {
         );
     if (v == null) return button(false);
     return ListenableBuilder(
-      listenable: v.speech,
-      builder: (BuildContext context, Widget? _) => button(v.speech.speaking && _reading == text),
+      listenable: Listenable.merge(<Listenable>[v.speech, phoneReading]),
+      builder: (BuildContext context, Widget? _) =>
+          button((v.speech.speaking || phoneReading.value) && _reading == text),
     );
   }
 }

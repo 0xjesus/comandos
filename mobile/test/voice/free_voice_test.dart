@@ -11,10 +11,11 @@ void main() {
   Matcher missingKey() =>
       throwsA(isA<OpenAiException>().having((OpenAiException e) => e.kind, 'kind', OpenAiErrorKind.missingKey));
 
-  test('with a key «Leer» uses OpenAI and never asks Edge', () async {
+  test('with a key and OpenAI chosen «Leer» uses OpenAI and never asks Edge', () async {
     bool asked = false;
     final Synthesizer s = keyedOrFree(
       key: () async => 'sk-x',
+      preferKeyed: () => true,
       keyed: openai,
       edge: () {
         asked = true;
@@ -29,6 +30,7 @@ void main() {
     final List<String> said = <String>[];
     final Synthesizer s = keyedOrFree(
       key: () async => null,
+      preferKeyed: () => true,
       keyed: openai,
       edge: () => (String text) async {
         said.add(text);
@@ -40,13 +42,43 @@ void main() {
   });
 
   test('without a key and without Edge the phone is told to read (missingKey)', () async {
-    final Synthesizer unpaired = keyedOrFree(key: () async => null, keyed: openai, edge: () => null);
+    final Synthesizer unpaired = keyedOrFree(key: () async => null, preferKeyed: () => false, keyed: openai, edge: () => null);
     await expectLater(unpaired('hola', never), missingKey());
     final Synthesizer failing = keyedOrFree(
       key: () async => null,
+      preferKeyed: () => false,
       keyed: openai,
       edge: () => (String text) async => throw StateError('503'),
     );
     await expectLater(failing('hola', never), missingKey());
+  });
+
+  test('by default «Leer» is free even with a key: OpenAI is never called', () async {
+    bool paid = false;
+    final Synthesizer s = keyedOrFree(
+      key: () async => 'sk-x',
+      preferKeyed: () => false,
+      keyed: (String text, Future<void> abort) async {
+        paid = true;
+        return Uint8List(0);
+      },
+      edge: () => (String text) async => Uint8List.fromList(<int>[2]),
+    );
+    expect(await s('hola', never), <int>[2]);
+    expect(paid, isFalse);
+  });
+
+  test('OpenAI chosen but out of balance: Edge reads; without Edge the error is told', () async {
+    Future<Uint8List> broke(String text, Future<void> abort) async => throw const OpenAiException(OpenAiErrorKind.quota);
+    final Synthesizer covered = keyedOrFree(
+      key: () async => 'sk-x',
+      preferKeyed: () => true,
+      keyed: broke,
+      edge: () => (String text) async => Uint8List.fromList(<int>[2]),
+    );
+    expect(await covered('hola', never), <int>[2]);
+    final Synthesizer alone = keyedOrFree(key: () async => 'sk-x', preferKeyed: () => true, keyed: broke, edge: () => null);
+    await expectLater(
+        alone('hola', never), throwsA(isA<OpenAiException>().having((OpenAiException e) => e.kind, 'kind', OpenAiErrorKind.quota)));
   });
 }

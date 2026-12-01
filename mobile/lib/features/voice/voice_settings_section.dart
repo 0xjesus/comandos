@@ -250,6 +250,14 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               (String m) => m == kDefaultSttModel ? '$m (recomendado)' : m,
               (String m) => _set((VoiceSettings x) => x.copyWith(sttModel: m)),
             ),
+            SwitchListTile(
+              title: const Text('Leer con la voz de OpenAI'),
+              subtitle: Text(s.readWithOpenAi
+                  ? 'Usa tu llave (de pago). Si OpenAI falla, lee la voz gratuita.'
+                  : 'Apagado: lee la voz gratuita de Edge, la del Modo auto.'),
+              value: s.readWithOpenAi,
+              onChanged: (bool on) => _set((VoiceSettings x) => x.copyWith(readWithOpenAi: on)),
+            ),
             _choice<String>(
               'Voz',
               s.effectiveVoice,

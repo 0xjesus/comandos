@@ -82,10 +82,17 @@ class _LazySpeaker implements Speaker {
 
   @override
   Future<void> stop() async {
+    _phoneGen++;
+    phoneReading.value = false;
     await VoiceServices.existing?.speech.stop();
     await DeviceVoice.tts.stop();
   }
 }
+
+/// True while the phone's own voice reads an answer (the last resort of «Leer»),
+/// so its button says «Callar» then too.
+final ValueNotifier<bool> phoneReading = ValueNotifier<bool>(false);
+int _phoneGen = 0;
 
 /// Reads [text]: with OpenAI's voice when there is a key, else with Edge's free
 /// voice through the paired desktop. When that fails (no balance, no network, a
@@ -110,8 +117,15 @@ Future<void> readAloud(String text, {required ReadMode mode}) async {
       ));
   }
   final settings = v.settings.value;
-  for (final String chunk in speechChunksFor(text, mode)) {
-    if (!await DeviceVoice.tts.speak(chunk, language: settings.language, speed: settings.speed)) break;
+  final int gen = ++_phoneGen;
+  phoneReading.value = true;
+  try {
+    for (final String chunk in speechChunksFor(text, mode)) {
+      if (gen != _phoneGen) break;
+      if (!await DeviceVoice.tts.speak(chunk, language: settings.language, speed: settings.speed)) break;
+    }
+  } finally {
+    if (gen == _phoneGen) phoneReading.value = false;
   }
 }
 

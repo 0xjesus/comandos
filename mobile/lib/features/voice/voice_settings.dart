@@ -63,6 +63,7 @@ class VoiceSettings {
     this.autoReadMode = ReadMode.ending,
     this.continuous = false,
     this.carVoice = kDefaultCarVoice,
+    this.readWithOpenAi = false,
     this.silenceSeconds = 3.0,
     this.autoReadSessions = const <String>{},
     this.lastRead = const <String, String>{},
@@ -85,6 +86,10 @@ class VoiceSettings {
   /// The voice Modo auto speaks with: an Edge neural voice (free, rendered on
   /// the desktop; the text goes to Microsoft) or '' for the phone's own.
   final String carVoice;
+
+  /// «Leer» with OpenAI's voice (the person's key, paid). Off by default: the
+  /// free Edge voice reads, like in Modo auto.
+  final bool readWithOpenAi;
 
   /// Modo auto: the silence that ends the person's turn.
   final double silenceSeconds;
@@ -112,6 +117,7 @@ class VoiceSettings {
     ReadMode? autoReadMode,
     bool? continuous,
     String? carVoice,
+    bool? readWithOpenAi,
     double? silenceSeconds,
     Set<String>? autoReadSessions,
     Map<String, String>? lastRead,
@@ -125,6 +131,7 @@ class VoiceSettings {
         autoReadMode: autoReadMode ?? this.autoReadMode,
         continuous: continuous ?? this.continuous,
         carVoice: carVoice ?? this.carVoice,
+        readWithOpenAi: readWithOpenAi ?? this.readWithOpenAi,
         silenceSeconds: silenceSeconds ?? this.silenceSeconds,
         autoReadSessions: autoReadSessions ?? this.autoReadSessions,
         lastRead: lastRead ?? this.lastRead,
@@ -140,6 +147,7 @@ class VoiceSettings {
         'autoReadMode': autoReadMode.name,
         'continuous': continuous,
         'carVoice': carVoice,
+        'readWithOpenAi': readWithOpenAi,
         'silenceSeconds': silenceSeconds,
         'autoReadSessions': autoReadSessions.toList(),
         'lastRead': lastRead,
@@ -168,6 +176,7 @@ class VoiceSettings {
       carVoice: json['carVoice'] is String && RegExp(r'^([a-z]{2,3}-[A-Za-z0-9]{2,4}-[A-Za-z0-9]+Neural)?$').hasMatch(json['carVoice'] as String)
           ? json['carVoice'] as String
           : kDefaultCarVoice,
+      readWithOpenAi: json['readWithOpenAi'] == true,
       silenceSeconds: dbl('silenceSeconds', 3.0).clamp(1.0, 6.0),
       autoReadSessions: sessions is List ? <String>{for (final Object? s in sessions) if (s is String) s} : const <String>{},
       lastRead: last is Map

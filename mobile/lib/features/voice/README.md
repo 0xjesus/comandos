@@ -1,10 +1,10 @@
 # voice
 
 Dictation (mic → text in the composer) through the OpenAI API with the person's
-own key, and read-aloud, which works without one: with a key it is OpenAI's voice;
-without it, Edge's free voice rendered by the paired desktop (`POST /tts`,
-`keyedOrFree` in `voice_services.dart`), and the phone's own voice when neither
-answers. Nothing here runs at app start: `registerVoice()` registers empty
+own key, and read-aloud, which is free by default: Edge's voice rendered by the
+paired desktop (`POST /tts`, `keyedOrFree` in `voice_services.dart`). OpenAI's
+voice reads only with «Leer con la voz de OpenAI» on in Ajustes › Voz (Edge takes
+over when OpenAI fails), and the phone's own voice when nothing else answers. Nothing here runs at app start: `registerVoice()` registers empty
 forwarders; `VoiceServices` is built on first use.
 
 The web chat and the desktop chat have the same «Leer» on each answer
