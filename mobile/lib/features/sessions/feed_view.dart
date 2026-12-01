@@ -31,8 +31,8 @@ class FeedView extends StatefulWidget {
   State<FeedView> createState() => _FeedViewState();
 }
 
-/// Air between two consecutive rows of the feed (the web's 6 px).
-const double kFeedRowGap = 6;
+/// Air between two consecutive rows of the feed (the web's 10 px).
+const double kFeedRowGap = 10;
 
 class _FeedViewState extends State<FeedView> {
   /// session → (signature, widget): an unchanged row is the same instance.
@@ -57,7 +57,7 @@ class _FeedViewState extends State<FeedView> {
     return w;
   }
 
-  /// `.fs-row + .fs-row { margin-top: 6px }`: a row right [after] another one
+  /// `.fs-row + .fs-row { margin-top: 10px }`: a row right [after] another one
   /// keeps a little air, so two tinted cards never touch.
   Widget _spaced(Widget row, {required bool after}) =>
       after ? Padding(key: row.key, padding: const EdgeInsets.only(top: kFeedRowGap), child: row) : row;
