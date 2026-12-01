@@ -31,6 +31,9 @@ class FeedView extends StatefulWidget {
   State<FeedView> createState() => _FeedViewState();
 }
 
+/// Air between two consecutive rows of the feed (the web's 6 px).
+const double kFeedRowGap = 6;
+
 class _FeedViewState extends State<FeedView> {
   /// session → (signature, widget): an unchanged row is the same instance.
   final Map<String, (String, Widget)> _rows = <String, (String, Widget)>{};
@@ -53,6 +56,11 @@ class _FeedViewState extends State<FeedView> {
     _rows[e.session] = (sig, w);
     return w;
   }
+
+  /// `.fs-row + .fs-row { margin-top: 6px }`: a row right [after] another one
+  /// keeps a little air, so two tinted cards never touch.
+  Widget _spaced(Widget row, {required bool after}) =>
+      after ? Padding(key: row.key, padding: const EdgeInsets.only(top: kFeedRowGap), child: row) : row;
 
   @override
   Widget build(BuildContext context) {
@@ -123,7 +131,7 @@ class _FeedViewState extends State<FeedView> {
                   itemCount: lay.pinned.length + 1,
                   itemBuilder: (BuildContext context, int i) => i == 0
                       ? FeedGroupHeader('Te espera · ${lay.pinned.length}', first: true, pinned: true)
-                      : _row(lay.pinned[i - 1], feed.now),
+                      : _spaced(_row(lay.pinned[i - 1], feed.now), after: i > 1),
                 ),
               ),
             ),
@@ -146,7 +154,7 @@ class _FeedViewState extends State<FeedView> {
                     if (it is FeedGroup) {
                       return FeedGroupHeader(it.label, key: ValueKey<String>('g:${it.name}'), first: i == 0);
                     }
-                    return _row(it as SessionSummary, feed.now);
+                    return _spaced(_row(it as SessionSummary, feed.now), after: i > 0 && items[i - 1] is! FeedGroup);
                   },
                 ),
         ),
