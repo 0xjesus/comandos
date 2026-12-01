@@ -110,6 +110,30 @@ fn prepare(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Marks the folder as trusted for Claude Code in the HOME's `.claude.json` and
+/// in every account's (`~/.claude-accounts/<alias>/.claude.json`), so its «Do
+/// you trust this folder?» never shows: answering it by reading the screen
+/// fails when Claude takes longer to start than we wait, and the session stays
+/// stuck on that question. ComandOS made the folder and its settings.
+fn trust(dir: &Path, home: &Path) {
+    let (Some(dir), Some(home_text)) = (dir.to_str(), home.to_str()) else {
+        return;
+    };
+    let mut configs: Vec<Option<String>> = vec![None];
+    if let Ok(entries) = std::fs::read_dir(home.join(".claude-accounts")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".lock") && path.join(".claude.json").is_file() {
+                configs.push(path.to_str().map(str::to_owned));
+            }
+        }
+    }
+    for config in configs {
+        let _ = comandos_runtime::claude_trust::ensure_cwd_trusted(dir, config.as_deref(), home_text);
+    }
+}
+
 /// The orchestrator already open, from `list-panes -a` lines
 /// (`session\tpane\tpath\tcommand\tdead`): a live pane in its folder, Claude
 /// running first. The third value tells whether only a shell is there.
@@ -148,7 +172,7 @@ async fn accept_trust(native: &Native, pane: &str, tries: u32) {
             }
             return;
         }
-        if screen.contains("? for shortcuts") || screen.contains("bypass permissions") {
+        if screen.contains("? for shortcuts") || screen.contains("shift+tab to cycle") {
             return; // already in
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -362,7 +386,7 @@ async fn relaunch(native: &Native, pane: &str, account: &str, same_account: bool
     }
     let _ = tmux.run(&["send-keys", "-t", pane, "-l", &command]).await;
     let _ = tmux.run(&["send-keys", "-t", pane, "Enter"]).await;
-    accept_trust(native, pane, 60).await;
+    accept_trust(native, pane, 160).await;
     true
 }
 
@@ -409,7 +433,11 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
     let opts = native.options();
     let dir = opts.home.join(DIR);
     let ready_dir = dir.clone();
-    if tokio::task::spawn_blocking(move || prepare(&ready_dir)).await.ok().and_then(Result::ok).is_none() {
+    let home = opts.home.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        prepare(&ready_dir).map(|()| trust(&ready_dir, &home))
+    });
+    if prepared.await.ok().and_then(Result::ok).is_none() {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "No pude preparar la carpeta del Modo auto");
     }
     let rows = native.limits.get(&native.refresh_deps()).rows;
@@ -437,7 +465,7 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
                 }
                 None => start_claude(native, &pane, false).await,
             }
-            accept_trust(native, &pane, 60).await;
+            accept_trust(native, &pane, 160).await;
             ready(native, &pane).await;
         } else {
             accept_trust(native, &pane, 1).await;
@@ -472,7 +500,7 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
         .unwrap_or_default();
     if !pane.is_empty() {
         start_claude(native, &pane, true).await;
-        accept_trust(native, &pane, 60).await;
+        accept_trust(native, &pane, 160).await;
         ready(native, &pane).await;
     }
     reply(StatusCode::OK, &json!({"ok": true, "session": session, "pane": pane, "created": true}))
@@ -546,5 +574,25 @@ mod tests {
         let settings: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".claude/settings.json")).unwrap()).unwrap();
         assert_eq!(settings["permissions"]["allow"][0], "Bash(comandos auto:*)");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_folder_is_trusted_in_every_account_so_claude_never_asks() {
+        let home = std::env::temp_dir().join(format!("auto-trust-{}", std::process::id()));
+        let dir = home.join(DIR);
+        prepare(&dir).unwrap();
+        let account = home.join(".claude-accounts/work");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(account.join(".claude.json"), "{}").unwrap();
+        // A lock folder next to the accounts is left alone.
+        std::fs::create_dir_all(home.join(".claude-accounts/work.lock")).unwrap();
+        trust(&dir, &home);
+        let real = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+        for file in [home.join(".claude.json"), account.join(".claude.json")] {
+            let config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            assert_eq!(config["projects"][&real]["hasTrustDialogAccepted"], true, "{}", file.display());
+        }
+        assert!(!home.join(".claude-accounts/work.lock/.claude.json").exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

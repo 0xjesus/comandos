@@ -5,16 +5,14 @@ import 'package:flutter/material.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 
-/// `#topbar header.hdr-ordered` inside the side panel (body.app): ☰ Más, Buscar,
-/// Snippets, Remoto, Resúmenes, the clock and Ajustes (40 px), as 34 px «sutil»
-/// keys. Each key only reports the tap; the shell decides what it opens.
+/// `#topbar header.hdr-ordered` inside the side panel (body.app), as on the
+/// desktop: ☰ Más (the phone's own extras), Remoto, Resúmenes, the clock and
+/// Ajustes (40 px), as 34 px «sutil» keys (no Buscar or Snippets any more). Each key only reports the tap; the shell decides what it opens.
 class SideTopBar extends StatelessWidget {
   const SideTopBar({
     super.key,
     required this.menuKey,
     required this.onMenu,
-    required this.onSwitch,
-    required this.onSnippets,
     required this.onRemote,
     required this.onNews,
     required this.onSettings,
@@ -24,8 +22,6 @@ class SideTopBar extends StatelessWidget {
   /// Anchors the «Más» popover under the ☰ key.
   final GlobalKey menuKey;
   final VoidCallback onMenu;
-  final VoidCallback onSwitch;
-  final VoidCallback onSnippets;
   final VoidCallback onRemote;
   final VoidCallback onNews;
   final VoidCallback onSettings;
@@ -56,10 +52,6 @@ class SideTopBar extends StatelessWidget {
       child: Row(
         children: <Widget>[
           _key(WebIcons.menu, 17, 'Más', onMenu, key: menuKey),
-          gap,
-          _key(WebIcons.search, 16, 'Saltar a cualquier sesión', onSwitch, key: const ValueKey<String>('btn-switch')),
-          gap,
-          _key(WebIcons.snippet, 16, 'Snippets', onSnippets, key: const ValueKey<String>('btn-snippets')),
           gap,
           _key(WebIcons.smartphone, 17, 'Remoto', onRemote,
               key: const ValueKey<String>('btn-remote'), on: remoteOn),

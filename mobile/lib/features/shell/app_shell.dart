@@ -273,17 +273,11 @@ class _AppShellState extends State<AppShell> with RouteAware {
     unawaited(showShellMenu(
       context,
       anchor: _menuKey,
-      rows: <MenuAction>[
-        MenuAction('Apariencia', () => openWebPanel(context, WebPanel.settings), icon: WebIcons.moon),
-        MenuAction('Soberanía', () => openWebPanel(context, WebPanel.fullPage), icon: WebIcons.lock),
-      ],
+      // Like the desktop: Apariencia lives in Ajustes (⚙), and the old web
+      // entries (Soberanía, Todas las sesiones, Perfiles, Uso de herramientas) are
+      // gone. Only the phone's own extras stay here.
+      rows: const <MenuAction>[],
       groups: <List<MenuAction>>[
-        <MenuAction>[
-          MenuAction('Todas las sesiones', _switcher),
-          MenuAction('Perfiles', () => openWebPanel(context, WebPanel.fullPage)),
-          MenuAction('Uso de herramientas', () => openWebPanel(context, WebPanel.fullPage)),
-        ],
-        // The app's own extras (no web equivalent).
         <MenuAction>[
           MenuAction('Modo auto', () => CarMode.open(context, session: _shell.active, pane: _shell.pane)),
           MenuAction('Voz y lectura', AppNavigator.openSettings),
@@ -390,8 +384,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
           menuKey: _menuKey,
           remoteOn: _remoteOn,
           onMenu: _menu,
-          onSwitch: _switcher,
-          onSnippets: () => openWebPanel(context, WebPanel.snippets),
           onRemote: () => openWebPanel(context, WebPanel.remote),
           onNews: () => openWebPanel(context, WebPanel.news),
           onSettings: () => openWebPanel(context, WebPanel.settings),

@@ -82,10 +82,13 @@ Future<void> showShellMenu(
                           _MenuRow(action: r, onTap: () => pick(r)),
                         ],
                         for (final List<MenuAction> g in groups) ...<Widget>[
-                          const SizedBox(height: 6),
+                          // A group that opens the menu needs no rule above it.
+                          if (rows.isNotEmpty || g != groups.first) const SizedBox(height: 6),
                           Container(
-                            padding: const EdgeInsets.only(top: 8),
-                            decoration: const BoxDecoration(border: Border(top: BorderSide(color: Orbita.line))),
+                            padding: EdgeInsets.only(top: rows.isEmpty && g == groups.first ? 0 : 8),
+                            decoration: rows.isEmpty && g == groups.first
+                                ? null
+                                : const BoxDecoration(border: Border(top: BorderSide(color: Orbita.line))),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: <Widget>[
