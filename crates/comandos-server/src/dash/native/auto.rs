@@ -38,9 +38,10 @@ const DIR_NAME: &str = "comandos/Modo auto";
 pub const MODEL: &str = "claude-opus-5-5";
 pub const EFFORT: &str = "high";
 
-/// An account is left for a better one only when that one has at least this
-/// many more points of usage left (a switch starts a new conversation).
-const SWITCH_GAIN: f64 = 15.0;
+/// Modo auto always runs on the account with the most usage left (Jesús,
+/// 1-dic-2026), even when that starts a new conversation; this only ignores a
+/// difference under one point, so two equal accounts never trade places.
+const SWITCH_GAIN: f64 = 1.0;
 
 /// Where a new session's launcher lives: its line waits typed at the prompt.
 const LAUNCHER: &str = "/.local/share/comandos/launch/";
@@ -627,9 +628,11 @@ mod tests {
         let busy = vec![row("main", "session", "", 95.0), row("main", "weekly_all", "", 3.0), row("x", "weekly_scoped", "Opus", 50.0)];
         assert_eq!(best_account(&usage_left(&busy)), "x");
         assert_eq!(best_account(&[]), "main");
-        // A small gain keeps the conversation; a big one moves it.
+        // Always the account with the most left; only a tie (under a point) stays.
         assert!(!should_switch(&left, "jesus-signara", "jesus-signara"));
-        assert!(!should_switch(&[("a".into(), 80.0), ("b".into(), 90.0)], "a", "b"));
+        assert!(should_switch(&[("a".into(), 80.0), ("b".into(), 90.0)], "a", "b"));
+        assert!(should_switch(&[("a".into(), 80.0), ("b".into(), 82.0)], "a", "b"));
+        assert!(!should_switch(&[("a".into(), 80.0), ("b".into(), 80.5)], "a", "b"));
         assert!(should_switch(&left, "relotto-jesus", "main"));
     }
 
