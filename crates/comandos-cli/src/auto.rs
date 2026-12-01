@@ -12,10 +12,11 @@ use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
-const USAGE: &str = "uso: comandos auto sesiones | leer SESIÓN [N] | enviar SESIÓN TEXTO… | responder SESIÓN NÚMERO [TEXTO…]";
+const USAGE: &str = "uso: comandos auto sesiones | leer SESIÓN [N] | enviar SESIÓN TEXTO… | responder SESIÓN NÚMERO [TEXTO…] | nueva CARPETA [TEXTO…]";
 
 /// The orchestrator's own tab: never listed nor driven.
 pub const SELF_LABEL: &str = "Modo auto";
@@ -32,7 +33,8 @@ fn call(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), 
     let down = || "ComandOS no responde en este equipo.".to_owned();
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port()));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(|_| down())?;
-    stream.set_read_timeout(Some(Duration::from_secs(40))).map_err(|_| down())?;
+    // A new session waits for Claude to start (up to about a minute).
+    stream.set_read_timeout(Some(Duration::from_secs(120))).map_err(|_| down())?;
     let payload = body.map(Value::to_string).unwrap_or_default();
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\nAccept: application/json\r\n",
@@ -300,6 +302,77 @@ fn answer(wanted: &str, number: &str, words: &[String]) -> Result<String, String
     }
 }
 
+/// A folder for `nueva`: a path (absolute or `~/…`), or a project's name looked up
+/// one and two levels inside `~/codebase` (case, spaces, `-` and `_` ignored).
+fn find_folder(home: &Path, wanted: &str) -> Result<PathBuf, String> {
+    let wanted = wanted.trim();
+    if let Some(rest) = wanted.strip_prefix("~/") {
+        return Ok(home.join(rest));
+    }
+    if wanted.starts_with('/') {
+        return Ok(PathBuf::from(wanted));
+    }
+    let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let target = key(wanted);
+    if target.is_empty() {
+        return Err("Dime en qué carpeta o proyecto.".into());
+    }
+    let root = home.join("codebase");
+    let mut found = Vec::new();
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+            .collect();
+        v.sort();
+        v
+    };
+    for first in children(&root) {
+        if first.file_name().is_some_and(|n| key(&n.to_string_lossy()) == target) {
+            found.push(first.clone());
+        }
+        for second in children(&first) {
+            if second.file_name().is_some_and(|n| key(&n.to_string_lossy()) == target) {
+                found.push(second);
+            }
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(format!("No encontré la carpeta «{wanted}» en ~/codebase.")),
+        _ => Err(format!(
+            "Hay varias carpetas «{wanted}»: {}. ¿Cuál?",
+            found.iter().map(|p| p.strip_prefix(home).map_or_else(|_| p.display().to_string(), |r| format!("~/{}", r.display()))).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+fn new_session(wanted: &str, words: &[String]) -> Result<String, String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("No sé cuál es tu HOME.")?;
+    let folder = find_folder(&home, wanted)?;
+    let message = words.join(" ").trim().to_owned();
+    let body = json!({"cwd": folder.to_string_lossy(), "text": message});
+    match call("POST", "/auto/new", Some(&body))? {
+        (200, v) if v.get("ok").and_then(Value::as_bool) == Some(true) => Ok(format!(
+            "Listo, abrí una sesión de Claude en {}{}.",
+            text_or(&v, "folder", wanted),
+            if message.is_empty() { "" } else if v.get("sent").and_then(Value::as_bool) == Some(true) { " y le escribí tu mensaje" } else { ", pero no alcancé a escribirle el mensaje" }
+        )),
+        (_, v) => Err(format!(
+            "No pude abrir la sesión: {}",
+            if text(&v, "error").is_empty() { "el servidor lo rechazó" } else { text(&v, "error") }
+        )),
+    }
+}
+
+fn text_or<'a>(v: &'a Value, key: &str, fallback: &'a str) -> &'a str {
+    let t = text(v, key);
+    if t.is_empty() { fallback } else { t }
+}
+
 fn random_id() -> String {
     let mut bytes = [0u8; 8];
     if getrandom::fill(&mut bytes).is_err() {
@@ -319,6 +392,10 @@ pub fn run(args: &[String]) -> Result<String, String> {
         },
         Some("enviar") | Some("send") => match word(1) {
             Some(s) => send(s, args.get(2..).unwrap_or_default()),
+            None => Err(USAGE.into()),
+        },
+        Some("nueva") | Some("new") => match word(1) {
+            Some(folder) => new_session(folder, args.get(2..).unwrap_or_default()),
             None => Err(USAGE.into()),
         },
         Some("responder") | Some("answer") => match (word(1), word(2)) {
@@ -386,6 +463,21 @@ mod tests {
                 "  3. hablarlo en el chat".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn a_new_session_folder_is_found_by_path_or_project_name() {
+        let home = std::env::temp_dir().join(format!("auto-find-{}", std::process::id()));
+        for d in ["codebase/Merauto", "codebase/0xJesus/ComandOS", "codebase/a/twin", "codebase/b/twin"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        assert_eq!(find_folder(&home, "merauto").unwrap(), home.join("codebase/Merauto"));
+        assert_eq!(find_folder(&home, "comandos").unwrap(), home.join("codebase/0xJesus/ComandOS"));
+        assert_eq!(find_folder(&home, "~/x/y").unwrap(), home.join("x/y"));
+        assert_eq!(find_folder(&home, "/srv/p").unwrap(), PathBuf::from("/srv/p"));
+        assert!(find_folder(&home, "twin").unwrap_err().contains("varias"));
+        assert!(find_folder(&home, "nada").unwrap_err().contains("No encontré"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

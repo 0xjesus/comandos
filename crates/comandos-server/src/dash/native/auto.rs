@@ -16,11 +16,19 @@ use serde_json::{Map, Value, json};
 use std::{path::Path, sync::Arc};
 
 
-pub const ROUTES: &[Entry] = &[Entry {
-    verb: Verb::Post,
-    key: Key::Path("/auto/session"),
-    route: NativeRoute::AutoSession,
-}];
+pub const ROUTES: &[Entry] = &[
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/auto/session"),
+        route: NativeRoute::AutoSession,
+    },
+    // `comandos auto nueva CARPETA`: the orchestrator opens a Claude session.
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/auto/new"),
+        route: NativeRoute::AutoNew,
+    },
+];
 
 /// Under HOME. Its last part names the tab.
 pub const DIR: &str = ".local/share/comandos/Modo auto";
@@ -69,6 +77,9 @@ con estos comandos, siempre con la herramienta Bash:
 - `comandos auto enviar SESIÓN \"TEXTO\"`: escribe TEXTO en esa sesión y le da Enter.
 - `comandos auto responder SESIÓN NÚMERO [\"TEXTO\"]`: contesta la pregunta abierta con esa opción
   (TEXTO solo para la opción de escribir otra respuesta; «Enviar» manda las casillas marcadas).
+- `comandos auto nueva CARPETA [\"TEXTO\"]`: abre una sesión nueva de Claude en un proyecto de
+  ~/codebase (CARPETA es su ruta o su nombre, p. ej. `merauto`) y, si das TEXTO, se lo escribe como
+  primer mensaje. Si el nombre coincide con varias carpetas, te las lista: pregunta cuál.
 
 SESIÓN es el nombre que sale en `sesiones`, o su id entre corchetes si hay dos parecidos. No inventes
 el estado de una sesión: consúltalo.
@@ -160,10 +171,15 @@ fn last_line(screen: &str) -> &str {
 /// ComandOS made the folder and its settings: answers «Yes, I trust this
 /// folder» when that question shows, waiting up to [tries] × 250 ms for it.
 async fn accept_trust(native: &Native, pane: &str, tries: u32) {
+    accept_trust_in(native, pane, tries, DIR_NAME).await;
+}
+
+/// [accept_trust] for the trust question about `folder` (a path's tail).
+async fn accept_trust_in(native: &Native, pane: &str, tries: u32, folder: &str) {
     let tmux = &native.options().tmux;
     for _ in 0..tries {
         let screen = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map(|o| o.stdout).unwrap_or_default();
-        if screen.contains(DIR_NAME)
+        if screen.contains(folder)
             && let Some(keys) = trust_keys(&screen)
         {
             for key in keys {
@@ -506,6 +522,69 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
     reply(StatusCode::OK, &json!({"ok": true, "session": session, "pane": pane, "created": true}))
 }
 
+/// The folder a new session asked by voice may open in: an existing folder
+/// inside HOME's `codebase` (the person's projects), never anything else.
+pub fn project_dir(home: &Path, cwd: &str) -> Option<std::path::PathBuf> {
+    let root = std::fs::canonicalize(home.join("codebase")).ok()?;
+    let dir = std::fs::canonicalize(cwd).ok()?;
+    (dir.is_dir() && dir.starts_with(&root) && dir != root).then_some(dir)
+}
+
+/// POST `/auto/new` `{"cwd", "text"?}`: Modo auto's orchestrator opens a Claude
+/// session in one of the person's projects (Claude started and ready, its
+/// folder trusted), and writes `text` in it when given.
+pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
+    let body = request.data.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+    let cwd = body.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
+    let opts = native.options();
+    let Some(dir) = project_dir(&opts.home, &cwd) else {
+        return error(StatusCode::BAD_REQUEST, "Esa carpeta no está entre tus proyectos (~/codebase).");
+    };
+    let rows = native.limits.get(&native.refresh_deps()).rows;
+    let best = best_account(&usage_left(&rows));
+    let dir_text = dir.to_string_lossy().into_owned();
+    let mut data = Map::new();
+    data.insert("routeId".into(), json!("claude:claude"));
+    data.insert("model".into(), json!(MODEL));
+    data.insert("effort".into(), json!(EFFORT));
+    data.insert("harnessAccount".into(), json!(best));
+    data.insert("cwd".into(), json!(dir_text));
+    let made = super::sessions::new_session_for(native, &data).await?;
+    let answer: Value = match &made.body {
+        ReplyBody::Bytes(b) => serde_json::from_slice(b).unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    let session = answer.get("session").and_then(Value::as_str).unwrap_or("").to_owned();
+    if !made.status.is_success() || session.is_empty() {
+        let why = answer.get("error").and_then(Value::as_str).unwrap_or("No pude abrir la sesión");
+        return error(made.status, why);
+    }
+    let tmux = &opts.tmux;
+    let target = format!("={session}:");
+    let pane = tmux
+        .run(&["display-message", "-p", "-t", &target, "#{pane_id}"])
+        .await
+        .map(|o| o.stdout.trim().to_owned())
+        .unwrap_or_default();
+    let mut sent = false;
+    if !pane.is_empty() {
+        start_claude(native, &pane, true).await;
+        // The person asked for this project by voice: its trust question (if
+        // Claude asks) is answered like Modo auto's own.
+        let tail = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        accept_trust_in(native, &pane, 160, &tail).await;
+        ready(native, &pane).await;
+        let text = body.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        if !text.is_empty() {
+            let _ = tmux.run(&["send-keys", "-t", &pane, "-l", text]).await;
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            sent = tmux.run(&["send-keys", "-t", &pane, "Enter"]).await.is_ok();
+        }
+    }
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    reply(StatusCode::OK, &json!({"ok": true, "session": session, "pane": pane, "folder": name, "sent": sent}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,6 +653,20 @@ mod tests {
         let settings: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".claude/settings.json")).unwrap()).unwrap();
         assert_eq!(settings["permissions"]["allow"][0], "Bash(comandos auto:*)");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_session_opens_only_inside_the_projects_folder() {
+        let home = std::env::temp_dir().join(format!("auto-new-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("codebase/acme/app")).unwrap();
+        std::fs::create_dir_all(home.join("secret")).unwrap();
+        let app = home.join("codebase/acme/app");
+        assert_eq!(project_dir(&home, app.to_str().unwrap()), Some(std::fs::canonicalize(&app).unwrap()));
+        assert_eq!(project_dir(&home, home.join("codebase").to_str().unwrap()), None);
+        assert_eq!(project_dir(&home, home.join("secret").to_str().unwrap()), None);
+        assert_eq!(project_dir(&home, home.join("codebase/acme/../../secret").to_str().unwrap()), None);
+        assert_eq!(project_dir(&home, home.join("codebase/nope").to_str().unwrap()), None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

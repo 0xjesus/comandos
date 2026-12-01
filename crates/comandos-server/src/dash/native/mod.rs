@@ -120,6 +120,7 @@ pub enum NativeRoute {
     /// `/chat/answer`: responde el menú que espera un agente (solo nativa).
     ChatAnswer,
     AutoSession,
+    AutoNew,
     ProjectIcons,
     ProjectIcon,
     ProjectIconSet,
@@ -201,6 +202,7 @@ impl NativeRoute {
             | NativeRoute::Tts
             | NativeRoute::ChatAnswer
             | NativeRoute::AutoSession
+            | NativeRoute::AutoNew
             | NativeRoute::ProjectIcons
             | NativeRoute::ProjectIcon
             | NativeRoute::ProjectIconSet
@@ -1071,6 +1073,7 @@ impl Native {
             NativeRoute::Tts => tts::answer(self, request).await,
             NativeRoute::ChatAnswer => ask::answer(self, request).await,
             NativeRoute::AutoSession => auto::session(self, request).await,
+            NativeRoute::AutoNew => auto::new_session(self, request).await,
             NativeRoute::ProjectIcons => project_icons::list(self).await,
             NativeRoute::ProjectIcon => project_icons::one(request).await,
             NativeRoute::ProjectIconSet => project_icons::set_icon(self, request).await,
