@@ -73,7 +73,7 @@ fn main() {
             json!({
                 "alias": alias,
                 "selectable": i != 3,
-                "identity": if i == 3 { "" } else { "persona@ejemplo.com" },
+                "identity": if i == 3 { "" } else { "cuenta de ejemplo" },
                 "limits": [
                     {"label": "Semana", "percent": week},
                     {"label": "Fable", "percent": fable},
@@ -84,7 +84,7 @@ fn main() {
         .collect();
     let data = json!({"accounts": accounts});
     let anchor = gtk::Button::new();
-    let client = comandos_app::dash_client::DashClient::new(Some("http://127.0.0.1:9"), comandos_app::config::RunMode::Live).expect("client");
+    let client = comandos_app::dash_client::DashClient::new(None, comandos_app::config::RunMode::Live).expect("client");
     let dialog = Dialog::new(&anchor, "fixture", "%1", "claude", Arc::new(AtomicBool::new(true)), client, false);
     // As with 900 px free under the button (the off-screen anchor has no window).
     dialog.max_height.set(comandos_app::ui::accounts::list_height_for(std::env::var("WIN_H").ok().and_then(|h| h.parse().ok()).unwrap_or(900)));
