@@ -581,6 +581,50 @@ fn limit_slots(limits: &[Value]) -> Result<BTreeMap<String, Slot<'_>>> {
     }
     Ok(slots)
 }
+/// What the live Consumos view adds to each account, beyond `model` (the tightest
+/// one): EVERY weekly limit a provider gives per model (`models`, tightest first:
+/// Claude's «Fable», Antigravity's «Claude·GPT»…) and a monthly limit (`month`,
+/// Codex's Free plan has only that one). Account id → `{models, month}`.
+pub fn limit_extras(limits: &[Value], now: f64, tz_name: &str) -> Result<BTreeMap<String, Value>> {
+    let tz = zone(tz_name)?;
+    let mut models: BTreeMap<String, Vec<(f64, Value)>> = BTreeMap::new();
+    let mut month: BTreeMap<String, Value> = BTreeMap::new();
+    for row in limits {
+        let Some(p) = provider(row, false)? else {
+            continue;
+        };
+        let Some(percent) = row["percent"].as_f64().filter(|n| n.is_finite()) else {
+            continue;
+        };
+        let acc = account_id(p, &row["account"])?;
+        let item = |name: Value| -> Result<Value> {
+            Ok(object([
+                ("n", name),
+                ("v", round_value(&row["percent"])?),
+                ("reset", reset(Some(row), tz)?),
+                ("left", left(Some(row), now)?),
+            ]))
+        };
+        if row["window"] == "7d" && truthy(&row["scope"]) {
+            let list = models.entry(acc).or_default();
+            // One per model: a stored reading never repeats a live one.
+            if !list.iter().any(|(_, m)| m["n"] == row["scope"]) {
+                list.push((percent, item(row["scope"].clone())?));
+            }
+        } else if row["window"] == "30d" && !truthy(&row["scope"]) {
+            month.entry(acc).or_insert(item(json!("Mes"))?);
+        }
+    }
+    let mut out: BTreeMap<String, Value> = BTreeMap::new();
+    for (acc, mut list) in models {
+        list.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out.insert(acc, json!({"models": list.into_iter().map(|(_, m)| m).collect::<Vec<_>>(), "month": null}));
+    }
+    for (acc, m) in month {
+        out.entry(acc).or_insert_with(|| json!({"models": [], "month": null}))["month"] = m;
+    }
+    Ok(out)
+}
 fn cycles<'a>(snapshots: &'a [Value], acc: &str) -> Result<Vec<&'a Value>> {
     let mut out = vec![];
     for row in snapshots {
@@ -1278,6 +1322,30 @@ pub fn build_week(input: &WeekInput<'_>) -> Result<Value> {
 #[cfg(test)]
 mod twin_tests {
     use super::*;
+
+    #[test]
+    fn every_model_limit_and_the_month_reach_the_live_view() {
+        let row = |p: &str, acc: &str, window: &str, scope: &str, pct: f64| {
+            json!({"provider": p, "account": acc, "window": window, "scope": scope, "percent": pct, "resets_at": 2_000_000_000})
+        };
+        let limits = [
+            row("claude", "main", "7d", "", 52.0),
+            row("claude", "main", "7d", "Opus", 40.0),
+            row("claude", "main", "7d", "Fable", 73.0),
+            row("claude", "main", "7d", "Fable", 10.0), // a stored reading of the same model
+            row("codex", "main", "30d", "", 95.0),
+            row("agy", "main", "7d", "Claude·GPT", 0.0),
+            row("opencode", "main", "7d", "X", 5.0), // not a provider with quotas
+        ];
+        let x = limit_extras(&limits, 1_900_000_000.0, TZ).unwrap();
+        let names = |acc: &str| x[acc]["models"].as_array().unwrap().iter().map(|m| m["n"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(names("claude:main"), ["Fable", "Opus"], "tightest first, one per model");
+        assert_eq!(x["claude:main"]["models"][0]["v"], 73);
+        assert!(x["claude:main"]["month"].is_null());
+        assert_eq!((x["codex:main"]["month"]["n"].as_str(), x["codex:main"]["month"]["v"].as_i64()), (Some("Mes"), Some(95)));
+        assert_eq!(names("agy:main"), ["Claude·GPT"]);
+        assert!(!x.contains_key("opencode:main"));
+    }
 
     #[test]
     fn a_twin_login_counts_as_one_account_and_one_cycle() {

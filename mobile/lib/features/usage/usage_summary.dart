@@ -375,7 +375,7 @@ class UsageCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final UsageAccount a = account;
     final Color ac = _hex(a.colorHex);
-    final UsageLimit? peak = a.peak;
+    final UsageLimit? peak = a.main;
     final List<Widget> rows = <Widget>[
       _nameRow(ac, peak),
       if (peak != null)
@@ -431,16 +431,28 @@ class UsageCard extends StatelessWidget {
             ),
     );
     final Widget trailing = peak != null
-        ? Text(
-            '${peak.used}%',
-            style: TextStyle(
-              fontFamily: Orbita.mono,
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              height: 1,
-              color: _toneColor(usageTone(peak.used), _Cs.text),
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-            ),
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Text(
+                '${peak.used}%',
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  height: 1,
+                  color: _toneColor(usageTone(peak.used), _Cs.text),
+                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                a.mainCaption,
+                key: const ValueKey<String>('usage-main-caption'),
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, height: 1.2, color: _Cs.faint),
+              ),
+            ],
           )
         : Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -534,7 +546,7 @@ class _Meter extends StatelessWidget {
         Row(
           children: <Widget>[
             SizedBox(
-              width: 62,
+              width: 76,
               child: Text(
                 limit.name,
                 maxLines: 1,

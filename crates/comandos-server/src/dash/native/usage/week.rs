@@ -254,7 +254,10 @@ async fn sidebar_payload(native: &Native, offset: i64, live: Option<bool>) -> An
     let mut limits: Vec<Value> = current.rows.into_iter().map(Value::Object).collect();
     add_stored(&mut limits, stored);
     let built = tokio::task::spawn_blocking(move || {
-        let accounts = analytics_week::sidebar_week(&WeekInput {
+        // Live view: every per-model weekly limit and the monthly one, beside the
+        // Python-shaped rows (which keep only the tightest model).
+        let extras = if read.is_some() { analytics_week::limit_extras(&limits, now, analytics_week::TZ).ok() } else { None };
+        let mut accounts = analytics_week::sidebar_week(&WeekInput {
             now,
             offset,
             limits: &limits,
@@ -264,6 +267,15 @@ async fn sidebar_payload(native: &Native, offset: i64, live: Option<bool>) -> An
             tz_name: analytics_week::TZ,
         })
         .map_err(|_| failure())?;
+        if let Some(extras) = extras {
+            for a in &mut accounts {
+                let id = a["id"].as_str().unwrap_or_default().to_owned();
+                if let (Some(map), Some(x)) = (a.as_object_mut(), extras.get(&id)) {
+                    map.insert("models".into(), x["models"].clone());
+                    map.insert("month".into(), x["month"].clone());
+                }
+            }
+        }
         let mut body = serde_json::Map::new();
         body.insert("accounts".into(), Value::Array(accounts));
         if let Some(((at, failed), refreshing, next)) = read {

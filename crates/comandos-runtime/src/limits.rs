@@ -477,8 +477,13 @@ fn codex_snapshot(path: &Path, zone: &dyn LocalZone) -> Result<Option<(Row, i64)
     Ok(None)
 }
 
+/// Minutes of Codex's monthly window (plan Free).
+const MONTH_MINUTES: i64 = 43_200;
+
 /// `read_codex_rate_limits` (cc_usage.py:1221): la ventana más fresca de cada
-/// `window_minutes` (300 y 10080) entre los `max_files` rollouts más recientes.
+/// `window_minutes` (300, 10080 y 43200) entre los `max_files` rollouts más
+/// recientes. 43200 es el límite mensual del plan Free de ChatGPT (`30d`, «Mes»):
+/// su única cuota.
 /// Sin `try` en el llamador: una excepción es `AbortRefresh`.
 pub fn read_codex_rate_limits(
     sessions_root: &Path,
@@ -509,7 +514,7 @@ pub fn read_codex_rate_limits(
                 continue;
             }
             let wm = usage_state::as_int(get(item, "window_minutes"), 0)?;
-            if wm != 300 && wm != 10_080 {
+            if wm != 300 && wm != 10_080 && wm != MONTH_MINUTES {
                 continue;
             }
             match freshest.iter_mut().find(|(w, _)| *w == wm) {
@@ -530,6 +535,8 @@ pub fn read_codex_rate_limits(
     for (wm, (captured, item, plan)) in freshest {
         let (id, kind, window, label) = if wm == 300 {
             ("codex_session", "session", "5h", "Sesion 5h")
+        } else if wm == MONTH_MINUTES {
+            ("codex_monthly", "monthly", "30d", "Mes")
         } else {
             ("codex_weekly", "weekly_all", "7d", "Semana")
         };
@@ -1255,6 +1262,22 @@ pub fn email_for_dir(cache: &mut EmailCache, dir: &Path, agent: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_free_plan_monthly_limit_is_a_month_row() {
+        let root = std::env::temp_dir().join(format!("comandos-codex-month-{}", std::process::id()));
+        let day = root.join("2026/11/30");
+        std::fs::create_dir_all(&day).unwrap();
+        let line = r#"{"timestamp":"2026-11-30T16:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":95.0,"window_minutes":43200,"resets_at":1796882436},"secondary":null,"plan_type":"free"}}}"#;
+        std::fs::write(day.join("rollout-x.jsonl"), format!("{line}\n")).unwrap();
+        let now = 1_796_500_000;
+        let rows = read_codex_rate_limits(&root, now, 16, &chrono_tz::America::Mexico_City).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let r = &rows[0];
+        assert_eq!((r["window"].as_str(), r["label"].as_str(), r["kind"].as_str()), (Some("30d"), Some("Mes"), Some("monthly")));
+        assert_eq!((r["percent"].as_f64(), r["plan_type"].as_str()), (Some(95.0), Some("free")));
+    }
 
     /// La lectura anterior en memoria: la ventana entera decodificada y partida.
     fn whole(bytes: &[u8]) -> Vec<String> {

@@ -43,6 +43,21 @@ List<UsageAccount> accounts() => parseUsageAccounts(jsonDecode(weekJson))!;
 
 void main() {
   group('usage model (real /analytics/week)', () {
+    test('every model, the month and the 5 h block; the week is the big number', () {
+      final List<UsageAccount> a = parseUsageAccounts(<String, Object?>{
+        'accounts': <Object?>[
+          <String, Object?>{'id': 'claude:main', 'provider': 'claude', 'cli': 'Claude', 'alias': 'main', 'week': 52, 'h5': 95,
+            'model': <String, Object?>{'n': 'Fable', 'v': 73},
+            'models': <Object?>[<String, Object?>{'n': 'Fable', 'v': 73, 'left': '3d'}, <String, Object?>{'n': 'Opus', 'v': 40}]},
+          <String, Object?>{'id': 'codex:main', 'provider': 'codex', 'cli': 'Codex', 'alias': 'main', 'week': null,
+            'month': <String, Object?>{'n': 'Mes', 'v': 95, 'left': '25d'}},
+        ],
+      })!;
+      expect(a[0].limits.map((UsageLimit l) => l.name).toList(), <String>['Semana', 'Fable', 'Opus', '5 horas']);
+      expect((a[0].main!.used, a[0].mainCaption), (52, 'semana'));
+      expect((a[1].main!.used, a[1].mainCaption, a[1].limits.single.resetLine), (95, 'mes', 'se reinicia en 25d'));
+    });
+
     test('limits: Semana, the model cap, 5 horas; rounded and in order', () {
       final List<UsageAccount> a = accounts();
       expect(a.map((UsageAccount x) => x.id).toList(),
@@ -51,6 +66,8 @@ void main() {
       expect(side.limits.map((UsageLimit l) => '${l.name} ${l.used}').toList(),
           <String>['Semana 45', 'Fable 53', '5 horas 9']);
       expect(side.peak!.used, 53);
+      // The big number is the week (45), not the tightest meter (53).
+      expect((side.main!.used, side.mainCaption), (45, 'semana'));
       expect(side.limits[0].resetLine, 'se reinicia en 4h 8m');
       expect(side.limits[2].resetLine, 'se reinicia en 4h 48m');
       expect(side.limits[0].segments, 9);
@@ -143,7 +160,9 @@ void main() {
       expect(find.text('% usado'), findsOneWidget);
       expect(find.text('Claude'), findsNWidgets(3));
       expect(find.text('Antigravity'), findsOneWidget);
-      expect(find.text('53%'), findsNWidgets(2)); // big number + Fable meter
+      // The big number is the week (45 %, also its meter), not the Fable cap (53 %).
+      expect(find.text('45%'), findsNWidgets(2));
+      expect(find.text('53%'), findsOneWidget);
       expect(find.text('5 horas'), findsNWidgets(2));
       expect(find.text('se reinicia en 4h 8m'), findsNWidgets(2));
       expect(find.text('SIN CUOTA'), findsOneWidget);

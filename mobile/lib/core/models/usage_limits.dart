@@ -8,11 +8,16 @@ import 'json_read.dart';
 // Owner rule: no money anywhere. `measured.costUsd` («costo · semana», «Costo
 // semana») is never read, even though the server sends it.
 
-/// One quota meter of an account («Semana», the model's weekly cap, «5 horas»).
+/// What a meter measures: the week, one model's weekly cap, the month (Codex's
+/// Free plan) or the 5-hour block.
+enum UsageKind { week, model, month, h5 }
+
+/// One quota meter of an account («Semana», each model's weekly cap, «Mes», «5 horas»).
 class UsageLimit {
-  const UsageLimit({required this.name, required this.used, this.left = '', this.reset = ''});
+  const UsageLimit({required this.name, required this.used, this.left = '', this.reset = '', this.kind = UsageKind.week});
 
   final String name;
+  final UsageKind kind;
 
   /// Percent used, rounded half up and clamped to 0…100.
   final int used;
@@ -120,7 +125,7 @@ class UsageAccount {
   /// No quota reported: the «sin cuota» card.
   bool get free => limits.isEmpty;
 
-  /// The highest meter (the big number); null on a free card.
+  /// The highest meter; null on a free card.
   UsageLimit? get peak {
     UsageLimit? best;
     for (final UsageLimit l in limits) {
@@ -128,6 +133,25 @@ class UsageAccount {
     }
     return best;
   }
+
+  /// The big number: the weekly limit, the one that matters most; without one,
+  /// the monthly (Codex Free); else the highest. Null on a free card.
+  UsageLimit? get main {
+    for (final UsageKind k in const <UsageKind>[UsageKind.week, UsageKind.month]) {
+      for (final UsageLimit l in limits) {
+        if (l.kind == k) return l;
+      }
+    }
+    return peak;
+  }
+
+  /// The caption under the big number: «semana», «mes» or «más alto».
+  String get mainCaption => switch (main?.kind) {
+        UsageKind.week => 'semana',
+        UsageKind.month => 'mes',
+        null => '',
+        _ => 'más alto',
+      };
 
   /// The account colour when it is a valid hex colour (`#rgb`, `#rgba`,
   /// `#rrggbb`, `#rrggbbaa`), else null (the theme's brand).
@@ -139,7 +163,7 @@ class UsageAccount {
 
   /// Accessible summary: «Claude main: 6% usado» / «… consumo medido».
   String get semanticsLabel =>
-      '$cli $alias: ${peak == null ? 'consumo medido' : '${peak!.used}% usado'}';
+      '$cli $alias: ${main == null ? 'consumo medido' : '${main!.used}% usado ($mainCaption)'}';
 
   /// Rows of the detail block (no money: «Costo semana» is left out).
   List<(String, String)> get details => <(String, String)>[
@@ -153,26 +177,30 @@ class UsageAccount {
       '$id|$provider|$cli|$alias|$color|${limits.map((UsageLimit l) => '${l.name}:${l.used}:${l.left}:${l.reset}').join(',')}|$today|$week|$plan|$sessions|$tokens|$models';
 }
 
-/// `acc_limits(a)`.
+/// `acc_limits(a)`: the week, every model's weekly cap (`models` from the live
+/// view; else the tightest, `model`), the month (Codex Free) and the 5-hour block.
 List<UsageLimit> accountLimits(Map<String, Object?> a) {
-  final List<(String, Object?, Object?, Object?)> raw = <(String, Object?, Object?, Object?)>[];
-  if (a['week'] != null) raw.add(('Semana', a['week'], a['left'], a['reset']));
-  final Object? model = a['model'];
-  if (_yes(model) && model is Map) {
+  final List<(UsageKind, String, Object?, Object?, Object?)> raw = <(UsageKind, String, Object?, Object?, Object?)>[];
+  if (a['week'] != null) raw.add((UsageKind.week, 'Semana', a['week'], a['left'], a['reset']));
+  final Object? listed = a['models'];
+  final List<Object?> models = listed is List && listed.isNotEmpty ? listed : <Object?>[a['model']];
+  for (final Object? model in models) {
+    if (!_yes(model) || model is! Map) continue;
     final Map<String, Object?> m = model.cast<String, Object?>();
-    raw.add((
-      _txt(m['n']),
-      m['v'],
-      m['left'] ?? a['left'],
-      m['reset'] ?? a['reset'],
-    ));
+    raw.add((UsageKind.model, _txt(m['n']), m['v'], m['left'] ?? a['left'], m['reset'] ?? a['reset']));
   }
-  if (a['h5'] != null) raw.add(('5 horas', a['h5'], a['h5Left'], a['h5Reset']));
+  final Object? month = a['month'];
+  if (_yes(month) && month is Map) {
+    final Map<String, Object?> m = month.cast<String, Object?>();
+    raw.add((UsageKind.month, 'Mes', m['v'], m['left'], m['reset']));
+  }
+  if (a['h5'] != null) raw.add((UsageKind.h5, '5 horas', a['h5'], a['h5Left'], a['h5Reset']));
   return <UsageLimit>[
-    for (final (String n, Object? u, Object? left, Object? reset) in raw)
+    for (final (UsageKind k, String n, Object? u, Object? left, Object? reset) in raw)
       if (u is num && u.isFinite)
         UsageLimit(
           name: n,
+          kind: k,
           used: (u + .5).floor().clamp(0, 100),
           left: _yes(left) ? _txt(left) : '',
           reset: _yes(reset) ? _txt(reset) : '',
