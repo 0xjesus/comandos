@@ -305,6 +305,14 @@ impl TabLabel {
         if let Some(class) = look.class {
             context.add_class(class);
         }
+        // «Te pregunta» paints the tile in the brand colour with dark text: the
+        // project's tint (a provider above the app's CSS) would lay a dark wash over
+        // it and leave black text on a dark tile. It comes back with the next paint.
+        if look.class == Some("k5-ask") {
+            if let Some((_, tint)) = self.tint.borrow_mut().take() {
+                context.remove_provider(&tint);
+            }
+        }
         self.marker.queue_draw();
     }
     fn k5_class_matches(&self, class: Option<&str>) -> bool {

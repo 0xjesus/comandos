@@ -413,7 +413,8 @@ impl App {
         }
         let on = looks.get("tint").and_then(Value::as_bool).unwrap_or(false);
         let tint = s("tint");
-        let wanted = if on && lively && tint.len() == 7 && tint.starts_with('#') { tint.to_owned() } else { String::new() };
+        let asking = tab.look().class == Some("k5-ask");
+        let wanted = if on && lively && !asking && tint.len() == 7 && tint.starts_with('#') { tint.to_owned() } else { String::new() };
         let mut current = tab.tint.borrow_mut();
         if current.as_ref().map(|(c, _)| c.as_str()).unwrap_or("") != wanted {
             if let Some((_, old)) = current.take() {
