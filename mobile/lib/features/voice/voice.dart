@@ -4,8 +4,13 @@ import 'package:flutter/material.dart';
 
 import '../../app_navigator.dart';
 import '../../core/locator.dart';
+import '../car/on_device.dart';
 import 'dictation.dart';
+import 'openai_client.dart';
+import 'speech.dart';
+import 'text_prep.dart';
 import 'voice_services.dart';
+import 'voice_settings.dart';
 import 'voice_settings_section.dart';
 
 /// Dictation hook for the chat composer's mic button.
@@ -73,10 +78,40 @@ class _LazyVoiceInput extends VoiceInput {
 
 class _LazySpeaker implements Speaker {
   @override
-  Future<void> speak(String text) => VoiceServices.instance.speech.speak(text);
+  Future<void> speak(String text) => readAloud(text, mode: ReadMode.full);
 
   @override
-  Future<void> stop() async => VoiceServices.existing?.speech.stop();
+  Future<void> stop() async {
+    await VoiceServices.existing?.speech.stop();
+    await DeviceVoice.tts.stop();
+  }
+}
+
+/// Reads [text] with OpenAI's voice; when OpenAI fails (no balance, no
+/// network, a model it no longer serves…) it says why and reads it with the
+/// phone's own voice instead, so «Leer» never stays silent. Without a key the
+/// voice settings open, as before.
+Future<void> readAloud(String text, {required ReadMode mode}) async {
+  final VoiceServices v = VoiceServices.instance;
+  await v.ready();
+  final SpeakResult r = await v.speech.speakReply(text, mode: mode);
+  if (r != SpeakResult.failed) return;
+  final OpenAiException? e = v.speech.lastError;
+  if (e == null || e.kind == OpenAiErrorKind.missingKey) return;
+  final BuildContext? context = AppNavigator.key.currentContext;
+  if (context != null && context.mounted) {
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('${e.userMessage} Lo leo con la voz del teléfono.'),
+        duration: const Duration(seconds: 6),
+        action: SnackBarAction(label: 'Voz', onPressed: () => unawaited(openVoiceSettings())),
+      ));
+  }
+  final settings = v.settings.value;
+  for (final String chunk in speechChunksFor(text, mode)) {
+    if (!await DeviceVoice.tts.speak(chunk, language: settings.language, speed: settings.speed)) break;
+  }
 }
 
 /// Opens Ajustes › Voz on its own (from the chat when the key is missing).

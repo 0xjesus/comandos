@@ -423,7 +423,7 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
     if (r != null) {
       unawaited(v.settings.markRead(widget.session, r.id));
       // Never talk over a dictation in progress.
-      if (!v.dictation.busy) unawaited(v.speech.speakReply(r.text, mode: v.settings.value.autoReadMode));
+      if (!v.dictation.busy) unawaited(readAloud(r.text, mode: v.settings.value.autoReadMode));
     } else if (w.pending) {
       _recheck?.cancel();
       _recheck = Timer(w.settle + const Duration(milliseconds: 100), _onChat);
