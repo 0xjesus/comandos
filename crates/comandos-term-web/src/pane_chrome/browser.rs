@@ -678,11 +678,24 @@ fn open_accounts(rc: &Shared, btn: &Element) {
         let x = (rect(btn, "left") - rect(&s.layer, "left"))
             .min(rect(&s.layer, "width") - 308.)
             .max(8.);
-        let y = rect(btn, "bottom") - rect(&s.layer, "top") + 6.;
-        let _ = box_.set_attribute(
-            "style",
-            &format!("left:{}px;top:{}px", decimal(x), decimal(y)),
-        );
+        // Opens below the button, or above it when there is more room there (a
+        // pane low in the window), and scrolls inside that room: it never runs
+        // off the edge.
+        let (top, height) = (rect(&s.layer, "top"), rect(&s.layer, "height"));
+        let y = rect(btn, "bottom") - top + 6.;
+        let below = height - y - 8.;
+        let above = rect(btn, "top") - top - 14.;
+        let style = if below >= 320. || below >= above {
+            format!("left:{}px;top:{}px;max-height:{}px", decimal(x), decimal(y), decimal(below.max(160.)))
+        } else {
+            format!(
+                "left:{}px;bottom:{}px;max-height:{}px",
+                decimal(x),
+                decimal(height - (rect(btn, "top") - top) + 6.),
+                decimal(above.max(160.))
+            )
+        };
+        let _ = box_.set_attribute("style", &style);
         box_.set_inner_html(
             "<h4>CUENTA DE ESTE PANE</h4><p class=\"msg\">Consultando cuentas…</p>",
         );

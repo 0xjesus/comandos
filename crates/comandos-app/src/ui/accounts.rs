@@ -111,9 +111,12 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-pub(crate) struct Dialog {
+pub struct Dialog {
     pub pop: gtk::Popover,
     pub rows: gtk::Box,
+    /// The rows' scroller and the tallest it may get (see [list_height_for]).
+    pub scroll: gtk::ScrolledWindow,
+    pub max_height: Cell<i32>,
     pub add: gtk::Button,
     pub note: gtk::Label,
     pub scope: Scope,
@@ -158,7 +161,9 @@ impl Dialog {
         outer.set_margin_end(8);
         outer.set_margin_top(8);
         outer.set_margin_bottom(8);
-        outer.set_size_request(300, -1);
+        // One width for both views (the list and «Administrar»): the popover never
+        // jumps sideways when it changes view.
+        outer.set_size_request(WIDTH, -1);
         let title = gtk::Label::new(Some(if english {
             "THIS PANE'S ACCOUNT"
         } else {
@@ -167,9 +172,18 @@ impl Dialog {
         title.set_xalign(0.0);
         title.style_context().add_class("acct-title");
         outer.pack_start(&title, false, false, 0);
-        let rows = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        outer.pack_start(&rows, false, false, 0);
+        let rows = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        // The accounts scroll inside the popover: with many of them (or the taller
+        // «Administrar» cards) it never grows past the window and gets pushed out
+        // of place; the title, the toggle and the note stay in view.
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        let max_height = max_list_height(button);
+        scroll.style_context().add_class("acct-scroll");
+        scroll.add(&rows);
+        outer.pack_start(&scroll, false, false, 0);
         let add = gtk::Button::with_label(manage_label(english, false));
+        add.style_context().add_class("acct-toggle");
         outer.pack_start(&add, false, false, 0);
         let note = gtk::Label::new(Some(if english {
             "Loading accounts…"
@@ -185,6 +199,8 @@ impl Dialog {
         let dialog = Rc::new(Self {
             pop,
             rows,
+            scroll,
+            max_height: Cell::new(max_height),
             add,
             note,
             scope: Scope::default(),
@@ -277,6 +293,7 @@ impl Dialog {
             let name = gtk::Label::new(None);
             name.set_xalign(0.0);
             name.set_hexpand(true);
+            name.set_ellipsize(pango::EllipsizeMode::End);
             name.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(alias)));
             let tag = gtk::Label::new(Some(match (english, on, selectable) {
                 (true, true, _) => "in use",
@@ -288,8 +305,12 @@ impl Dialog {
             }));
             tag.set_xalign(1.0);
             tag.style_context().add_class("acct-tag");
-            grid.attach(&name, 0, 0, 2, 1);
-            grid.attach(&tag, 2, 0, 1, 1);
+            // Name and tag share one line across the three columns, so the tag's
+            // width never shifts the bars: they line up from row to row.
+            let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            head.pack_start(&name, true, true, 0);
+            head.pack_end(&tag, false, false, 0);
+            grid.attach(&head, 0, 0, 3, 1);
             let identity = account
                 .get("identity")
                 .and_then(Value::as_str)
@@ -317,6 +338,7 @@ impl Dialog {
                         .unwrap_or_default(),
                     0.0,
                 );
+                label.set_width_chars(7);
                 let bar = gtk::LevelBar::for_interval(0.0, 100.0);
                 bar.set_mode(gtk::LevelBarMode::Continuous);
                 for offset in ["low", "high", "full"] {
@@ -331,6 +353,7 @@ impl Dialog {
                     bar.style_context().add_class(class);
                 }
                 let value = dim_label(&format!("{percent}%"), 1.0);
+                value.set_width_chars(4);
                 let row = i as i32 + if identity.is_some() { 2 } else { 1 };
                 grid.attach(&label, 0, row, 1, 1);
                 grid.attach(&bar, 1, row, 1, 1);
@@ -353,7 +376,24 @@ impl Dialog {
             "Sigue la misma conversación. Si está respondiendo, se interrumpe y cambia al instante."
         });
         self.rows.show_all();
+        self.fit();
         self.set_busy(false, writable);
+    }
+    /// Sizes the scroller to its rows (up to `max_height`): a popover gives a
+    /// scroller only its minimum height, so it is set to what the rows need.
+    pub fn fit(&self) {
+        // The room is measured each time: the pane may have moved or the window
+        // changed size since the popover was made.
+        if let Some(anchor) = self.pop.relative_to() {
+            let room = room_around(&anchor);
+            if room > 0 {
+                self.max_height.set(list_height_for(room));
+            }
+        }
+        let (_, natural) = self.rows.preferred_height();
+        let tallest = self.max_height.get();
+        self.scroll.set_min_content_height(natural.min(tallest));
+        self.scroll.set_max_content_height(tallest);
     }
 }
 impl Dialog {
@@ -387,8 +427,11 @@ impl Dialog {
         let entry = gtk::Entry::new();
         entry.set_max_length(64);
         entry.set_hexpand(true);
+        entry.set_width_chars(4);
+        entry.style_context().add_class("acct-entry");
         entry.set_placeholder_text(Some(if english { "name, e.g. work" } else { "nombre, ej. trabajo" }));
         let add = gtk::Button::with_label(if english { "Add and sign in" } else { "Añadir y abrir login" });
+        add.style_context().add_class("acct-primary");
         {
             let (act, entry) = (act.clone(), entry.clone());
             add.connect_clicked(move |_| act(Manage::Add(entry.text().trim().to_string())));
@@ -416,6 +459,7 @@ impl Dialog {
             card.style_context().add_class("acct-manage");
             let name = gtk::Label::new(None);
             name.set_xalign(0.0);
+            name.set_ellipsize(pango::EllipsizeMode::End);
             name.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&alias)));
             card.pack_start(&name, false, false, 0);
             let identity = account.get("identity").and_then(Value::as_str).filter(|s| !s.is_empty());
@@ -432,6 +476,8 @@ impl Dialog {
                 let entry = gtk::Entry::new();
                 entry.set_max_length(64);
                 entry.set_hexpand(true);
+                entry.set_width_chars(4);
+                entry.style_context().add_class("acct-entry");
                 entry.set_text(&alias);
                 let rename = gtk::Button::with_label(if english { "Rename" } else { "Renombrar" });
                 {
@@ -449,7 +495,9 @@ impl Dialog {
                 card.pack_start(&line, false, false, 0);
                 push(&rename);
             }
+            // «Iniciar sesión» and «Eliminar» share the line in equal halves.
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            line.set_homogeneous(!main);
             let relogin = gtk::Button::with_label(match (logged, english) {
                 (true, true) => "Sign in again",
                 (true, false) => "Iniciar sesión otra vez",
@@ -460,7 +508,7 @@ impl Dialog {
                 let (act, alias) = (act.clone(), alias.clone());
                 relogin.connect_clicked(move |_| act(Manage::Relogin(alias.clone())));
             }
-            line.pack_start(&relogin, false, false, 0);
+            line.pack_start(&relogin, true, true, 0);
             push(&relogin);
             if !main {
                 let remove = gtk::Button::with_label(if english { "Delete" } else { "Eliminar" });
@@ -474,7 +522,7 @@ impl Dialog {
                     }
                     act(Manage::Remove(alias.clone()))
                 });
-                line.pack_start(&remove, false, false, 0);
+                line.pack_start(&remove, true, true, 0);
                 push(&remove);
             }
             card.pack_start(&line, false, false, 0);
@@ -487,9 +535,35 @@ impl Dialog {
             "Renombrar o eliminar solo funciona si ningún pane usa esa cuenta. Eliminar guarda una copia oculta."
         });
         self.rows.show_all();
+        self.fit();
         self.set_busy(false, writable);
     }
 }
+/// The popover's width in both views.
+pub const WIDTH: i32 = 340;
+
+/// How tall the account list may grow before it scrolls, so the whole popover
+/// fits above or below its button (GTK picks the side with room): the larger
+/// of the two spaces, minus the popover's title, toggle, note and arrow.
+fn max_list_height(anchor: &gtk::Button) -> i32 {
+    list_height_for(room_around(anchor.upcast_ref()))
+}
+/// The larger free space above or below `anchor` inside its window (0 unknown).
+fn room_around(anchor: &gtk::Widget) -> i32 {
+    let Some(window) = anchor.toplevel().filter(|w| w.is_toplevel()) else {
+        return 0;
+    };
+    let Some((_, y)) = anchor.translate_coordinates(&window, 0, 0) else {
+        return 0;
+    };
+    let below = window.allocated_height() - (y + anchor.allocated_height());
+    y.max(below)
+}
+/// The list's cap for `room` px of free space: 360 when unknown, never under 160.
+pub fn list_height_for(room: i32) -> i32 {
+    if room <= 0 { 360 } else { (room - 190).max(160) }
+}
+
 pub fn manage_label(english: bool, managing: bool) -> &'static str {
     match (english, managing) {
         (true, false) => "+ Add, edit or delete accounts",
@@ -565,4 +639,21 @@ pub fn pane_identity_when(
         return Err("Account pane identity changed".into());
     }
     Ok(value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_account_list_fits_the_room_around_its_button() {
+        // Unknown room (no window yet): a sensible default.
+        assert_eq!(list_height_for(0), 360);
+        // A pane header near the top of a 1050 px window: lots of room below.
+        assert_eq!(list_height_for(990), 800);
+        // A low pane: the list shrinks and scrolls, never under 160 px.
+        assert_eq!(list_height_for(420), 230);
+        assert_eq!(list_height_for(200), 160);
+        assert_eq!(manage_label(false, true), "← Volver a las cuentas");
+    }
 }

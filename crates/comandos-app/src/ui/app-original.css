@@ -18,15 +18,34 @@ notebook > header { background: @BAR@; border: none; box-shadow: none; }
 /* Menú «Cuenta» del pane (grill 2-oct) */
 popover.acct-pop { background-color: @BAR@; border: 1px solid @LINE2@; border-radius: 12px; }
 popover.acct-pop .acct-title { color: @DIM@; font-family: 'Ubuntu Sans Mono', monospace; font-size: 10px; font-weight: 700; letter-spacing: 1px; margin: 2px 6px 4px; }
-popover.acct-pop .acct-row { padding: 8px 10px; border-radius: 9px; border: 1px solid transparent; background: none; color: @TEXT@; }
-popover.acct-pop .acct-row:hover { background-color: mix(@BAR@, @LINE2@, 0.4); }
-popover.acct-pop .acct-row.on { border-color: mix(@BRAND@, @BAR@, 0.5); }
+/* Cuenta del pane (auditado 1-dic): una tarjeta por cuenta, la que está en uso
+   resaltada en violeta; las filas no llevan el borde/sombra global de botones
+   (excluidas en buttons-*.css). Campos y botones con los colores del tema. */
+popover.acct-pop .acct-scroll, popover.acct-pop .acct-scroll viewport { background: none; border: none; }
+popover.acct-pop .acct-row { padding: 9px 11px; border-radius: 10px; border: 1px solid @LINE@; background-color: mix(@BAR@, @LINE@, 0.25); background-image: none; box-shadow: none; color: @TEXT@; }
+popover.acct-pop .acct-row:hover { background-color: mix(@BAR@, @LINE2@, 0.45); border-color: @LINE2@; }
+popover.acct-pop .acct-row.on, popover.acct-pop .acct-row.on:disabled { border-color: mix(@BRAND@, @BAR@, 0.35); background-color: mix(@BAR@, @BRAND@, 0.12); }
+popover.acct-pop .acct-row:disabled label { color: inherit; }
+popover.acct-pop .acct-row:disabled .acct-dim { color: @DIM@; }
+popover.acct-pop .acct-row:disabled .acct-tag { color: @BRAND@; }
 popover.acct-pop .acct-tag { color: @BRAND@; font-family: 'Ubuntu Sans Mono', monospace; font-size: 10px; font-weight: 600; }
 popover.acct-pop .acct-dim { color: @DIM@; font-family: 'Ubuntu Sans Mono', monospace; font-size: 11px; }
-popover.acct-pop .acct-note { color: @DIM@; font-size: 12px; margin: 4px 6px 2px; }
-popover.acct-pop .acct-note.acct-err { color: #f87171; }
-popover.acct-pop .acct-manage { padding: 8px 10px; border-radius: 9px; border: 1px solid @LINE@; margin-bottom: 4px; }
-popover.acct-pop .acct-danger { color: #f87171; }
+popover.acct-pop .acct-note { color: @DIM@; font-size: 12px; margin: 2px 4px 0; }
+popover.acct-pop .acct-note.acct-err { color: @ERR@; }
+popover.acct-pop .acct-manage { padding: 10px 11px; border-radius: 10px; border: 1px solid @LINE@; background-color: mix(@BAR@, @LINE@, 0.25); }
+popover.acct-pop entry.acct-entry { background-color: @BG@; background-image: none; color: @TEXT@; border: 1px solid @LINE2@; border-radius: 8px; padding: 0 10px; min-height: 30px; box-shadow: none; caret-color: @BRAND@; }
+popover.acct-pop entry.acct-entry:focus { border-color: @BRAND@; }
+popover.acct-pop entry.acct-entry selection { background-color: alpha(@BRAND@, 0.35); color: @TEXT@; }
+popover.acct-pop button:not(.acct-row) { background-color: @BAR@; background-image: none; color: @TEXT@; border-radius: 8px; padding: 0 9px; min-height: 30px; font-size: 12.5px; font-weight: 600; }
+popover.acct-pop button:not(.acct-row):hover { background-color: mix(@BAR@, @LINE2@, 0.6); }
+popover.acct-pop button:not(.acct-row) label { color: inherit; }
+popover.acct-pop button.acct-primary { background-color: @BRAND@; color: @BG@; border: 1px solid @BRAND@; box-shadow: none; }
+popover.acct-pop button.acct-primary:hover { background-color: mix(@BRAND@, #ffffff, 0.12); }
+popover.acct-pop button.acct-danger { color: @ERR@; }
+popover.acct-pop button.acct-danger:hover { background-color: alpha(@ERR@, 0.16); }
+popover.acct-pop button.acct-toggle { color: @BRAND@; background-color: transparent; min-height: 32px; }
+popover.acct-pop button.acct-toggle:hover { background-color: alpha(@BRAND@, 0.12); }
+popover.acct-pop button:not(.acct-row):disabled { opacity: 0.55; }
 popover.acct-pop levelbar.acct-bar trough { min-height: 5px; padding: 0; border: none; border-radius: 3px; background-color: @LINE@; }
 popover.acct-pop levelbar.acct-bar block { min-height: 5px; border: none; border-radius: 3px; }
 popover.acct-pop levelbar.acct-bar block.filled { background-color: @BRAND@; }
