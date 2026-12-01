@@ -22,8 +22,21 @@ use std::{
     time::Duration,
 };
 
-/// `LIMITS_TTL` (cc-dash:416); tras un error de la cuenta `main`, el triple.
-pub const LIMITS_TTL_S: i64 = 60;
+/// How often the providers are asked by themselves. It was 60 s (`LIMITS_TTL`,
+/// cc-dash:416), and Claude's quota endpoint refused every fourth read with a
+/// 429 (measured 1-dic-2026: three reads a minute apart answer, the next one
+/// does not), so the quotas alternated three fresh minutes with four stale
+/// ones. A read every three minutes always answers.
+pub const LIMITS_TTL_S: i64 = 180;
+/// The same wait after a read the provider refused.
+pub const LIMITS_ERROR_TTL_S: i64 = 180;
+
+/// A refresh asked by hand (the ↻ of Consumos) starts when the last read is at
+/// least this old: pressing the button over and over never hammers the provider.
+pub const FORCE_MIN_S: i64 = 15;
+/// The same after a read the provider refused (Claude answers 429 when asked too
+/// often): insisting only makes it refuse for longer.
+pub const FORCE_MIN_AFTER_ERROR_S: i64 = 60;
 
 /// `_http_json(..., timeout=8)`: plazo por operación de socket.
 const OAUTH_TIMEOUT: Duration = Duration::from_secs(8);
@@ -139,6 +152,66 @@ impl LimitsCache {
     /// `usage_provider_limits(force=False)`: si venció y no hay refresco en
     /// vuelo, lanza uno en una tarea; siempre devuelve la copia actual.
     pub fn get(self: &Arc<Self>, deps: &RefreshDeps) -> Limits {
+        self.kick(deps, false);
+        Self::copy(&self.lock())
+    }
+
+    /// When the last complete read finished (unix seconds; 0 = never).
+    pub fn at(&self) -> i64 {
+        self.lock().at
+    }
+
+    /// Seconds until the next read by itself is due (0 = now): a live view asks
+    /// again right then instead of polling in between for the same figures.
+    pub fn due_in(&self, deps: &RefreshDeps) -> i64 {
+        let at = self.lock().at;
+        (at + LIMITS_TTL_S - secs(&deps.opts)).max(0)
+    }
+
+    /// What a live view says about Claude's quotas: when they were last really
+    /// read (the oldest account's newest row; a read the provider refused keeps
+    /// the rows of the one before, so this is not `at`) and why the last read
+    /// failed, if it did.
+    pub fn claude_read(&self) -> (i64, Option<String>) {
+        let st = self.lock();
+        let mut newest: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
+        for row in &st.rows {
+            if row.get("provider").and_then(Value::as_str) != Some("claude") {
+                continue;
+            }
+            let account = row.get("account").and_then(Value::as_str).unwrap_or("");
+            let captured = row.get("captured_at").and_then(Value::as_i64).unwrap_or(0);
+            let seen = newest.entry(account).or_insert(0);
+            *seen = (*seen).max(captured);
+        }
+        let read = newest.values().copied().min().unwrap_or(st.at);
+        let error = st
+            .health
+            .iter()
+            .filter(|(key, _)| key.starts_with("claude_oauth"))
+            .find(|(_, h)| h.get("status").and_then(Value::as_str) == Some("error"))
+            .map(|(_, h)| h.get("error").and_then(Value::as_str).unwrap_or("error").to_owned());
+        (read, error)
+    }
+
+    /// Waits up to `wait` for the refresh in flight (returns at once when there is
+    /// none): a view that just asked for fresh quotas answers with them instead of
+    /// with the read before. Async: the runtime stays free.
+    pub async fn settle(&self, wait: Duration) {
+        let notified = self.done.notified();
+        tokio::pin!(notified);
+        // Registered before looking at the state: no notice is lost in between.
+        notified.as_mut().enable();
+        if !self.lock().refreshing {
+            return;
+        }
+        let _ = tokio::time::timeout(wait, notified).await;
+    }
+
+    /// Starts a refresh when the cache expired (`get`), or, asked by hand
+    /// (`force`), when the last read is older than [FORCE_MIN_S]. Returns whether
+    /// a refresh is in flight afterwards.
+    pub fn kick(self: &Arc<Self>, deps: &RefreshDeps, force: bool) -> bool {
         let now = (deps.opts.clock)() as f64 / 1000.0;
         let start = {
             let mut st = self.lock();
@@ -149,9 +222,14 @@ impl LimitsCache {
                 .and_then(Value::as_str)
                 == Some("error");
             let ttl = if error {
-                LIMITS_TTL_S * 3
+                LIMITS_ERROR_TTL_S
             } else {
                 LIMITS_TTL_S
+            };
+            let ttl = match (force, error) {
+                (true, true) => FORCE_MIN_AFTER_ERROR_S,
+                (true, false) => FORCE_MIN_S,
+                (false, _) => ttl,
             };
             let stale = now - st.at as f64 > ttl as f64;
             let start = deps.opts.usage_effects && stale && !st.refreshing;
@@ -169,7 +247,7 @@ impl LimitsCache {
                 Err(_) => self.lock().refreshing = false,
             }
         }
-        Self::copy(&self.lock())
+        self.lock().refreshing
     }
 
     /// La copia actual, sin lanzar refresco: una ruta calcula con ella y llama a

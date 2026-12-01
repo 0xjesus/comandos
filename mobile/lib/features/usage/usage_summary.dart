@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
@@ -48,6 +49,14 @@ class UsageCache {
   /// When [accounts] were read (milliseconds since epoch).
   static int? at;
 
+  /// When the desktop read those quotas from the providers, on this phone's
+  /// clock (the answer says how many seconds ago: `limitsAge`).
+  static int? readAt;
+
+  /// The provider refused the last read (`limitsError`): [accounts] are the last
+  /// good ones.
+  static bool failed = false;
+
   /// Clock (tests drive it).
   static NowMs now = systemNowMs;
 
@@ -56,6 +65,8 @@ class UsageCache {
   static void reset() {
     accounts = null;
     at = null;
+    readAt = null;
+    failed = false;
     now = systemNowMs;
   }
 }
@@ -68,6 +79,12 @@ class UsageSummary extends StatefulWidget {
   static const Duration refresh = Duration(seconds: 60);
   static const Duration retry = Duration(seconds: 15);
 
+  /// The desktop was still reading the quotas when it answered: ask again soon.
+  static const Duration pending = Duration(seconds: 4);
+
+  /// How often «hace N s» is repainted (only when its text changes).
+  static const Duration ageEvery = Duration(seconds: 10);
+
   @override
   State<UsageSummary> createState() => _UsageSummaryState();
 }
@@ -78,50 +95,114 @@ class _UsageSummaryState extends State<UsageSummary> {
   String _signature = '';
   String _openId = '';
 
+  /// «% usado · hace 40 s» (the heading's right side) and the ↻ while it reads.
+  final ValueNotifier<String> _age = ValueNotifier<String>(_Head.used);
+  final ValueNotifier<bool> _busy = ValueNotifier<bool>(false);
+  Timer? _ageTimer;
+  bool _force = false;
+
   @override
   void initState() {
     super.initState();
     _signature = _sig(UsageCache.accounts);
     _visibility = sl.maybe<AppVisibility>();
     _visibility?.addListener(_onVisibility);
-    if (_visibility?.value ?? true) _poller.start();
+    _paintAge();
+    if (_visibility?.value ?? true) _watch();
   }
 
   @override
   void dispose() {
     _visibility?.removeListener(_onVisibility);
     _poller.stop();
+    _ageTimer?.cancel();
+    _age.dispose();
+    _busy.dispose();
     super.dispose();
+  }
+
+  void _watch() {
+    _poller.start();
+    _ageTimer ??= Timer.periodic(UsageSummary.ageEvery, (_) => _paintAge());
   }
 
   void _onVisibility() {
     if (_visibility!.value) {
-      _poller.start();
+      _paintAge();
+      _watch();
     } else {
       _poller.stop();
+      _ageTimer?.cancel();
+      _ageTimer = null;
+      _busy.value = false;
     }
+  }
+
+  void _paintAge() {
+    final int? read = UsageCache.readAt;
+    if (read == null) {
+      _age.value = _Head.used;
+      return;
+    }
+    final int s = ((UsageCache.now() - read) / 1000).floor();
+    final String age = s < 5
+        ? 'ahora'
+        : s < 90
+            ? 'hace $s s'
+            : 'hace ${s ~/ 60} min';
+    _age.value = '${UsageCache.failed ? 'sin respuesta' : _Head.used} · $age';
+  }
+
+  /// The ↻: read the quotas again now (the desktop reads them from the providers).
+  void _refresh() {
+    if (!_poller.isRunning || _busy.value) return;
+    _force = true;
+    _busy.value = true;
+    _poller.poke();
   }
 
   static String _sig(List<UsageAccount>? a) =>
       a == null ? '-' : '#${a.map((UsageAccount x) => x.signature).join('\n')}';
 
   Future<Duration?> _tick() async {
+    final bool force = _force;
+    _force = false;
     final int? at = UsageCache.at;
     final int age = at == null ? 1 << 40 : UsageCache.now() - at;
-    if (age < UsageSummary.refresh.inMilliseconds) {
+    if (!force && age < UsageSummary.refresh.inMilliseconds) {
       return Duration(milliseconds: UsageSummary.refresh.inMilliseconds - age);
     }
     final ComandosApi? api = sl.maybe<Connection>()?.api;
-    if (api == null) return UsageSummary.retry;
+    if (api == null) {
+      if (force && mounted) _busy.value = false;
+      return UsageSummary.retry;
+    }
     try {
+      // `live`: the desktop reads the quotas before answering (not the read of
+      // a minute ago); `fresh`: even if it read them a moment ago (the ↻).
       final Object? json = await api.getJson(
         '/analytics/week',
-        query: const <String, String>{'offset': '0', 'sidebar': '1'},
+        query: <String, String>{'offset': '0', 'sidebar': '1', 'live': '1', if (force) 'fresh': '1'},
       );
       final List<UsageAccount>? accounts = parseUsageAccounts(json);
       if (accounts == null) return UsageSummary.retry;
+      final Map<Object?, Object?> body = json is Map ? json : const <Object?, Object?>{};
+      final Object? read = body['limitsAge'];
+      final bool reading = body['refreshing'] == true;
       UsageCache.accounts = accounts;
-      UsageCache.at = UsageCache.now();
+      // Still reading over there: this is the read before; come back shortly.
+      // Otherwise right after the desktop's next read of the providers is due
+      // (`limitsNext`), never in between for the same figures.
+      final Object? next = body['limitsNext'];
+      final Duration wait = reading
+          ? UsageSummary.pending
+          : next is num
+              ? Duration(seconds: (next.round() + 2).clamp(20, 300))
+              : UsageSummary.refresh;
+      UsageCache.at = UsageCache.now() - UsageSummary.refresh.inMilliseconds + wait.inMilliseconds;
+      if (read is num && read >= 0) UsageCache.readAt = UsageCache.now() - (read * 1000).round();
+      UsageCache.failed = body['limitsError'] is String;
+      if (mounted) _paintAge();
       final String sig = _sig(accounts);
       if (mounted && sig != _signature) {
         setState(() {
@@ -129,9 +210,11 @@ class _UsageSummaryState extends State<UsageSummary> {
           if (!accounts.any((UsageAccount a) => a.id == _openId)) _openId = '';
         });
       }
-      return UsageSummary.refresh;
+      return wait;
     } on Object {
       return UsageSummary.retry;
+    } finally {
+      if (force && mounted) _busy.value = false;
     }
   }
 
@@ -146,7 +229,7 @@ class _UsageSummaryState extends State<UsageSummary> {
         padding: EdgeInsets.only(bottom: 18 + MediaQuery.paddingOf(context).bottom),
         itemCount: 1 + count,
         itemBuilder: (BuildContext context, int index) {
-          if (index == 0) return const _Head();
+          if (index == 0) return _Head(age: _age, busy: _busy, onRefresh: _refresh);
           if (accounts == null) return const _Wait('Leyendo el uso…');
           if (accounts.isEmpty) return const _Wait('Sin límites que mostrar');
           final int i = index - 1;
@@ -166,13 +249,27 @@ class _UsageSummaryState extends State<UsageSummary> {
   }
 }
 
-/// `.et-h`: «USO DE TUS CUENTAS» … «% usado».
+/// `.et-h`: «USO DE TUS CUENTAS» … «% usado · hace 40 s» and its ↻ (reads the
+/// quotas again now). Only the right side repaints, and only when its text or
+/// the ↻'s state changes.
 class _Head extends StatelessWidget {
-  const _Head();
+  const _Head({required this.age, required this.busy, required this.onRefresh});
+
+  static const String used = '% usado';
+
+  final ValueListenable<String> age;
+  final ValueListenable<bool> busy;
+  final VoidCallback onRefresh;
+
+  /// The provider refused the last read, or nothing new for three minutes.
+  static bool _old() {
+    final int? read = UsageCache.readAt;
+    return UsageCache.failed || (read != null && UsageCache.now() - read > 180000);
+  }
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+        padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
         child: Row(
           children: <Widget>[
             const Text(
@@ -186,10 +283,50 @@ class _Head extends StatelessWidget {
                 color: _Cs.dim,
               ),
             ),
-            const Spacer(),
-            Text(
-              '% usado',
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, height: 1, color: _Cs.faint),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ValueListenableBuilder<String>(
+                valueListenable: age,
+                builder: (BuildContext context, String text, Widget? _) => Text(
+                  text,
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 10.5,
+                    height: 1,
+                    color: _old() ? _Cs.amber : _Cs.faint,
+                    fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+            ValueListenableBuilder<bool>(
+              valueListenable: busy,
+              builder: (BuildContext context, bool reading, Widget? _) => Semantics(
+                button: true,
+                label: 'Actualizar límites',
+                child: GestureDetector(
+                  key: const ValueKey<String>('usage-refresh'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: reading ? null : onRefresh,
+                  // 40 px to touch, a 14 px glyph.
+                  child: SizedBox(
+                    width: 40,
+                    height: 36,
+                    child: Center(
+                      child: reading
+                          ? const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(strokeWidth: 1.6, color: _Cs.brand),
+                            )
+                          : const WebIcon(WebIcons.refresh, size: 14, color: _Cs.dim),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ],
         ),

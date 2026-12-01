@@ -1770,6 +1770,15 @@ html.gtkapp.only-panel .modal-close{visibility:hidden}
 #chat-view .cv-ask-free:focus-within{border-color:var(--brand)}
 #chat-view .cv-ask-free button{box-shadow:none;min-height:36px;border-radius:9px}
 #chat-view .cv-ask-hint{font-size:12px;color:var(--faint)}
+/* Consumos · «Uso de tus cuentas»: su propio ↻ (lee los límites ahora) y «hace N s».
+   El giro solo corre mientras lee; `html body` gana a workspace.css. */
+html body #command-sidebar .cs-empty-terms .et-h small[data-limits-age]{font-variant-numeric:tabular-nums}
+html body #command-sidebar .cs-empty-terms .et-h small[data-limits-age].old{color:var(--waiting,#FFAE1A)}
+html body #command-sidebar .cs-empty-terms .et-h button[data-sf-limits-refresh]{flex:none;margin-left:6px;min-height:0;width:24px;height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;border-color:transparent;background:transparent;box-shadow:none;color:var(--cs-dim);font:400 14px/1 var(--cs-mono);cursor:pointer}
+html body #command-sidebar .cs-empty-terms .et-h button[data-sf-limits-refresh]:hover{color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent)}
+html body #command-sidebar .cs-empty-terms .et-h button[data-sf-limits-refresh].busy{color:var(--brand);animation:cs-lim-spin .9s steps(12) infinite;pointer-events:none}
+@keyframes cs-lim-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){html body #command-sidebar .cs-empty-terms .et-h button[data-sf-limits-refresh].busy{animation:none;opacity:.5}}
 </style>
 <link rel="stylesheet" href="/workspace.css?v=sin-ia1">
 <link rel="stylesheet" href="/buttons.css?v=2">

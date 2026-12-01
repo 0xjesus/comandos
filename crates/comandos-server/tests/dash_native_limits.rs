@@ -62,12 +62,22 @@ async fn limits_429_keeps_last_rows_and_backs_off() {
     let first = cache.get(&deps);
     assert_eq!(first.rows[0]["percent"], json!(41.0));
     assert_eq!(first.health["claude_oauth"]["status"], json!("ok"));
-    // 61 s después: 429; se conservan las filas de `main` con stale=true.
+    // Dentro de los 180 s no se vuelve a preguntar solo; a mano (el ↻) sí, pasados 15 s.
+    let calls = oauth.calls();
+    clock.fetch_add(10_000, Ordering::SeqCst);
+    assert!(!cache.kick(&deps, true), "a los 10 s ni a mano");
+    clock.fetch_add(6_000, Ordering::SeqCst);
+    assert!(!cache.kick(&deps, false), "a los 16 s, solo no");
+    assert!(cache.kick(&deps, true), "a los 16 s, a mano sí");
+    cache.settle(Duration::from_secs(5)).await;
+    settle(&cache).await;
+    assert_eq!(oauth.calls(), calls + 1);
+    // 181 s después: 429; se conservan las filas de `main` con stale=true.
     oauth.set(
         "tok-main",
         FakeAnswer::Error("HTTP Error 429: Too Many Requests".into()),
     );
-    clock.fetch_add(61_000, Ordering::SeqCst);
+    clock.fetch_add(181_000, Ordering::SeqCst);
     cache.get(&deps);
     settle(&cache).await;
     let after = cache.get(&deps);
@@ -77,9 +87,12 @@ async fn limits_429_keeps_last_rows_and_backs_off() {
         after.health["claude_oauth"]["error"],
         json!("HTTP Error 429: Too Many Requests")
     );
-    // Con error, el TTL es 180 s: a los 120 s no hay llamada nueva; a los 181 s sí.
+    // Tras un rechazo, a mano tampoco hasta los 60 s (insistir lo alarga).
     let calls = oauth.calls();
-    clock.fetch_add(120_000, Ordering::SeqCst);
+    clock.fetch_add(30_000, Ordering::SeqCst);
+    assert!(!cache.kick(&deps, true), "30 s tras un 429: ni a mano");
+    // Con error, el TTL es 180 s: a los 120 s no hay llamada nueva; a los 181 s sí.
+    clock.fetch_add(90_000, Ordering::SeqCst);
     cache.get(&deps);
     assert!(!cache.refreshing());
     assert_eq!(oauth.calls(), calls);
@@ -271,7 +284,7 @@ async fn abort_after_network_keeps_the_ttl() {
     cache.get(&deps);
     assert!(!cache.refreshing(), "dentro del TTL no hay refresco");
     assert_eq!(oauth.calls(), 1);
-    clock.fetch_add(31_000, Ordering::SeqCst);
+    clock.fetch_add(151_000, Ordering::SeqCst);
     cache.get(&deps);
     settle(&cache).await;
     assert_eq!(oauth.calls(), 2, "vencido el TTL, otra petición");

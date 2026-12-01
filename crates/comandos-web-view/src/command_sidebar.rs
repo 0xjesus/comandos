@@ -45,7 +45,7 @@ pub fn head_html() -> String {
 /// account usage), which takes all the remaining height.
 pub fn shell_html() -> String {
     format!(
-        "{}<div class=\"sec-cmds cs-sheet\" role=\"dialog\" aria-label=\"Servidores\" hidden>{}<div class=\"cs-srv\"><div class=\"cs-srv-slot\"></div></div></div><div class=\"cs-empty-terms\"><div class=\"cs-feed\" role=\"region\" aria-label=\"Sesiones\"></div><div class=\"et-lim\" hidden><div class=\"cs-credits\"></div><div class=\"et-h\"><b>Uso de tus cuentas</b><small>% usado</small></div><div class=\"cs-limits\"></div></div></div>",
+        "{}<div class=\"sec-cmds cs-sheet\" role=\"dialog\" aria-label=\"Servidores\" hidden>{}<div class=\"cs-srv\"><div class=\"cs-srv-slot\"></div></div></div><div class=\"cs-empty-terms\"><div class=\"cs-feed\" role=\"region\" aria-label=\"Sesiones\"></div><div class=\"et-lim\" hidden><div class=\"cs-credits\"></div><div class=\"et-h\"><b>Uso de tus cuentas</b><small data-limits-age>% usado</small><button data-flat data-sf-limits-refresh aria-label=\"Actualizar límites\" title=\"Actualizar límites\">↻</button></div><div class=\"cs-limits\"></div></div></div>",
         tools_html(),
         head_html()
     )

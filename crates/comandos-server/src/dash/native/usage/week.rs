@@ -41,6 +41,13 @@ fn failure() -> Fault {
     Fault::Error(HandlerError::Failure)
 }
 
+/// How long a live Consumos view waits for the quota read it just started: a
+/// usual read takes about a second; past this it answers with what there is and
+/// says `refreshing`, and the view asks again shortly.
+const LIVE_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+/// The same when the person pressed ↻: they are waiting for exactly this read.
+const LIVE_FRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub async fn answer(native: &Native, request: &Request) -> Answer {
     // D10: con el carril de uso apagado el Python es dueño del dominio entero.
     if !native.usage.enabled() {
@@ -71,7 +78,11 @@ pub async fn answer(native: &Native, request: &Request) -> Answer {
         return demo_answer(native, &demo, offset).await;
     }
     if query.first("sidebar") == Some("1") {
-        return sidebar_payload(native, offset).await;
+        // `live=1` (Consumos on screen): answer with the quotas of right now.
+        // `fresh=1` (its ↻): read them again even if the last read is recent.
+        let live = query.first("live") == Some("1");
+        let fresh = query.first("fresh") == Some("1");
+        return sidebar_payload(native, offset, live.then_some(fresh)).await;
     }
     payload(native, offset).await
 }
@@ -188,7 +199,22 @@ async fn payload(native: &Native, offset: i64) -> Answer {
 /// `build_week` + `sidebar_accounts` dejan ahí, sin calcular la semana entera:
 /// los turnos desde `sidebar_since` (no los 17 días), sin Pomodoro ni sesiones
 /// a la vista, y las fotos de cuota solo para una semana pasada (`weekUsed`).
-async fn sidebar_payload(native: &Native, offset: i64) -> Answer {
+///
+/// `live`: the view asks for the quotas of now (`Some(true)` = its ↻ was
+/// pressed). The refresh starts before answering and is waited for a moment, so
+/// the answer carries this read and not the one before (the plain route answers
+/// with what it has and refreshes afterwards: each poll showed the previous
+/// minute). The body then also says when Claude's quotas were last really read
+/// (`limitsAt`, `limitsAge`), why the last read failed if it did (`limitsError`),
+/// whether a read is still in flight (`refreshing`) and in how many seconds the
+/// next one is due (`limitsNext`).
+async fn sidebar_payload(native: &Native, offset: i64, live: Option<bool>) -> Answer {
+    if let Some(fresh) = live {
+        let wait = if fresh { LIVE_FRESH_WAIT } else { LIVE_WAIT };
+        if native.limits.kick(&native.refresh_deps(), fresh) {
+            native.limits.settle(wait).await;
+        }
+    }
     let now = (native.options().clock)() as f64 / 1000.0;
     let since = match analytics_week::sidebar_since(now, offset, analytics_week::TZ) {
         // Nunca antes que la ventana de la semana entera: mismas filas o menos.
@@ -198,6 +224,13 @@ async fn sidebar_payload(native: &Native, offset: i64) -> Answer {
     let snapshots_since = (now - SNAPSHOT_LOOKBACK_S) as i64;
     let past = offset < 0;
     let current = native.limits.current();
+    let read = live.map(|_| {
+        (
+            native.limits.claude_read(),
+            native.limits.refreshing(),
+            native.limits.due_in(&native.refresh_deps()),
+        )
+    });
     let rows = native
         .usage
         .with(move |u| -> Result<(WeekRows, Vec<Value>, Vec<Value>), ReadError> {
@@ -233,6 +266,21 @@ async fn sidebar_payload(native: &Native, offset: i64) -> Answer {
         .map_err(|_| failure())?;
         let mut body = serde_json::Map::new();
         body.insert("accounts".into(), Value::Array(accounts));
+        if let Some(((at, failed), refreshing, next)) = read {
+            // When the next read by itself is due: the view comes back then.
+            body.insert("limitsNext".into(), next.into());
+            body.insert("limitsAt".into(), at.into());
+            // Why the last read failed (Claude refuses with 429 when asked too
+            // often): the rows are then the last good ones.
+            if let Some(why) = failed {
+                body.insert("limitsError".into(), why.into());
+            }
+            // Seconds since that read (-1 = never), by this machine's clock: the
+            // view shows «hace N s» right even when its own clock is off.
+            let age = if at > 0 { (now as i64 - at).max(0) } else { -1 };
+            body.insert("limitsAge".into(), age.into());
+            body.insert("refreshing".into(), refreshing.into());
+        }
         Reply::json(StatusCode::OK, &Value::Object(body)).map_err(|_| Fault::Decline)
     })
     .await

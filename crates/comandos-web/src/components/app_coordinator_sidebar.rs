@@ -156,13 +156,102 @@ fn limits_paint(slot: &JsValue) -> Result<(), JsValue> {
     run("hydrateIcons", std::slice::from_ref(slot))?;
     Ok(())
 }
+/// The quotas on screen are asked again when they are this old, unless the server
+/// said when its next read of the providers is due (`limitsNext`): then the view
+/// comes back right after it, and never in between for the same figures.
+const LIMITS_FRESH_MS: f64 = 55_000.0;
+/// How often «Consumos» looks whether it is on screen and its quotas got old (a
+/// cheap look: no request unless they did), and repaints «hace N s».
+const LIMITS_CHECK_MS: f64 = 10_000.0;
+/// After an answer whose read was still in flight on the server, ask again soon.
+const LIMITS_RETRY_MS: f64 = 4_000.0;
+
+/// «% usado · hace 40 s» next to the heading, and the ↻ turning while it reads.
+fn limits_status() {
+    let root = id("command-sidebar");
+    if !truthy(&root) {
+        return;
+    }
+    let limits = global("SB_LIMITS");
+    let label = query(&root, "[data-limits-age]");
+    if truthy(&label) {
+        let read = number(&get(&limits, "readAt"));
+        let used = text(&translate("% usado", "% used"));
+        let words = if read > 0.0 {
+            let s = ((now() - read) / 1000.0).max(0.0);
+            let age = if s < 5.0 {
+                text(&translate("ahora", "now"))
+            } else if s < 90.0 {
+                text(&translate(&format!("hace {} s", s as i64), &format!("{} s ago", s as i64)))
+            } else {
+                let m = (s / 60.0) as i64;
+                text(&translate(&format!("hace {m} min"), &format!("{m} min ago")))
+            };
+            // The provider refused the last read (Claude answers 429 when asked
+            // too often), or nothing new for three minutes: say so in amber; the
+            // figures are the last good ones and it retries by itself.
+            let failed = text(&default(get(&limits, "error"), "".into()));
+            let _ = call(
+                &get(&label, "classList"),
+                "toggle",
+                &["old".into(), (s > 180.0 || !failed.is_empty()).into()],
+            );
+            let _ = set(
+                &label,
+                "title",
+                &if failed.is_empty() {
+                    JsValue::from_str("")
+                } else {
+                    translate(
+                        &format!("Claude no contestó la última consulta ({failed}). Se ve la última lectura buena; se reintenta solo."),
+                        &format!("Claude did not answer the last read ({failed}). Showing the last good one; it retries by itself."),
+                    )
+                },
+            );
+            if failed.is_empty() {
+                format!("{used} · {age}")
+            } else {
+                format!("{} · {age}", text(&translate("sin respuesta", "no answer")))
+            }
+        } else {
+            used
+        };
+        if text(&get(&label, "textContent")) != words {
+            let _ = set(&label, "textContent", &js(&words));
+        }
+    }
+    let button = query(&root, "[data-sf-limits-refresh]");
+    if truthy(&button) {
+        let _ = call(
+            &get(&button, "classList"),
+            "toggle",
+            &["busy".into(), truthy(&get(&limits, "job")).into()],
+        );
+    }
+}
 fn limits(slot: &JsValue) -> Result<(), JsValue> {
+    limits_load(slot, false)
+}
+/// Paints what there is and, when it got old (or `force`: the ↻), asks the server
+/// for the quotas of right now.
+fn limits_load(slot: &JsValue, force: bool) -> Result<(), JsValue> {
     limits_paint(slot)?;
     let limits = global("SB_LIMITS");
-    if truthy(&get(&limits, "job")) || now() - number(&get(&limits, "at")) < 60000.0 {
+    if truthy(&get(&limits, "job"))
+        || (!force && now() - number(&get(&limits, "at")) < LIMITS_FRESH_MS)
+    {
+        limits_status();
         return Ok(());
     }
-    let request = run("api", &["/analytics/week?offset=0&sidebar=1".into()]);
+    let request = run(
+        "api",
+        &[if force {
+            "/analytics/week?offset=0&sidebar=1&live=1&fresh=1"
+        } else {
+            "/analytics/week?offset=0&sidebar=1&live=1"
+        }
+        .into()],
+    );
     let state = limits.clone();
     let job = promise(async move {
         let result: Result<(), JsValue> = async {
@@ -172,7 +261,25 @@ fn limits(slot: &JsValue) -> Result<(), JsValue> {
                 "accounts",
                 &default(get(&m, "accounts"), Array::new().into()),
             )?;
-            set(&state, "at", &now().into())?;
+            // The server was still reading: this answer is the read before; come
+            // back for the new one in a few seconds instead of in a minute.
+            let pending = truthy(&get(&m, "refreshing"));
+            // `at` is kept as «asked at»; the wait until the next ask is moved
+            // into it so one guard (`now - at < LIMITS_FRESH_MS`) serves both.
+            let wait = if pending {
+                LIMITS_RETRY_MS
+            } else {
+                match get(&m, "limitsNext").as_f64() {
+                    Some(next) => ((next + 2.0) * 1000.0).clamp(20_000.0, 300_000.0),
+                    None => LIMITS_FRESH_MS,
+                }
+            };
+            set(&state, "at", &(now() - LIMITS_FRESH_MS + wait).into())?;
+            set(&state, "error", &default(get(&m, "limitsError"), "".into()))?;
+            let age = get(&m, "limitsAge");
+            if age.as_f64().is_some_and(|a| a >= 0.0) {
+                set(&state, "readAt", &(now() - number(&age) * 1000.0).into())?;
+            }
             let bytes = js_sys::JSON::stringify(&item(&[
                 ("accounts", get(&state, "accounts")),
                 ("at", get(&state, "at")),
@@ -190,9 +297,22 @@ fn limits(slot: &JsValue) -> Result<(), JsValue> {
             set(&state, "at", &(now() - 45000.0).into())?;
         }
         set(&state, "job", &JsValue::NULL)?;
+        limits_status();
         Ok(JsValue::UNDEFINED)
     });
-    set(&limits, "job", &job)
+    set(&limits, "job", &job)?;
+    limits_status();
+    Ok(())
+}
+/// The «Consumos» list when it is on screen and the page is visible.
+fn limits_slot_on_screen() -> JsValue {
+    if text(&get(&doc(), "visibilityState")) != "visible" {
+        return JsValue::NULL;
+    }
+    query(
+        &doc(),
+        "#command-sidebar .cs-empty-terms:not([hidden]) .et-lim:not([hidden]) .cs-limits",
+    )
 }
 fn initial_limits() {
     let result = (|| -> Result<(), JsValue> {
@@ -311,6 +431,7 @@ fn mount_sidebar() -> Result<(), JsValue> {
         ("hydrate", global("hydrateIcons")),
         ("toast", global("toast")),
         ("renderLimits", global("sidebarLimits")),
+        ("refreshLimits", global("sidebarLimitsRefresh")),
         (
             "mountServers",
             function(|a| {
@@ -349,22 +470,41 @@ pub(super) fn mount() -> Result<(), JsValue> {
         limits(&a.get(0))?;
         Ok(JsValue::UNDEFINED)
     })?;
+    // The ↻ next to «Uso de tus cuentas»: read the quotas again now.
+    publish("sidebarLimitsRefresh", |_| {
+        let slot = query(&doc(), "#command-sidebar .cs-limits");
+        limits_load(&slot, true)?;
+        Ok(JsValue::UNDEFINED)
+    })?;
     initial_limits();
-    // Quotas refresh only while «Consumos» is on screen and the page is visible.
+    // Quotas refresh only while «Consumos» is on screen and the page is visible:
+    // nothing is asked (nor painted) otherwise.
     run(
         "setInterval",
         &[
             function(|_| {
-                let slot = query(
-                    &doc(),
-                    "#command-sidebar .cs-empty-terms:not([hidden]) .et-lim:not([hidden]) .cs-limits",
-                );
-                if truthy(&slot) && text(&get(&doc(), "visibilityState")) == "visible" {
+                let slot = limits_slot_on_screen();
+                if truthy(&slot) {
                     limits(&slot)?;
                 }
                 Ok(JsValue::UNDEFINED)
             }),
-            60000.into(),
+            LIMITS_CHECK_MS.into(),
+        ],
+    )?;
+    // Coming back to the window: do not wait for the next check.
+    call(
+        &doc(),
+        "addEventListener",
+        &[
+            "visibilitychange".into(),
+            function(|_| {
+                let slot = limits_slot_on_screen();
+                if truthy(&slot) {
+                    limits(&slot)?;
+                }
+                Ok(JsValue::UNDEFINED)
+            }),
         ],
     )?;
     for key in ["cc-sb-limits", "cc-sb-limits2"] {

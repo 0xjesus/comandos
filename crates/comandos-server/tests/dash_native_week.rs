@@ -566,6 +566,51 @@ async fn sidebar_accounts_match_the_full_week_path() {
     native.shutdown().await;
 }
 
+/// `live=1` (Consumos on screen): the quotas are read before answering, and the
+/// body says when (`limitsAt`); the plain route keeps its one-key body.
+#[tokio::test]
+async fn a_live_sidebar_answers_with_the_quotas_just_read() {
+    let home = TestHome::new("week-sidebar-live");
+    let now = NOW_MS / 1000;
+    seed_many_turns(&home, now, 40);
+    let mut opts = home.options();
+    opts.clock = Arc::new(|| NOW_MS);
+    let native = Arc::new(Native::new(opts));
+    let route = NativeRoute::Usage(UsageRoute::Week);
+    // Never read yet: this request starts the read and waits for it.
+    let live = reply_json(
+        native
+            .dispatch(route, &week_request("/analytics/week?offset=0&sidebar=1&live=1"))
+            .await
+            .unwrap(),
+        "live",
+    );
+    assert_eq!(live["limitsAt"], now, "{live}");
+    assert_eq!(live["limitsAge"], 0, "{live}");
+    assert_eq!(live["limitsNext"], 180, "{live}");
+    assert_eq!(live["refreshing"], false, "{live}");
+    assert!(live["accounts"].is_array(), "{live}");
+    // The ↻ right after a read does not read again (FORCE_MIN_S), and answers.
+    let fresh = reply_json(
+        native
+            .dispatch(route, &week_request("/analytics/week?offset=0&sidebar=1&live=1&fresh=1"))
+            .await
+            .unwrap(),
+        "fresh",
+    );
+    assert_eq!(fresh["limitsAt"], now, "{fresh}");
+    assert!(!native.limits().refreshing());
+    let plain = reply_json(
+        native
+            .dispatch(route, &week_request("/analytics/week?offset=0&sidebar=1"))
+            .await
+            .unwrap(),
+        "plain",
+    );
+    assert_eq!(plain.as_object().unwrap().len(), 1, "{plain}");
+    native.shutdown().await;
+}
+
 /// Tiempo del manejador sobre una base del tamaño de la real (~85 mil turnos en
 /// 17 días): la semana entera (lo que `sidebar=1` calculaba antes) contra el
 /// atajo de la columna. `cargo test … sidebar_timing -- --ignored --nocapture`.

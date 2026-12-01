@@ -152,7 +152,68 @@ void main() {
       expect(find.textContaining('costo'), findsNothing);
       expect(find.textContaining('Costo'), findsNothing);
       expect(calls, 1);
-      expect(query, <String, String>{'offset': '0', 'sidebar': '1'});
+      expect(query, <String, String>{'offset': '0', 'sidebar': '1', 'live': '1'});
+    });
+
+    testWidgets('says how old the quotas are, and ↻ reads them again now', (WidgetTester tester) async {
+      String withAge(int age, {bool reading = false}) {
+        final Map<String, Object?> body = jsonDecode(weekJson) as Map<String, Object?>;
+        body['limitsAge'] = age;
+        body['refreshing'] = reading;
+        return jsonEncode(body);
+      }
+
+      http.Response ok(String body) => http.Response.bytes(utf8.encode(body), 200,
+          headers: <String, String>{'content-type': 'application/json; charset=utf-8'});
+      answer = () => ok(withAge(20));
+      await pump(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('% usado · hace 20 s'), findsOneWidget);
+      // The label keeps counting without asking the server.
+      await tester.pump(const Duration(seconds: 21));
+      expect(find.text('% usado · hace 40 s'), findsOneWidget);
+      expect(calls, 1);
+      // ↻: asks now with `fresh`, long before the minute is up.
+      answer = () => ok(withAge(0));
+      await tester.tap(find.byKey(const ValueKey<String>('usage-refresh')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(calls, 2);
+      expect(query, <String, String>{'offset': '0', 'sidebar': '1', 'live': '1', 'fresh': '1'});
+      expect(find.text('% usado · ahora'), findsOneWidget);
+      // The desktop was still reading: ask again in a few seconds, not in a minute.
+      answer = () => ok(withAge(70, reading: true));
+      await tester.tap(find.byKey(const ValueKey<String>('usage-refresh')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(calls, 3);
+      answer = () => ok(withAge(1));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(calls, 4);
+      expect(find.text('% usado · ahora'), findsOneWidget);
+      // The desktop reads the providers every three minutes: come back then.
+      answer = () {
+        final Map<String, Object?> body = jsonDecode(withAge(0)) as Map<String, Object?>;
+        body['limitsNext'] = 178;
+        return ok(jsonEncode(body));
+      };
+      await tester.pump(const Duration(seconds: 61));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(calls, 5);
+      await tester.pump(const Duration(seconds: 170));
+      expect(calls, 5);
+      // The provider refused the read (429): say so; the figures stay.
+      answer = () {
+        final Map<String, Object?> body = jsonDecode(withAge(200)) as Map<String, Object?>;
+        body['limitsError'] = 'HTTP Error 429: Too Many Requests';
+        return ok(jsonEncode(body));
+      };
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(calls, 6);
+      expect(find.text('sin respuesta · hace 3 min'), findsOneWidget);
+      expect(find.text('Claude'), findsNWidgets(3));
     });
 
     testWidgets('tapping a card opens its detail; tapping again closes it', (WidgetTester tester) async {

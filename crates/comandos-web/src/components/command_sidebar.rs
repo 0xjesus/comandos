@@ -231,6 +231,10 @@ mod web {
                 self.set_sheet("")?;
                 return Ok(JsValue::UNDEFINED);
             }
+            if !nullish(&closest(&t, "[data-sf-limits-refresh]")) {
+                self.quiet("refreshLimits", &[]);
+                return Ok(JsValue::UNDEFINED);
+            }
             if !nullish(&closest(&t, "[data-sf-credits-refresh]")) {
                 self.credits_at.set(0.);
                 self.load_credits(None);
