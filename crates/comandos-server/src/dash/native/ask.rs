@@ -239,8 +239,44 @@ pub fn parse(screen: &str) -> Option<Menu> {
         for r in &mut menu.rows {
             r.label = columns(&r.label);
         }
+    } else if !asking && codex_picker(screen) {
+        // Codex has no border: what sits over the title past a blank line is earlier
+        // output (its welcome text, a warning), not the picker's.
+        menu.opened = true;
+        let lines: Vec<&str> = screen.lines().collect();
+        let title = lines.iter().rposition(|l| screen_line(l) == menu.question).unwrap_or(0);
+        let from = (0..title).rev().find(|&i| screen_line(lines[i]).is_empty()).map_or(0, |i| i + 1);
+        menu.detail = lines[from..title].iter().map(|l| screen_line(l).to_owned()).collect();
+    }
+    if menu.opened {
+        menu.detail.extend(dial(&screen.lines().collect::<Vec<_>>()));
     }
     Some(menu)
+}
+
+/// A picker the person opened in Codex (`/model`, its reasoning level, `/permissions`):
+/// its key line goes back (`enter select · esc back`), where Claude's cancels.
+fn codex_picker(screen: &str) -> bool {
+    screen.lines().rev().filter(|l| !l.trim().is_empty()).take(3).any(|l| l.to_lowercase().contains("esc back"))
+}
+
+/// What ←/→ change beside a list: Claude's `● High effort ←/→ to adjust` under
+/// `/model`, Antigravity's `Effort ◂ ●━━●━━◉──○ ▸` over its levels. One line for the
+/// card: the key row's arrows move it.
+fn dial(lines: &[&str]) -> Option<String> {
+    if let Some(l) = lines.iter().find(|l| l.contains("←/→ to adjust") && !l.contains('·')) {
+        let t = screen_line(l).trim_start_matches(['●', '○', '◉', ' ']);
+        return Some(t.replace(" ←/→", " · ←/→"));
+    }
+    let at = lines.iter().position(|l| l.contains('◉') && l.contains(['━', '─']))?;
+    let stops: Vec<char> = lines[at].chars().filter(|c| matches!(c, '●' | '◉' | '○')).collect();
+    let on = stops.iter().position(|c| *c == '◉')?;
+    let levels: Vec<&str> = lines.get(at + 1)?.split_whitespace().collect();
+    if levels.len() != stops.len() {
+        return None;
+    }
+    let name = screen_line(lines[at]).split_whitespace().next().filter(|w| w.chars().all(char::is_alphabetic))?;
+    Some(format!("{name}: {} · ←/→", levels[on]))
 }
 
 /// The title of an open slash-command panel: under a `▔` border, or a `─` one when
@@ -436,9 +472,10 @@ fn opened(screen: &str) -> Option<Menu> {
     let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
     let filled: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty()).collect();
     let foot = *filled.iter().rev().take(3).find(|&&i| panel_hint(lines[i]))?;
+    // An indented rule is an underline (Antigravity's search field), not the border.
     let top = (0..foot).rev().find(|&i| {
         let t = lines[i].trim();
-        t.chars().count() >= 10 && t.chars().all(|c| matches!(c, '─' | '━' | '▔'))
+        indent(lines[i]) < 4 && t.chars().count() >= 10 && t.chars().all(|c| matches!(c, '─' | '━' | '▔'))
     })?;
     let body = &lines[top + 1..foot];
     // Antigravity's input box while it works (`>` between two rules over «esc to
@@ -470,6 +507,9 @@ fn opened(screen: &str) -> Option<Menu> {
         menu.question = title;
     }
     menu.opened = true;
+    if !menu.rows.is_empty() && !menu.across {
+        menu.detail.extend(dial(body));
+    }
     Some(menu)
 }
 
@@ -509,9 +549,9 @@ fn listed(body: &[&str]) -> Option<Menu> {
     // Above the rows: the panel's title, then what it explains (not a search box).
     let above: Vec<String> = body[..first]
         .iter()
-        .filter(|l| !l.trim_start().starts_with(['╭', '│', '╰']))
+        .filter(|l| !l.trim_start().starts_with(['╭', '│', '╰']) && !is_rule(l))
         .map(|l| columns(screen_line(l)))
-        .filter(|t| !t.is_empty())
+        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("search:"))
         .collect();
     let question = above.first().cloned().unwrap_or_default();
     let detail = above.iter().skip(1).take(MAX_DETAIL).cloned().collect();
@@ -558,6 +598,8 @@ fn slider(body: &[&str]) -> Option<Menu> {
     let end = line.iter().rposition(|c| matches!(c, '─' | '▲'))?;
     let scale: Vec<char> = body.get(bar + 1)?.chars().collect();
     let mut words: Vec<(usize, String)> = Vec::new();
+    // Beside the bar: another setting of the panel (`Ultracode  off` over `Tab to toggle`).
+    let mut beside: Vec<String> = Some(columns(&line[end + 1..].iter().collect::<String>())).filter(|t| !t.is_empty()).into_iter().collect();
     let mut i = 0;
     while i < scale.len() {
         if scale[i] == ' ' {
@@ -571,6 +613,10 @@ fn slider(body: &[&str]) -> Option<Menu> {
         let center = (from + i) / 2;
         if center + 3 >= start && center <= end + 3 {
             words.push((center, scale[from..i].iter().collect()));
+        } else if from > end {
+            let rest: String = scale[from..].iter().collect();
+            beside.push(columns(&rest));
+            break;
         }
     }
     if words.len() < 2 {
@@ -583,7 +629,8 @@ fn slider(body: &[&str]) -> Option<Menu> {
         .map(|(n, (_, label))| Row { key: (n + 1).to_string(), label, desc: Vec::new(), cursor: n == on, checked: None, kind: Kind::Option })
         .collect();
     let question = body[..bar].iter().map(|l| screen_line(l)).find(|t| !t.is_empty()).unwrap_or("").to_owned();
-    Some(Menu { question, detail: Vec::new(), tabs: Vec::new(), rows, across: true, opened: true, panel: Vec::new() })
+    let detail = Some(beside.join(" · ")).filter(|t| !t.is_empty()).into_iter().collect();
+    Some(Menu { question, detail, tabs: Vec::new(), rows, across: true, opened: true, panel: Vec::new() })
 }
 
 /// Identity of a menu: what it asks and offers, not where the cursor is nor what is
@@ -1023,6 +1070,74 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         let perm = "────────────────────\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel";
         let m = parse(perm).expect("permission");
         assert_eq!((m.question.as_str(), m.opened), ("Do you want to proceed?", false));
+    }
+
+    /// Codex 0.172 `/model` (no border; its welcome text and a warning sit above).
+    const CODEX_MODEL: &str = "\
+  /model - choose what model and reasoning effort to use
+  /review - review any changes and find issues
+
+⚠ Heads up, you have less than 5% of your monthly limit left. Run /status for a breakdown.
+
+  Select Model and Effort
+
+› 1. GPT-6-Luna     Fast and affordable model for easier tasks.
+  2. GPT-5.6-Terra  Legacy balanced model for agentic coding.
+  3. GPT-5.6-Luna   Legacy fast model for simpler tasks.
+
+  enter select · esc back
+";
+    /// Antigravity 1.5 `/model`: under its input box, a search field, then the effort.
+    const AGY_MODEL: &str = "\
+────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────
+Switch Model
+
+  Search:
+          ────────────────────
+
+> Gemini 4 Neon     (current)
+  Gemini 4 Carbon
+  Claude Opus 5.5
+
+  Effort  ◂      ●━━━━━━━━━━●━━━━━━━━━━◉──────────○      ▸
+                low      medium      high       xhigh
+            Deeper reasoning for complex problems — slower but stronger
+
+Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back
+";
+
+    #[test]
+    fn a_codex_picker_is_a_panel_without_the_output_above_it() {
+        let m = parse(CODEX_MODEL).expect("codex /model");
+        assert_eq!((m.question.as_str(), m.opened), ("Select Model and Effort", true));
+        assert!(m.detail.is_empty(), "{:?}", m.detail);
+        assert_eq!(m.rows[0].label, "GPT-6-Luna · Fast and affordable model for easier tasks.");
+        assert_eq!((m.rows.len(), m.cursor()), (3, Some(0)));
+        // The reasoning level that follows, with its own key line.
+        let level = "  Select Reasoning Level for GPT-6-Luna\n\n  1. Low     Fast responses\n› 2. Medium  Everyday tasks\n\n  enter default · s session · esc back\n";
+        let m = parse(&format!("• earlier output\n\n{level}")).expect("codex level");
+        assert_eq!((m.question.as_str(), m.opened, m.cursor()), ("Select Reasoning Level for GPT-6-Luna", true, Some(1)));
+        assert!(m.detail.is_empty(), "{:?}", m.detail);
+    }
+
+    #[test]
+    fn antigravity_model_picker_keeps_its_title_and_says_the_effort() {
+        let m = parse(AGY_MODEL).expect("agy /model");
+        assert_eq!((m.question.as_str(), m.opened), ("Switch Model", true));
+        assert_eq!(labels(&m), ["Gemini 4 Neon · (current)", "Gemini 4 Carbon", "Claude Opus 5.5"]);
+        assert_eq!(m.detail, vec!["Effort: high · ←/→"]);
+    }
+
+    #[test]
+    fn what_the_arrows_change_beside_a_list_or_a_bar_is_said() {
+        let m = parse(MODEL).expect("model");
+        assert_eq!(m.detail.last().map(String::as_str), Some("High effort · ←/→ to adjust"));
+        let effort = EFFORT.replace("▲──────────────────\n", "▲──────────────────      Ultracode  off\n");
+        let m = parse(&effort).expect("effort");
+        assert_eq!(m.detail, vec!["Ultracode · off · Tab to toggle"]);
+        assert_eq!(labels(&m), ["low", "medium", "high", "xhigh", "max"]);
     }
 
     #[test]
