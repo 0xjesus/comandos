@@ -265,8 +265,8 @@ class _Level extends StatelessWidget {
 String clockText(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
 
 /// «Leer» next to «Copiar» on an answer; «Callar» while it is being read.
-/// Hidden when no [Speaker] is registered. Without a key, speaking leads to
-/// Ajustes › Voz (the voice engine decides).
+/// Hidden when no [Speaker] is registered. Without a key it reads with Edge's
+/// free voice, then the phone's own.
 class ReadAloudAct extends StatelessWidget {
   const ReadAloudAct({super.key, required this.text});
 
@@ -330,7 +330,7 @@ class AutoReadKey extends StatelessWidget {
   Widget build(BuildContext context) {
     if (sl.maybe<Speaker>() == null) return const SizedBox.shrink();
     final VoiceServices? v = VoiceServices.existing;
-    bool on() => v != null && v.keys.status.value.present && v.settings.autoReads(session);
+    bool on() => v != null && v.settings.autoReads(session);
     Widget key() => builder('Leer nuevas', on(), () => unawaited(toggleAutoRead(context, session)));
     if (v == null) return key();
     return ListenableBuilder(listenable: v.settings, builder: (BuildContext context, Widget? _) => key());
@@ -340,10 +340,6 @@ class AutoReadKey extends StatelessWidget {
 Future<void> toggleAutoRead(BuildContext context, String session) async {
   final VoiceServices v = VoiceServices.instance;
   await v.ready();
-  if (!v.keys.status.value.present) {
-    if (context.mounted) await openVoiceSettings(context);
-    return;
-  }
   final bool on = !v.settings.autoReads(session);
   await v.settings.setAutoRead(session, on);
   if (!on) await v.speech.stop();
@@ -402,7 +398,7 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
 
   void _onSettings() {
     final VoiceServices v = _v!;
-    final bool on = v.settings.autoReads(widget.session) && v.keys.status.value.present;
+    final bool on = v.settings.autoReads(widget.session);
     if (on == _on) return;
     _on = on;
     if (on) {

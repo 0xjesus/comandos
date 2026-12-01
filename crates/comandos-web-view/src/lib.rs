@@ -32,6 +32,8 @@ pub mod escape;
 /// Draws Mermaid diagrams and PDF previews in the chat messages (web and desktop):
 /// `window.__cvMedia(root)`. Its libraries load from cdnjs only when needed, with SRI.
 pub const CHAT_MEDIA_JS: &str = include_str!("chat_media.js");
+/// «Leer» on an answer: a free voice reads it (shared with the desktop chat page).
+pub const CHAT_SPEECH_JS: &str = include_str!("chat_speech.js");
 pub mod push_settings;
 pub mod session_config;
 pub mod term_page;

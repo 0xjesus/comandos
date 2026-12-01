@@ -87,19 +87,20 @@ class _LazySpeaker implements Speaker {
   }
 }
 
-/// Reads [text] with OpenAI's voice; when OpenAI fails (no balance, no
-/// network, a model it no longer serves…) it says why and reads it with the
-/// phone's own voice instead, so «Leer» never stays silent. Without a key the
-/// voice settings open, as before.
+/// Reads [text]: with OpenAI's voice when there is a key, else with Edge's free
+/// voice through the paired desktop. When that fails (no balance, no network, a
+/// model OpenAI no longer serves, no edge-tts on the desktop…) the phone's own
+/// voice reads it, so «Leer» never stays silent and never needs a key.
 Future<void> readAloud(String text, {required ReadMode mode}) async {
   final VoiceServices v = VoiceServices.instance;
   await v.ready();
   final SpeakResult r = await v.speech.speakReply(text, mode: mode);
   if (r != SpeakResult.failed) return;
   final OpenAiException? e = v.speech.lastError;
-  if (e == null || e.kind == OpenAiErrorKind.missingKey) return;
+  if (e == null) return;
   final BuildContext? context = AppNavigator.key.currentContext;
-  if (context != null && context.mounted) {
+  // Without a key the phone's voice just takes over; an OpenAI failure is said.
+  if (e.kind != OpenAiErrorKind.missingKey && context != null && context.mounted) {
     ScaffoldMessenger.maybeOf(context)
       ?..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
@@ -125,8 +126,8 @@ Future<void> openVoiceSettings([BuildContext? context]) async {
 
 /// Registers dictation and read-aloud (OpenAI). Nothing is constructed
 /// here: the registered objects are empty forwarders, and [VoiceServices]
-/// is built on first use. Without a saved key the composer hides the mic
-/// and "Leer en voz alta" leads to Ajustes › Voz.
+/// is built on first use. Without a saved key the composer hides the mic;
+/// "Leer en voz alta" works anyway (Edge, then the phone's voice).
 void registerVoice() {
   VoiceServices.onNeedsKey = () => unawaited(openVoiceSettings());
   sl

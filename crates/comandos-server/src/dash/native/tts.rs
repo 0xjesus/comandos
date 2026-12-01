@@ -1,6 +1,6 @@
 //! POST `/tts` `{"text","voice"?,"rate"?}` → `audio/mpeg`: la voz de Edge (el
 //! servicio en línea de «Leer en voz alta» de Microsoft, gratis) para el Modo auto
-//! del teléfono. Usa el comando `edge-tts` del equipo, que se actualiza con pip
+//! del teléfono y para «Leer» en el chat de la web, del escritorio y del teléfono. Usa el comando `edge-tts` del equipo, que se actualiza con pip
 //! cuando Microsoft cambia su servicio, sin rehacer el APK. Sin el comando, o si el
 //! servicio falla, responde 503 y el teléfono usa su propia voz.
 //!

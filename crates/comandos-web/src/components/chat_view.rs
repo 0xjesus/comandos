@@ -901,6 +901,9 @@ impl Chat {
                 copy_plain(text(&get(&code, "textContent")), button.clone());
             }
             "copy" => copy_rich(&query(&bubble, ".cv-body"), button.clone()),
+            "read" => {
+                let _ = call(&global("__cvSpeech"), "toggle", &[button.clone(), query(&bubble, ".cv-body")]);
+            }
             "edit" => self.edit(&bubble),
             "done" => self.finish(true),
             "undo" => {
@@ -1085,6 +1088,10 @@ pub fn install() -> Result<(), JsValue> {
     }
     // Mermaid and PDF previews: the libraries load only when a message needs them.
     if let Ok(f) = js_sys::Function::new_no_args(comandos_web_view::CHAT_MEDIA_JS).dyn_into::<js_sys::Function>() {
+        let _ = f.call0(&JsValue::NULL);
+    }
+    // «Leer»: a few lines that do nothing until an answer's button is pressed.
+    if let Ok(f) = js_sys::Function::new_no_args(comandos_web_view::CHAT_SPEECH_JS).dyn_into::<js_sys::Function>() {
         let _ = f.call0(&JsValue::NULL);
     }
     let chat = Rc::new(Chat::default());

@@ -119,6 +119,17 @@ impl DashClient {
         let (status, body) = self.exchange("POST", path, Some(body.as_bytes()), timeout)?;
         Ok((status, parse_body(&body)?))
     }
+    /// POST whose answer is not JSON (the audio of `/tts`): status and raw body.
+    pub fn post_bytes(&self, path: &str, payload: &Value, timeout: Duration) -> Result<(u16, Vec<u8>), DashError> {
+        if self.mode == RunMode::Shadow {
+            return Err(DashError::ShadowRefused);
+        }
+        if self.base.is_none() {
+            return Err(DashError::Disconnected);
+        }
+        let body = comandos_core::json::response_dumps(payload).map_err(DashError::Json)?;
+        self.exchange("POST", path, Some(body.as_bytes()), timeout)
+    }
     fn exchange(
         &self,
         method: &str,

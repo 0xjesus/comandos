@@ -16,6 +16,27 @@ import 'speech.dart';
 import 'tts_cache.dart';
 import 'voice_settings.dart';
 
+/// The audio of one chunk of «Leer»: OpenAI's voice with a key; without one it is
+/// free, Edge's voice rendered by the paired desktop (`POST /tts`, the one Modo
+/// auto speaks with). When Edge cannot answer ([edge] gives null: not paired, or
+/// «voz del teléfono» chosen; or it fails) this throws `missingKey`, and the
+/// caller reads with the phone's own voice.
+Synthesizer keyedOrFree({
+  required Future<String?> Function() key,
+  required Synthesizer keyed,
+  required Future<Uint8List> Function(String text)? Function() edge,
+}) =>
+    (String text, Future<void> abort) async {
+      if (await key() != null) return keyed(text, abort);
+      final Future<Uint8List> Function(String text)? free = edge();
+      if (free == null) throw const OpenAiException(OpenAiErrorKind.missingKey);
+      try {
+        return await free(text);
+      } catch (_) {
+        throw const OpenAiException(OpenAiErrorKind.missingKey);
+      }
+    };
+
 /// Everything voice, built on FIRST USE (opening a chat with a key, the
 /// settings, or Modo auto), never at app start. Constructing it does no
 /// I/O; the key and settings load on demand, the recorder and player exist
@@ -61,12 +82,21 @@ class VoiceServices {
     );
     TtsOptions tts() => TtsOptions(model: settings.value.ttsModel, voice: settings.value.effectiveVoice);
     speech = SpeechService(
-      synth: (String text, Future<void> abort) => openai.speech(text, tts(), abort: abort),
+      synth: keyedOrFree(
+        key: keys.read,
+        keyed: (String text, Future<void> abort) => openai.speech(text, tts(), abort: abort),
+        edge: () {
+          final ComandosApi? api = sl.maybe<Connection>()?.api;
+          final String voice = settings.value.carVoice;
+          if (api == null || voice.isEmpty) return null;
+          return (String text) =>
+              api.speech(text: text, voice: voice, rate: '+0%', timeout: const Duration(seconds: 20));
+        },
+      ),
       cache: TtsCache(() async => '${await cache()}/tts'),
-      voiceSignature: () => tts().signature,
+      voiceSignature: () => keys.status.value.present ? tts().signature : 'edge|${settings.value.carVoice}',
       audio: JustAudioOut(),
       settings: () => settings.value,
-      onNeedsKey: () => onNeedsKey?.call(),
     );
     return VoiceServices(
       keys: keys,

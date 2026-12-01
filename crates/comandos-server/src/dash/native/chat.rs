@@ -266,7 +266,7 @@ pub fn bubble(role: &str, text: &str) -> String {
     const COPY: &str = "<button type=\"button\" class=\"cv-act\" data-cv-act=\"copy\" aria-label=\"Copiar\"></button>";
     match role {
         "a" => format!(
-            "<div class=\"cv-ai\"><div class=\"cv-body\">{}</div><div class=\"cv-acts\" contenteditable=\"false\">{COPY}<button type=\"button\" class=\"cv-act\" data-cv-act=\"edit\" aria-label=\"Editar para copiar\"></button><button type=\"button\" class=\"cv-act\" data-cv-act=\"done\" aria-label=\"Listo\"></button><button type=\"button\" class=\"cv-act\" data-cv-act=\"undo\" aria-label=\"Deshacer cambios\"></button></div></div>",
+            "<div class=\"cv-ai\"><div class=\"cv-body\">{}</div><div class=\"cv-acts\" contenteditable=\"false\">{COPY}<button type=\"button\" class=\"cv-act\" data-cv-act=\"read\" aria-label=\"Leer en voz alta\"></button><button type=\"button\" class=\"cv-act\" data-cv-act=\"edit\" aria-label=\"Editar para copiar\"></button><button type=\"button\" class=\"cv-act\" data-cv-act=\"done\" aria-label=\"Listo\"></button><button type=\"button\" class=\"cv-act\" data-cv-act=\"undo\" aria-label=\"Deshacer cambios\"></button></div></div>",
             to_html(text)
         ),
         "u" => format!("<div class=\"cv-me\"><div class=\"cv-body\">{}</div><div class=\"cv-acts\">{COPY}</div></div>", to_html(text)),
@@ -487,6 +487,12 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::{bubble, parse};
+    #[test]
+    fn only_an_answer_can_be_read_aloud() {
+        assert!(bubble("a", "Hola").contains("data-cv-act=\"read\" aria-label=\"Leer en voz alta\""));
+        assert!(!bubble("u", "Hola").contains("data-cv-act=\"read\""));
+        assert!(!bubble("t", "Bash ls").contains("data-cv-act=\"read\""));
+    }
     #[test]
     fn a_conversation_continued_in_a_background_job_is_followed() {
         let root = std::env::temp_dir().join(format!("comandos-chat-fork-{}", std::process::id()));

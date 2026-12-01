@@ -1462,6 +1462,12 @@ body.chat-on .termpane{visibility:hidden}
 #chat-view :is(.cv-act,.cv-copy).ok{border-color:var(--ok);color:var(--ok)}
 #chat-view .cv-me .cv-act{min-height:36px;border-color:rgba(255,255,255,.35);background:color-mix(in srgb,#000 18%,transparent);color:#fff}
 #chat-view .cv-copy::before,#chat-view .cv-act[data-cv-act=copy]::before{content:"Copiar"}
+#chat-view .cv-act[data-cv-act=read]::before{content:"▶ Leer"}
+#chat-view .cv-act[data-cv-act=read].reading{border-color:var(--brand);color:var(--brand)}
+#chat-view .cv-act[data-cv-act=read].reading::before{content:"■ Callar"}
+#chat-view .cv-act[data-cv-act=read].fail{border-color:var(--warn);color:var(--warn)}
+#chat-view .cv-act[data-cv-act=read].fail::before{content:"Sin voz"}
+#chat-view .cv-ai.editing .cv-act[data-cv-act=read]{display:none}
 #chat-view .cv-act[data-cv-act=edit]::before{content:"✎ Editar"}
 #chat-view .cv-act[data-cv-act=done]::before{content:"Listo"}
 #chat-view .cv-act[data-cv-act=undo]::before{content:"Deshacer"}

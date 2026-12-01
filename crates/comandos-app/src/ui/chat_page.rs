@@ -15,6 +15,8 @@ pub const DOCUMENT: &str = include_str!("chat_page.html");
 /// Draws Mermaid diagrams and PDF previews in the messages (shared with the web chat).
 /// Its two libraries load from cdnjs only when needed, pinned with SRI.
 pub const MEDIA: &str = include_str!("../../../comandos-web-view/src/chat_media.js");
+/// «Leer» on an answer (shared with the web chat): asks the app for the audio.
+pub const SPEECH: &str = include_str!("../../../comandos-web-view/src/chat_speech.js");
 /// Base the page loads at: the only address it may show; links open in the browser.
 const BASE: &str = "comandos-chat://page/";
 
@@ -51,13 +53,23 @@ pub fn view(on_message: impl Fn(Value) + 'static) -> webkit2gtk::WebView {
         &[],
         &[],
     ));
+    content.add_script(&webkit2gtk::UserScript::new(
+        SPEECH,
+        webkit2gtk::UserContentInjectedFrames::TopFrame,
+        webkit2gtk::UserScriptInjectionTime::End,
+        &[],
+        &[],
+    ));
     content.register_script_message_handler("chat");
     content.connect_script_message_received(Some("chat"), move |_, result| {
         if let Some(message) = result.js_value().and_then(|v| parse(v.to_str().as_str())) {
             on_message(message);
         }
     });
-    let view = webkit2gtk::WebView::builder().user_content_manager(&content).build();
+    // «Leer» plays its audio seconds after the click (the voice is rendered first):
+    // WebKit's default lets a page start only silent media by itself.
+    let policies = webkit2gtk::WebsitePolicies::builder().autoplay(webkit2gtk::AutoplayPolicy::Allow).build();
+    let view = webkit2gtk::WebView::builder().user_content_manager(&content).website_policies(&policies).build();
     view.set_hexpand(true);
     view.set_vexpand(true);
     if let Some(settings) = WebViewExt::settings(&view) {

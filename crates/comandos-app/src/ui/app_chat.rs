@@ -279,6 +279,12 @@ impl App {
             "copy" => copy_to_clipboard(message["plain"].as_str().unwrap_or(""), message["html"].as_str()),
             "open" => open_url(message["url"].as_str().unwrap_or("")),
             "attach" => self.chat_attach(),
+            // «Leer»: the server renders the piece with Edge's voice; the page plays it.
+            "speak" => {
+                if let (Some(id), Some(text)) = (message["id"].as_u64(), message["text"].as_str()) {
+                    self.chat_speak(id, text.to_owned());
+                }
+            }
             "image" => {
                 if let Some(path) = message["data"].as_str().and_then(save_image) {
                     let data = message["data"].clone();
@@ -286,6 +292,29 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+    /// One piece of an answer as audio for the page (`CV.audio`): a `data:` address,
+    /// or none when the voice did not answer.
+    fn chat_speak(self: &Rc<Self>, id: u64, text: String) {
+        use base64::Engine;
+        let dash = self.dash.clone();
+        let weak = Rc::downgrade(self);
+        let back = crate::jobs::to_main(move |url: Value| {
+            if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
+                app.chat_js("audio", &json!({"id": id, "url": url}));
+            }
+        });
+        // Its own thread: a voice that takes seconds must not hold the short jobs.
+        let work = move || {
+            let url = match dash.post_bytes("/tts", &json!({"text": text}), Duration::from_secs(25)) {
+                Ok((200, mp3)) if !mp3.is_empty() => Value::String(format!("data:audio/mpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(mp3))),
+                _ => Value::Null,
+            };
+            let _ = back.send_blocking(url);
+        };
+        if crate::jobs::spawn_loop("speak", work).is_err() {
+            self.chat_js("audio", &json!({"id": id, "url": Value::Null}));
         }
     }
     /// «+»: pick files; their paths go into the message (the agent reads them, and

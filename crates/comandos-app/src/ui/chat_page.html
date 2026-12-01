@@ -92,6 +92,12 @@ button{font:inherit;color:inherit}
 :is(.cv-act,.cv-copy):hover{color:var(--text);background:var(--panel2);border-color:var(--line)}
 :is(.cv-act,.cv-copy)::before{display:inline-block}
 .cv-copy::before,.cv-act[data-cv-act=copy]::before{content:"⧉  Copiar"}
+.cv-act[data-cv-act=read]::before{content:"▶  Leer"}
+.cv-act[data-cv-act=read].reading{color:var(--brand)}
+.cv-act[data-cv-act=read].reading::before{content:"■  Callar"}
+.cv-act[data-cv-act=read].fail{color:var(--warn)}
+.cv-act[data-cv-act=read].fail::before{content:"Sin voz"}
+.cv-ai.editing .cv-act[data-cv-act=read]{display:none}
 .cv-act[data-cv-act=edit]::before{content:"✎  Editar"}
 .cv-act[data-cv-act=done]::before{content:"✓  Listo"}
 .cv-act[data-cv-act=undo]::before{content:"↺  Deshacer"}
@@ -381,6 +387,7 @@ button{font:inherit;color:inherit}
     const msg = b.closest(".cv-ai,.cv-me");
     const body = msg.querySelector(".cv-body");
     if (act === "copy") { const x = exportOf(body); post({ type: "copy", plain: x.plain, html: x.html }); flash(b); }
+    else if (act === "read") { if (window.__cvSpeech) __cvSpeech.toggle(b, body); }
     else if (act === "edit") {
       if (!msg.dataset.original) msg.dataset.original = body.innerHTML;
       msg.classList.add("editing");
@@ -504,6 +511,7 @@ button{font:inherit;color:inherit}
       ta.focus();
     },
     sent() { refresh(); },
+    audio(a) { if (window.__cvSpeech && __cvSpeech.audio) __cvSpeech.audio(a); },
     focus() { ta.focus(); },
   };
   fit();

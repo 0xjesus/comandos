@@ -2,6 +2,10 @@
 //! from a saved `/chat/transcript` answer: `{"messages":[{r,t,h}], "ask":…, "busy":…}`.
 //!
 //! chat_shot <transcript.json> <out.png> [width] [height] [theme]
+//!
+//! With `CHAT_SPEAK_MP3=<file.mp3>` it also presses «Leer» on the first answer
+//! (muted), answers the page's request with that audio as the app does, and prints
+//! what the button did: it must say «reading» and then come back by itself.
 use comandos_app::ui::chat_page;
 use gtk::prelude::*;
 use serde_json::{Value, json};
@@ -22,9 +26,15 @@ fn main() {
     let theme = comandos_app::theme::desktop_theme(theme_name, &Value::Null).expect("tema");
     let ready = Rc::new(RefCell::new(false));
     let flag = ready.clone();
+    let asked: Rc<RefCell<Vec<u64>>> = Rc::default();
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let (asks, probes) = (asked.clone(), seen.clone());
     let view = chat_page::view(move |m| {
-        if m["type"] == "ready" {
-            *flag.borrow_mut() = true;
+        match m["type"].as_str() {
+            Some("ready") => *flag.borrow_mut() = true,
+            Some("speak") => asks.borrow_mut().extend(m["id"].as_u64()),
+            Some("probe") => probes.borrow_mut().push(m["class"].as_str().unwrap_or("").to_owned()),
+            _ => {}
         }
     });
     let window = gtk::OffscreenWindow::new();
@@ -55,6 +65,43 @@ fn main() {
         view.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
     }
     pump(1200);
+    // `CHAT_EVAL=<js>`: runs it in the page (`say(text)` prints a line here; `AUDIO`
+    // is `CHAT_SPEAK_MP3` as a data: address) and waits `CHAT_EVAL_MS`.
+    if let Ok(js) = std::env::var("CHAT_EVAL") {
+        use base64::Engine;
+        let audio = std::env::var("CHAT_SPEAK_MP3").ok().and_then(|f| std::fs::read(f).ok()).map(|b| format!("data:audio/mpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(b))).unwrap_or_default();
+        let script = format!("(()=>{{const say=(t)=>window.webkit.messageHandlers.chat.postMessage(JSON.stringify({{type:'probe',class:String(t)}}));const AUDIO={};try{{{js}}}catch(e){{say('error: '+e)}}}})();void 0;", json!(audio));
+        view.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
+        pump(std::env::var("CHAT_EVAL_MS").ok().and_then(|m| m.parse().ok()).unwrap_or(6000));
+        for line in seen.borrow().iter() {
+            println!("eval: {line}");
+        }
+    } else if let Ok(mp3) = std::env::var("CHAT_SPEAK_MP3") {
+        use base64::Engine;
+        let audio = format!("data:audio/mpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(std::fs::read(mp3).expect("mp3")));
+        let run = |script: &str| view.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
+        const PROBE: &str = "window.webkit.messageHandlers.chat.postMessage(JSON.stringify({type:'probe',class:document.querySelector('[data-cv-act=read]').className+' '+JSON.stringify(__cvSpeech.state())}));void 0;";
+        run("__cvSpeech.volume=0;document.querySelector('[data-cv-act=read]').click();void 0;");
+        pump(400);
+        let ids = asked.borrow().clone();
+        println!("leer: {} pedido(s) de audio", ids.len());
+        for id in ids {
+            run(&chat_page::call("audio", &json!({"id": id, "url": audio})));
+        }
+        pump(600);
+        run(PROBE);
+        // To the end of the audio: the button must return on its own.
+        for _ in 0..40 {
+            pump(500);
+            run(PROBE);
+            pump(100);
+            if seen.borrow().last().is_some_and(|c| !c.contains("reading")) {
+                break;
+            }
+        }
+        let seen = seen.borrow();
+        println!("leer: al sonar «{}», al terminar «{}» ({} lecturas del botón, {} pedidos en total)", seen.first().map_or("", String::as_str), seen.last().map_or("", String::as_str), seen.len(), asked.borrow().len());
+    }
     let done = Rc::new(RefCell::new(None));
     let slot = done.clone();
     view.snapshot(

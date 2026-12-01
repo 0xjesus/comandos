@@ -59,7 +59,7 @@ class SpeechService extends ChangeNotifier implements Speaker {
   final TimerFactory _timer;
   final Duration idleDispose;
 
-  /// Called instead of speaking when there is no key (opens Ajustes › Voz).
+  /// Unused since reading works without a key (Edge, then the phone's voice).
   final VoidCallback? onNeedsKey;
 
   int _gen = 0;
@@ -128,7 +128,6 @@ class SpeechService extends ChangeNotifier implements Speaker {
     } on OpenAiException catch (e) {
       if (gen != _gen || e.kind == OpenAiErrorKind.aborted) return result = SpeakResult.stopped;
       _lastError = e;
-      if (e.kind == OpenAiErrorKind.missingKey) onNeedsKey?.call();
       return result = SpeakResult.failed;
     } catch (_) {
       if (gen != _gen) return result = SpeakResult.stopped;
