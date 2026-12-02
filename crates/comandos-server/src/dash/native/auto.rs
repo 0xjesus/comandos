@@ -407,15 +407,21 @@ async fn relaunch(native: &Native, pane: &str, account: &str, same_account: bool
     true
 }
 
-/// Waits (up to ~20 s) until Claude Code shows its prompt in `pane`.
-async fn ready(native: &Native, pane: &str) {
+/// Waits (up to ~20 s) until Claude Code shows its prompt in `pane`; false
+/// when it never did.
+async fn ready(native: &Native, pane: &str) -> bool {
     for _ in 0..80 {
-        let text = screen(native, pane).await;
-        if text.contains("? for shortcuts") || text.contains("auto mode") || text.contains("bypass permissions") || text.contains("accept edits") {
-            return;
+        if prompt_shown(&screen(native, pane).await) {
+            return true;
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
+    false
+}
+
+/// Claude Code's prompt is on the screen (its footer says so).
+pub fn prompt_shown(screen: &str) -> bool {
+    ["? for shortcuts", "auto mode", "bypass permissions", "accept edits"].iter().any(|s| screen.contains(s))
 }
 
 /// Puts the running orchestrator on [MODEL]/[EFFORT] and a good account.
@@ -442,7 +448,7 @@ async fn tune(native: &Native, pane: &str, left: &[(String, f64)], best: &str) -
     if !relaunch(native, pane, target, !switch).await {
         return "";
     }
-    ready(native, pane).await;
+    let _ = ready(native, pane).await;
     if switch { "account" } else { "model" }
 }
 
@@ -483,7 +489,7 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
                 None => start_claude(native, &pane, false).await,
             }
             accept_trust(native, &pane, 160).await;
-            ready(native, &pane).await;
+            let _ = ready(native, &pane).await;
         } else {
             accept_trust(native, &pane, 1).await;
             changed = tune(native, &pane, &left, &best).await;
@@ -518,7 +524,7 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
     if !pane.is_empty() {
         start_claude(native, &pane, true).await;
         accept_trust(native, &pane, 160).await;
-        ready(native, &pane).await;
+        let _ = ready(native, &pane).await;
     }
     reply(StatusCode::OK, &json!({"ok": true, "session": session, "pane": pane, "created": true}))
 }
@@ -544,6 +550,11 @@ pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
     let rows = native.limits.get(&native.refresh_deps()).rows;
     let best = best_account(&usage_left(&rows));
     let dir_text = dir.to_string_lossy().into_owned();
+    // The person asked for this project by voice: trusted before Claude starts,
+    // so its «Do you trust this folder?» never shows (pressing keys on it can
+    // land on «No, exit», and then Claude does not start at all).
+    let (trust_dir, home) = (dir.clone(), opts.home.clone());
+    let _ = tokio::task::spawn_blocking(move || trust(&trust_dir, &home)).await;
     let mut data = Map::new();
     data.insert("routeId".into(), json!("claude:claude"));
     data.insert("model".into(), json!(MODEL));
@@ -574,7 +585,12 @@ pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
         // Claude asks) is answered like Modo auto's own.
         let tail = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         accept_trust_in(native, &pane, 160, &tail).await;
-        ready(native, &pane).await;
+        // Text goes only to a Claude Code showing its prompt: typed into the
+        // shell left when Claude did not start, it would run as a command.
+        if !ready(native, &pane).await {
+            let why = last_line(&screen(native, &pane).await).to_owned();
+            return error(StatusCode::BAD_GATEWAY, &not_started(&tail, &why));
+        }
         let text = body.get("text").and_then(Value::as_str).unwrap_or("").trim();
         if !text.is_empty() {
             let _ = tmux.run(&["send-keys", "-t", &pane, "-l", text]).await;
@@ -584,6 +600,15 @@ pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
     }
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     reply(StatusCode::OK, &json!({"ok": true, "session": session, "pane": pane, "folder": name, "sent": sent}))
+}
+
+/// What `/auto/new` says when Claude Code never showed its prompt.
+pub fn not_started(folder: &str, last: &str) -> String {
+    let mut out = format!("Claude Code no arrancó en {folder}; no le escribí nada.");
+    if !last.is_empty() {
+        out.push_str(&format!(" La pantalla dice: {last}"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -670,6 +695,23 @@ mod tests {
         assert_eq!(project_dir(&home, home.join("codebase/acme/../../secret").to_str().unwrap()), None);
         assert_eq!(project_dir(&home, home.join("codebase/nope").to_str().unwrap()), None);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn text_waits_for_claudes_prompt_and_a_shell_gets_nothing() {
+        // What the llm.asm pane showed (1-dic-2026): the trust question answered
+        // «No, exit», Claude gone, and zsh waiting.
+        let gone = "Claude Code didn't start because this folder isn't trusted.\n\
+                    Run claude again and choose Yes, or run it in another folder.\n\
+                    ➜  llm.asm git:(main) \n";
+        assert!(!prompt_shown(gone));
+        assert!(!prompt_shown("❯ No, exit\n  Yes, I trust this folder\n Enter to confirm · Esc to cancel"));
+        assert!(prompt_shown("❯ \n  ? for shortcuts"));
+        assert!(prompt_shown("❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)"));
+        assert_eq!(
+            not_started("llm.asm", last_line(gone)),
+            "Claude Code no arrancó en llm.asm; no le escribí nada. La pantalla dice: ➜  llm.asm git:(main)"
+        );
     }
 
     #[test]

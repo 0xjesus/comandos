@@ -256,6 +256,9 @@ fn send(wanted: &str, words: &[String]) -> Result<String, String> {
     }
     let all = sessions()?;
     let s = resolve(&all, wanted)?;
+    if let Some(why) = not_sendable(s) {
+        return Err(why);
+    }
     let id = format!("auto-{}", random_id());
     let body = json!({"clientMessageId": id, "session": text(s, "session"), "pane": text(s, "pane"), "text": message, "submit": true});
     match call("POST", "/session/message", Some(&body))? {
@@ -268,6 +271,22 @@ fn send(wanted: &str, words: &[String]) -> Result<String, String> {
             if text(&v, "error").is_empty() { "el servidor lo rechazó" } else { text(&v, "error") }
         )),
     }
+}
+
+/// Why text must not be typed into session [s], if so: with a question open
+/// its keys would pick options, and with no agent running they would run in
+/// the shell.
+fn not_sendable(s: &Value) -> Option<String> {
+    let label = text(s, "label");
+    if s.get("ask").is_some_and(|a| !a.is_null()) {
+        return Some(format!(
+            "No le escribí: {label} tiene una pregunta abierta. Léela con «comandos auto leer» y contéstala con «comandos auto responder»."
+        ));
+    }
+    if text(s, "agent").is_empty() {
+        return Some(format!("No le escribí: en {label} no está corriendo ningún agente, solo la terminal."));
+    }
+    None
 }
 
 fn answer(wanted: &str, number: &str, words: &[String]) -> Result<String, String> {
@@ -478,6 +497,17 @@ mod tests {
         assert!(find_folder(&home, "twin").unwrap_err().contains("varias"));
         assert!(find_folder(&home, "nada").unwrap_err().contains("No encontré"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn text_is_never_typed_over_a_question_or_into_a_bare_shell() {
+        let working = json!({"label": "Relotto", "agent": "claude", "ask": null});
+        assert_eq!(not_sendable(&working), None);
+        let asking = json!({"label": "Relotto", "agent": "claude", "ask": {"question": "¿Sigo?"}});
+        assert!(not_sendable(&asking).unwrap().contains("pregunta abierta"));
+        let shell = json!({"label": "llm.asm", "agent": "", "ask": null});
+        assert!(not_sendable(&shell).unwrap().contains("solo la terminal"));
+        assert!(not_sendable(&json!({"label": "x"})).is_some());
     }
 
     #[test]
