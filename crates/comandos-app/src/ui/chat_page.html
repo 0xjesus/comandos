@@ -208,6 +208,33 @@ button{font:inherit;color:inherit}
 #stop:hover{border-color:var(--err);color:var(--err)}
 #stop[hidden]{display:none}
 #keys{font-size:12px;color:var(--faint)}
+/* Dictation (chat_dictation.js): the mic, and while it listens «Revisar» and «Enviar». */
+#mic svg{width:18px;height:18px}
+#row .rec,#send.dict{width:auto;height:36px;padding:0 14px;border-radius:18px;display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:700;line-height:1}
+#row .rec{border-color:var(--line2);background:var(--panel2);color:var(--text)}
+#row .rec:hover{border-color:var(--err)}
+#send.dict svg{width:16px;height:16px}
+.cv-dict-sq{width:10px;height:10px;border-radius:2px;background:var(--err);flex:none}
+:is(#row .rec,#send.dict):disabled{opacity:.6;cursor:default}
+:is(#row .rec,#send.dict).busy > *{visibility:hidden}
+:is(#row .rec,#send.dict).busy{position:relative}
+:is(#row .rec,#send.dict).busy::after{content:"";position:absolute;inset:0;margin:auto;width:16px;height:16px;border-radius:50%;border:2.5px solid color-mix(in srgb,currentColor 35%,transparent);border-top-color:currentColor;animation:cvd-spin .7s linear infinite}
+#send.dict.busy:disabled{opacity:1;background:var(--brand);color:var(--on-brand)}
+.cv-dict{max-width:var(--col);margin:0 auto 8px;display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 4px 4px 14px;border:1px solid var(--line2);border-radius:14px;background:var(--panel);font-size:13px}
+.cv-dict[hidden]{display:none}
+.cv-dict-t{flex:none;color:var(--text);font-variant-numeric:tabular-nums}
+.cv-dict-t.err{flex:1;color:var(--err)}
+.cv-dict-dot{width:9px;height:9px;border-radius:50%;background:var(--err);flex:none;animation:cvd-pulse 1.2s ease-in-out infinite alternate}
+.cv-dict-lvl{flex:1;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.cv-dict-lvl b{display:block;height:100%;border-radius:3px;background:var(--ok);transition:width .12s}
+.cv-dict-spin{width:14px;height:14px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--dim);flex:none;animation:cvd-spin .7s linear infinite}
+.cv-dict button{flex:none;height:36px;padding:0 14px;border:1px solid var(--line2);border-radius:10px;background:var(--bg);color:var(--text);font-size:13px;font-weight:600;cursor:pointer;margin-left:auto}
+.cv-dict button + button{margin-left:0}
+.cv-dict button.danger{color:var(--err)}
+.cv-dict button:hover{border-color:var(--brand)}
+@keyframes cvd-spin{to{transform:rotate(1turn)}}
+@keyframes cvd-pulse{to{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.cv-dict-dot,.cv-dict-spin,:is(#row .rec,#send.dict).busy::after{animation-duration:2.4s}}
 #tip{max-width:var(--col);margin:8px auto 0;text-align:center;font-size:11.5px;color:var(--faint)}
 </style>
 </head>
@@ -429,6 +456,8 @@ button{font:inherit;color:inherit}
     refresh();
   }
   function submit() {
+    // While dictating, «Enviar» belongs to the dictation (it sends once transcribed).
+    if (window.__cvDictation && __cvDictation.state() !== "idle") return;
     const text = ta.value.trim();
     if (!text && !files.length) return;
     const paths = files.map((f) => f.path);
@@ -512,8 +541,12 @@ button{font:inherit;color:inherit}
     },
     sent() { refresh(); },
     audio(a) { if (window.__cvSpeech && __cvSpeech.audio) __cvSpeech.audio(a); },
+    dictated(a) { if (window.__cvDictation && __cvDictation.dictated) __cvDictation.dictated(a); },
     focus() { ta.focus(); },
   };
+  // Dictation (chat_dictation.js, injected after this page) puts its mic left of
+  // «Enviar» and its strip over the box.
+  window.__cvDictationHost = { box: ta, send, anchor: box, submit, changed: fit, micClass: "round", micId: "mic" };
   fit();
   post({ type: "ready" });
 })();

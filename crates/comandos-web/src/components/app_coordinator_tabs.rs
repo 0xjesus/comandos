@@ -1,4 +1,6 @@
 use super::*;
+/// The person mark before a tab's account (`dash/icons/user.svg`).
+const USER_SVG: &str = "<svg class=\"acct-i\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6\"/></svg>";
 fn ordered() -> Result<Vec<(JsValue, JsValue)>, JsValue> {
     let mut all = entries(&global("openTerms"))?;
     let rank = |s: &JsValue| {
@@ -194,6 +196,27 @@ fn make_tab(
             set(&mdl, "__html", &html.into())?;
         }
         set(&mdl, "hidden", &short.is_empty().into())?;
+        // The account after the model («signara»): the named split's on a remote tab,
+        // every split's elsewhere. Its own piece, so the model gives way first, down to
+        // nothing, and the account never shrinks.
+        let mut acct = query(t, ".acct");
+        if !truthy(&acct) {
+            call(&mdl, "insertAdjacentHTML", &["afterend".into(), "<span class=\"acct\" hidden></span>".into()])?;
+            acct = query(t, ".acct");
+        }
+        let pane = crate::components::chat_view::tab_pane(&text(&session));
+        let (account, tip) = crate::components::session_feed::tab_account(&text(&session), pane.as_deref());
+        let html = if account.is_empty() {
+            String::new()
+        } else {
+            format!("{USER_SVG}<span>{}</span>", comandos_web_view::escape::text(&account))
+        };
+        if text(&get(&acct, "__html")) != html {
+            set(&acct, "innerHTML", &html.clone().into())?;
+            set(&acct, "__html", &html.into())?;
+        }
+        attr(&acct, "title", &tip);
+        set(&acct, "hidden", &account.is_empty().into())?;
     }
     // No traffic light: state is the K5 mark that `session_feed` paints (ficha viva).
     let dot = query(t, ".dot");

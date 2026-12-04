@@ -374,6 +374,7 @@ mod tests {
             agent: "claude".into(),
             model: "opus-5".into(),
             account: "main".into(),
+            account_label: String::new(),
             reply: reply.into(),
         }
     }

@@ -18,8 +18,10 @@ import 'voice_services.dart';
 // the send button, read-aloud is one more button next to «Copiar». The voice
 // engine (dictation, speech, settings) is unchanged.
 
-/// Composer mic: tap to record, tap again to stop. Hidden only when nothing
-/// can transcribe (no paired desktop and no key).
+/// Composer mic: tap to record. While this session records it becomes the
+/// «Revisar» pill (stop and leave the text in the box); the send key beside it
+/// becomes «Enviar» ([DictationSendKey]). Hidden only when nothing can
+/// transcribe (no paired desktop and no key).
 class DictationMic extends StatelessWidget {
   const DictationMic({super.key, required this.owner});
 
@@ -39,32 +41,38 @@ class DictationMic extends StatelessWidget {
             final DictationController d = v.dictation;
             final bool mine = d.activeOwner == owner;
             final Widget key;
-            if (mine && d.phase == DictationPhase.recording) {
+            if (mine && d.phase != DictationPhase.idle) {
+              final bool recording = d.phase == DictationPhase.recording;
+              // Transcribing for «Revisar»: its spinner; for «Enviar»: idle, off.
+              final bool spinning = !recording && !d.sending;
+              // Its own key: a new button, not the round one animating its size.
               key = WebButton(
-                tooltip: 'Terminar dictado',
-                onTap: d.stop,
-                size: 44,
-                radius: 22,
-                lip: 2,
-                face: Orbita.err,
-                ink: Colors.white,
-                child: Container(
-                  width: 14,
-                  height: 14,
-                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(3)),
-                ),
-              );
-            } else if (mine && d.phase == DictationPhase.transcribing) {
-              key = const WebButton(
-                tooltip: 'Transcribiendo',
-                size: 44,
+                key: const ValueKey<String>('dictation-review'),
+                tooltip: 'Terminar y revisar el texto',
+                onTap: recording ? () => unawaited(d.stop()) : null,
                 radius: 22,
                 lip: 2,
                 face: Orbita.bg,
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2.5, color: Orbita.dim),
+                ink: Orbita.text,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (spinning)
+                      const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Orbita.dim),
+                      )
+                    else
+                      Container(
+                        width: 12,
+                        height: 12,
+                        decoration: BoxDecoration(color: Orbita.err, borderRadius: BorderRadius.circular(3)),
+                      ),
+                    const SizedBox(width: 8),
+                    const Text('Revisar', style: _pillText),
+                  ],
                 ),
               );
             } else {
@@ -81,6 +89,56 @@ class DictationMic extends StatelessWidget {
             }
             return Padding(padding: const EdgeInsets.only(right: 8), child: key);
           },
+        );
+      },
+    );
+  }
+}
+
+const TextStyle _pillText = TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600);
+
+/// The composer's send key. While [owner] records it is the «Enviar» pill:
+/// stop, transcribe, put the text in the box and send it (the composer's own
+/// send path). Otherwise [idle] (the round arrow) as always.
+class DictationSendKey extends StatelessWidget {
+  const DictationSendKey({super.key, required this.owner, required this.idle});
+
+  final String owner;
+  final Widget idle;
+
+  @override
+  Widget build(BuildContext context) {
+    final DictationController d = VoiceServices.instance.dictation;
+    return ListenableBuilder(
+      listenable: d,
+      builder: (BuildContext context, Widget? _) {
+        if (d.activeOwner != owner || d.phase == DictationPhase.idle) return idle;
+        final bool recording = d.phase == DictationPhase.recording;
+        final bool spinning = !recording && d.sending;
+        return WebButton(
+          key: const ValueKey<String>('dictation-send'),
+          tooltip: 'Terminar y enviar',
+          onTap: recording ? () => unawaited(d.stop(send: true)) : null,
+          brand: true,
+          radius: 22,
+          lip: 2,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            // Icon first, like «Revisar» (and the web and desktop pills).
+            children: <Widget>[
+              if (spinning)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white, backgroundColor: Colors.white30),
+                )
+              else
+                const WebIcon(WebIcons.send, size: 18, color: Colors.white),
+              const SizedBox(width: 6),
+              const Text('Enviar', style: _pillText),
+            ],
+          ),
         );
       },
     );
@@ -173,7 +231,10 @@ class _DictationPanelState extends State<DictationPanel> {
               const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Orbita.dim)),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(d.attempt > 1 ? 'Transcribiendo… (intento ${d.attempt} de 3)' : 'Transcribiendo…', style: _text),
+                child: Text(
+                    '${d.sending ? 'Transcribiendo y enviando…' : 'Transcribiendo…'}'
+                    '${d.attempt > 1 ? ' (intento ${d.attempt} de 3)' : ''}',
+                    style: _text),
               ),
               _key('Cancelar', d.cancel),
             ]),

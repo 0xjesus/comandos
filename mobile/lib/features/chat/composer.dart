@@ -8,6 +8,7 @@ import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../voice/chat_voice.dart';
 import '../voice/voice.dart';
+import '../voice/voice_services.dart';
 
 /// Shown over the composer while a permission prompt is open.
 const String kAnswerPromptFirst = 'Responde primero el permiso de arriba';
@@ -74,6 +75,7 @@ class _ComposerState extends State<Composer> {
     super.initState();
     _lastText = _ctl.text;
     _ctl.addListener(_onChanged);
+    if (_voice != null) VoiceServices.instance.dictation.attachSender(widget.session, _send);
   }
 
   @override
@@ -84,11 +86,17 @@ class _ComposerState extends State<Composer> {
       widget.controller.addListener(_onChanged);
       _lastText = widget.controller.text;
     }
+    if (_voice != null && old.session != widget.session) {
+      VoiceServices.instance.dictation
+        ..detachSender(old.session, _send)
+        ..attachSender(widget.session, _send);
+    }
   }
 
   @override
   void dispose() {
     _ctl.removeListener(_onChanged);
+    if (_voice != null) VoiceServices.existing?.dictation.detachSender(widget.session, _send);
     super.dispose();
   }
 
@@ -220,27 +228,33 @@ class _ComposerState extends State<Composer> {
               ),
               const SizedBox(width: 8),
               if (_voice != null) DictationMic(owner: widget.session),
-              WebButton(
-                tooltip: 'Enviar; vacío envía Enter',
-                onTap: _send,
-                brand: true,
-                size: 44,
-                radius: 22,
-                lip: 2,
-                child: _sending
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white, backgroundColor: Colors.white30),
-                      )
-                    : const WebIcon(WebIcons.send, size: 20, color: Colors.white, semanticLabel: 'Enviar'),
-              ),
+              if (_voice != null)
+                DictationSendKey(owner: widget.session, idle: _sendKey())
+              else
+                _sendKey(),
             ],
           ),
         ),
       ],
     );
   }
+
+  /// The round brand arrow (`.cv-send`).
+  Widget _sendKey() => WebButton(
+        tooltip: 'Enviar; vacío envía Enter',
+        onTap: _send,
+        brand: true,
+        size: 44,
+        radius: 22,
+        lip: 2,
+        child: _sending
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white, backgroundColor: Colors.white30),
+              )
+            : const WebIcon(WebIcons.send, size: 20, color: Colors.white, semanticLabel: 'Enviar'),
+      );
 
   static OutlineInputBorder _border(Color c) =>
       OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c));

@@ -190,7 +190,7 @@ mod tests {
         let b = bar(&q, "Alfa", None);
         assert_eq!(b["sub"], "Alfa");
         assert_eq!((b["first"].as_bool(), b["last"].as_bool()), (Some(false), Some(true)));
-        let pane = |p: &str| PaneFeed { pane: p.into(), state: FeedState::Idle, ts: 0., agent: String::new(), model: String::new(), account: String::new(), reply: String::new() };
+        let pane = |p: &str| PaneFeed { pane: p.into(), state: FeedState::Idle, ts: 0., agent: String::new(), model: String::new(), account: String::new(), account_label: String::new(), reply: String::new() };
         assert_eq!(split_number(&[pane("%10"), pane("%9")], "%10"), Some(2));
         assert_eq!(split_number(&[pane("%3")], "%3"), None, "one pane: no split to name");
     }

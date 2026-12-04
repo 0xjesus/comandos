@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 fn pane(id: &str, state: FeedState, account: &str, reply: &str) -> PaneFeed {
-    PaneFeed { pane: id.into(), state, ts: 1000., agent: "claude".into(), model: "opus-5".into(), account: account.into(), reply: reply.into() }
+    PaneFeed { pane: id.into(), state, ts: 1000., agent: "claude".into(), model: "opus-5".into(), account: account.into(), account_label: String::new(), reply: reply.into() }
 }
 fn entry(session: &str, label: &str, state: FeedState, reply: &str, panes: Vec<PaneFeed>) -> FeedEntry {
     FeedEntry { session: session.into(), label: label.into(), state, unread: true, ts: 900., seen: 0., pane: "%1".into(),

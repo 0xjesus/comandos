@@ -149,6 +149,7 @@ class TabChips extends StatefulWidget {
     required this.feed,
     required this.active,
     this.activeDetail,
+    this.activeAccount,
     this.activeAgent,
     this.activePane,
     required this.onTap,
@@ -162,6 +163,10 @@ class TabChips extends StatefulWidget {
 
   /// Under the active chip's name: the split and model the phone talks to.
   final String? activeDetail;
+
+  /// The account that split runs on («signara»), after the detail with a person
+  /// mark; null or empty: none shown.
+  final String? activeAccount;
 
   /// The tool of that split (its discreet mark on the active chip); the other
   /// chips take the pane the phone last picked, else the feed's.
@@ -196,7 +201,8 @@ class _TabChipsState extends State<TabChips> {
     // chip: centre it again.
     if (widget.active != _centered ||
         widget.tabs.length != old.tabs.length ||
-        widget.activeDetail != old.activeDetail) {
+        widget.activeDetail != old.activeDetail ||
+        widget.activeAccount != old.activeAccount) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
     }
   }
@@ -242,6 +248,7 @@ class _TabChipsState extends State<TabChips> {
       mark: e == null ? FeedMark.none : feedMark(e),
       on: on,
       detail: on ? widget.activeDetail : null,
+      account: on ? widget.activeAccount : null,
       agent: agent,
       workFor: e == null ? null : splitWorkFor(e, pane, widget.feed!.now),
       onTap: () => widget.onTap(t.session),
@@ -290,6 +297,7 @@ class TabChip extends StatelessWidget {
     required this.mark,
     required this.on,
     this.detail,
+    this.account,
     this.agent = '',
     this.workFor,
     required this.onTap,
@@ -303,6 +311,10 @@ class TabChip extends StatelessWidget {
 
   /// Second line («2 · Claude · opus-5.5»), on the active chip only.
   final String? detail;
+
+  /// The account of that split («signara»), after [detail] with a person mark.
+  /// Shown only with a [detail]; null or empty: nothing.
+  final String? account;
 
   /// The tool of the session (`claude`, `codex`…): its discreet mark. Empty: a
   /// plain terminal, no mark.
@@ -343,6 +355,12 @@ class TabChip extends StatelessWidget {
       FeedMark.working || FeedMark.none => null,
     };
     final Widget? logo = agentMark(agent, size: 10);
+    final TextStyle detailStyle = TextStyle(
+        fontFamily: Orbita.sans,
+        fontSize: 11,
+        height: 1.15,
+        fontWeight: FontWeight.w500,
+        color: ask ? Orbita.onBrand.withValues(alpha: .8) : Orbita.dim);
     final TextStyle nameStyle =
         TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: ink);
     final Widget row = Row(
@@ -410,14 +428,22 @@ class TabChip extends StatelessWidget {
                               maxLines: 1,
                               softWrap: false,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontFamily: Orbita.sans,
-                                  fontSize: 11,
-                                  height: 1.15,
-                                  fontWeight: FontWeight.w500,
-                                  color: ask ? Orbita.onBrand.withValues(alpha: .8) : Orbita.dim),
+                              style: detailStyle,
                             ),
                           ),
+                          // The account never gives way before the detail does.
+                          if (account case final String a when a.isNotEmpty) ...<Widget>[
+                            const SizedBox(width: 4),
+                            WebIcon(WebIcons.user, size: 10, color: detailStyle.color),
+                            const SizedBox(width: 4),
+                            Text(
+                              a,
+                              key: const ValueKey<String>('tab-account'),
+                              maxLines: 1,
+                              softWrap: false,
+                              style: detailStyle,
+                            ),
+                          ],
                         ],
                       ),
                     ],

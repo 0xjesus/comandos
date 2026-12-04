@@ -55,6 +55,11 @@ class PendingTake {
   final int createdAtMs;
   String? message;
 
+  /// «Enviar» ended this take: once its text is in the composer, the composer
+  /// sends it. In memory only: a retry (or a take found after a restart) only
+  /// puts the text in the box for review.
+  bool send = false;
+
   String get metaPath => '${path.substring(0, path.lastIndexOf('.'))}.json';
 }
 
@@ -63,6 +68,10 @@ enum DictationPhase { idle, recording, transcribing }
 /// Receives dictated text for one owner. Completes when the text is durable
 /// (composer: inserted and saved as draft; car: sent or saved).
 typedef TextSink = Future<void> Function(String text);
+
+/// Sends what an owner's composer holds (its normal send path, with all its
+/// guards). Called after a take ended with «Enviar» reached a live sink.
+typedef DictationSender = Future<void> Function();
 
 /// Turns an audio file into text. Throws [OpenAiException].
 typedef Transcriber = Future<String> Function(String path, Future<void> abort);
@@ -139,6 +148,7 @@ class DictationController extends ChangeNotifier {
   final List<PendingTake> _pending = <PendingTake>[];
   final Map<String, String> _notices = <String, String>{};
   final Map<String, List<TextSink>> _sinks = <String, List<TextSink>>{};
+  final Map<String, List<DictationSender>> _senders = <String, List<DictationSender>>{};
 
   DictationPhase get phase => _phase;
 
@@ -152,6 +162,9 @@ class DictationController extends ChangeNotifier {
   /// 1-based attempt while transcribing.
   int get attempt => _attempt;
   bool get busy => _phase != DictationPhase.idle;
+
+  /// The take being transcribed was ended with «Enviar».
+  bool get sending => _phase == DictationPhase.transcribing && (_current?.send ?? false);
 
   List<PendingTake> pendingFor(String owner) =>
       _pending.where((PendingTake t) => t.owner == owner).toList(growable: false);
@@ -175,12 +188,32 @@ class DictationController extends ChangeNotifier {
     if (l != null && l.isEmpty) _sinks.remove(owner);
   }
 
+  /// The most recently attached sender of an owner sends its composer.
+  void attachSender(String owner, DictationSender send) => (_senders[owner] ??= <DictationSender>[]).add(send);
+
+  void detachSender(String owner, DictationSender send) {
+    final List<DictationSender>? l = _senders[owner];
+    l?.remove(send);
+    if (l != null && l.isEmpty) _senders.remove(owner);
+  }
+
   /// Hands [text] to the owner's top sink (skipping [except]) or, with no
-  /// screen open for it, to the fallback (the session's draft).
-  Future<void> deliver(String owner, String text, {TextSink? except}) {
+  /// screen open for it, to the fallback (the session's draft). With [send]
+  /// (a take ended with «Enviar»), once a live sink has the text the owner's
+  /// top sender sends it; the draft fallback never sends.
+  Future<void> deliver(String owner, String text, {TextSink? except, bool send = false}) async {
     final List<TextSink> l = _sinks[owner] ?? const <TextSink>[];
     for (int i = l.length - 1; i >= 0; i--) {
-      if (!identical(l[i], except)) return l[i](text);
+      if (identical(l[i], except)) continue;
+      await l[i](text);
+      final List<DictationSender>? senders = _senders[owner];
+      if (send && senders != null && senders.isNotEmpty) {
+        // The text is safe in the box: a failed send keeps it there.
+        try {
+          await senders.last();
+        } catch (_) {}
+      }
+      return;
     }
     return _fallback(owner, text);
   }
@@ -358,10 +391,12 @@ class DictationController extends ChangeNotifier {
     _detector = null;
   }
 
-  /// Ends the recording now and transcribes it.
-  Future<void> stop() async {
+  /// Ends the recording now and transcribes it. With [send] («Enviar») the
+  /// text, once in the composer, is sent; without it («Revisar») it waits there.
+  Future<void> stop({bool send = false}) async {
     if (_phase != DictationPhase.recording || _current == null) return;
     final PendingTake take = _current!;
+    take.send = send;
     final bool silent = _requireSpeech && !(_detector?.heardSpeech ?? false);
     _stopSignals();
     _phase = DictationPhase.transcribing;
@@ -455,6 +490,7 @@ class DictationController extends ChangeNotifier {
     final PendingTake? take = _pending.where((PendingTake t) => t.id == takeId).firstOrNull;
     if (take == null) return const DictationCancelled();
     _pending.remove(take);
+    take.send = false;
     _phase = DictationPhase.transcribing;
     _owner = take.owner;
     _cancelled = false;
@@ -504,6 +540,7 @@ class DictationController extends ChangeNotifier {
     if (error != null || text == null) {
       final OpenAiException e = error ?? const OpenAiException(OpenAiErrorKind.badResponse);
       take.message = e.userMessage;
+      take.send = false;
       _pending.add(take);
       _finish(DictationFailed(take, e.userMessage, e.kind));
       return;
@@ -518,7 +555,7 @@ class DictationController extends ChangeNotifier {
     _finish(DictationText(heard));
     // The audio goes only once the text is safe with its owner.
     try {
-      await deliver(take.owner, heard);
+      await deliver(take.owner, heard, send: take.send);
       await _forget(take);
     } catch (_) {
       take.message = 'No pude guardar el texto. La grabación sigue aquí.';

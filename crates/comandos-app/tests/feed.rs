@@ -381,3 +381,19 @@ fn k5_css_uses_theme_tokens_for_every_theme() {
         );
     }
 }
+
+#[test]
+fn a_tab_names_the_accounts_of_its_splits_once() {
+    let doc = serde_json::json!({"now": 1, "sessions": [{"session": "s", "paneList": [
+        {"pane": "%1", "agent": "claude", "account": "jesus-signara", "accountLabel": "signara"},
+        {"pane": "%2", "agent": "claude", "account": "main", "accountLabel": "main"},
+        {"pane": "%3", "agent": "claude", "account": "jesus-signara", "accountLabel": "signara"},
+        {"pane": "%4", "agent": "codex", "account": "main", "accountLabel": ""}
+    ]}, {"session": "t", "paneList": [{"pane": "%5", "agent": "codex", "account": "main", "accountLabel": ""}]}]});
+    let feed = comandos_app::feed::parse_feed(&doc).unwrap();
+    assert_eq!(
+        comandos_app::feed::tab_account(&feed.sessions["s"], false),
+        ("signara · main".to_string(), "Cuentas: jesus-signara, main".to_string())
+    );
+    assert_eq!(comandos_app::feed::tab_account(&feed.sessions["t"], true), (String::new(), String::new()));
+}

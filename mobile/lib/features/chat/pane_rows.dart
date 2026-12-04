@@ -148,6 +148,16 @@ String? splitLabel(SessionSummary e, String? pane) {
 /// for a plain terminal.
 String splitAgent(SessionSummary e, String? pane) => _splitPane(e, pane).$3.agent;
 
+/// The short account name of the split [splitLabel] names («signara»), else
+/// the session's; empty when the server does not show one.
+String splitAccount(SessionSummary e, String? pane) {
+  final (int i, int n, _, _) = _splitPane(e, pane);
+  if (n == 0) return e.accountLabel;
+  final List<PaneSummary> panes = <PaneSummary>[...e.paneList]
+    ..sort((PaneSummary a, PaneSummary b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
+  return panes[i].accountLabel;
+}
+
 /// Since when the split [pane] of [e] (the one [splitLabel] names) has been
 /// working, else since when the session has; null when neither works.
 double? splitWorkSince(SessionSummary e, String? pane) => _splitPane(e, pane).$4 ?? e.workSince;

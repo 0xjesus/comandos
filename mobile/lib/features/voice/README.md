@@ -75,6 +75,14 @@ errors / timeouts / 5xx / rate limits retry 3 times (1 s, 3 s); then
 Orphan audio older than 24 h and pending recordings older than 7 days are
 deleted on the first voice use of each process.
 
+While a session records, its two composer keys say how it ends (same on the
+web and desktop chat): «Revisar» (`stop()`) puts the text at the cursor and
+waits; «Enviar» (`stop(send: true)`) puts it there too and then runs the
+composer's own send path (registered with `attachSender`), so every guard of
+a typed message applies and a refused send leaves the text in the box. Only a
+live composer sends: a take whose text falls back to the draft, or one
+transcribed again with «Reintentar» (or after a restart), never sends.
+
 A tapped dictation records until it is tapped again: no pause ends it, only
 the 20-minute cap (≈ 5 MB, under OpenAI's 25 MB), and the transcription
 timeout grows with the audio. `start(owner, requireSpeech: true)` (Modo auto's

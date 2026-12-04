@@ -130,6 +130,11 @@ fn entry(session: &str) -> Option<view::Entry> {
             .and_then(|d| d.sessions.iter().find(|e| e.session == session).cloned())
     })
 }
+/// The account a tab shows after its model, and its tooltip (see
+/// `view::Entry::tab_account`): the split `pane`'s, else every split's.
+pub fn tab_account(session: &str, pane: Option<&str>) -> (String, String) {
+    entry(session).map(|e| e.tab_account(pane, english())).unwrap_or_default()
+}
 fn feed_now() -> f64 {
     with(|s| s.data.as_ref().map(|d| d.now).unwrap_or_default())
 }

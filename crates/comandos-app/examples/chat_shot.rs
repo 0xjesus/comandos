@@ -6,6 +6,10 @@
 //! With `CHAT_SPEAK_MP3=<file.mp3>` it also presses «Leer» on the first answer
 //! (muted), answers the page's request with that audio as the app does, and prints
 //! what the button did: it must say «reading» and then come back by itself.
+//!
+//! With `CHAT_EVAL`, a dictation's recording (`stt`) is saved to `CHAT_STT_OUT` (a
+//! WAV) and answered with `CHAT_STT_TEXT`, as the app does with the server's text;
+//! every message the page sends (`send`) is printed.
 use comandos_app::ui::chat_page;
 use gtk::prelude::*;
 use serde_json::{Value, json};
@@ -29,18 +33,47 @@ fn main() {
     let asked: Rc<RefCell<Vec<u64>>> = Rc::default();
     let seen: Rc<RefCell<Vec<String>>> = Rc::default();
     let (asks, probes) = (asked.clone(), seen.clone());
+    let dictations: Rc<RefCell<Vec<u64>>> = Rc::default();
+    let heard = dictations.clone();
     let view = chat_page::view(move |m| {
         match m["type"].as_str() {
             Some("ready") => *flag.borrow_mut() = true,
             Some("speak") => asks.borrow_mut().extend(m["id"].as_u64()),
             Some("probe") => probes.borrow_mut().push(m["class"].as_str().unwrap_or("").to_owned()),
+            Some("stt") => {
+                use base64::Engine;
+                let audio = base64::engine::general_purpose::STANDARD.decode(m["audio"].as_str().unwrap_or("")).unwrap_or_default();
+                println!("stt: {} bytes de WAV", audio.len());
+                if let Ok(out) = std::env::var("CHAT_STT_OUT") {
+                    let _ = std::fs::write(out, audio);
+                }
+                heard.borrow_mut().extend(m["id"].as_u64());
+            }
+            Some("send") => println!("send: {}", m["text"].as_str().unwrap_or("")),
             _ => {}
         }
     });
-    let window = gtk::OffscreenWindow::new();
     view.set_size_request(width, height);
-    window.add(&view);
-    window.show_all();
+    // `CHAT_WINDOW=real`: a real window outside the screen that never takes the focus
+    // (WebKit opens the microphone only for a page shown in a real window).
+    let _window: gtk::Widget = if std::env::var("CHAT_WINDOW").as_deref() == Ok("real") {
+        let w = gtk::Window::new(gtk::WindowType::Toplevel);
+        w.set_accept_focus(false);
+        w.set_focus_on_map(false);
+        w.set_skip_taskbar_hint(true);
+        w.set_skip_pager_hint(true);
+        w.set_decorated(false);
+        w.move_(-4000, -4000);
+        w.add(&view);
+        w.show_all();
+        w.move_(-4000, -4000);
+        w.upcast()
+    } else {
+        let w = gtk::OffscreenWindow::new();
+        w.add(&view);
+        w.show_all();
+        w.upcast()
+    };
     let pump = |ms: u64| {
         let end = std::time::Instant::now() + Duration::from_millis(ms);
         while std::time::Instant::now() < end {
@@ -72,7 +105,15 @@ fn main() {
         let audio = std::env::var("CHAT_SPEAK_MP3").ok().and_then(|f| std::fs::read(f).ok()).map(|b| format!("data:audio/mpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(b))).unwrap_or_default();
         let script = format!("(()=>{{const say=(t)=>window.webkit.messageHandlers.chat.postMessage(JSON.stringify({{type:'probe',class:String(t)}}));const AUDIO={};try{{{js}}}catch(e){{say('error: '+e)}}}})();void 0;", json!(audio));
         view.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
-        pump(std::env::var("CHAT_EVAL_MS").ok().and_then(|m| m.parse().ok()).unwrap_or(6000));
+        let wait = std::env::var("CHAT_EVAL_MS").ok().and_then(|m| m.parse().ok()).unwrap_or(6000u64);
+        let text = std::env::var("CHAT_STT_TEXT").unwrap_or_default();
+        for _ in 0..wait / 100 {
+            pump(100);
+            for id in dictations.borrow_mut().drain(..) {
+                let answer = chat_page::call("dictated", &json!({"id": id, "text": text}));
+                view.evaluate_javascript(&answer, None, None, None::<&gio::Cancellable>, |_| {});
+            }
+        }
         for line in seen.borrow().iter() {
             println!("eval: {line}");
         }

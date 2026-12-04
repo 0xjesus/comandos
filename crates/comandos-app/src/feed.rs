@@ -85,6 +85,8 @@ pub struct PaneFeed {
     pub agent: String,
     pub model: String,
     pub account: String,
+    /// The account as the tabs name it («signara»); empty: not worth showing.
+    pub account_label: String,
     pub reply: String,
 }
 
@@ -102,6 +104,7 @@ fn parse_panes(value: Option<&Value>) -> Vec<PaneFeed> {
                 agent: text(p, "agent"),
                 model: text(p, "model"),
                 account: text(p, "account"),
+                account_label: text(p, "accountLabel"),
                 reply: text(p, "reply"),
                 pane,
             })
@@ -150,6 +153,31 @@ fn parse_ask(value: &Value) -> Option<Ask> {
             .to_string(),
         options,
     })
+}
+
+/// The account a tab shows after its model: the short names of its splits'
+/// accounts in order, each once («signara · main»), and its tooltip with the full
+/// aliases. Empty when no split names one (a tool with a single account).
+pub fn tab_account(entry: &FeedEntry, english: bool) -> (String, String) {
+    let mut labels: Vec<&str> = Vec::new();
+    let mut aliases: Vec<&str> = Vec::new();
+    for pane in &entry.pane_list {
+        if pane.account_label.is_empty() || labels.contains(&pane.account_label.as_str()) {
+            continue;
+        }
+        labels.push(&pane.account_label);
+        aliases.push(&pane.account);
+    }
+    if labels.is_empty() {
+        return Default::default();
+    }
+    let word = match (aliases.len() > 1, english) {
+        (false, false) => "Cuenta",
+        (true, false) => "Cuentas",
+        (false, true) => "Account",
+        (true, true) => "Accounts",
+    };
+    (labels.join(" · "), format!("{word}: {}", aliases.join(", ")))
 }
 
 /// `None` when the document is not a feed (404 body, `null`, an old server…).

@@ -92,6 +92,8 @@ pub struct Draft {
     pub ask: Value,
     /// Cuenta e id de conversación del pane elegido, para leer su prompt.
     pub account: String,
+    /// Its account as the tabs show it («signara»); empty: not worth showing.
+    pub account_label: String,
     pub sid: String,
     /// Every agent pane of the session, in tmux order (the desktop focus shelf).
     pub pane_list: Vec<PaneDraft>,
@@ -106,6 +108,8 @@ pub struct PaneDraft {
     pub agent: String,
     pub model: String,
     pub account: String,
+    /// Its account as the tabs show it («signara»); empty: not worth showing.
+    pub account_label: String,
     pub reply: String,
 }
 
@@ -265,6 +269,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                     agent: text(item, "agent").to_owned(),
                     model: short_model(text(item, "model")),
                     account: text(item, "account").to_owned(),
+                    account_label: String::new(),
                     reply: plain(said_of(item), MAX_PANE_REPLY),
                 })
                 .collect();
@@ -286,6 +291,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                 reply: plain(said, MAX_REPLY),
                 ask,
                 account: text(item, "account").to_owned(),
+                account_label: String::new(),
                 sid: text(item, "agentSessionId").to_owned(),
                 pane_list,
             })
@@ -335,6 +341,7 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
                 "agent": p.agent,
                 "model": p.model,
                 "account": p.account,
+                "accountLabel": p.account_label,
                 "reply": p.reply,
             })).collect();
             json!({
@@ -352,6 +359,7 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
                 "reply": d.reply,
                 "ask": d.ask,
                 "workSince": since,
+                "accountLabel": d.account_label,
                 "paneList": panes,
             })
         })
@@ -464,7 +472,16 @@ async fn drafts(native: &Native) -> Result<Arc<Vec<Draft>>, Fault> {
     let prompts = feed.prompts.clone();
     let home = native.options().home.clone();
     let codex_home = native.options().codex_home.clone();
+    let opts = native.options().clone();
+    let registry = native.registry.clone();
     let drafts = tokio::task::spawn_blocking(move || {
+        let labels = account_labels(&opts, &registry);
+        for draft in &mut drafts {
+            draft.account_label = label_for(&labels, &draft.agent, &draft.account);
+            for pane in &mut draft.pane_list {
+                pane.account_label = label_for(&labels, &pane.agent, &pane.account);
+            }
+        }
         let mut prompts = lock(&prompts);
         for draft in &mut drafts {
             let Some(kind) = Kind::of(&draft.agent) else {
@@ -489,6 +506,98 @@ async fn drafts(native: &Native) -> Result<Arc<Vec<Draft>>, Fault> {
     let drafts = Arc::new(drafts);
     *lock(&feed.last) = Some((Instant::now(), drafts.clone()));
     Ok(drafts)
+}
+
+/// Each tool's accounts by their short name, for the tabs: `{tool: {alias:
+/// label}}`, read from the accounts on disk at most once a minute. A tool with a
+/// single signed-in account is absent (nothing to tell apart).
+type AccountLabels = HashMap<String, HashMap<String, String>>;
+
+fn account_labels(
+    opts: &super::NativeOptions,
+    registry: &Mutex<comandos_runtime::providers::RegistryCache>,
+) -> Arc<AccountLabels> {
+    static CACHE: Mutex<Option<(Instant, Arc<AccountLabels>)>> = Mutex::new(None);
+    if let Some((at, labels)) = lock(&CACHE).as_ref()
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return labels.clone();
+    }
+    let mut out = AccountLabels::new();
+    if let Ok(registry) = super::states::gather::load_registry(opts, registry) {
+        let paths = comandos_runtime::accounts::Paths::new(&opts.home, &opts.cwd);
+        if let Ok(Value::Object(tools)) = comandos_runtime::accounts::public_accounts(&registry, &paths) {
+            for (tool, accounts) in tools {
+                let aliases: Vec<String> = accounts
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|a| a["selectable"] == true)
+                    .filter_map(|a| a["alias"].as_str().map(str::to_owned))
+                    .collect();
+                let labels = short_labels(&aliases);
+                if !labels.is_empty() {
+                    out.insert(tool, labels);
+                }
+            }
+        }
+    }
+    let out = Arc::new(out);
+    *lock(&CACHE) = Some((Instant::now(), out.clone()));
+    out
+}
+
+/// Short names that still tell the accounts apart: the words every account
+/// other than `main` shares are dropped («jesus-signara» and «relotto-jesus»
+/// read «signara» and «relotto»). A name left empty or equal to another keeps
+/// its full alias. Fewer than two accounts: nothing (one account needs no name).
+pub fn short_labels(aliases: &[String]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if aliases.len() < 2 {
+        return out;
+    }
+    let words = |alias: &str| -> Vec<String> {
+        alias
+            .split(['-', '_', '.'])
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let named: Vec<&String> = aliases.iter().filter(|a| a.as_str() != "main").collect();
+    let shared: Vec<String> = match named.split_first() {
+        Some((first, rest)) if !rest.is_empty() => words(first)
+            .into_iter()
+            .filter(|w| rest.iter().all(|a| words(a).contains(w)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    for alias in aliases {
+        let short: Vec<String> = words(alias).into_iter().filter(|w| !shared.contains(w)).collect();
+        let label = if short.is_empty() { alias.clone() } else { short.join("-") };
+        out.insert(alias.clone(), label);
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for label in out.values() {
+        *seen.entry(label.clone()).or_default() += 1;
+    }
+    for (alias, label) in out.iter_mut() {
+        if seen[label.as_str()] > 1 {
+            *label = alias.clone();
+        }
+    }
+    out
+}
+
+/// The name a pane's account goes by in the tabs; empty when its tool has a
+/// single account or the account is unknown.
+fn label_for(labels: &AccountLabels, agent: &str, account: &str) -> String {
+    let Some(tool) = labels.get(agent) else {
+        return String::new();
+    };
+    if account.is_empty() || account == "unknown" {
+        return String::new();
+    }
+    tool.get(account).cloned().unwrap_or_else(|| account.to_owned())
 }
 
 async fn feed(native: &Native) -> Answer {
@@ -695,13 +804,36 @@ mod tests {
             keys,
             [
                 "session", "label", "state", "unread", "ts", "seen", "pane", "panes", "agent",
-                "model", "prompt", "reply", "ask", "workSince", "paneList"
+                "model", "prompt", "reply", "ask", "workSince", "accountLabel", "paneList"
             ]
         );
         let panes = entry["paneList"].as_array().unwrap();
         assert_eq!(panes.len(), 1);
         assert_eq!(panes[0]["pane"], "%1");
         assert_eq!(panes[0]["state"], "ask");
+    }
+
+    #[test]
+    fn accounts_go_by_the_words_that_tell_them_apart() {
+        let names = |list: &[&str]| short_labels(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let l = names(&["main", "jesus-signara", "relotto-jesus"]);
+        assert_eq!(l["main"], "main");
+        assert_eq!(l["jesus-signara"], "signara");
+        assert_eq!(l["relotto-jesus"], "relotto");
+        // One account: nothing to tell apart.
+        assert!(names(&["main"]).is_empty());
+        // Two names that would read the same keep their full alias.
+        let l = names(&["main", "jesus-relotto", "relotto-jesus"]);
+        assert_eq!(l["jesus-relotto"], "jesus-relotto");
+        assert_eq!(l["relotto-jesus"], "relotto-jesus");
+        // A single named account keeps its whole name.
+        assert_eq!(names(&["main", "work"])["work"], "work");
+        let mut tools = AccountLabels::new();
+        tools.insert("claude".into(), names(&["main", "jesus-signara", "relotto-jesus"]));
+        assert_eq!(label_for(&tools, "claude", "jesus-signara"), "signara");
+        assert_eq!(label_for(&tools, "claude", "otra"), "otra");
+        assert_eq!(label_for(&tools, "claude", "unknown"), "");
+        assert_eq!(label_for(&tools, "codex", "main"), "");
     }
 
     #[test]

@@ -36,8 +36,23 @@ const MODEL_BYTES: u64 = 574_041_195;
 const MAX_SECONDS: usize = 600;
 const RATE: u32 = 16_000;
 /// Palabras que el dictado suele traer y Whisper escribiría mal sin pista.
-const VOCABULARY: &str = "git, commit, push, pull request, merge, rebase, branch, deploy, Claude, \
-     Codex, tmux, Flutter, API, ComandOS, Tailscale, npm, Rust, cargo.";
+/// Whisper follows a prompt written as natural sentences in the language spoken far
+/// better than a bare list: with the list «commit» came out «Kmed» and «push»
+/// «pusha»; with these sentences both are right.
+const VOCABULARY: &str = "Hice el commit y el push con git. Revisa el pull request, haz merge o rebase \
+     de la branch y el deploy. Claude y Codex corren en tmux; Rust con cargo, Flutter, npm, la API de \
+     ComandOS y Tailscale.";
+
+/// Loudest 30 ms of the take, as RMS. Under [QUIET] nobody spoke: Whisper is not
+/// asked, since on silence it invents a phrase («Y ya está.»).
+fn loudest(samples: &[f32]) -> f32 {
+    samples
+        .chunks(RATE as usize * 3 / 100)
+        .map(|f| (f.iter().map(|x| x * x).sum::<f32>() / f.len() as f32).sqrt())
+        .fold(0.0, f32::max)
+}
+/// About −44 dBFS: quieter than a quiet room through a phone's or laptop's mic.
+const QUIET: f32 = 0.006;
 
 fn error(status: StatusCode, message: &str) -> Answer {
     reply(status, &json!({"error": message}))
@@ -241,6 +256,9 @@ fn transcribe_with(
     short_ctx: bool,
 ) -> Result<String, &'static str> {
     use whisper_rs::{FullParams, SamplingStrategy};
+    if loudest(samples) < QUIET {
+        return Ok(String::new());
+    }
     let mut state = ctx.create_state().map_err(|_| "Whisper no arrancó")?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_language(Some(language));
@@ -363,11 +381,26 @@ mod tests {
             whisper_rs::WhisperContextParameters::default(),
         )
         .expect("model");
-        for (n, short) in [(16, true)] {
+        let prompts = std::env::var("STT_PROMPTS").map(|p| p.split('|').map(str::to_owned).collect::<Vec<_>>()).unwrap_or_else(|_| vec![VOCABULARY.to_owned()]);
+        for prompt in &prompts {
             let t = std::time::Instant::now();
-            let text = transcribe_with(&ctx, &samples, "es", VOCABULARY, n, short).expect("stt");
-            eprintln!("threads {n:>2} short {short:<5} {:>6} ms  {text}", t.elapsed().as_millis());
+            let text = transcribe_with(&ctx, &samples, "es", prompt, 16, true).expect("stt");
+            eprintln!("{:>6} ms  {text}  ← {}", t.elapsed().as_millis(), &prompt[..prompt.len().min(50)]);
         }
+    }
+
+    #[test]
+    fn a_silent_take_is_not_a_phrase() {
+        assert!(loudest(&[0.0; 16_000]) < QUIET);
+        // Room hiss at −50 dBFS: quiet.
+        let hiss: Vec<f32> = (0..16_000).map(|i| if i % 2 == 0 { 0.003 } else { -0.003 }).collect();
+        assert!(loudest(&hiss) < QUIET);
+        // One word in four seconds of silence: heard.
+        let mut word = vec![0.0f32; 64_000];
+        for (i, x) in word[30_000..33_000].iter_mut().enumerate() {
+            *x = 0.1 * (i as f32 / 5.0).sin();
+        }
+        assert!(loudest(&word) > QUIET);
     }
 
     #[test]

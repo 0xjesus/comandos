@@ -279,6 +279,12 @@ impl App {
             "copy" => copy_to_clipboard(message["plain"].as_str().unwrap_or(""), message["html"].as_str()),
             "open" => open_url(message["url"].as_str().unwrap_or("")),
             "attach" => self.chat_attach(),
+            // Dictation: the server transcribes the page's recording with Whisper.
+            "stt" => {
+                if let (Some(id), Some(audio)) = (message["id"].as_u64(), message["audio"].as_str()) {
+                    self.chat_stt(id, audio.to_owned());
+                }
+            }
             // «Leer»: the server renders the piece with Edge's voice; the page plays it.
             "speak" => {
                 if let (Some(id), Some(text)) = (message["id"].as_u64(), message["text"].as_str()) {
@@ -315,6 +321,30 @@ impl App {
         };
         if crate::jobs::spawn_loop("speak", work).is_err() {
             self.chat_js("audio", &json!({"id": id, "url": Value::Null}));
+        }
+    }
+    /// A dictation for the page (`CV.dictated`): its text, or why there is none.
+    fn chat_stt(self: &Rc<Self>, id: u64, audio: String) {
+        let dash = self.dash.clone();
+        let weak = Rc::downgrade(self);
+        let back = crate::jobs::to_main(move |answer: Value| {
+            if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
+                app.chat_js("dictated", &answer);
+            }
+        });
+        // Its own thread: Whisper takes seconds and must not hold the short jobs.
+        let work = move || {
+            // Base64 of 16-bit 16 kHz audio: 4 characters per 3 bytes, 32 000 bytes a second.
+            let seconds = (audio.len() as u64 * 3 / 4) / 32_000;
+            let answer = match dash.post("/stt", &json!({"audio": audio, "format": "wav"}), Duration::from_secs(60 + seconds)) {
+                Ok((200, body)) => json!({"id": id, "text": body["text"].as_str().unwrap_or("")}),
+                Ok((_, body)) => json!({"id": id, "error": body["error"].as_str().unwrap_or("Tu computadora no pudo transcribir.")}),
+                Err(_) => json!({"id": id, "error": "No pude llegar al servidor de ComandOS para transcribir."}),
+            };
+            let _ = back.send_blocking(answer);
+        };
+        if crate::jobs::spawn_loop("stt", work).is_err() {
+            self.chat_js("dictated", &json!({"id": id, "error": "No pude empezar la transcripción."}));
         }
     }
     /// «+»: pick files; their paths go into the message (the agent reads them, and

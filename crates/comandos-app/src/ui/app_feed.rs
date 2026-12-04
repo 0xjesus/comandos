@@ -280,6 +280,7 @@ impl App {
             }
         }
         drop(feed);
+        self.update_tab_accounts();
         if spinning && animate {
             self.feed_start_ring();
         } else {

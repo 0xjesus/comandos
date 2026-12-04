@@ -67,6 +67,7 @@ class SessionView extends StatefulWidget {
     required this.title,
     this.subtitle,
     this.agent = '',
+    this.account = '',
     required this.terminal,
     this.onPrev,
     this.onNext,
@@ -86,6 +87,10 @@ class SessionView extends StatefulWidget {
   /// The tool of the pane shown (`claude`, `codex`…), from the feed until the
   /// live pane rows arrive: its discreet mark leads the model line. Empty: a terminal.
   final String agent;
+
+  /// The account of that split as the tabs name it («signara»), after the model
+  /// line with a person mark. Empty: not shown.
+  final String account;
 
   /// false = chat feed, true = live terminal.
   final bool terminal;
@@ -534,7 +539,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (!w.terminal)
-            _Head(title: w.title, subtitle: w.subtitle, agent: _agent, onPrev: w.onPrev, onNext: w.onNext),
+            _Head(title: w.title, subtitle: w.subtitle, agent: _agent, account: w.account, onPrev: w.onPrev, onNext: w.onNext),
           Expanded(
             child: w.terminal
                 ? TerminalPane(session: session, pane: _pane, label: w.title)
@@ -744,9 +749,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 /// `#cv-head`: ‹ (40 px, radius 12) · centred bold title over the mono model
 /// line · ›, on `--panel` with a bottom rule.
 class _Head extends StatelessWidget {
-  const _Head({required this.title, this.subtitle, this.agent = '', this.onPrev, this.onNext});
+  const _Head({required this.title, this.subtitle, this.agent = '', this.account = '', this.onPrev, this.onNext});
   final String title;
   final String? subtitle;
+
+  /// «signara»: after the model line, with a person mark (as the web's cv-head).
+  final String account;
 
   /// Its discreet mark leads the model line (or stands alone without one).
   final String agent;
@@ -784,7 +792,7 @@ class _Head extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w600, color: Orbita.text)),
-                if ((subtitle != null && subtitle!.isNotEmpty) || logo != null) ...<Widget>[
+                if ((subtitle != null && subtitle!.isNotEmpty) || logo != null || account.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 1),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -800,6 +808,16 @@ class _Head extends StatelessWidget {
                               style: const TextStyle(
                                   fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
                         ),
+                      if (account.isNotEmpty) ...<Widget>[
+                        const SizedBox(width: 8),
+                        WebIcon(WebIcons.user, size: 11, color: Orbita.faint.withValues(alpha: .55)),
+                        const SizedBox(width: 3),
+                        Text(account,
+                            key: const ValueKey<String>('head-account'),
+                            maxLines: 1,
+                            style: const TextStyle(
+                                fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
+                      ],
                     ],
                   ),
                 ],

@@ -436,7 +436,18 @@ impl App {
         }
     }
 
+    /// Each tab's account after its model, from `/session-feed` (`accountLabel` of
+    /// its splits, in order, each name once; the tooltip has the full aliases).
+    pub(super) fn update_tab_accounts(&self) {
+        let feed = self.feed.feed.borrow();
+        for (session, tab) in self.labels.borrow().iter().filter(|(key, _)| key.as_str() != "local") {
+            let entry = feed.as_ref().and_then(|f| f.sessions.get(session.split(':').next().unwrap_or(session)));
+            let (text, tip) = entry.map_or_else(Default::default, |e| crate::feed::tab_account(e, self.english.get()));
+            tab.set_account(&text, &tip);
+        }
+    }
     pub(super) fn update_tab_model_labels(&self) {
+        self.update_tab_accounts();
         let models = self.t17.models.borrow();
         for (session, tab) in self
             .labels

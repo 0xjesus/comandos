@@ -43,6 +43,23 @@ void main() {
     expect(r2.panes, 2);
   });
 
+  test('accountLabel: the short account name of the session and of each pane', () {
+    final SessionFeed feed = SessionFeed.tryParse(jsonDecode(
+        '{"now":1,"sessions":[{"session":"s","pane":"%2","accountLabel":"signara","paneList":['
+        '{"pane":"%1","account":"main","accountLabel":"main"},'
+        '{"pane":"%2","account":"jesus-signara","accountLabel":"signara"}]},'
+        '{"session":"old"}]}'))!;
+    final SessionSummary s = feed.sessions.first;
+    expect(s.accountLabel, 'signara');
+    expect(s.paneList.map((PaneSummary p) => p.accountLabel), <String>['main', 'signara']);
+    expect(feed.sessions.last.accountLabel, '', reason: 'an older server: nothing shown');
+    final SessionSummary moved = SessionFeed.tryParse(jsonDecode(
+            '{"now":1,"sessions":[{"session":"s","pane":"%2","accountLabel":"main"}]}'))!
+        .sessions
+        .single;
+    expect(moved.signature == s.signature, isFalse, reason: 'a new account redraws the row');
+  });
+
   test('wrong types degrade to defaults instead of throwing', () {
     final SessionFeed? feed = SessionFeed.tryParse(jsonDecode(
         '{"now":"x","sessions":[{"session":"s","state":7,"unread":"yes","ts":null,"ask":{"options":[{"key":"x"}]}}]}'));

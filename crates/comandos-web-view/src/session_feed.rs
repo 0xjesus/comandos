@@ -57,6 +57,48 @@ pub struct Entry {
     pub options: Vec<Opt>,
     /// When it started working (`workSince`), 0 when it does not work.
     pub work_since: f64,
+    /// Each split's account (`paneList`), in tmux order.
+    pub accounts: Vec<PaneAccount>,
+}
+
+/// A split's account: its pane, full alias and the short name the tabs show
+/// (empty: its tool has a single account).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PaneAccount {
+    pub pane: String,
+    pub alias: String,
+    pub label: String,
+}
+
+impl Entry {
+    /// The account a tab shows after its model and its tooltip: the split `pane`'s
+    /// when given and known, else every split's, each short name once
+    /// («signara · main»). Empty when none names one.
+    pub fn tab_account(&self, pane: Option<&str>, english: bool) -> (String, String) {
+        let picked: Vec<&PaneAccount> = match pane.and_then(|p| self.accounts.iter().find(|a| a.pane == p)) {
+            Some(one) => vec![one],
+            None => self.accounts.iter().collect(),
+        };
+        let mut labels: Vec<&str> = Vec::new();
+        let mut aliases: Vec<&str> = Vec::new();
+        for a in picked {
+            if a.label.is_empty() || labels.contains(&a.label.as_str()) {
+                continue;
+            }
+            labels.push(&a.label);
+            aliases.push(&a.alias);
+        }
+        if labels.is_empty() {
+            return Default::default();
+        }
+        let word = match (aliases.len() > 1, english) {
+            (false, false) => "Cuenta",
+            (true, false) => "Cuentas",
+            (false, true) => "Account",
+            (true, true) => "Accounts",
+        };
+        (labels.join(" · "), format!("{word}: {}", aliases.join(", ")))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -124,6 +166,17 @@ pub fn parse(v: &Value) -> Option<Feed> {
                 question: ask.map(|a| one_line(&s(a, "question"))).unwrap_or_default(),
                 options,
                 work_since: n(x, "workSince"),
+                accounts: x
+                    .get("paneList")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|p| PaneAccount {
+                        pane: s(p, "pane"),
+                        alias: s(p, "account"),
+                        label: s(p, "accountLabel"),
+                    })
+                    .collect(),
             })
         })
         .collect();
@@ -733,6 +786,23 @@ pub fn feed_html(feed: &Feed, v: &View) -> String {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_names_the_account_of_its_split_or_of_every_split() {
+        let feed = parse(&serde_json::json!({"now": 1, "sessions": [{"session": "s", "paneList": [
+            {"pane": "%1", "account": "jesus-signara", "accountLabel": "signara"},
+            {"pane": "%2", "account": "main", "accountLabel": "main"},
+            {"pane": "%3", "account": "jesus-signara", "accountLabel": "signara"},
+            {"pane": "%4", "account": "main", "accountLabel": ""}
+        ]}]}))
+        .unwrap();
+        let e = &feed.sessions[0];
+        assert_eq!(e.tab_account(None, false), ("signara · main".into(), "Cuentas: jesus-signara, main".into()));
+        assert_eq!(e.tab_account(Some("%2"), true), ("main".into(), "Account: main".into()));
+        assert_eq!(e.tab_account(Some("%4"), false), (String::new(), String::new()));
+        // A split the feed does not list yet: every split's.
+        assert_eq!(e.tab_account(Some("%9"), false).0, "signara · main");
+    }
 
     #[test]
     fn a_working_row_says_how_long_it_has_been_working() {

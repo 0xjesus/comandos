@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:comandos_mobile/core/locator.dart';
 import 'package:comandos_mobile/core/outbox/drafts.dart';
 import 'package:comandos_mobile/core/outbox/outbox.dart';
+import 'package:comandos_mobile/core/outbox/outbox_item.dart';
 import 'package:comandos_mobile/core/outbox/outbox_store.dart';
 import 'package:comandos_mobile/core/outbox/message_transport.dart';
 import 'package:comandos_mobile/features/chat/composer.dart';
@@ -15,9 +17,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'voice_fakes.dart';
 
+/// The network never answers: a sent message stays queued in the outbox.
 class _NoTransport implements MessageTransport {
   @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+  dynamic noSuchMethod(Invocation invocation) => Completer<Never>().future;
 }
 
 void main() {
@@ -32,6 +35,7 @@ void main() {
     sl.reset();
     final Outbox outbox = Outbox(store: MemoryOutboxStore(), transport: _NoTransport());
     await outbox.load();
+    outbox.setHost('equipo.test');
     sl
       ..register<Outbox>(outbox)
       ..register<DraftStore>(DraftStore('${dir.path}/drafts.json'));
@@ -45,7 +49,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  Future<void> pumpComposer(WidgetTester tester) async {
+  Future<void> pumpComposer(WidgetTester tester, {String? blocked}) async {
     await tester.pumpWidget(MaterialApp(
       theme: buildTheme(),
       home: Scaffold(
@@ -57,6 +61,7 @@ void main() {
             baselineFor: (_) => 0,
             onSent: () {},
             controller: text,
+            sendBlockedReason: blocked,
           ),
         ),
       ),
@@ -80,7 +85,10 @@ void main() {
     });
     await tester.pump();
     expect(find.textContaining('Escuchando'), findsOneWidget);
-    expect(find.byTooltip('Terminar dictado'), findsOneWidget);
+    expect(find.byTooltip('Terminar y revisar el texto'), findsOneWidget);
+    expect(find.text('Revisar'), findsOneWidget);
+    expect(find.byTooltip('Terminar y enviar'), findsOneWidget);
+    expect(find.text('Enviar'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('dictation-level')), findsOneWidget);
 
     await tester.runAsync(() async {
@@ -92,6 +100,55 @@ void main() {
     expect(rec.cancels, 1);
     expect(text.text, 'Revisa');
     expect(sl.get<Outbox>().items, isEmpty, reason: 'dictation never sends by itself');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  /// Records in the composer and ends with the key [tooltip]; the desktop
+  /// hears «[heard]».
+  Future<VoiceServices> dictateAndEnd(WidgetTester tester, String tooltip,
+      {String heard = 'el último commit', String? blocked}) async {
+    final VoiceServices v = VoiceServices.instance = testVoiceServices(
+      dir: dir.path,
+      key: 'sk-' 'test-0000000000000000000000abcd',
+      recorder: rec,
+      transcribe: (String p, Future<void> a) async => heard,
+    );
+    await tester.runAsync(() => v.dictation.load());
+    await pumpComposer(tester, blocked: blocked);
+    await tester.runAsync(() async {
+      await tester.tap(find.byTooltip('Dictar'));
+      await waitFor(() => rec.path != null);
+      File(rec.path!).writeAsBytesSync(<int>[1, 2, 3]);
+    });
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(find.byTooltip(tooltip));
+      await waitFor(() => v.dictation.phase == DictationPhase.idle && text.text.contains(heard));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    return v;
+  }
+
+  testWidgets('«Revisar»: the text lands in the box and waits there', (WidgetTester tester) async {
+    await dictateAndEnd(tester, 'Terminar y revisar el texto');
+    expect(text.text, 'Revisa el último commit');
+    expect(sl.get<Outbox>().items, isEmpty);
+    expect(find.byTooltip('Dictar'), findsOneWidget, reason: 'back to the round mic');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('«Enviar»: the text goes out through the outbox and the box clears', (WidgetTester tester) async {
+    await dictateAndEnd(tester, 'Terminar y enviar');
+    expect(sl.get<Outbox>().items.map((OutboxItem i) => i.text), <String>['Revisa el último commit']);
+    expect(text.text, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('«Enviar» while a permission is open: nothing goes, the text stays', (WidgetTester tester) async {
+    await dictateAndEnd(tester, 'Terminar y enviar', blocked: 'Responde primero el permiso de arriba');
+    expect(sl.get<Outbox>().items, isEmpty);
+    expect(text.text, 'Revisa el último commit');
     await tester.pumpWidget(const SizedBox());
   });
 

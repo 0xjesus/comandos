@@ -29,6 +29,7 @@ pub fn image(name: &str, pixels: i32, color: &str) -> gtk::Image {
         "eye" => include_str!("../../../../dash/icons/eye.svg"),
         "eye-off" => include_str!("../../../../dash/icons/eye-off.svg"),
         "omp" => include_str!("../../../../dash/icons/omp.svg"),
+        "user" => include_str!("../../../../dash/icons/user.svg"),
 
         _ => return gtk::Image::from_icon_name(Some(name), gtk::IconSize::SmallToolbar),
     };

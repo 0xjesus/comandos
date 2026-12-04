@@ -3,7 +3,7 @@ description: "ComandOS for Android: sessions, chat and a never-lose-a-message ou
 publish_to: 'none'
 
 # versionName+versionCode for Android.
-version: 2.4.18+36
+version: 2.4.19+37
 
 environment:
   sdk: ^3.10.3

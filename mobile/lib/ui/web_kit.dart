@@ -497,6 +497,8 @@ abstract final class WebIcons {
     'c:7.5 15.5 5.5',
   ]);
   static const WebIconData arrowUpDown = WebIconData(<String>['p:M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4']);
+  /// Lucide `user`: the account a split runs on.
+  static const WebIconData user = WebIconData(<String>['p:M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2', 'c:12 7 4']);
   static const WebIconData send = WebIconData(<String>['p:M5 12h14M13 6l6 6-6 6'], stroke: 2.2);
   static const WebIconData mic = WebIconData(<String>[
     'r:9 3 6 11 3',

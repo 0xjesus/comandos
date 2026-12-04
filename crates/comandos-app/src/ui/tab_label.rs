@@ -35,6 +35,10 @@ pub struct TabLabel {
     ring_angle: Rc<Cell<f64>>,
     /// The working ring takes the project's colour (F · «Anillo del color»).
     ring_rgb: Rc<Cell<Option<(f64, f64, f64)>>>,
+    /// The account the session runs on («signara»), after the model: a person
+    /// mark and its short name. Hidden when the tool has a single account.
+    account: gtk::Box,
+    account_text: gtk::Label,
     /// «cuánto lleva»: minutes since the session started working, after the ring.
     elapsed: gtk::Label,
     work_since: Rc<Cell<f64>>,
@@ -95,6 +99,22 @@ impl TabLabel {
         model.style_context().add_class("tab-model");
         model.set_ellipsize(pango::EllipsizeMode::End);
         row.pack_start(&model, false, false, 0);
+        // The account never ellipsizes: it is short, and the model gives way first.
+        let account = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        account.set_valign(gtk::Align::Center);
+        account.set_no_show_all(true);
+        let person = super::icons::image("user", 10, "#C9CDD6");
+        person.set_opacity(0.55);
+        person.set_valign(gtk::Align::Center);
+        account.pack_start(&person, false, false, 0);
+        let account_text = gtk::Label::new(None);
+        account_text.set_xalign(0.);
+        account_text.style_context().add_class("tab-model");
+        account_text.style_context().add_class("tab-account");
+        account.pack_start(&account_text, false, false, 0);
+        person.show();
+        account_text.show();
+        row.pack_start(&account, false, false, 0);
         let look = Rc::new(Cell::new(crate::feed::TileLook::TODAY));
         let ring_angle = Rc::new(Cell::new(0.));
         let ring_rgb: Rc<Cell<Option<(f64, f64, f64)>>> = Rc::new(Cell::new(None));
@@ -202,6 +222,8 @@ impl TabLabel {
             look,
             ring_angle,
             ring_rgb,
+            account,
+            account_text,
             elapsed,
             work_since: Rc::new(Cell::new(0.)),
             sticker,
@@ -251,6 +273,19 @@ impl TabLabel {
         }
         let glow = f64::from(level) / 10.;
         show_project(&self.project, &self.project_art, self.project_calm.get(), self.hovered.get(), Some((glow, self.halo_rgb.get())));
+    }
+    /// The account after the model: `text` is its short name («signara»), empty to
+    /// hide it; `tip` names the full aliases.
+    pub fn set_account(&self, text: &str, tip: &str) {
+        if self.account_text.text() != text {
+            self.account_text.set_text(text);
+        }
+        self.account.set_tooltip_text((!tip.is_empty()).then_some(tip));
+        if text.is_empty() {
+            self.account.hide();
+        } else {
+            self.account.show();
+        }
     }
     pub fn widget(&self) -> gtk::Widget {
         self.item.clone().upcast()

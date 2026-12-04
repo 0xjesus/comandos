@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -74,6 +75,100 @@ void main() {
     expect(got, <String>['hola agente']);
     expect(files(), isEmpty);
     expect(d.phase, DictationPhase.idle);
+  });
+
+  group('«Revisar» and «Enviar»', () {
+    late List<String> log;
+    setUp(() {
+      log = <String>[];
+      d.attach('s1', (String t) async => log.add('box:$t'));
+      d.attachSender('s1', () async => log.add('send'));
+    });
+
+    test('«Enviar»: the text goes to the box, then the composer sends it', () async {
+      results.add('hola');
+      final Future<DictationOutcome> f = await record('s1');
+      final Future<void> stopping = d.stop(send: true);
+      await waitFor(() => d.phase == DictationPhase.idle || d.sending);
+      await stopping;
+      await f;
+      await waitFor(() => log.length == 2);
+      expect(log, <String>['box:hola', 'send']);
+    });
+
+    test('«Revisar»: the text waits in the box', () async {
+      results.add('hola');
+      final Future<DictationOutcome> f = await record('s1');
+      await d.stop();
+      await f;
+      await waitFor(() => files().isEmpty);
+      expect(log, <String>['box:hola']);
+    });
+
+    test('while it transcribes, «sending» says which key was pressed', () async {
+      final Completer<String> gate = Completer<String>();
+      final DictationController slow = DictationController(
+        recorder: rec,
+        transcribe: (String p, Future<void> a) => gate.future,
+        dir: () async => '${dir.path}/takes',
+        fallback: (String o, String t) async {},
+        now: clock.now,
+        timer: clock.call,
+      );
+      final int before = rec.starts;
+      final Future<DictationOutcome> f = slow.start('s1');
+      await waitFor(() => rec.starts > before && slow.phase == DictationPhase.recording);
+      File(rec.path!).writeAsBytesSync(<int>[1]);
+      unawaited(slow.stop(send: true));
+      await waitFor(() => slow.phase == DictationPhase.transcribing);
+      expect(slow.sending, isTrue);
+      gate.complete('ok');
+      await f;
+      expect(slow.sending, isFalse);
+    });
+
+    test('no screen for the owner: the draft keeps it and nothing is sent', () async {
+      final DictationController other = build()..attachSender('s9', () async => log.add('send'));
+      final int before = rec.starts;
+      final Future<DictationOutcome> f = other.start('s9');
+      await waitFor(() => rec.starts > before && other.phase == DictationPhase.recording);
+      File(rec.path!).writeAsBytesSync(<int>[1, 2, 3]);
+      await other.stop(send: true);
+      await f;
+      await waitFor(() => drafts.isNotEmpty);
+      expect(drafts, <(String, String)>[('s9', 'texto')]);
+      expect(log, isEmpty);
+    });
+
+    test('a retry after a failed «Enviar» only puts the text in the box', () async {
+      results.addAll(<Object>[
+        const OpenAiException(OpenAiErrorKind.network),
+        const OpenAiException(OpenAiErrorKind.network),
+        const OpenAiException(OpenAiErrorKind.network),
+        'tarde',
+      ]);
+      final Future<DictationOutcome> f = await record('s1');
+      await d.stop(send: true);
+      expect(await f, isA<DictationFailed>());
+      await d.retry(d.pendingFor('s1').single.id);
+      await waitFor(() => files().isEmpty);
+      expect(log, <String>['box:tarde']);
+    });
+
+    test('a sender that fails leaves the text in the box and drops the audio', () async {
+      final DictationController e = build()
+        ..attach('s1', (String t) async => log.add('box:$t'))
+        ..attachSender('s1', () async => throw StateError('offline'));
+      final int before = rec.starts;
+      final Future<DictationOutcome> f = e.start('s1');
+      await waitFor(() => rec.starts > before && e.phase == DictationPhase.recording);
+      File(rec.path!).writeAsBytesSync(<int>[1]);
+      await e.stop(send: true);
+      await f;
+      await waitFor(() => files().isEmpty);
+      expect(log, <String>['box:texto']);
+      expect(e.pendingFor('s1'), isEmpty);
+    });
   });
 
   test('no screen for the owner: the text lands in the draft fallback', () async {

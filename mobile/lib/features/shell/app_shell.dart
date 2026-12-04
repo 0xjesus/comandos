@@ -298,6 +298,14 @@ class _AppShellState extends State<AppShell> with RouteAware {
     return e == null ? null : splitLabel(e, savedPanes[a] ?? _shell.pane);
   }
 
+  /// The account of that split (after the active chip's detail).
+  String? _activeAccount() {
+    final String? a = _shell.panelOpen ? null : _shell.active;
+    if (a == null) return null;
+    final SessionSummary? e = _feed.entry(a);
+    return e == null ? null : splitAccount(e, savedPanes[a] ?? _shell.pane);
+  }
+
   /// The tool of that split (the logo of the active chip).
   String? _activeAgent() {
     final String? a = _shell.panelOpen ? null : _shell.active;
@@ -347,6 +355,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       feed: _feed.feed,
                       active: _shell.panelOpen ? null : _shell.active,
                       activeDetail: _activeDetail(),
+                      activeAccount: _activeAccount(),
                       activeAgent: _activeAgent(),
                       activePane: _shell.pane,
                       onTap: (String s) {
@@ -417,6 +426,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
           session: session,
           title: title,
           agent: e == null ? '' : splitAgent(e, savedPanes[session] ?? _shell.pane),
+          account: e == null ? '' : splitAccount(e, savedPanes[session] ?? _shell.pane),
           subtitle: queue
               ? <String>['Al día ${_catchUp.position}', ?split].join(' · ')
               : (model.isEmpty ? null : model),

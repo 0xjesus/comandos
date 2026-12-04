@@ -8,7 +8,7 @@
 //! «Ponerse al día» (the deck key beside the chat's, like the APK): a queue of the
 //! splits that wait or finished, walked with ‹ › and swipe; sending or answering moves on.
 #[cfg(target_arch = "wasm32")]
-pub use web::{install, tab_agent, tab_detail};
+pub use web::{install, tab_agent, tab_detail, tab_pane};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -184,6 +184,17 @@ pub fn tab_detail(session: &str) -> Option<String> {
         return None;
     }
     split_label(&rows, &choose(&rows, &saved(session)).0)
+}
+/// The split a remote tab names ([tab_detail]); `None` where tabs show every split.
+pub fn tab_pane(session: &str) -> Option<String> {
+    if !truthy(&el()) {
+        return None;
+    }
+    let rows = rows(session);
+    if rows.is_empty() {
+        return None;
+    }
+    Some(choose(&rows, &saved(session)).0)
 }
 /// The tool a session's tab shows: its chosen split's, or its first agent's. Empty
 /// for a terminal. Works on the desktop too (it only reads the state).
@@ -418,10 +429,17 @@ impl Chat {
             field(".mdl")
         };
         let logo = comandos_web_view::command_sidebar::logo_mark(&tab_agent(&session));
+        // The account after the model, as its tab shows it (person mark and «signara»).
+        let account = row
+            .as_ref()
+            .map(|r| query(r, ".acct"))
+            .filter(|a| truthy(a) && !truthy(&get(a, "hidden")))
+            .map(|a| text(&get(&a, "outerHTML")))
+            .unwrap_or_default();
         let name = Some(field(".lbl")).filter(|n| !n.is_empty()).unwrap_or(session);
         let _ = set(&query(&id("cv-head"), ".cv-title b"), "textContent", &name.into());
         // The tool's logo before «Codex · gpt-6-luna».
-        let _ = set(&query(&id("cv-head"), ".cv-title span"), "innerHTML", &format!("{logo}{}", esc(&model)).into());
+        let _ = set(&query(&id("cv-head"), ".cv-title span"), "innerHTML", &format!("{logo}{}{account}", esc(&model)).into());
     }
     fn show(self: &Rc<Self>, on: bool) {
         self.on.set(on);
@@ -795,6 +813,11 @@ impl Chat {
         if self.sending.get() {
             return;
         }
+        // While dictating, «Enviar» belongs to the dictation (it sends once transcribed).
+        let dictation = global("__cvDictation");
+        if truthy(&dictation) && call(&dictation, "state", &[]).ok().and_then(|v| v.as_string()).is_some_and(|s| s != "idle") {
+            return;
+        }
         let area = query(&id("cv-dock"), "textarea");
         let value = text(&get(&area, "value"));
         let session = text(&global("activeTerm"));
@@ -1093,6 +1116,22 @@ pub fn install() -> Result<(), JsValue> {
     // «Leer»: a few lines that do nothing until an answer's button is pressed.
     if let Ok(f) = js_sys::Function::new_no_args(comandos_web_view::CHAT_SPEECH_JS).dyn_into::<js_sys::Function>() {
         let _ = f.call0(&JsValue::NULL);
+    }
+    // Dictation: a mic left of «Enviar»; attached before the box's own listeners so,
+    // while it listens, «Enviar» and Enter end the dictation and send.
+    if let Ok(f) = js_sys::Function::new_no_args(comandos_web_view::CHAT_DICTATION_JS).dyn_into::<js_sys::Function>() {
+        let _ = f.call0(&JsValue::NULL);
+        let form = query(&id("cv-dock"), ".cv-compose");
+        let host = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&host, &"box".into(), &query(&form, "textarea"));
+        let _ = js_sys::Reflect::set(&host, &"send".into(), &query(&form, "button[type=submit]"));
+        let _ = js_sys::Reflect::set(&host, &"anchor".into(), &form);
+        let submit = form.clone();
+        let _ = js_sys::Reflect::set(&host, &"submit".into(), &function(move |_| {
+            let _ = call(&submit, "requestSubmit", &[]);
+            Ok(JsValue::UNDEFINED)
+        }));
+        let _ = call(&global("__cvDictation"), "attach", &[host.into()]);
     }
     let chat = Rc::new(Chat::default());
     dock_all();

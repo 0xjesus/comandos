@@ -374,7 +374,8 @@ void main() {
       }
     }
 
-    Future<void> pumpView(WidgetTester tester, {bool terminal = false, VoidCallback? onNext, String agent = ''}) async {
+    Future<void> pumpView(WidgetTester tester,
+        {bool terminal = false, VoidCallback? onNext, String agent = '', String account = ''}) async {
       tester.view.physicalSize = const Size(412 * 2, 915 * 2);
       tester.view.devicePixelRatio = 2;
       addTearDown(tester.view.reset);
@@ -385,7 +386,13 @@ void main() {
         home: Scaffold(
           body: SafeArea(
             child: SessionView(
-                session: 'term-r1', title: 'Tienda', subtitle: 'fable-5-2 +1', agent: agent, terminal: terminal, onNext: onNext),
+                session: 'term-r1',
+                title: 'Tienda',
+                subtitle: 'fable-5-2 +1',
+                agent: agent,
+                account: account,
+                terminal: terminal,
+                onNext: onNext),
           ),
         ),
       ));
@@ -396,6 +403,20 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 6));
     }
+
+    testWidgets('the head names the account after the model line, like the web', (WidgetTester tester) async {
+      await pumpView(tester, account: 'signara');
+      expect(find.byKey(const ValueKey<String>('head-account')), findsOneWidget);
+      expect(find.text('signara'), findsOneWidget);
+      final Rect model = tester.getRect(find.text('fable-5-2 +1'));
+      final Rect account = tester.getRect(find.text('signara'));
+      expect(account.left, greaterThan(model.right), reason: 'after the model');
+      expect((account.center.dy - model.center.dy).abs(), lessThan(2), reason: 'on the same line');
+      await leave(tester);
+      await pumpView(tester);
+      expect(find.byKey(const ValueKey<String>('head-account')), findsNothing);
+      await leave(tester);
+    });
 
     testWidgets('head, folded feed with the last answer, Copiar / ✎ Editar, dock', (WidgetTester tester) async {
       await pumpView(tester);

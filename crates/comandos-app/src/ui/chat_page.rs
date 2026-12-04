@@ -6,8 +6,8 @@ use crate::theme::ThemeTokens;
 use javascriptcore::ValueExt;
 use serde_json::{Value, json};
 use webkit2gtk::{
-    NavigationPolicyDecisionExt, PolicyDecisionExt, SettingsExt, URIRequestExt, UserContentManagerExt,
-    WebViewExt,
+    NavigationPolicyDecisionExt, PermissionRequestExt, PolicyDecisionExt, SecurityManagerExt, SettingsExt,
+    URIRequestExt, UserContentManagerExt, UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
 };
 use gtk::prelude::*;
 
@@ -17,6 +17,9 @@ pub const DOCUMENT: &str = include_str!("chat_page.html");
 pub const MEDIA: &str = include_str!("../../../comandos-web-view/src/chat_media.js");
 /// «Leer» on an answer (shared with the web chat): asks the app for the audio.
 pub const SPEECH: &str = include_str!("../../../comandos-web-view/src/chat_speech.js");
+/// Dictation in the box (shared with the web chat): the page records, the app asks
+/// the server to transcribe (`/stt`) and answers with `CV.dictated`.
+pub const DICTATION: &str = include_str!("../../../comandos-web-view/src/chat_dictation.js");
 /// Base the page loads at: the only address it may show; links open in the browser.
 const BASE: &str = "comandos-chat://page/";
 
@@ -60,6 +63,13 @@ pub fn view(on_message: impl Fn(Value) + 'static) -> webkit2gtk::WebView {
         &[],
         &[],
     ));
+    content.add_script(&webkit2gtk::UserScript::new(
+        DICTATION,
+        webkit2gtk::UserContentInjectedFrames::TopFrame,
+        webkit2gtk::UserScriptInjectionTime::End,
+        &[],
+        &[],
+    ));
     content.register_script_message_handler("chat");
     content.connect_script_message_received(Some("chat"), move |_, result| {
         if let Some(message) = result.js_value().and_then(|v| parse(v.to_str().as_str())) {
@@ -76,7 +86,25 @@ pub fn view(on_message: impl Fn(Value) + 'static) -> webkit2gtk::WebView {
         settings.set_enable_developer_extras(false);
         settings.set_enable_write_console_messages_to_stdout(true);
         settings.set_javascript_can_access_clipboard(true);
+        // Dictation records from the microphone (never the camera).
+        settings.set_enable_media_stream(true);
     }
+    // The page's own address counts as secure, as the microphone requires.
+    if let Some(security) = view.context().and_then(|c| c.security_manager()) {
+        security.register_uri_scheme_as_secure("comandos-chat");
+    }
+    // The microphone, only when the person pressed the mic (the page asks then).
+    view.connect_permission_request(|_, request| {
+        if let Some(media) = request.downcast_ref::<webkit2gtk::UserMediaPermissionRequest>() {
+            if media.is_for_audio_device() && !media.is_for_video_device() {
+                media.allow();
+            } else {
+                media.deny();
+            }
+            return true;
+        }
+        false
+    });
     // The page never navigates: links go to the browser (the page posts them too).
     view.connect_decide_policy(|_, decision, _| {
         if let Some(navigation) = decision.downcast_ref::<webkit2gtk::NavigationPolicyDecision>()

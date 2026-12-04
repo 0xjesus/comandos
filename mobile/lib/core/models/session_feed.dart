@@ -40,6 +40,7 @@ class PaneSummary {
     this.agent = '',
     this.model = '',
     this.account = '',
+    this.accountLabel = '',
     this.reply = '',
     this.workSince,
   });
@@ -50,6 +51,9 @@ class PaneSummary {
   final String agent;
   final String model;
   final String account;
+
+  /// The account's short name for the tab («signara», «main»); empty: not shown.
+  final String accountLabel;
   final String reply;
 
   /// Since when this pane has been working, seconds since epoch (server
@@ -66,6 +70,7 @@ class PaneSummary {
       agent: readString(m, 'agent'),
       model: readString(m, 'model'),
       account: readString(m, 'account'),
+      accountLabel: readString(m, 'accountLabel'),
       reply: readString(m, 'reply'),
       workSince: readDoubleOrNull(m, 'workSince'),
     );
@@ -85,6 +90,7 @@ class SessionSummary {
     this.panes = 1,
     this.agent = '',
     this.model = '',
+    this.accountLabel = '',
     this.prompt = '',
     this.reply = '',
     this.ask,
@@ -104,6 +110,9 @@ class SessionSummary {
   final int panes;
   final String agent;
   final String model;
+
+  /// The short account name of its chosen [pane] («signara»); empty: not shown.
+  final String accountLabel;
   final String prompt;
   final String reply;
   final AskPrompt? ask;
@@ -120,7 +129,7 @@ class SessionSummary {
   /// Everything a row shows. Equal signatures ⇒ the row need not rebuild.
   String get signature =>
       '$label\u0001${state.name}\u0001$unread\u0001${ts.floor()}\u0001$agent\u0001$model'
-      '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince';
+      '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince\u0001$accountLabel';
 
   static SessionSummary? tryParse(Map<String, Object?> m) {
     final String session = readString(m, 'session');
@@ -137,6 +146,7 @@ class SessionSummary {
       panes: readInt(m, 'panes', 1),
       agent: readString(m, 'agent'),
       model: readString(m, 'model'),
+      accountLabel: readString(m, 'accountLabel'),
       prompt: readString(m, 'prompt'),
       reply: readString(m, 'reply'),
       ask: AskPrompt.tryParse(m['ask']),
