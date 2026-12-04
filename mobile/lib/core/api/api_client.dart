@@ -103,6 +103,29 @@ class ComandosApi {
     }
   }
 
+  /// `POST /stt`: [audio] (`m4a` or `wav`) transcribed for free by Whisper on
+  /// the desktop. Returns the text ('' = nothing was said). Throws
+  /// [ApiException]: [ServerException] 503 while the desktop prepares Whisper.
+  Future<String> transcribe({
+    required Uint8List audio,
+    required String format,
+    required String language,
+    Duration timeout = const Duration(seconds: 60),
+    Future<void>? cancel,
+  }) async {
+    final ApiResponse r = await request(
+      'POST',
+      '/stt',
+      body: <String, Object?>{'audio': base64Encode(audio), 'format': format, 'language': language},
+      timeout: timeout,
+      cancel: cancel,
+    );
+    final Object? json = r.json;
+    if (r.ok && json is Map && json['text'] is String) return json['text'] as String;
+    if (r.status >= 500) throw ServerException(status: r.status);
+    throw BadResponseException(status: r.status);
+  }
+
   /// `POST /tts`: Edge's neural voice rendered on the desktop (mp3 bytes).
   /// Anything but audio (no edge-tts there, the service failed) throws.
   Future<Uint8List> speech({

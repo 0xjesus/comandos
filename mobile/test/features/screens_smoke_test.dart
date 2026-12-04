@@ -159,7 +159,8 @@ void main() {
     expect(find.text('Ver 1 mensaje anterior', skipOffstage: false), findsOneWidget);
     expect(find.text('Bash · ls'), findsOneWidget);
     expect(find.byTooltip('1. Sí'), findsOneWidget); // permission card
-    expect(find.byTooltip('Dictar'), findsNothing); // no OpenAI key: mic hidden
+    // No OpenAI key, but paired: the desktop's Whisper transcribes, so the mic shows.
+    expect(find.byTooltip('Dictar'), findsOneWidget);
 
     // 15a: while the prompt is open, typing works but sending does not.
     final Finder composer = find.byType(TextField).last;

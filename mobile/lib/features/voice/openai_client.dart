@@ -31,6 +31,14 @@ enum OpenAiErrorKind {
   timeout,
   aborted,
   badResponse,
+
+  /// The free transcription on the paired desktop (`POST /stt`, Whisper).
+  desktopOffline,
+  desktopPreparing,
+  desktopFailed,
+
+  /// Nothing can transcribe: no paired desktop and no key.
+  noTranscriber,
 }
 
 /// A failed OpenAI call. Carries no server text and never the key: OpenAI's
@@ -46,7 +54,8 @@ class OpenAiException implements Exception {
       kind == OpenAiErrorKind.network ||
       kind == OpenAiErrorKind.timeout ||
       kind == OpenAiErrorKind.server ||
-      kind == OpenAiErrorKind.rateLimited;
+      kind == OpenAiErrorKind.rateLimited ||
+      kind == OpenAiErrorKind.desktopOffline;
 
   String get userMessage {
     switch (kind) {
@@ -76,6 +85,15 @@ class OpenAiException implements Exception {
         return 'Cancelado.';
       case OpenAiErrorKind.badResponse:
         return 'OpenAI respondió algo inesperado.';
+      case OpenAiErrorKind.desktopOffline:
+        return 'No encuentro tu equipo para transcribir.';
+      case OpenAiErrorKind.desktopPreparing:
+        return 'Tu equipo está preparando Whisper (baja el modelo una sola vez). '
+            'Reintenta en unos minutos; la grabación se queda aquí.';
+      case OpenAiErrorKind.desktopFailed:
+        return 'Tu equipo no pudo transcribir la grabación.';
+      case OpenAiErrorKind.noTranscriber:
+        return 'Para dictar necesitas tu equipo vinculado o una llave de OpenAI.';
     }
   }
 

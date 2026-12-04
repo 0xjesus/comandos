@@ -1,0 +1,434 @@
+//! POST `/stt` `{"audio": base64, "format": "m4a"|"wav", "language"?: "es"|"en"|"auto",
+//! "prompt"?}` → `{"text"}`: el dictado del teléfono (chat y Modo auto) transcrito
+//! gratis en este equipo con Whisper (whisper.cpp, modelo large-v3-turbo
+//! cuantizado). El audio no sale del equipo y no se guarda.
+//!
+//! El modelo (574 MB) se baja una sola vez de Hugging Face a
+//! `~/.local/share/comandos/models/` y se comprueba su SHA-256. Mientras falta,
+//! la ruta responde 503 y empieza a bajarlo; el teléfono usa entonces su propio
+//! reconocedor. Se transcribe una grabación a la vez para no ahogar el equipo.
+use super::{Answer, Entry, Key, Native, NativeRoute, Verb, reply};
+use crate::Request;
+use base64::Engine as _;
+use http::StatusCode;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+pub const ROUTES: &[Entry] = &[Entry {
+    verb: Verb::Post,
+    key: Key::Path("/stt"),
+    route: NativeRoute::Stt,
+}];
+
+pub const MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
+const MODEL_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+const MODEL_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
+const MODEL_BYTES: u64 = 574_041_195;
+/// Diez minutos de audio, el tope de una toma del Modo auto.
+const MAX_SECONDS: usize = 600;
+const RATE: u32 = 16_000;
+/// Palabras que el dictado suele traer y Whisper escribiría mal sin pista.
+const VOCABULARY: &str = "git, commit, push, pull request, merge, rebase, branch, deploy, Claude, \
+     Codex, tmux, Flutter, API, ComandOS, Tailscale, npm, Rust, cargo.";
+
+fn error(status: StatusCode, message: &str) -> Answer {
+    reply(status, &json!({"error": message}))
+}
+
+pub fn model_path(home: &Path) -> PathBuf {
+    home.join(".local/share/comandos/models").join(MODEL_FILE)
+}
+
+/// El idioma que entiende whisper.cpp; `auto` lo detecta.
+pub fn language(code: Option<&str>) -> Option<&'static str> {
+    match code.unwrap_or("es") {
+        "es" => Some("es"),
+        "en" => Some("en"),
+        "auto" => Some("auto"),
+        _ => None,
+    }
+}
+
+/// Frases que Whisper inventa sobre silencio o ruido (vienen de subtítulos con
+/// los que se entrenó). Una transcripción que es solo eso no se dijo.
+pub fn hallucination(text: &str) -> bool {
+    let t: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    const KNOWN: &[&str] = &[
+        "subtítulos realizados por la comunidad de amaraorg",
+        "subtítulos por la comunidad de amaraorg",
+        "gracias por ver el video",
+        "gracias por ver",
+        "suscríbete",
+        "thank you for watching",
+        "thanks for watching",
+        "you",
+    ];
+    t.is_empty() || KNOWN.contains(&t.as_str()) || t.contains("amaraorg")
+}
+
+/// Muestras f32 mono a 16 kHz de un `.m4a` (AAC) o `.wav`.
+pub fn decode(audio: &[u8], format: &str) -> Result<Vec<f32>, &'static str> {
+    use symphonia::core::{
+        audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,
+        io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+    };
+    let source = MediaSourceStream::new(
+        Box::new(std::io::Cursor::new(audio.to_vec())),
+        Default::default(),
+    );
+    let mut hint = Hint::new();
+    hint.with_extension(format);
+    let probed = symphonia::default::get_probe()
+        .format(&hint, source, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|_| "No reconozco ese audio")?;
+    let mut reader = probed.format;
+    let track = reader.default_track().ok_or("El audio no trae sonido")?;
+    let track_id = track.id;
+    let rate = track.codec_params.sample_rate.unwrap_or(RATE);
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|_| "No puedo leer ese audio")?;
+    let mut mono: Vec<f32> = Vec::new();
+    let cap = MAX_SECONDS * rate as usize;
+    loop {
+        let packet = match reader.next_packet() {
+            Ok(p) => p,
+            Err(Error::IoError(_)) | Err(Error::ResetRequired) => break,
+            Err(_) => return Err("El audio está dañado"),
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(Error::DecodeError(_)) => continue,
+            Err(_) => return Err("El audio está dañado"),
+        };
+        let spec = *decoded.spec();
+        let channels = spec.channels.count().max(1);
+        let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+        buffer.copy_interleaved_ref(decoded);
+        for frame in buffer.samples().chunks(channels) {
+            mono.push(frame.iter().sum::<f32>() / channels as f32);
+        }
+        if mono.len() > cap {
+            return Err("La grabación pasa de 10 minutos");
+        }
+    }
+    Ok(resample(&mono, rate))
+}
+
+/// Lineal: las grabaciones del teléfono ya vienen a 16 kHz.
+fn resample(samples: &[f32], from: u32) -> Vec<f32> {
+    if from == RATE || samples.is_empty() {
+        return samples.to_vec();
+    }
+    let step = f64::from(from) / f64::from(RATE);
+    let n = (samples.len() as f64 / step) as usize;
+    (0..n)
+        .map(|i| {
+            let pos = i as f64 * step;
+            let j = pos as usize;
+            let frac = (pos - j as f64) as f32;
+            let a = samples[j];
+            let b = samples.get(j + 1).copied().unwrap_or(a);
+            a + (b - a) * frac
+        })
+        .collect()
+}
+
+static ENGINE: OnceLock<tokio::sync::Mutex<Option<Arc<whisper_rs::WhisperContext>>>> =
+    OnceLock::new();
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
+fn engine() -> &'static tokio::sync::Mutex<Option<Arc<whisper_rs::WhisperContext>>> {
+    ENGINE.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+/// Baja el modelo en segundo plano (una vez); `.part` hasta que su SHA-256 cuadra.
+fn start_download(path: PathBuf) {
+    if DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        let ok = download(&path).await;
+        if !ok {
+            eprintln!("stt: no se pudo bajar el modelo de Whisper");
+        }
+        DOWNLOADING.store(false, Ordering::SeqCst);
+    });
+}
+
+async fn download(path: &Path) -> bool {
+    use tokio::io::AsyncWriteExt as _;
+    let Some(dir) = path.parent() else { return false };
+    if tokio::fs::create_dir_all(dir).await.is_err() {
+        return false;
+    }
+    let part = path.with_extension("bin.part");
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3600))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(mut response) = client.get(MODEL_URL).send().await else { return false };
+    if !response.status().is_success() {
+        return false;
+    }
+    let Ok(mut file) = tokio::fs::File::create(&part).await else { return false };
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    while let Ok(Some(chunk)) = response.chunk().await {
+        hash.update(&chunk);
+        size += chunk.len() as u64;
+        if file.write_all(&chunk).await.is_err() {
+            return false;
+        }
+    }
+    let _ = file.flush().await;
+    drop(file);
+    let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if size != MODEL_BYTES || digest != MODEL_SHA256 {
+        let _ = tokio::fs::remove_file(&part).await;
+        return false;
+    }
+    tokio::fs::rename(&part, path).await.is_ok()
+}
+
+/// Hilos para whisper.cpp: medido en un CPU de 28 hilos, 16 es lo más
+/// rápido; más le quita CPU a lo demás sin acelerar.
+fn threads() -> i32 {
+    std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 16) as i32)
+}
+
+fn transcribe(
+    ctx: &whisper_rs::WhisperContext,
+    samples: &[f32],
+    language: &str,
+    prompt: &str,
+) -> Result<String, &'static str> {
+    transcribe_with(ctx, samples, language, prompt, threads(), true)
+}
+
+/// Encoder frames for [samples] (50 per second), with margin; 1500 = the full 30 s
+/// window. Whisper encodes the whole window even for a short phrase, and that
+/// is most of the time on a CPU.
+pub fn audio_ctx(samples: usize) -> i32 {
+    let frames = samples / 320 + 128;
+    frames.div_ceil(64).saturating_mul(64).min(1500) as i32
+}
+
+fn transcribe_with(
+    ctx: &whisper_rs::WhisperContext,
+    samples: &[f32],
+    language: &str,
+    prompt: &str,
+    n_threads: i32,
+    short_ctx: bool,
+) -> Result<String, &'static str> {
+    use whisper_rs::{FullParams, SamplingStrategy};
+    let mut state = ctx.create_state().map_err(|_| "Whisper no arrancó")?;
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_language(Some(language));
+    params.set_n_threads(n_threads);
+    if short_ctx && samples.len() < 30 * RATE as usize {
+        params.set_audio_ctx(audio_ctx(samples.len()));
+    }
+    params.set_translate(false);
+    params.set_no_context(true);
+    params.set_no_timestamps(true);
+    params.set_suppress_blank(true);
+    params.set_print_special(false);
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    params.set_initial_prompt(prompt);
+    // whisper.cpp pide al menos un segundo; lo corto se rellena con silencio.
+    let mut padded;
+    let audio = if samples.len() < RATE as usize + RATE as usize / 10 {
+        padded = samples.to_vec();
+        padded.resize(RATE as usize + RATE as usize / 10, 0.0);
+        &padded[..]
+    } else {
+        samples
+    };
+    state.full(params, audio).map_err(|_| "Whisper falló")?;
+    let mut text = String::new();
+    for segment in state.as_iter() {
+        if let Ok(s) = segment.to_str_lossy() {
+            text.push_str(&s);
+        }
+    }
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Ok(if hallucination(&text) { String::new() } else { text })
+}
+
+pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
+    let Some(body) = request.data.as_ref().and_then(Value::as_object) else {
+        return error(StatusCode::BAD_REQUEST, "Se esperaba {audio, format}");
+    };
+    let format = match body.get("format").and_then(Value::as_str) {
+        Some("m4a") => "m4a",
+        Some("wav") => "wav",
+        _ => return error(StatusCode::BAD_REQUEST, "Formato de audio no válido (m4a o wav)"),
+    };
+    let Some(lang) = language(body.get("language").and_then(Value::as_str)) else {
+        return error(StatusCode::BAD_REQUEST, "Idioma no válido (es, en o auto)");
+    };
+    let Some(audio) = body
+        .get("audio")
+        .and_then(Value::as_str)
+        .and_then(|a| base64::engine::general_purpose::STANDARD.decode(a).ok())
+        .filter(|a| !a.is_empty())
+    else {
+        return error(StatusCode::BAD_REQUEST, "Falta el audio");
+    };
+    let prompt = body
+        .get("prompt")
+        .and_then(Value::as_str)
+        .filter(|p| !p.trim().is_empty() && p.chars().count() <= 400)
+        .map_or_else(|| VOCABULARY.to_owned(), |p| format!("{VOCABULARY} {p}"));
+    let path = model_path(&native.options().home);
+    if !path.is_file() {
+        start_download(path);
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Whisper se está preparando en tu equipo (baja el modelo una sola vez).",
+        );
+    }
+    // Una a la vez: la siguiente espera a que termine la anterior.
+    let mut slot = engine().lock().await;
+    let ctx = match slot.as_ref() {
+        Some(ctx) => ctx.clone(),
+        None => {
+            let load = path.clone();
+            let loaded = tokio::task::spawn_blocking(move || {
+                whisper_rs::WhisperContext::new_with_params(
+                    &load,
+                    whisper_rs::WhisperContextParameters::default(),
+                )
+            })
+            .await;
+            match loaded {
+                Ok(Ok(ctx)) => {
+                    let ctx = Arc::new(ctx);
+                    *slot = Some(ctx.clone());
+                    ctx
+                }
+                _ => return error(StatusCode::SERVICE_UNAVAILABLE, "No pude cargar Whisper"),
+            }
+        }
+    };
+    let done = tokio::task::spawn_blocking(move || {
+        let samples = decode(&audio, format)?;
+        transcribe(&ctx, &samples, lang, &prompt)
+    })
+    .await;
+    drop(slot);
+    match done {
+        Ok(Ok(text)) => reply(StatusCode::OK, &json!({"text": text})),
+        Ok(Err(why)) => error(StatusCode::UNPROCESSABLE_ENTITY, why),
+        Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "Whisper falló"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `STT_BENCH=<wav> cargo test … stt::tests::bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench() {
+        let file = std::env::var("STT_BENCH").expect("STT_BENCH");
+        let wav = std::fs::read(&file).expect("wav");
+        let samples = decode(&wav, if file.ends_with(".m4a") { "m4a" } else { "wav" }).expect("decode");
+        let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
+        let ctx = whisper_rs::WhisperContext::new_with_params(
+            &model_path(&home),
+            whisper_rs::WhisperContextParameters::default(),
+        )
+        .expect("model");
+        for (n, short) in [(16, true)] {
+            let t = std::time::Instant::now();
+            let text = transcribe_with(&ctx, &samples, "es", VOCABULARY, n, short).expect("stt");
+            eprintln!("threads {n:>2} short {short:<5} {:>6} ms  {text}", t.elapsed().as_millis());
+        }
+    }
+
+    #[test]
+    fn the_encoder_window_follows_the_audio() {
+        assert_eq!(audio_ctx(6 * 16_000), 448); // 6 s: 300 frames + margin
+        assert_eq!(audio_ctx(0), 128);
+        assert_eq!(audio_ctx(29 * 16_000), 1500);
+        assert_eq!(audio_ctx(60 * 16_000), 1500);
+    }
+
+    #[test]
+    fn only_known_languages_reach_whisper() {
+        assert_eq!(language(None), Some("es"));
+        assert_eq!(language(Some("en")), Some("en"));
+        assert_eq!(language(Some("auto")), Some("auto"));
+        assert_eq!(language(Some("xx; rm")), None);
+    }
+
+    #[test]
+    fn whispers_subtitle_ghosts_are_not_words() {
+        for ghost in [
+            "",
+            "  ",
+            "Subtítulos realizados por la comunidad de Amara.org",
+            "¡Gracias por ver el video!",
+            "Thank you for watching.",
+            "you",
+            " ...",
+        ] {
+            assert!(hallucination(ghost), "{ghost}");
+        }
+        for said in ["Revisa el commit de ayer", "Gracias por ver eso tan rápido, súbelo"] {
+            assert!(!hallucination(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_wav_decodes_to_16k_mono() {
+        // Medio segundo estéreo a 32 kHz: queda mono a 16 kHz.
+        let mut wav = Vec::new();
+        let frames = 16_000u32;
+        let data = frames * 2 * 2;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&32_000u32.to_le_bytes());
+        wav.extend_from_slice(&(32_000u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data.to_le_bytes());
+        for _ in 0..frames {
+            wav.extend_from_slice(&8192i16.to_le_bytes());
+            wav.extend_from_slice(&8192i16.to_le_bytes());
+        }
+        let samples = decode(&wav, "wav").expect("wav");
+        assert_eq!(samples.len(), 8_000);
+        assert!((samples[100] - 0.25).abs() < 0.01);
+        assert!(decode(b"no es audio", "m4a").is_err());
+    }
+}

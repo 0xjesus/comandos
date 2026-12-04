@@ -48,6 +48,7 @@ pub mod target;
 pub mod terminal;
 mod terminal_links;
 pub mod tmux;
+pub mod stt;
 pub mod tts;
 pub mod typing;
 pub mod ui_log;
@@ -117,6 +118,8 @@ pub enum NativeRoute {
     Feed(feed::FeedRoute),
     /// `/tts`: la voz de Edge para el Modo auto del teléfono (solo nativa).
     Tts,
+    /// `/stt`: el dictado del teléfono transcrito con Whisper (solo nativa).
+    Stt,
     /// `/chat/answer`: responde el menú que espera un agente (solo nativa).
     ChatAnswer,
     AutoSession,
@@ -200,6 +203,7 @@ impl NativeRoute {
             | NativeRoute::Chat
             | NativeRoute::Feed(_)
             | NativeRoute::Tts
+            | NativeRoute::Stt
             | NativeRoute::ChatAnswer
             | NativeRoute::AutoSession
             | NativeRoute::AutoNew
@@ -335,6 +339,7 @@ const TABLES: &[&[Entry]] = &[
     feed::ROUTES,
     message::ROUTES,
     tts::ROUTES,
+    stt::ROUTES,
     ask::ROUTES,
     auto::ROUTES,
     // Cortes de la 2f. `residue` va la última: sus prefijos no deben tapar
@@ -355,7 +360,7 @@ const TABLES: &[&[Entry]] = &[
 /// Cuántas tablas de `TABLES` son de la base (2b–2e): las primeras, antes de
 /// las de los cortes de la 2f. Quien añada una tabla de base lo sube aquí.
 #[cfg(test)]
-const BASE_TABLES: usize = 23;
+const BASE_TABLES: usize = 24;
 
 pub fn route(method: &Method, target: &str) -> Option<NativeRoute> {
     if *method == Method::GET
@@ -1071,6 +1076,7 @@ impl Native {
             NativeRoute::Sidebar => sidebar::answer(self, request).await,
             NativeRoute::Chat => chat::answer(self, request).await,
             NativeRoute::Tts => tts::answer(self, request).await,
+            NativeRoute::Stt => stt::answer(self, request).await,
             NativeRoute::ChatAnswer => ask::answer(self, request).await,
             NativeRoute::AutoSession => auto::session(self, request).await,
             NativeRoute::AutoNew => auto::new_session(self, request).await,
@@ -1192,7 +1198,7 @@ mod scaffold_tests {
         // la apaga) y toda entrada de las tablas de la 2f, a su corte. La lista
         // explícita cubre las tablas de ambos carriles (2f-1 y 2f-3/2f-4); el
         // recuento debe igualar `TABLES.len()`.
-        let base: [&[Entry]; 23] = [
+        let base: [&[Entry]; 24] = [
             light::ROUTES,
             events::ROUTES,
             notices::ROUTES,
@@ -1214,6 +1220,7 @@ mod scaffold_tests {
             feed::ROUTES,
             message::ROUTES,
             tts::ROUTES,
+            stt::ROUTES,
             ask::ROUTES,
             auto::ROUTES,
         ];

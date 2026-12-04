@@ -262,20 +262,22 @@ class LiveCarPorts implements CarPorts {
       // Modo auto's microphone could not record: the chat's dictation does.
     }
     // What the person says is transcribed like the chat's dictation (the
-    // same recording, silence detection and OpenAI transcription, which
-    // understands whole sentences); the phone's recognizer cut sentences
-    // short and misheard them. Without a key, or for a short answer, the
-    // phone's recognizer.
+    // same recording, silence detection and transcription: Whisper on the
+    // desktop, free, or OpenAI when chosen), which understands whole
+    // sentences; the phone's recognizer cut sentences short and misheard
+    // them. When nothing can transcribe, or for a short answer, the phone's
+    // recognizer.
     await _v.keys.load();
-    if (!shortAnswer && _v.keys.status.value.present) {
+    if (!shortAnswer && _v.canTranscribe) {
       return _watch(session, () => _d.start(session, requireSpeech: requireSpeech), onTranscribing);
     }
     final DictationOutcome? o = await _listenOnDevice(session, shortAnswer: shortAnswer);
     return o ?? DictationDenied(_stt.problem ?? 'Este teléfono no tiene reconocimiento de voz.');
   }
 
-  /// The person's turn from a [CarMic] take: transcribed with OpenAI (key
-  /// present), else, or when that fails, what the offline recognizer heard.
+  /// The person's turn from a [CarMic] take: transcribed like the chat's
+  /// dictation (Whisper on the desktop, or OpenAI when chosen); when nothing
+  /// can, or it fails, what the offline recognizer heard.
   /// Null when nothing could be recorded.
   Future<DictationOutcome?> _fromTake(String session, Future<MicTake> pending, VoidCallback onTranscribing) async {
     _taking = true;
@@ -301,7 +303,7 @@ class LiveCarPorts implements CarPorts {
     final String offline = stripWakePhrase(t.text);
     onTranscribing();
     await _v.keys.load();
-    if (_v.keys.status.value.present) {
+    if (_v.canTranscribe) {
       final DictationOutcome o = await _watch(session, () => _d.adopt(session, path), null);
       switch (o) {
         case DictationText(:final String text):
@@ -314,7 +316,7 @@ class LiveCarPorts implements CarPorts {
         case DictationCancelled():
           return o;
         case DictationFailed(:final PendingTake take):
-          // OpenAI failed after its retries: the offline text goes instead.
+          // The transcription failed after its retries: the offline text goes instead.
           await _d.discard(take.id);
         case DictationNothing():
           break;

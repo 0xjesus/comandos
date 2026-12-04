@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/api/api_client.dart';
+import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/outbox/drafts.dart';
@@ -48,6 +50,74 @@ Synthesizer keyedOrFree({
       throw failed ?? const OpenAiException(OpenAiErrorKind.missingKey);
     };
 
+/// What turns a recording into text. By default it is free: Whisper on the
+/// paired desktop (`POST /stt`). OpenAI transcribes only when the person chose
+/// it ([preferKeyed]) and has a key; when OpenAI fails (no balance…) the
+/// desktop does. OpenAI is never tried without that choice: it is paid.
+/// Throws the desktop's error, else OpenAI's, else `noTranscriber`.
+Transcriber desktopOrKeyed({
+  required Future<String?> Function() key,
+  required Transcriber keyed,
+  required Transcriber? Function() desktop,
+  required bool Function() preferKeyed,
+}) =>
+    (String path, Future<void> abort) async {
+      OpenAiException? failed;
+      if (preferKeyed() && await key() != null) {
+        try {
+          return await keyed(path, abort);
+        } on OpenAiException catch (e) {
+          if (e.kind == OpenAiErrorKind.aborted) rethrow;
+          failed = e;
+        }
+      }
+      final Transcriber? free = desktop();
+      if (free != null) return free(path, abort);
+      throw failed ?? const OpenAiException(OpenAiErrorKind.noTranscriber);
+    };
+
+/// The JSON body of `/stt` carries the audio in base64 and the desktop takes
+/// 20 MB at most: about 7 minutes of Modo auto's WAV, an hour of AAC.
+const int kMaxDesktopAudioBytes = 14 * 1024 * 1024;
+
+/// [path] transcribed by Whisper on the desktop behind [api], as an
+/// [OpenAiException] on failure so dictation retries and keeps the audio the
+/// same way it does with OpenAI.
+Future<String> desktopTranscribe(ComandosApi api, String path, SttLanguage language, Future<void> abort) async {
+  bool aborted = false;
+  unawaited(abort.then((_) => aborted = true));
+  final Uint8List audio;
+  try {
+    audio = await File(path).readAsBytes();
+  } catch (_) {
+    throw const OpenAiException(OpenAiErrorKind.desktopFailed);
+  }
+  if (audio.length > kMaxDesktopAudioBytes) throw const OpenAiException(OpenAiErrorKind.desktopFailed);
+  final bool wav = path.endsWith('.wav');
+  // Whisper runs faster than real time; this covers the upload and a busy desktop.
+  final int seconds = audio.length ~/ (wav ? 32000 : 4000);
+  try {
+    return await api.transcribe(
+      audio: audio,
+      format: wav ? 'wav' : 'm4a',
+      language: language.name,
+      timeout: Duration(seconds: 30 + seconds),
+      cancel: abort,
+    );
+  } on ServerException catch (e) {
+    throw OpenAiException(
+      e.status == 503 ? OpenAiErrorKind.desktopPreparing : OpenAiErrorKind.desktopFailed,
+      status: e.status,
+    );
+  } on NetworkException {
+    throw const OpenAiException(OpenAiErrorKind.desktopOffline);
+  } on RequestTimeoutException {
+    throw OpenAiException(aborted ? OpenAiErrorKind.aborted : OpenAiErrorKind.desktopOffline);
+  } on ApiException catch (e) {
+    throw OpenAiException(OpenAiErrorKind.desktopFailed, status: e.status);
+  }
+}
+
 /// Everything voice, built on FIRST USE (opening a chat with a key, the
 /// settings, or Modo auto), never at app start. Constructing it does no
 /// I/O; the key and settings load on demand, the recorder and player exist
@@ -71,10 +141,19 @@ class VoiceServices {
     late final SpeechService speech;
     final DictationController dictation = DictationController(
       recorder: PackageRecorder(),
-      transcribe: (String path, Future<void> abort) => openai.transcribe(
-        path,
-        SttOptions(model: settings.value.sttModel, language: settings.value.language),
-        abort: abort,
+      transcribe: desktopOrKeyed(
+        key: keys.read,
+        preferKeyed: () => settings.value.transcribeWithOpenAi,
+        keyed: (String path, Future<void> abort) => openai.transcribe(
+          path,
+          SttOptions(model: settings.value.sttModel, language: settings.value.language),
+          abort: abort,
+        ),
+        desktop: () {
+          final ComandosApi? api = _desktop();
+          if (api == null) return null;
+          return (String path, Future<void> abort) => desktopTranscribe(api, path, settings.value.language, abort);
+        },
       ),
       // Recordings wait in app storage (not cache): Android never clears it
       // behind our back, and an untranscribed recording must not vanish.
@@ -82,7 +161,8 @@ class VoiceServices {
       fallback: _appendToDraft,
       precheck: () async {
         await Future.wait(<Future<void>>[keys.load(), settings.load()]);
-        return (await keys.read()) == null ? const OpenAiException(OpenAiErrorKind.missingKey).userMessage : null;
+        if (_desktop() != null || (await keys.read()) != null) return null;
+        return const OpenAiException(OpenAiErrorKind.noTranscriber).userMessage;
       },
       beforeRecord: () async {
         await speech.stop(); // recording stops read-aloud first
@@ -98,7 +178,7 @@ class VoiceServices {
         preferKeyed: () => settings.value.readWithOpenAi,
         keyed: (String text, Future<void> abort) => openai.speech(text, tts(), abort: abort),
         edge: () {
-          final ComandosApi? api = sl.maybe<Connection>()?.api;
+          final ComandosApi? api = _desktop();
           final String voice = settings.value.carVoice;
           if (api == null || voice.isEmpty) return null;
           return (String text) =>
@@ -153,9 +233,16 @@ class VoiceServices {
     return () => v ??= f();
   }
 
+  /// The paired desktop's API, or null when the phone is not paired.
+  static ComandosApi? _desktop() => sl.maybe<Connection>()?.api;
+
+  /// Something can turn a recording into text: the paired desktop (free
+  /// Whisper) or an OpenAI key.
+  bool get canTranscribe => _desktop() != null || keys.status.value.present;
+
   /// `GET /voice/openai-key` of the paired desktop: its key, or null.
   static Future<String?> _desktopKey() async {
-    final ComandosApi? api = sl.maybe<Connection>()?.api;
+    final ComandosApi? api = _desktop();
     if (api == null) return null;
     final ApiResponse r = await api.request('GET', '/voice/openai-key');
     final Object? json = r.ok ? r.json : null;

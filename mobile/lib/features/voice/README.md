@@ -1,7 +1,13 @@
 # voice
 
-Dictation (mic → text in the composer) through the OpenAI API with the person's
-own key, and read-aloud, which is free by default: Edge's voice rendered by the
+Dictation (mic → text in the composer), free by default: Whisper on the paired
+desktop (`POST /stt`, `desktopOrKeyed` in `voice_services.dart`; the server side
+is `crates/comandos-server/src/dash/native/stt.rs`, whisper.cpp with
+large-v3-turbo q5_0, downloaded once to `~/.local/share/comandos/models/`).
+OpenAI transcribes only with «Transcribir con OpenAI» on and a key (the desktop
+takes over when OpenAI fails); without that choice OpenAI is never tried, it is
+paid. The mic shows when the phone is paired or has a key. Read-aloud is free
+by default too: Edge's voice rendered by the
 paired desktop (`POST /tts`, `keyedOrFree` in `voice_services.dart`). OpenAI's
 voice reads only with «Leer con la voz de OpenAI» on in Ajustes › Voz (Edge takes
 over when OpenAI fails), and the phone's own voice when nothing else answers. Nothing here runs at app start: `registerVoice()` registers empty
@@ -12,8 +18,16 @@ The web chat and the desktop chat have the same «Leer» on each answer
 own voice where there is one.
 
 Modo auto speaks with Edge or the phone's voice (free), never OpenAI's. What
-is said to it after «OK ComandOS» goes through this same dictation (OpenAI
-transcription); without a key, the phone's recognizer (`car/on_device.dart`).
+is said to it after «OK ComandOS» goes through this same dictation (Whisper on
+the desktop); when that fails, or nothing can transcribe, what the phone's
+offline recognizer heard (`car/on_device.dart`).
+
+`/stt` takes JSON `{"audio": base64, "format": "m4a"|"wav", "language"}` (the
+server admits 20 MB bodies, so takes over 14 MB skip it) and answers
+`{"text"}`; 503 while the model downloads. It shrinks Whisper's encoder window
+to the audio (`audio_ctx`): a 6 s phrase takes ~2.5 s on 16 CPU threads
+instead of ~10 s, and drops Whisper's subtitle ghosts («Gracias por
+ver el video», «...») so silence gives no text.
 
 | File | What |
 |---|---|

@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:comandos_mobile/features/voice/dictation.dart';
 import 'package:comandos_mobile/features/voice/openai_client.dart';
 import 'package:comandos_mobile/features/voice/speech.dart';
 import 'package:comandos_mobile/features/voice/voice_services.dart';
@@ -80,5 +81,68 @@ void main() {
     final Synthesizer alone = keyedOrFree(key: () async => 'sk-x', preferKeyed: () => true, keyed: broke, edge: () => null);
     await expectLater(
         alone('hola', never), throwsA(isA<OpenAiException>().having((OpenAiException e) => e.kind, 'kind', OpenAiErrorKind.quota)));
+  });
+
+  group('dictation', () {
+    Matcher kind(OpenAiErrorKind k) =>
+        throwsA(isA<OpenAiException>().having((OpenAiException e) => e.kind, 'kind', k));
+
+    test('by default the desktop transcribes and OpenAI is never asked, even with a key', () async {
+      bool paid = false;
+      final Transcriber t = desktopOrKeyed(
+        key: () async => 'sk-x',
+        preferKeyed: () => false,
+        keyed: (String path, Future<void> abort) async {
+          paid = true;
+          return 'openai';
+        },
+        desktop: () => (String path, Future<void> abort) async => 'whisper',
+      );
+      expect(await t('take.m4a', never), 'whisper');
+      expect(paid, isFalse);
+    });
+
+    test('OpenAI chosen but out of balance: the desktop transcribes', () async {
+      final Transcriber t = desktopOrKeyed(
+        key: () async => 'sk-x',
+        preferKeyed: () => true,
+        keyed: (String path, Future<void> abort) async => throw const OpenAiException(OpenAiErrorKind.quota),
+        desktop: () => (String path, Future<void> abort) async => 'whisper',
+      );
+      expect(await t('take.m4a', never), 'whisper');
+    });
+
+    test('a desktop failure is said as the desktop\'s, not OpenAI\'s', () async {
+      final Transcriber t = desktopOrKeyed(
+        key: () async => null,
+        preferKeyed: () => true,
+        keyed: (String path, Future<void> abort) async => 'openai',
+        desktop: () => (String path, Future<void> abort) async =>
+            throw const OpenAiException(OpenAiErrorKind.desktopPreparing),
+      );
+      await expectLater(t('take.m4a', never), kind(OpenAiErrorKind.desktopPreparing));
+      expect(const OpenAiException(OpenAiErrorKind.desktopPreparing).retryable, isFalse);
+      expect(const OpenAiException(OpenAiErrorKind.desktopOffline).retryable, isTrue);
+    });
+
+    test('nothing paired and no key: it says what is missing', () async {
+      final Transcriber t = desktopOrKeyed(
+        key: () async => null,
+        preferKeyed: () => false,
+        keyed: (String path, Future<void> abort) async => 'openai',
+        desktop: () => null,
+      );
+      await expectLater(t('take.m4a', never), kind(OpenAiErrorKind.noTranscriber));
+    });
+
+    test('paired only to OpenAI: its own error stays when there is no desktop', () async {
+      final Transcriber t = desktopOrKeyed(
+        key: () async => 'sk-x',
+        preferKeyed: () => true,
+        keyed: (String path, Future<void> abort) async => throw const OpenAiException(OpenAiErrorKind.quota),
+        desktop: () => null,
+      );
+      await expectLater(t('take.m4a', never), kind(OpenAiErrorKind.quota));
+    });
   });
 }

@@ -18,7 +18,8 @@ import 'voice_services.dart';
 // the send button, read-aloud is one more button next to «Copiar». The voice
 // engine (dictation, speech, settings) is unchanged.
 
-/// Composer mic: tap to record, tap again to stop. Hidden without a key.
+/// Composer mic: tap to record, tap again to stop. Hidden only when nothing
+/// can transcribe (no paired desktop and no key).
 class DictationMic extends StatelessWidget {
   const DictationMic({super.key, required this.owner});
 
@@ -31,7 +32,7 @@ class DictationMic extends StatelessWidget {
     return ValueListenableBuilder<KeyStatus>(
       valueListenable: v.keys.status,
       builder: (BuildContext context, KeyStatus k, Widget? _) {
-        if (!k.present) return const SizedBox.shrink();
+        if (!v.canTranscribe) return const SizedBox.shrink();
         return ListenableBuilder(
           listenable: v.dictation,
           builder: (BuildContext context, Widget? _) {
@@ -112,7 +113,7 @@ class _DictationPanelState extends State<DictationPanel> {
   }
 
   void _onKey() {
-    if (_v.keys.status.value.present) unawaited(_v.dictation.load());
+    if (_v.canTranscribe) unawaited(_v.dictation.load());
   }
 
   @override

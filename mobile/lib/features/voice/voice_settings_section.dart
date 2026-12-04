@@ -149,8 +149,8 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
       builder: (BuildContext c) => AlertDialog(
         backgroundColor: Orbita.panel,
         title: const Text('¿Quitar la llave de OpenAI?'),
-        content: const Text('El dictado y la lectura en voz alta dejan de funcionar hasta que '
-            'guardes otra.'),
+        content: const Text('El dictado y «Leer» siguen funcionando gratis con tu equipo '
+            '(Whisper y la voz de Edge).'),
         actions: <Widget>[
           TextButton(onPressed: () => Navigator.of(c).pop(false), child: const Text('Cancelar')),
           TextButton(
@@ -186,8 +186,10 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Text(
-                'Lo que dictas (el audio) y el texto que se lee en voz alta se envían a OpenAI '
-                'y se cobran a tu llave. La voz que oyes la genera una IA.',
+                'Gratis por defecto: lo que dictas lo transcribe tu equipo con Whisper (el audio no '
+                'sale de tu casa) y «Leer» usa la voz de Edge. La llave de OpenAI es opcional y de '
+                'pago: úsala solo si activas abajo «Transcribir con OpenAI» o «Leer con la voz de '
+                'OpenAI». La voz que oyes la genera una IA.',
                 style: TextStyle(color: Orbita.dim, fontSize: 13),
               ),
             ),
@@ -200,7 +202,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                       : 'Sin llave de OpenAI'),
               subtitle: k.present
                   ? null
-                  : const Text('En tu equipo: qrencode -t ansiutf8 "\$OPENAI_API_KEY" y escanéala.'),
+                  : const Text('Opcional. En tu equipo: qrencode -t ansiutf8 "\$OPENAI_API_KEY" y escanéala.'),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -243,8 +245,16 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               (SttLanguage l) => l.label,
               (SttLanguage l) => _set((VoiceSettings x) => x.copyWith(language: l)),
             ),
+            SwitchListTile(
+              title: const Text('Transcribir con OpenAI'),
+              subtitle: Text(s.transcribeWithOpenAi
+                  ? 'Usa tu llave (de pago). Si OpenAI falla, transcribe tu equipo con Whisper.'
+                  : 'Apagado: transcribe tu equipo con Whisper, gratis.'),
+              value: s.transcribeWithOpenAi,
+              onChanged: (bool on) => _set((VoiceSettings x) => x.copyWith(transcribeWithOpenAi: on)),
+            ),
             _choice<String>(
-              'Modelo de dictado',
+              'Modelo de dictado (OpenAI)',
               s.sttModel,
               kSttModels,
               (String m) => m == kDefaultSttModel ? '$m (recomendado)' : m,
@@ -315,7 +325,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                 'pasa por Microsoft. Si Edge falla, habla la voz del teléfono, que no sale del teléfono. '
                 '«OK ComandOS» se escucha en el teléfono, sin internet, y lo que le dices después se graba sin '
                 'cortarte: termina cuando dejas de decir palabras. Se transcribe igual que el dictado del chat '
-                '(OpenAI, con tu llave); sin llave, o si OpenAI falla, vale lo que entendió el teléfono.',
+                '(Whisper en tu equipo, gratis); si tu equipo no responde, vale lo que entendió el teléfono.',
                 style: TextStyle(color: Orbita.dim, fontSize: 12.5, height: 1.35),
               ),
             ),

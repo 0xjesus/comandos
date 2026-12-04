@@ -64,6 +64,7 @@ class VoiceSettings {
     this.continuous = false,
     this.carVoice = kDefaultCarVoice,
     this.readWithOpenAi = false,
+    this.transcribeWithOpenAi = false,
     this.silenceSeconds = 3.0,
     this.autoReadSessions = const <String>{},
     this.lastRead = const <String, String>{},
@@ -90,6 +91,10 @@ class VoiceSettings {
   /// «Leer» with OpenAI's voice (the person's key, paid). Off by default: the
   /// free Edge voice reads, like in Modo auto.
   final bool readWithOpenAi;
+
+  /// Dictation transcribed by OpenAI (the person's key, paid). Off by default:
+  /// Whisper on the paired desktop transcribes for free.
+  final bool transcribeWithOpenAi;
 
   /// Modo auto: the silence that ends the person's turn.
   final double silenceSeconds;
@@ -118,6 +123,7 @@ class VoiceSettings {
     bool? continuous,
     String? carVoice,
     bool? readWithOpenAi,
+    bool? transcribeWithOpenAi,
     double? silenceSeconds,
     Set<String>? autoReadSessions,
     Map<String, String>? lastRead,
@@ -132,6 +138,7 @@ class VoiceSettings {
         continuous: continuous ?? this.continuous,
         carVoice: carVoice ?? this.carVoice,
         readWithOpenAi: readWithOpenAi ?? this.readWithOpenAi,
+        transcribeWithOpenAi: transcribeWithOpenAi ?? this.transcribeWithOpenAi,
         silenceSeconds: silenceSeconds ?? this.silenceSeconds,
         autoReadSessions: autoReadSessions ?? this.autoReadSessions,
         lastRead: lastRead ?? this.lastRead,
@@ -148,6 +155,7 @@ class VoiceSettings {
         'continuous': continuous,
         'carVoice': carVoice,
         'readWithOpenAi': readWithOpenAi,
+        'transcribeWithOpenAi': transcribeWithOpenAi,
         'silenceSeconds': silenceSeconds,
         'autoReadSessions': autoReadSessions.toList(),
         'lastRead': lastRead,
@@ -177,6 +185,7 @@ class VoiceSettings {
           ? json['carVoice'] as String
           : kDefaultCarVoice,
       readWithOpenAi: json['readWithOpenAi'] == true,
+      transcribeWithOpenAi: json['transcribeWithOpenAi'] == true,
       silenceSeconds: dbl('silenceSeconds', 3.0).clamp(1.0, 6.0),
       autoReadSessions: sessions is List ? <String>{for (final Object? s in sessions) if (s is String) s} : const <String>{},
       lastRead: last is Map

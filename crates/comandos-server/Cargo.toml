@@ -40,6 +40,11 @@ regex = "=1.13.1"
 # El color de un ícono de proyecto (`project_icons`): ya está en el árbol vía gtk/webkit.
 png = "=0.18.1"
 
+# `/stt`: el dictado del teléfono, gratis en este equipo (whisper.cpp, CPU).
+whisper-rs = "=0.16.0"
+# Lee el .m4a (AAC) del dictado y el .wav del Modo auto para Whisper.
+symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "isomp4", "wav", "pcm"] }
+
 pulldown-cmark = "=0.13.4"
 ammonia = "=4.2.0"
 linkify = "=0.11.0"

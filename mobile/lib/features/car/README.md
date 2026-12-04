@@ -20,10 +20,10 @@ orchestrator call.
    new words were heard for the silence set in Ajustes › Voz (3 s by default,
    1–6 s), or empty after 8 s without words; 10 minutes at most. Pauses
    shorter than the silence never cut it.
-3. The recording is transcribed like the chat's dictation (OpenAI with the
-   person's key, same retries) and the wake phrase is taken off the text.
-   Without a key, or if OpenAI fails or hears nothing, what the phone heard
-   offline is the text: a turn in which words were heard is never dropped.
+3. The recording is transcribed like the chat's dictation (Whisper on the
+   desktop, free, or OpenAI when chosen; same retries) and the wake phrase is
+   taken off the text. When nothing can transcribe, or it fails or hears
+   nothing, what the phone heard offline is the text: a turn in which words were heard is never dropped.
    A turn without words (silence, road noise) is dropped without transcribing.
 4. The text goes to the orchestrator through the outbox; its answer is read
    aloud WHOLE (not the chat's read mode), in chunks, with Edge (free; the next
