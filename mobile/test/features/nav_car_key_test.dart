@@ -7,11 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Widget _bar({VoidCallback? onCar, VoidCallback? onRemote, VoidCallback? onNews, VoidCallback? onSettings}) =>
+Widget _bar({VoidCallback? onCar, VoidCallback? onNews, VoidCallback? onSettings}) =>
     MaterialApp(
       home: Scaffold(
         body: NavKeys(
-          onRemote: onRemote,
           onNews: onNews,
           onSettings: onSettings,
           panelOpen: false,
@@ -48,7 +47,7 @@ void main() {
     expect(find.byKey(const ValueKey<String>('tab-car')), findsNothing);
   });
 
-  testWidgets('Remoto, Resúmenes, the clock and Ajustes sit in the gap of the top row',
+  testWidgets('the clock, Resúmenes and Ajustes sit in the gap of the top row, keys as big as the rest',
       (WidgetTester tester) async {
     // The Moto G: 1080 px at 2.5 → 432 dp, with Ponerse al día and Modo auto.
     tester.view.physicalSize = const Size(1080, 2400);
@@ -66,17 +65,20 @@ void main() {
           onOpen: () {},
           onCar: () {},
           onCatchUp: () {},
-          onRemote: () => taps.add('remote'),
           onNews: () => taps.add('news'),
           onSettings: () => taps.add('settings'),
         ),
       ),
     ));
     expect(tester.takeException(), isNull);
-    for (final String k in <String>['btn-remote', 'btn-news', 'btn-settings']) {
+    for (final String k in <String>['btn-news', 'btn-settings']) {
       await tester.tap(find.byKey(ValueKey<String>(k)));
     }
-    expect(taps, <String>['remote', 'news', 'settings']);
+    expect(taps, <String>['news', 'settings']);
+    expect(find.byKey(const ValueKey<String>('btn-remote')), findsNothing);
+    final Size plusKey = tester.getSize(find.byKey(const ValueKey<String>('tab-new')));
+    expect(tester.getSize(find.byKey(const ValueKey<String>('btn-news'))), plusKey);
+    expect(tester.getSize(find.byKey(const ValueKey<String>('btn-settings'))), plusKey);
     expect(find.byType(WebClock), findsOneWidget);
     // On one line: as tall as one line of its 12 px text.
     expect(tester.getSize(find.descendant(of: find.byType(WebClock), matching: find.byType(Text))).height,
@@ -84,7 +86,7 @@ void main() {
     // Between «+» and Ponerse al día, clear of both.
     final double plus = tester.getRect(find.byKey(const ValueKey<String>('tab-new'))).right;
     final double deck = tester.getRect(find.byKey(const ValueKey<String>('tab-catchup'))).left;
-    expect(tester.getRect(find.byKey(const ValueKey<String>('btn-remote'))).left, greaterThanOrEqualTo(plus + 4));
+    expect(tester.getRect(find.byType(WebClock)).left, greaterThanOrEqualTo(plus + 4));
     expect(tester.getRect(find.byKey(const ValueKey<String>('btn-settings'))).right, lessThanOrEqualTo(deck - 4));
   });
 
@@ -92,7 +94,7 @@ void main() {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3; // 360 dp
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(_bar(onCar: () {}, onRemote: () {}, onNews: () {}, onSettings: () {}));
+    await tester.pumpWidget(_bar(onCar: () {}, onNews: () {}, onSettings: () {}));
     expect(tester.takeException(), isNull);
     expect(find.byType(WebClock), findsNothing);
     expect(find.byKey(const ValueKey<String>('btn-settings')), findsOneWidget);

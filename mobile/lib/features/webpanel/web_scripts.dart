@@ -1,6 +1,6 @@
 // Pure Dart: the few lines of JavaScript the app runs in the dashboard pages
 // after they load. They never contain the token and talk back only through the
-// `ComandosApp` channel with tiny JSON messages ({t: open|closed|fail|ready|term|phone}).
+// `ComandosApp` channel with tiny JSON messages ({t: open|closed|fail|ready|term|phone|remote}).
 
 import 'dart:convert';
 
@@ -33,7 +33,7 @@ String panelScript(WebPanel panel) {
       shown = 'el.classList.contains("open")';
       final String request = name == 'settings' ? '{panel:"settings",tab:""}' : '{panel:"$name"}';
       open = 'if(typeof openCenterPanel==="function"&&window.CENTER_PANELS){called=true;openCenterPanel($request);}';
-      if (panel == WebPanel.settings) extra = _phoneTab;
+      if (panel == WebPanel.settings) extra = _appTabs;
     case WebPanel.news:
       // `?panel=news&news=` opens the latest summary by itself.
       sel = '#news-reader';
@@ -68,16 +68,27 @@ String panelScript(WebPanel panel) {
       '}catch(e){clearInterval(timer);send({t:"fail"});}},250);})();';
 }
 
-/// In Ajustes, a last tab «Este teléfono» (`.mtab`, a phone mark) that asks the
-/// app for its own settings ({t:'phone'}): voz, avisos, pendientes, vinculación.
-const String _phoneTab = 'if(!document.getElementById("mtab-phone")){'
+/// In Ajustes, two last tabs (`.mtab`) that the app handles itself: «Remoto»
+/// ({t:'remote'}, its own panel) and «Este teléfono» ({t:'phone'}, the phone's
+/// settings: voz, avisos, pendientes, vinculación).
+String _appTab(String id, String label, String svg, String message) =>
+    'if(!document.getElementById("$id")){'
     'var tabs=el.querySelector(".mtabs");if(tabs){var b=document.createElement("button");'
-    'b.type="button";b.className="mtab";b.id="mtab-phone";'
-    'b.innerHTML=\'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></svg> Este teléfono\';'
-    'b.addEventListener("click",function(e){e.preventDefault();e.stopPropagation();send({t:"phone"});},true);'
+    'b.type="button";b.className="mtab";b.id="$id";'
+    'b.innerHTML=${jsonEncode('<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">$svg</svg> $label')};'
+    'b.addEventListener("click",function(e){e.preventDefault();e.stopPropagation();send({t:"$message"});},true);'
     'tabs.appendChild(b);}}';
+
+final String _appTabs = _appTab(
+      'mtab-remote',
+      'Remoto',
+      '<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/>'
+          '<path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>',
+      'remote',
+    ) +
+    _appTab('mtab-phone', 'Este teléfono', '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>',
+        'phone');
 
 /// After the terminal page loads: forward what it says to a parent
 /// (`source: "comandos-term"`; top-level, its parent is itself) and report
@@ -141,7 +152,7 @@ class PageMessage {
   final bool selecting;
   final String pane;
 
-  static const Set<String> _kinds = <String>{'open', 'closed', 'fail', 'ready', 'term', 'phone'};
+  static const Set<String> _kinds = <String>{'open', 'closed', 'fail', 'ready', 'term', 'phone', 'remote'};
 
   static PageMessage? parse(String raw) {
     if (raw.length > 2048) return null;

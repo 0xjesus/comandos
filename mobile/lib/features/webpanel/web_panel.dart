@@ -106,6 +106,8 @@ class _WebPanelScreenState extends State<WebPanelScreen> {
         _fail();
       case 'phone':
         AppNavigator.openSettings();
+      case 'remote':
+        openWebPanel(context, WebPanel.remote);
     }
   }
 

@@ -166,6 +166,7 @@ void main() {
       expect(PageMessage.parse('{"t":"term","pane":"%1;x"}')!.pane, '');
       expect(PageMessage.parse('{"t":"term","pane":"%12"}')!.pane, '%12');
       expect(PageMessage.parse('{"t":"phone"}')!.t, 'phone');
+      expect(PageMessage.parse('{"t":"remote"}')!.t, 'remote');
       expect(PageMessage.parse('{"t":"eval"}'), isNull);
       expect(PageMessage.parse('nope'), isNull);
       expect(PageMessage.parse('[1]'), isNull);
@@ -182,9 +183,10 @@ void main() {
       expect(panelScript(WebPanel.remote), contains('openCenterPanel({panel:"remote"})'));
       expect(panelScript(WebPanel.snippets), contains('openSnippets()'));
       expect(panelScript(WebPanel.news), contains('#news-reader'));
-      // Ajustes ends with «Este teléfono» (the phone's own settings); no other panel has it.
+      // Ajustes ends with «Remoto» and «Este teléfono» (the phone's own settings); no other panel has them.
       expect(panelScript(WebPanel.settings), contains('Este teléfono'));
       expect(panelScript(WebPanel.settings), contains('send({t:"phone"})'));
+      expect(panelScript(WebPanel.settings), contains('send({t:"remote"})'));
       expect(panelScript(WebPanel.remote), isNot(contains('mtab-phone')));
       expect(terminalScript(), contains('__comandosTerm'));
       expect(postToPage(kDockMessage), 'window.postMessage({"source":"comandos","type":"dock","on":true},location.origin);');

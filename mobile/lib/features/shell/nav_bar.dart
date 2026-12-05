@@ -18,8 +18,8 @@ import 'top_bar.dart' show WebClock;
 /// `#app-navigation` at phone width (max-width:747px): one row of 42 px keys —
 /// panel, «+» … chat/terminal, «Ver todas las sesiones» — with the tab chips
 /// (`#tabbar`) on their own scrolling row underneath. The gap between «+» and
-/// the right-hand keys holds the quiet tools (Remoto, Resúmenes, the clock and
-/// Ajustes), so the panel needs no toolbar row of its own.
+/// the right-hand keys holds the clock, Resúmenes and Ajustes (Remoto is a tab
+/// of Ajustes), so the panel needs no toolbar row of its own.
 class NavKeys extends StatelessWidget {
   const NavKeys({
     super.key,
@@ -32,10 +32,8 @@ class NavKeys extends StatelessWidget {
     this.onCar,
     this.onCatchUp,
     this.catchUpOn = false,
-    this.onRemote,
     this.onNews,
     this.onSettings,
-    this.remoteOn = false,
   });
 
   final bool panelOpen;
@@ -52,13 +50,9 @@ class NavKeys extends StatelessWidget {
   final VoidCallback? onCatchUp;
   final bool catchUpOn;
 
-  /// The quiet tools between «+» and the right-hand keys: each hidden when null.
-  final VoidCallback? onRemote;
+  /// Resúmenes and Ajustes between «+» and the right-hand keys: each hidden when null.
   final VoidCallback? onNews;
   final VoidCallback? onSettings;
-
-  /// `#btn-remote.on`: remote access is on (`/remote-state` → `remoteOn`).
-  final bool remoteOn;
 
   static Widget _key({
     required WebIconData icon,
@@ -108,12 +102,7 @@ class NavKeys extends StatelessWidget {
             onTap: onNew,
           ),
           Expanded(
-            child: NavTools(
-              onRemote: onRemote,
-              onNews: onNews,
-              onSettings: onSettings,
-              remoteOn: remoteOn,
-            ),
+            child: NavTools(onNews: onNews, onSettings: onSettings),
           ),
           if (onCatchUp != null) ...<Widget>[
             _key(
@@ -160,22 +149,21 @@ class NavKeys extends StatelessWidget {
   }
 }
 
-/// Remoto, Resúmenes, the clock and Ajustes in the gap of the top row: bare
-/// icons (no key face, so they stay quieter than the 42 px keys), centred. When
-/// the gap is too narrow the clock goes first (the phone's status bar has the
-/// time), then Resúmenes, then Remoto; Ajustes always stays.
+/// The clock, Resúmenes and Ajustes in the gap of the top row: the two keys
+/// are the same 42 px keys as the rest of the row, the clock bare text before
+/// them. When the gap is too narrow the clock goes first (the phone's status bar
+/// has the time), then Resúmenes; Ajustes always stays.
 class NavTools extends StatelessWidget {
-  const NavTools({super.key, this.onRemote, this.onNews, this.onSettings, this.remoteOn = false});
+  const NavTools({super.key, this.onNews, this.onSettings});
 
-  final VoidCallback? onRemote;
   final VoidCallback? onNews;
   final VoidCallback? onSettings;
-  final bool remoteOn;
 
-  /// Width of each icon's touch area (the row's full 46 px tall).
-  static const double slot = 30;
+  /// A key of the row and the space between two of them.
+  static const double keySize = 42;
+  static const double gap = 6;
 
-  /// Kept free on each side, so the tools never touch «+» or the right keys.
+  /// Least room on each side of the group (the row's own gap is 6).
   static const double margin = 4;
 
   @override
@@ -185,39 +173,34 @@ class NavTools extends StatelessWidget {
       final double clockWidth = WebClock.width(context);
       bool clock = onSettings != null;
       VoidCallback? news = onNews;
-      VoidCallback? remote = onRemote;
-      double need() =>
-          <VoidCallback?>[remote, news, onSettings].where((VoidCallback? f) => f != null).length * slot +
-          (clock ? clockWidth : 0);
+      double need() {
+        final int keys = <VoidCallback?>[news, onSettings].where((VoidCallback? f) => f != null).length;
+        return keys * keySize + (keys > 1 ? gap : 0) + (clock ? clockWidth + 2 : 0);
+      }
+
       if (need() > room) clock = false;
       if (need() > room) news = null;
-      if (need() > room) remote = null;
       return Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
-          if (remote != null)
-            _NavTool(
-              key: const ValueKey<String>('btn-remote'),
-              icon: WebIcons.smartphone,
-              size: 17,
-              tooltip: remoteOn ? 'Remoto (activo)' : 'Remoto',
-              ink: remoteOn ? Orbita.done : Orbita.dim,
-              onTap: remote,
-            ),
+          if (clock) ...<Widget>[
+            SizedBox(width: clockWidth, child: const Center(child: WebClock())),
+            const SizedBox(width: 2),
+          ],
           if (news != null)
-            _NavTool(
+            NavKeys._key(
               key: const ValueKey<String>('btn-news'),
               icon: WebIcons.sparkles,
-              size: 16,
+              iconSize: 18,
               tooltip: 'Resúmenes',
               onTap: news,
             ),
-          if (clock) SizedBox(width: clockWidth, child: const Center(child: WebClock())),
+          if (news != null && onSettings != null) const SizedBox(width: gap),
           if (onSettings != null)
-            _NavTool(
+            NavKeys._key(
               key: const ValueKey<String>('btn-settings'),
               icon: WebIcons.settings,
-              size: 17,
+              iconSize: 19,
               tooltip: 'Ajustes',
               onTap: onSettings!,
             ),
@@ -225,60 +208,6 @@ class NavTools extends StatelessWidget {
       );
     });
   }
-}
-
-class _NavTool extends StatefulWidget {
-  const _NavTool({
-    super.key,
-    required this.icon,
-    required this.size,
-    required this.tooltip,
-    required this.onTap,
-    this.ink = Orbita.dim,
-  });
-
-  final WebIconData icon;
-  final double size;
-  final String tooltip;
-  final VoidCallback onTap;
-  final Color ink;
-
-  @override
-  State<_NavTool> createState() => _NavToolState();
-}
-
-class _NavToolState extends State<_NavTool> {
-  bool _down = false;
-
-  void _set(bool v) {
-    if (_down != v && mounted) setState(() => _down = v);
-  }
-
-  @override
-  Widget build(BuildContext context) => Tooltip(
-        message: widget.tooltip,
-        child: Semantics(
-          button: true,
-          label: widget.tooltip,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: (_) => _set(true),
-            onTapUp: (_) => _set(false),
-            onTapCancel: () => _set(false),
-            onTap: widget.onTap,
-            child: SizedBox(
-              width: NavTools.slot,
-              height: 46,
-              child: Center(
-                child: Opacity(
-                  opacity: _down ? .55 : 1,
-                  child: WebIcon(widget.icon, size: widget.size, color: widget.ink),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
 }
 
 /// `#tabbar` on a phone: a strip of 44 px pill chips that slides sideways, with a

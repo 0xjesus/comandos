@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../../app_navigator.dart';
 import '../../core/api/api_errors.dart';
-import '../../core/api/api_response.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
@@ -64,7 +63,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
   final CatchUp _catchUp = CatchUp();
   Timer? _advance;
   bool _covered = false;
-  bool _remoteOn = false;
   String? _seenFor;
 
   bool get _visible => _appVisible.value && !_covered;
@@ -79,7 +77,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
     _feed.addListener(_onFeed);
     _syncVisible();
     unawaited(_shell.restore());
-    unawaited(_loadRemote());
   }
 
   @override
@@ -152,16 +149,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
     final bool fresh = _seenFor != on;
     _seenFor = on;
     _feed.markSeen(on, onlyIfNew: !(force && fresh));
-  }
-
-  Future<void> _loadRemote() async {
-    try {
-      final ApiResponse? r = await sl.get<Connection>().api?.request('GET', '/remote-state');
-      final bool on = r != null && r.ok && r.map['remoteOn'] == true;
-      if (mounted && on != _remoteOn) setState(() => _remoteOn = on);
-    } catch (_) {
-      // The key just stays unlit.
-    }
   }
 
   // ---- actions ------------------------------------------------------------
@@ -320,8 +307,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       onCar: sl.maybe<CarMode>() == null
                           ? null
                           : () => unawaited(CarMode.open(context, session: _shell.active, pane: _shell.pane)),
-                      remoteOn: _remoteOn,
-                      onRemote: () => openWebPanel(context, WebPanel.remote),
                       onNews: () => openWebPanel(context, WebPanel.news),
                       onSettings: () => openWebPanel(context, WebPanel.settings),
                     ),
