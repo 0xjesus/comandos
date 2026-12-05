@@ -29,10 +29,8 @@ import 'nav_bar.dart';
 import 'peek_card.dart';
 import 'session_switcher.dart';
 import 'shell_controller.dart';
-import 'shell_menu.dart';
 import 'side_panel.dart';
 import 'tabs_controller.dart';
-import 'top_bar.dart';
 
 /// The whole app once paired: a native copy of the ComandOS mobile web page.
 ///
@@ -62,7 +60,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
   late final TabsController _tabs = TabsController(sl.get<Connection>());
   final AppVisibility _appVisible = sl.get<AppVisibility>();
   final ProjectIcons? _icons = ProjectIcons.current;
-  final GlobalKey _menuKey = GlobalKey();
   final GlobalKey _navKey = GlobalKey();
   final CatchUp _catchUp = CatchUp();
   Timer? _advance;
@@ -267,29 +264,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
     unawaited(showPeekCard(context, entry: e, now: now, top: top, onOpen: () => _open(session, pane: e.pane)));
   }
 
-  void _menu() {
-    final Outbox outbox = sl.get<Outbox>();
-    final int pending = outbox.pendingCount + outbox.attentionCount;
-    unawaited(showShellMenu(
-      context,
-      anchor: _menuKey,
-      // Like the desktop: Apariencia lives in Ajustes (⚙), and the old web
-      // entries (Soberanía, Todas las sesiones, Perfiles, Uso de herramientas) are
-      // gone. Only the phone's own extras stay here.
-      rows: const <MenuAction>[],
-      groups: <List<MenuAction>>[
-        <MenuAction>[
-          MenuAction('Modo auto', () => CarMode.open(context, session: _shell.active, pane: _shell.pane)),
-          MenuAction('Voz y lectura', AppNavigator.openSettings),
-          MenuAction('Avisos en segundo plano', AppNavigator.openSettings),
-          MenuAction('Mensajes pendientes', AppNavigator.openSettings,
-              detail: pending == 0 ? null : '$pending'),
-          MenuAction('Vincular o desvincular', AppNavigator.openSettings),
-        ],
-      ],
-    ));
-  }
-
   /// The split and model of the open session the phone talks to.
   String? _activeDetail() {
     final String? a = _shell.panelOpen ? null : _shell.active;
@@ -346,6 +320,10 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       onCar: sl.maybe<CarMode>() == null
                           ? null
                           : () => unawaited(CarMode.open(context, session: _shell.active, pane: _shell.pane)),
+                      remoteOn: _remoteOn,
+                      onRemote: () => openWebPanel(context, WebPanel.remote),
+                      onNews: () => openWebPanel(context, WebPanel.news),
+                      onSettings: () => openWebPanel(context, WebPanel.settings),
                     ),
                   ),
                   ListenableBuilder(
@@ -389,14 +367,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SideTopBar(
-          menuKey: _menuKey,
-          remoteOn: _remoteOn,
-          onMenu: _menu,
-          onRemote: () => openWebPanel(context, WebPanel.remote),
-          onNews: () => openWebPanel(context, WebPanel.news),
-          onSettings: () => openWebPanel(context, WebPanel.settings),
-        ),
         Expanded(
           child: SidePanelBody(
             feed: _feed,

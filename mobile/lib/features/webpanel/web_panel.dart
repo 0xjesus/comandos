@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart' show Material, MaterialType;
 import 'package:flutter/widgets.dart';
 
+import '../../app_navigator.dart';
 import '../../core/config/paired_server.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
@@ -103,6 +104,8 @@ class _WebPanelScreenState extends State<WebPanelScreen> {
         _close();
       case 'fail':
         _fail();
+      case 'phone':
+        AppNavigator.openSettings();
     }
   }
 

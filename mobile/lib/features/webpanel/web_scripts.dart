@@ -1,6 +1,6 @@
 // Pure Dart: the few lines of JavaScript the app runs in the dashboard pages
 // after they load. They never contain the token and talk back only through the
-// `ComandosApp` channel with tiny JSON messages ({t: open|closed|fail|ready|term}).
+// `ComandosApp` channel with tiny JSON messages ({t: open|closed|fail|ready|term|phone}).
 
 import 'dart:convert';
 
@@ -23,6 +23,7 @@ String panelScript(WebPanel panel) {
   final String shown;
   String open = '';
   String style = '';
+  String extra = '';
   switch (panel) {
     case WebPanel.settings:
     case WebPanel.servers:
@@ -32,6 +33,7 @@ String panelScript(WebPanel panel) {
       shown = 'el.classList.contains("open")';
       final String request = name == 'settings' ? '{panel:"settings",tab:""}' : '{panel:"$name"}';
       open = 'if(typeof openCenterPanel==="function"&&window.CENTER_PANELS){called=true;openCenterPanel($request);}';
+      if (panel == WebPanel.settings) extra = _phoneTab;
     case WebPanel.news:
       // `?panel=news&news=` opens the latest summary by itself.
       sel = '#news-reader';
@@ -60,11 +62,22 @@ String panelScript(WebPanel panel) {
       'var timer=setInterval(function(){try{'
       'var el=document.querySelector(${jsonEncode(sel)});'
       'if(!called&&el){$open}'
-      'if(el&&($shown)){if(!opened){opened=true;send({t:"open"});}}'
+      'if(el&&($shown)){$extra if(!opened){opened=true;send({t:"open"});}}'
       'else if(opened){clearInterval(timer);send({t:"closed"});}'
       'else if(Date.now()-t0>$limit){clearInterval(timer);send({t:"fail"});}'
       '}catch(e){clearInterval(timer);send({t:"fail"});}},250);})();';
 }
+
+/// In Ajustes, a last tab «Este teléfono» (`.mtab`, a phone mark) that asks the
+/// app for its own settings ({t:'phone'}): voz, avisos, pendientes, vinculación.
+const String _phoneTab = 'if(!document.getElementById("mtab-phone")){'
+    'var tabs=el.querySelector(".mtabs");if(tabs){var b=document.createElement("button");'
+    'b.type="button";b.className="mtab";b.id="mtab-phone";'
+    'b.innerHTML=\'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></svg> Este teléfono\';'
+    'b.addEventListener("click",function(e){e.preventDefault();e.stopPropagation();send({t:"phone"});},true);'
+    'tabs.appendChild(b);}}';
 
 /// After the terminal page loads: forward what it says to a parent
 /// (`source: "comandos-term"`; top-level, its parent is itself) and report
@@ -128,7 +141,7 @@ class PageMessage {
   final bool selecting;
   final String pane;
 
-  static const Set<String> _kinds = <String>{'open', 'closed', 'fail', 'ready', 'term'};
+  static const Set<String> _kinds = <String>{'open', 'closed', 'fail', 'ready', 'term', 'phone'};
 
   static PageMessage? parse(String raw) {
     if (raw.length > 2048) return null;

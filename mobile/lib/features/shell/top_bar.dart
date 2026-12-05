@@ -3,73 +3,34 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../ui/theme.dart';
-import '../../ui/web_kit.dart';
-
-/// `#topbar header.hdr-ordered` inside the side panel (body.app), as on the
-/// desktop: ☰ Más (the phone's own extras), Remoto, Resúmenes, the clock and
-/// Ajustes (40 px), as 34 px «sutil» keys (no Buscar or Snippets any more). Each key only reports the tap; the shell decides what it opens.
-class SideTopBar extends StatelessWidget {
-  const SideTopBar({
-    super.key,
-    required this.menuKey,
-    required this.onMenu,
-    required this.onRemote,
-    required this.onNews,
-    required this.onSettings,
-    this.remoteOn = false,
-  });
-
-  /// Anchors the «Más» popover under the ☰ key.
-  final GlobalKey menuKey;
-  final VoidCallback onMenu;
-  final VoidCallback onRemote;
-  final VoidCallback onNews;
-  final VoidCallback onSettings;
-
-  /// `#btn-remote.on`: remote access is on (`/remote-state` → `remoteOn`).
-  final bool remoteOn;
-
-  static Widget _key(WebIconData icon, double iconSize, String tip, VoidCallback onTap,
-          {Key? key, double size = 34, bool on = false}) =>
-      WebButton(
-        key: key,
-        size: size,
-        tooltip: tip,
-        on: on,
-        onTap: onTap,
-        child: WebIcon(icon, size: iconSize),
-      );
-
-  @override
-  Widget build(BuildContext context) {
-    const Widget gap = SizedBox(width: 10);
-    return Container(
-      decoration: const BoxDecoration(
-        color: Orbita.bg,
-        border: Border(bottom: BorderSide(color: Orbita.line)),
-      ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-      child: Row(
-        children: <Widget>[
-          _key(WebIcons.menu, 17, 'Más', onMenu, key: menuKey),
-          gap,
-          _key(WebIcons.smartphone, 17, 'Remoto', onRemote,
-              key: const ValueKey<String>('btn-remote'), on: remoteOn),
-          gap,
-          _key(WebIcons.sparkles, 16, 'Resúmenes', onNews, key: const ValueKey<String>('btn-news')),
-          gap,
-          const WebClock(),
-          gap,
-          _key(WebIcons.settings, 17, 'Ajustes', onSettings, key: const ValueKey<String>('btn-settings'), size: 40),
-        ],
-      ),
-    );
-  }
-}
 
 /// `#clock`: HH:MM (24 h), mono 600 12 px, `--dim`. Rebuilds once a minute.
 class WebClock extends StatefulWidget {
   const WebClock({super.key});
+
+  static const TextStyle style = TextStyle(
+    fontFamily: Orbita.mono,
+    fontSize: 12,
+    height: 1,
+    fontWeight: FontWeight.w600,
+    letterSpacing: .3,
+    color: Orbita.dim,
+    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+  );
+
+  /// Width the clock takes on screen («00:00» in [style] plus its padding),
+  /// measured with the real font so it never wraps.
+  static double width(BuildContext context) {
+    final TextPainter p = TextPainter(
+      text: const TextSpan(text: '00:00', style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final double w = p.width.ceilToDouble() + 4;
+    p.dispose();
+    return w;
+  }
 
   @override
   State<WebClock> createState() => _WebClockState();
@@ -114,15 +75,9 @@ class _WebClockState extends State<WebClock> {
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: Text(
         _text,
-        style: const TextStyle(
-          fontFamily: Orbita.mono,
-          fontSize: 12,
-          height: 1,
-          fontWeight: FontWeight.w600,
-          letterSpacing: .3,
-          color: Orbita.dim,
-          fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-        ),
+        maxLines: 1,
+        softWrap: false,
+        style: WebClock.style,
       ),
     );
   }
