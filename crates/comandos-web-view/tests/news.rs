@@ -89,11 +89,21 @@ fn earlier_days_are_reachable_from_the_reader() {
     let host = |h: &str| h.to_owned();
     let groups = |v: &serde_json::Value| v.clone();
     let html = Render { state: &state, markdown: &md, date: &date, href: &href, host: &host, groups: &groups }.picker();
-    assert!(html.starts_with("<div class=\"nr-days\""));
-    assert!(html.contains(">Hoy</button>"));
-    assert!(html.contains("class=\"nr-dayb on\" data-edition=\"2026-12-04@15:00\" aria-pressed=\"true\" title=\"2026-12-04\">Ayer</button>"));
-    assert!(html.contains("data-edition=\"2026-12-03@09:00\""));
-    assert!(html.contains(">jue 3 dic</button>"));
-    assert!(html.contains("<div class=\"nr-slots\">"));
+    // One bar: ‹ previous day · the date (opens the calendar) · next day ›.
+    assert!(html.starts_with("<div class=\"nr-bar\">"));
+    assert!(html.contains("data-step=\"prev\" data-edition=\"2026-12-03@09:00\""));
+    assert!(html.contains("data-step=\"next\" data-edition=\"2026-12-05@09:00\""));
+    assert!(html.contains("data-cal aria-haspopup=\"dialog\" aria-expanded=\"false\" title=\"Elegir día\"><b>Ayer</b><small>vie 4 dic</small>"));
+    // The day's slots; the failed one carries a red dot, none is scheduled.
+    assert!(html.contains("data-flat class=\"nr-seg-b on\" data-edition=\"2026-12-04@15:00\" aria-pressed=\"true\""));
+    assert!(html.contains(">9:00</button>"));
+    assert!(html.contains(">21:00<i class=\"nr-dot st-failed\""));
     assert!(!html.contains("2026-12-05@15:00"));
+    // The calendar: December first, Monday first; 1 Dec 2026 is a Tuesday.
+    assert!(html.contains("<div class=\"nr-cal\" role=\"dialog\" aria-label=\"Elegir día\" hidden>"));
+    assert!(html.contains("<h3>diciembre 2026</h3><div class=\"nr-cal-g\"><b>lu</b><b>ma</b><b>mi</b><b>ju</b><b>vi</b><b>sá</b><b>do</b><span></span><span class=\"nr-cal-x\">1</span>"));
+    assert!(html.contains("class=\"nr-cal-d on\" data-edition=\"2026-12-04@15:00\""));
+    assert!(html.contains("class=\"nr-cal-d today\" data-edition=\"2026-12-05@09:00\""));
+    assert!(html.contains("<span class=\"nr-cal-x\">6</span>"));
+    assert!(html.contains("data-edition=\"2026-12-05@09:00\">Ir a lo más reciente</button>"));
 }

@@ -439,6 +439,34 @@ impl Reader {
     fn q(&self, sel: &str) -> JsValue {
         utf16_query(&self.el, sel)
     }
+    fn calendar_open(&self) -> bool {
+        let cal = self.q(".nr-cal");
+        truthy(&cal) && !truthy(&get(&cal, "hidden"))
+    }
+    /// Shows or hides the day calendar of the reader's bar; an open one
+    /// scrolls so the day being read sits in its middle.
+    fn calendar(&self, open: bool) {
+        let cal = self.q(".nr-cal");
+        if !truthy(&cal) {
+            return;
+        }
+        let _ = set(&cal, "hidden", &(!open).into());
+        let _ = set(&self.q(".nr-cal-back"), "hidden", &(!open).into());
+        let _ = call(
+            &self.q(".nr-date"),
+            "setAttribute",
+            &["aria-expanded".into(), if open { "true" } else { "false" }.into()],
+        );
+        if open {
+            let on = self.q(".nr-cal-d.on");
+            if truthy(&on) {
+                let px = |o: &JsValue, k: &str| get(o, k).as_f64().unwrap_or(0.);
+                let top = px(&on, "offsetTop") - px(&cal, "clientHeight") / 2.;
+                let _ = set(&cal, "scrollTop", &top.max(0.).into());
+                let _ = call(&on, "focus", &[]);
+            }
+        }
+    }
     fn st(&self, key: &str) -> JsValue {
         get(&self.state, key)
     }
@@ -766,24 +794,11 @@ impl Reader {
                 groups: &group,
             };
             let picker = render.picker();
-            // Repaints are frequent; rewriting an unchanged row would reset its
-            // horizontal scroll back to today.
+            // Repaints are frequent; rewriting an unchanged bar would close an
+            // open calendar under the reader's finger.
             if c.picker_html.borrow().as_ref() != Some(&picker) {
                 html(&c.q(".nr-day"), &picker);
                 let _ = set(&c.q(".nr-day"), "hidden", &picker.is_empty().into());
-                // Only the row scrolls sideways, so the chosen day shows; the
-                // page itself never moves.
-                let row = c.q(".nr-days");
-                let chosen = c.q(".nr-days .on");
-                if truthy(&row) && truthy(&chosen) {
-                    let px = |o: &JsValue, k: &str| get(o, k).as_f64().unwrap_or(0.);
-                    let end = px(&chosen, "offsetLeft") - px(&row, "offsetLeft")
-                        + px(&chosen, "offsetWidth");
-                    let width = px(&row, "clientWidth");
-                    if end > width {
-                        let _ = set(&row, "scrollLeft", &(end - width + 24.).into());
-                    }
-                }
                 c.picker_html.replace(Some(picker));
             }
             // Selection changes update existing cards, as the original reader does.
@@ -2023,7 +2038,37 @@ impl Reader {
         });
         self.listen(self.el.clone(), "keydown", |c, e| {
             let target = get(&e, "target");
-            if string(&get(&e, "key")) != "Escape"
+            let key = string(&get(&e, "key"));
+            let typing = |t: &JsValue| {
+                truthy(
+                    &call(t, "closest", &["textarea, input, select, [contenteditable], .nr-terminal, .nr-panel".into()])
+                        .unwrap_or(JsValue::NULL),
+                )
+            };
+            if key == "Escape" && c.calendar_open() {
+                c.calendar(false);
+                let _ = call(&c.q(".nr-date"), "focus", &[]);
+                let _ = call(&e, "stopPropagation", &[]);
+                return Ok(JsValue::UNDEFINED);
+            }
+            // ← → step a day while reading, like a pager; never while typing.
+            if (key == "ArrowLeft" || key == "ArrowRight")
+                && !truthy(&get(&e, "altKey"))
+                && !truthy(&get(&e, "ctrlKey"))
+                && !truthy(&get(&e, "metaKey"))
+                && !truthy(&get(&e, "shiftKey"))
+                && !typing(&target)
+                && string(&c.st("view")) == "edition"
+            {
+                let dir = if key == "ArrowLeft" { "prev" } else { "next" };
+                let b = c.q(&format!(".nr-step[data-step=\"{dir}\"]"));
+                if truthy(&b) && !truthy(&get(&b, "disabled")) {
+                    let _ = call(&e, "preventDefault", &[]);
+                    let _ = call(&b, "click", &[]);
+                }
+                return Ok(JsValue::UNDEFINED);
+            }
+            if key != "Escape"
                 || truthy(
                     &call(&target, "closest", &[".nr-terminal".into()]).unwrap_or(JsValue::NULL),
                 )
@@ -2078,8 +2123,18 @@ impl Reader {
             Ok(JsValue::UNDEFINED)
         });
         self.listen(self.q(".nr-day"), "click", |c, e| {
-            let b = call(&get(&e, "target"), "closest", &["[data-edition]".into()])?;
+            let target = get(&e, "target");
+            if truthy(&call(&target, "closest", &["[data-cal-close]".into()])?) {
+                c.calendar(false);
+                return Ok(JsValue::UNDEFINED);
+            }
+            if truthy(&call(&target, "closest", &["[data-cal]".into()])?) {
+                c.calendar(!c.calendar_open());
+                return Ok(JsValue::UNDEFINED);
+            }
+            let b = call(&target, "closest", &["[data-edition]".into()])?;
             if truthy(&b) && !truthy(&get(&b, "disabled")) {
+                c.calendar(false);
                 let id = data(&b, "edition");
                 let d = c.clone();
                 let p = promise(async move { d.edition(id).await });

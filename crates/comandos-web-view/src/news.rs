@@ -355,6 +355,89 @@ pub fn day_line(list: &Value, viewed: &str, today: &str) -> Value {
     }
     cards.into()
 }
+/// The month calendar behind the date button: the months that have
+/// editions (and today's), newest first, Monday first. A day with editions is
+/// a button that opens its latest readable one, with one dot per edition;
+/// any other day is plain text.
+pub fn calendar(list: &Value, days: &[(String, Value)], viewed: &str, today: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+        "septiembre", "octubre", "noviembre", "diciembre",
+    ];
+    let ym = |date: &str| -> Option<(i64, i64)> {
+        let mut p = date.splitn(3, '-');
+        Some((p.next()?.parse().ok()?, p.next()?.parse().ok()?))
+    };
+    let mut months: Vec<(i64, i64)> = days
+        .iter()
+        .filter_map(|(d, _)| ym(d))
+        .chain(ym(today))
+        .collect();
+    months.sort_unstable_by(|a, b| b.cmp(a));
+    months.dedup();
+    let editions = arr(at(list, "editions"));
+    let mut grids = String::new();
+    for (y, m) in months {
+        let Some(first) = civil_days(&format!("{y:04}-{m:02}-01")) else {
+            continue;
+        };
+        let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+        let len = civil_days(&format!("{ny:04}-{nm:02}-01")).map_or(30, |n| n - first);
+        let lead = (first + 3).rem_euclid(7);
+        let mut cells = "<span></span>".repeat(lead as usize);
+        for d in 1..=len {
+            let date = format!("{y:04}-{m:02}-{d:02}");
+            let mut classes = String::new();
+            if date == today {
+                classes.push_str(" today");
+            }
+            match days.iter().find(|(x, _)| *x == date) {
+                Some((_, pick)) => {
+                    let mut slots: Vec<&Value> = editions
+                        .iter()
+                        .filter(|e| field(e, "localDate") == date)
+                        .collect();
+                    slots.sort_by_key(|e| field(e, "slot"));
+                    let dots: String = slots
+                        .iter()
+                        .map(|e| format!("<i class=\"st-{}\"></i>", esc(&field(e, "status"))))
+                        .collect();
+                    let on = date == viewed;
+                    if on {
+                        classes.push_str(" on");
+                    }
+                    cells.push_str(&format!(
+                        "<button type=\"button\" data-flat class=\"nr-cal-d{classes}\" data-edition=\"{}\" aria-pressed=\"{on}\" aria-label=\"{}, {} resumen{}\">{d}<span class=\"nr-cal-dots\" aria-hidden=\"true\">{dots}</span></button>",
+                        e(pick, "id"),
+                        esc(&day_label(&date, today)),
+                        slots.len(),
+                        if slots.len() == 1 { "" } else { "es" }
+                    ));
+                }
+                None => cells.push_str(&format!("<span class=\"nr-cal-x{classes}\">{d}</span>")),
+            }
+        }
+        grids.push_str(&format!(
+            "<section class=\"nr-cal-m\"><h3>{} {y}</h3><div class=\"nr-cal-g\"><b>lu</b><b>ma</b><b>mi</b><b>ju</b><b>vi</b><b>sá</b><b>do</b>{cells}</div></section>",
+            MONTHS[(m - 1).clamp(0, 11) as usize]
+        ));
+    }
+    let to_today = days
+        .iter()
+        .find(|(d, _)| d == today)
+        .or_else(|| days.first())
+        .filter(|(d, _)| d != viewed)
+        .map(|(_, pick)| {
+            format!(
+                "<button type=\"button\" class=\"nr-cal-today\" data-edition=\"{}\">Ir a lo más reciente</button>",
+                e(pick, "id")
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "<div class=\"nr-cal-back\" data-cal-close hidden></div><div class=\"nr-cal\" role=\"dialog\" aria-label=\"Elegir día\" hidden><header><strong>Elegir día</strong>{to_today}<button type=\"button\" data-flat class=\"nr-cal-close\" data-cal-close aria-label=\"Cerrar\">×</button></header>{grids}</div>"
+    )
+}
 pub fn plain(text: &str) -> String {
     format!(
         "<p class=\"nr-plain\">{}</p>",
@@ -382,10 +465,13 @@ impl Render<'_> {
     fn selected(&self, key: &str, v: &Value) -> bool {
         at(self.state, key) == v
     }
+    /// One compact bar, sticky over the reader: `‹ jue 3 dic ▾ ›` steps or
+    /// picks the day (the date opens a month calendar: a bottom sheet on a
+    /// phone, a popover on a desktop) and `9:00 15:00 21:00` picks the slot.
     pub fn picker(&self) -> String {
         let data = at(self.state, "current");
         let list = at(self.state, "list");
-        let today = if !data.is_null() {
+        let viewed = if !data.is_null() {
             field(at(data, "edition"), "localDate")
         } else {
             arr(at(list, "editions"))
@@ -393,34 +479,75 @@ impl Render<'_> {
                 .map(|e| field(e, "localDate"))
                 .unwrap_or_default()
         };
-        let real_today = field(self.state, "today");
-        let cards = day_line(list, &today, &real_today);
-        let cur = at(at(data, "edition"), "id");
-        let days = day_list(list);
-        let day_row: String = if days.len() > 1 {
-            let chips: String = days
-                .iter()
-                .map(|(date, pick)| {
-                    let on = *date == today;
-                    format!(
-                        "<button type=\"button\" class=\"nr-dayb{}\" data-edition=\"{}\" aria-pressed=\"{on}\" title=\"{}\">{}</button>",
-                        if on { " on" } else { "" },
-                        e(pick, "id"),
-                        esc(date),
-                        esc(&day_label(date, &real_today))
-                    )
-                })
-                .collect();
-            format!("<div class=\"nr-days\" role=\"group\" aria-label=\"Día\">{chips}</div>")
-        } else {
-            String::new()
-        };
-        let slots: String = arr(&cards).iter().map(|c|{let status=field(c,"status");let readable=matches!(status.as_str(),"published"|"partial");let first=at(c,"models").as_object().and_then(|o|o.keys().next()).map(|s|model_name(s));let sub=if readable{format!("{} noticias{}",e(c,"storyCount"),first.map(|s|format!(" · {}",esc(&s))).unwrap_or_default())}else if status=="scheduled"{"Se generará a su hora".into()}else{esc(&crate::utf16::encode(crate::utf16::decode(&s(arr(at(c,"notes")).first().unwrap_or(&Value::Null))).into_iter().take(70)))};format!("<button type=\"button\" class=\"nr-slot{}\" data-edition=\"{}\" {} aria-pressed=\"{}\"><small>{}</small><b>{}</b><span class=\"nr-st st-{}\">{}</span><em>{sub}</em></button>",if at(c,"id")==cur&&field(self.state,"view")=="edition"{" on"}else{""},e(c,"id"),if status=="scheduled"{"disabled"}else{""},at(c,"id")==cur,e(c,"day"),e(c,"slot"),esc(&status),esc(&status_label(&status)))}).collect();
-        if day_row.is_empty() && slots.is_empty() {
+        if viewed.is_empty() {
             return String::new();
         }
-        format!("{day_row}<div class=\"nr-slots\">{slots}</div>")
+        let today = field(self.state, "today");
+        let cards = day_line(list, &viewed, &today);
+        let cur = at(at(data, "edition"), "id");
+        let reading = field(self.state, "view") == "edition";
+        let days = day_list(list);
+        let at_day = days.iter().position(|(d, _)| *d == viewed);
+        let step = |to: Option<&(String, Value)>, dir: &str, label: &str, glyph: &str| {
+            match to {
+                Some((date, pick)) => format!(
+                    "<button type=\"button\" data-flat class=\"nr-step\" data-step=\"{dir}\" data-edition=\"{}\" aria-label=\"{label}: {}\" title=\"{label}\">{glyph}</button>",
+                    e(pick, "id"),
+                    esc(&day_label(date, &today))
+                ),
+                None => format!(
+                    "<button type=\"button\" data-flat class=\"nr-step\" data-step=\"{dir}\" aria-label=\"{label}\" disabled>{glyph}</button>"
+                ),
+            }
+        };
+        let older = at_day.and_then(|i| days.get(i + 1));
+        let newer = at_day.and_then(|i| i.checked_sub(1)).and_then(|i| days.get(i));
+        let label = day_label(&viewed, &today);
+        let plain = day_label(&viewed, "");
+        let sub = if label == plain {
+            String::new()
+        } else {
+            format!("<small>{}</small>", esc(&plain))
+        };
+        let slots: String = arr(&cards)
+            .iter()
+            .map(|c| {
+                let status = field(c, "status");
+                let on = reading && at(c, "id") == cur;
+                let slot = field(c, "slot");
+                let short = slot.strip_prefix('0').unwrap_or(&slot).to_owned();
+                let readable = matches!(status.as_str(), "published" | "partial");
+                let title = if readable {
+                    format!("{} noticias", field(c, "storyCount"))
+                } else {
+                    status_label(&status)
+                };
+                let dot = if readable {
+                    String::new()
+                } else {
+                    format!("<i class=\"nr-dot st-{}\" aria-hidden=\"true\"></i>", esc(&status))
+                };
+                format!(
+                    "<button type=\"button\" data-flat class=\"nr-seg-b{}\" data-edition=\"{}\" aria-pressed=\"{on}\" title=\"{}\" aria-label=\"{} · {}\"{}>{}{dot}</button>",
+                    if on { " on" } else { "" },
+                    e(c, "id"),
+                    esc(&title),
+                    esc(&slot),
+                    esc(&title),
+                    if status == "scheduled" { " disabled" } else { "" },
+                    esc(&short)
+                )
+            })
+            .collect();
+        format!(
+            "<div class=\"nr-bar\"><div class=\"nr-dnav\">{}<button type=\"button\" data-flat class=\"nr-date\" data-cal aria-haspopup=\"dialog\" aria-expanded=\"false\" title=\"Elegir día\"><b>{}</b>{sub}<svg viewBox=\"0 0 24 24\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m6 9 6 6 6-6\"/></svg></button>{}</div><div class=\"nr-seg\" role=\"group\" aria-label=\"Horario\">{slots}</div>{}</div>",
+            step(older, "prev", "Día anterior", "‹"),
+            esc(&label),
+            step(newer, "next", "Día siguiente", "›"),
+            calendar(list, &days, &viewed, &today)
+        )
     }
+
     pub fn story(&self, story: &Value, rank: usize) -> String {
         let (k, hot) = story_kicker(story);
         let counts = at(story, "counts");
