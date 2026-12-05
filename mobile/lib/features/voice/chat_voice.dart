@@ -101,10 +101,14 @@ const TextStyle _pillText = TextStyle(fontFamily: Orbita.sans, fontSize: 14, fon
 /// stop, transcribe, put the text in the box and send it (the composer's own
 /// send path). Otherwise [idle] (the round arrow) as always.
 class DictationSendKey extends StatelessWidget {
-  const DictationSendKey({super.key, required this.owner, required this.idle});
+  const DictationSendKey({super.key, required this.owner, required this.idle, this.onSend});
 
   final String owner;
   final Widget idle;
+
+  /// Replaces the plain «stop and send» (Ponerse al día: send in the
+  /// background and move on).
+  final VoidCallback? onSend;
 
   @override
   Widget build(BuildContext context) {
@@ -118,7 +122,7 @@ class DictationSendKey extends StatelessWidget {
         return WebButton(
           key: const ValueKey<String>('dictation-send'),
           tooltip: 'Terminar y enviar',
-          onTap: recording ? () => unawaited(d.stop(send: true)) : null,
+          onTap: recording ? (onSend ?? () => unawaited(d.stop(send: true))) : null,
           brand: true,
           radius: 22,
           lip: 2,
@@ -237,6 +241,12 @@ class _DictationPanelState extends State<DictationPanel> {
                     style: _text),
               ),
               _key('Cancelar', d.cancel),
+            ]),
+          if (d.awayFor(widget.owner) > 0)
+            _row(<Widget>[
+              const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Orbita.dim)),
+              const SizedBox(width: 10),
+              Expanded(child: Text('Transcribiendo y enviando tu dictado…', style: _text)),
             ]),
           if (notice != null)
             _row(<Widget>[

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/locator.dart';
@@ -7,6 +9,7 @@ import '../../core/outbox/outbox_item.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../voice/chat_voice.dart';
+import '../voice/dictation.dart';
 import '../voice/voice.dart';
 import '../voice/voice_services.dart';
 
@@ -34,6 +37,7 @@ class Composer extends StatefulWidget {
     this.onEmptySend,
     this.focusNode,
     this.onSay,
+    this.onVoiceAway,
   });
 
   final String session;
@@ -57,6 +61,11 @@ class Composer extends StatefulWidget {
 
   /// Shows a short message (defaults to a SnackBar).
   final void Function(String message)? onSay;
+
+  /// Set in Ponerse al día: «Enviar» on a dictation does not wait for the
+  /// transcription. It is sent in the background to this split and this is
+  /// called at once (to move to the next one).
+  final VoidCallback? onVoiceAway;
 
   @override
   State<Composer> createState() => _ComposerState();
@@ -163,6 +172,34 @@ class _ComposerState extends State<Composer> {
     }
   }
 
+  /// «Enviar» while dictating in Ponerse al día: the box (typed text) goes
+  /// with the take, the queue moves on now, and the text is sent to this
+  /// session and split once transcribed. A prompt or an edit in progress
+  /// needs this screen: then it waits as usual.
+  void _voiceAway() {
+    final DictationController d = VoiceServices.instance.dictation;
+    final VoidCallback? away = widget.onVoiceAway;
+    if (away == null || widget.sendBlockedReason != null || _outbox.editingFor(widget.session) != null) {
+      unawaited(d.stop(send: true));
+      return;
+    }
+    final String session = widget.session;
+    final String? pane = widget.pane();
+    final int? Function(String) baselineFor = widget.baselineFor;
+    final Outbox outbox = _outbox;
+    final String typed = _ctl.text;
+    if (typed.isNotEmpty) {
+      _ctl.clear();
+      unawaited(_drafts.setNow(session, ''));
+    }
+    unawaited(d.stopAway((String heard) async {
+      final String text = appendToDraft(typed, heard);
+      await outbox.enqueue(session: session, pane: pane, text: text, transcriptBaseline: baselineFor(text));
+    }, restoreOnFail: typed));
+    _say('Tu dictado se transcribe y se envía solo');
+    away();
+  }
+
   @override
   Widget build(BuildContext context) {
     final int len = _ctl.text.length;
@@ -229,7 +266,11 @@ class _ComposerState extends State<Composer> {
               const SizedBox(width: 8),
               if (_voice != null) DictationMic(owner: widget.session),
               if (_voice != null)
-                DictationSendKey(owner: widget.session, idle: _sendKey())
+                DictationSendKey(
+                  owner: widget.session,
+                  idle: _sendKey(),
+                  onSend: widget.onVoiceAway == null ? null : _voiceAway,
+                )
               else
                 _sendKey(),
             ],

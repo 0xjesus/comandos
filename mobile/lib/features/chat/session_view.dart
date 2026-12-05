@@ -731,6 +731,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                   // could answer it: sending waits until the prompt is gone.
                   sendBlockedReason: !w.terminal && _chat.ask != null ? kAnswerPromptFirst : null,
                   onEmptySend: () => unawaited(_sendEnter()),
+                  onVoiceAway: w.queue == null ? null : w.onNext,
                   onSent: () {
                     _stick = true;
                     _jumpToBottomSoon();

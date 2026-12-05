@@ -149,6 +149,7 @@ class DictationController extends ChangeNotifier {
   final Map<String, String> _notices = <String, String>{};
   final Map<String, List<TextSink>> _sinks = <String, List<TextSink>>{};
   final Map<String, List<DictationSender>> _senders = <String, List<DictationSender>>{};
+  final List<PendingTake> _away = <PendingTake>[];
 
   DictationPhase get phase => _phase;
 
@@ -165,6 +166,10 @@ class DictationController extends ChangeNotifier {
 
   /// The take being transcribed was ended with «Enviar».
   bool get sending => _phase == DictationPhase.transcribing && (_current?.send ?? false);
+
+  /// Takes of [owner] ended with «Enviar» while moving on (Ponerse al día):
+  /// transcribing and sending on their own, the microphone already free.
+  int awayFor(String owner) => _away.where((PendingTake t) => t.owner == owner).length;
 
   List<PendingTake> pendingFor(String owner) =>
       _pending.where((PendingTake t) => t.owner == owner).toList(growable: false);
@@ -415,6 +420,87 @@ class DictationController extends ChangeNotifier {
       return;
     }
     await _transcribeTake(take);
+  }
+
+  /// «Enviar» when the person moves on at once (Ponerse al día): ends the
+  /// recording and frees the microphone now; the take is transcribed in the
+  /// background and its text handed to [send] (which sends it to the split it
+  /// was recorded for). A failure keeps the recording for «Reintentar» on its
+  /// session and puts [restoreOnFail] (text that was in the box) back there.
+  Future<void> stopAway(Future<void> Function(String heard) send, {String restoreOnFail = ''}) async {
+    if (_phase != DictationPhase.recording || _current == null) return;
+    final PendingTake take = _current!;
+    final bool silent = _requireSpeech && !(_detector?.heardSpeech ?? false);
+    _stopSignals();
+    _phase = DictationPhase.transcribing;
+    _elapsedMs = _now() - _startedMs;
+    _level = 0;
+    notifyListeners();
+    try {
+      await _recorder.stop();
+    } catch (_) {}
+    _path = null;
+    unawaited(_afterRecord?.call());
+    if (silent) {
+      await _forget(take);
+      _notices[take.owner] = 'No se oyó nada.';
+      _finish(const DictationNothing());
+      return;
+    }
+    _away.add(take);
+    // The take left this screen: its outcome arrives later, on its own.
+    _finish(const DictationCancelled());
+    unawaited(_sendAway(take, send, restoreOnFail));
+  }
+
+  Future<void> _sendAway(PendingTake take, Future<void> Function(String) send, String restoreOnFail) async {
+    String? text;
+    OpenAiException? error;
+    for (int i = 0; i <= retryDelays.length; i++) {
+      try {
+        text = await _transcribe(take.path, Completer<void>().future);
+        error = null;
+        break;
+      } on OpenAiException catch (e) {
+        error = e;
+      } catch (_) {
+        error = const OpenAiException(OpenAiErrorKind.badResponse);
+      }
+      if (!error.retryable || i == retryDelays.length) break;
+      await _delay(retryDelays[i]);
+    }
+    _away.remove(take);
+    Future<void> restore() async {
+      if (restoreOnFail.trim().isEmpty) return;
+      try {
+        await deliver(take.owner, restoreOnFail);
+      } catch (_) {}
+    }
+
+    if (error != null || text == null) {
+      take.message = (error ?? const OpenAiException(OpenAiErrorKind.badResponse)).userMessage;
+      _pending.add(take);
+      await restore();
+      notifyListeners();
+      return;
+    }
+    final String heard = text.trim();
+    if (heard.isEmpty) {
+      await _forget(take);
+      _notices[take.owner] = 'No se oyó nada.';
+      await restore();
+      notifyListeners();
+      return;
+    }
+    try {
+      await send(heard);
+      await _forget(take);
+    } catch (_) {
+      take.message = 'No pude enviar el dictado. La grabación sigue aquí.';
+      _pending.add(take);
+      await restore();
+    }
+    notifyListeners();
   }
 
   /// Discards the recording or transcription in progress.

@@ -169,6 +169,52 @@ void main() {
       expect(log, <String>['box:texto']);
       expect(e.pendingFor('s1'), isEmpty);
     });
+
+    test('«Enviar» in Ponerse al día frees the mic at once; the text is sent on its own', () async {
+      final Completer<String> gate = Completer<String>();
+      final DictationController bg = DictationController(
+        recorder: rec,
+        transcribe: (String p, Future<void> a) => gate.future,
+        dir: () async => '${dir.path}/takes',
+        fallback: (String o, String t) async => drafts.add((o, t)),
+        now: clock.now,
+        timer: clock.call,
+      );
+      final int before = rec.starts;
+      final Future<DictationOutcome> f = bg.start('s1');
+      await waitFor(() => rec.starts > before && bg.phase == DictationPhase.recording);
+      File(rec.path!).writeAsBytesSync(<int>[1]);
+      await bg.stopAway((String heard) async => log.add('sent:$heard'));
+      await f;
+      // Not waiting on the transcription: idle, and the next split can dictate.
+      expect(bg.phase, DictationPhase.idle);
+      expect(bg.busy, isFalse);
+      expect(bg.awayFor('s1'), 1);
+      gate.complete(' hola ');
+      await waitFor(() => bg.awayFor('s1') == 0);
+      await waitFor(() => files().isEmpty);
+      expect(log, <String>['sent:hola']);
+      expect(bg.pendingFor('s1'), isEmpty);
+    });
+
+    test('a background «Enviar» that fails keeps the recording and puts the typed text back', () async {
+      final DictationController bg = build()..attach('s1', (String t) async => log.add('box:$t'));
+      results.addAll(<Object>[
+        const OpenAiException(OpenAiErrorKind.network),
+        const OpenAiException(OpenAiErrorKind.network),
+        const OpenAiException(OpenAiErrorKind.network),
+      ]);
+      final int before = rec.starts;
+      final Future<DictationOutcome> f = bg.start('s1');
+      await waitFor(() => rec.starts > before && bg.phase == DictationPhase.recording);
+      File(rec.path!).writeAsBytesSync(<int>[1]);
+      await bg.stopAway((String heard) async => log.add('sent:$heard'), restoreOnFail: 'ya escrito');
+      await f;
+      await waitFor(() => bg.pendingFor('s1').isNotEmpty);
+      expect(log, <String>['box:ya escrito']);
+      expect(bg.awayFor('s1'), 0);
+      expect(files(), isNotEmpty);
+    });
   });
 
   test('no screen for the owner: the text lands in the draft fallback', () async {

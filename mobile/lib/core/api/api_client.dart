@@ -206,8 +206,11 @@ class ComandosApi {
   }
 
   /// `POST /session-seen`.
-  Future<void> sessionSeen(String session) =>
-      requestOk('POST', '/session-seen', body: <String, Object?>{'session': session});
+  /// Truly a `Future<void>` (not the response's future seen as one), so a
+  /// caller's `catchError((_) {})` works when the desktop is unreachable.
+  Future<void> sessionSeen(String session) async {
+    await requestOk('POST', '/session-seen', body: <String, Object?>{'session': session});
+  }
 
   /// `POST /key`. Allowed keys: Enter Escape Up Down Tab y n 1-9.
   Future<void> key({required String session, String? pane, required String key}) =>
