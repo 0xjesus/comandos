@@ -253,25 +253,100 @@ pub fn provenance(edition: &Value) -> Value {
     let failed = n(at(edition, "failedSourceCount"));
     json!({"models":label,"cost":format!("${}",fixed_cost(n(at(edition,"costUsd")))),"duration":duration,"sources":if total!=0.{format!("{} de {} fuentes",total-failed,total)}else{String::new()},"problems":arr(at(edition,"notes")).len()})
 }
-pub fn day_line(list: &Value, today: &str) -> Value {
+/// Days since 1970-01-01 of a `YYYY-MM-DD` date (Howard Hinnant's
+/// `days_from_civil`); `None` when the text is not such a date.
+fn civil_days(date: &str) -> Option<i64> {
+    let mut parts = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+/// How a day reads in the reader: «Hoy», «Ayer», «Mañana», or «jue 27 nov».
+/// `today` is the real local date; empty when unknown.
+pub fn day_label(date: &str, today: &str) -> String {
+    let Some(days) = civil_days(date) else {
+        return date.into();
+    };
+    match civil_days(today).map(|t| t - days) {
+        Some(0) => return "Hoy".into(),
+        Some(1) => return "Ayer".into(),
+        Some(-1) => return "Mañana".into(),
+        _ => {}
+    }
+    const WEEK: [&str; 7] = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
+    const MONTHS: [&str; 12] = [
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+    ];
+    let weekday = WEEK[(days + 4).rem_euclid(7) as usize];
+    let mut parts = date.splitn(3, '-').skip(1);
+    let month = parts.next().and_then(|m| m.parse::<usize>().ok()).unwrap_or(1);
+    let day = parts.next().and_then(|d| d.parse::<u32>().ok()).unwrap_or(1);
+    format!("{weekday} {day} {}", MONTHS[month - 1])
+}
+/// The days that have editions, newest first, each with the edition its
+/// button opens: the latest readable one of that day, else its latest one.
+pub fn day_list(list: &Value) -> Vec<(String, Value)> {
+    let mut days: Vec<(String, Value)> = Vec::new();
+    for edition in arr(at(list, "editions")) {
+        let date = field(edition, "localDate");
+        if date.is_empty() {
+            continue;
+        }
+        let readable = |e: &Value| matches!(field(e, "status").as_str(), "published" | "partial");
+        match days.iter_mut().find(|(d, _)| *d == date) {
+            Some((_, pick)) => {
+                let better = if readable(edition) == readable(pick) {
+                    field(edition, "slot") > field(pick, "slot")
+                } else {
+                    readable(edition)
+                };
+                if better {
+                    *pick = edition.clone();
+                }
+            }
+            None => days.push((date, edition.clone())),
+        }
+    }
+    days
+}
+/// The slot cards of the day being read (`viewed`). The next scheduled
+/// edition joins them only on the newest day, so an old day never shows
+/// tomorrow's slot. `today` is the real local date, for the labels.
+pub fn day_line(list: &Value, viewed: &str, today: &str) -> Value {
     let mut cards = arr(at(list, "editions"))
         .iter()
-        .filter(|e| field(e, "localDate") == today)
+        .filter(|e| field(e, "localDate") == viewed)
         .cloned()
         .collect::<Vec<_>>();
     cards.sort_by_key(|e| field(e, "slot"));
+    let label = day_label(viewed, today);
     for card in &mut cards {
         if let Some(o) = card.as_object_mut() {
-            o.insert("day".into(), "Hoy".into());
+            o.insert("day".into(), label.clone().into());
         }
     }
+    let newest = arr(at(list, "editions"))
+        .first()
+        .map(|e| field(e, "localDate"))
+        .unwrap_or_default();
     let next = at(list, "next");
-    if yes(next) && !cards.iter().any(|c| at(c, "id") == at(next, "id")) {
+    if yes(next)
+        && (viewed == newest || viewed == today)
+        && !cards.iter().any(|c| at(c, "id") == at(next, "id"))
+    {
         let mut next = next.clone();
-        let label = if field(&next, "localDate") == today {
-            "Hoy"
+        let date = field(&next, "localDate");
+        let label = if today.is_empty() {
+            if date == viewed { "Hoy" } else { "Mañana" }.into()
         } else {
-            "Mañana"
+            day_label(&date, today)
         };
         if let Some(o) = next.as_object_mut() {
             o.insert("day".into(), label.into());
@@ -318,9 +393,33 @@ impl Render<'_> {
                 .map(|e| field(e, "localDate"))
                 .unwrap_or_default()
         };
-        let cards = day_line(list, &today);
+        let real_today = field(self.state, "today");
+        let cards = day_line(list, &today, &real_today);
         let cur = at(at(data, "edition"), "id");
-        arr(&cards).iter().map(|c|{let status=field(c,"status");let readable=matches!(status.as_str(),"published"|"partial");let first=at(c,"models").as_object().and_then(|o|o.keys().next()).map(|s|model_name(s));let sub=if readable{format!("{} noticias{}",e(c,"storyCount"),first.map(|s|format!(" · {}",esc(&s))).unwrap_or_default())}else if status=="scheduled"{"Se generará a su hora".into()}else{esc(&crate::utf16::encode(crate::utf16::decode(&s(arr(at(c,"notes")).first().unwrap_or(&Value::Null))).into_iter().take(70)))};format!("<button type=\"button\" class=\"nr-slot{}\" data-edition=\"{}\" {} aria-pressed=\"{}\"><small>{}</small><b>{}</b><span class=\"nr-st st-{}\">{}</span><em>{sub}</em></button>",if at(c,"id")==cur&&field(self.state,"view")=="edition"{" on"}else{""},e(c,"id"),if status=="scheduled"{"disabled"}else{""},at(c,"id")==cur,e(c,"day"),e(c,"slot"),esc(&status),esc(&status_label(&status)))}).collect()
+        let days = day_list(list);
+        let day_row: String = if days.len() > 1 {
+            let chips: String = days
+                .iter()
+                .map(|(date, pick)| {
+                    let on = *date == today;
+                    format!(
+                        "<button type=\"button\" class=\"nr-dayb{}\" data-edition=\"{}\" aria-pressed=\"{on}\" title=\"{}\">{}</button>",
+                        if on { " on" } else { "" },
+                        e(pick, "id"),
+                        esc(date),
+                        esc(&day_label(date, &real_today))
+                    )
+                })
+                .collect();
+            format!("<div class=\"nr-days\" role=\"group\" aria-label=\"Día\">{chips}</div>")
+        } else {
+            String::new()
+        };
+        let slots: String = arr(&cards).iter().map(|c|{let status=field(c,"status");let readable=matches!(status.as_str(),"published"|"partial");let first=at(c,"models").as_object().and_then(|o|o.keys().next()).map(|s|model_name(s));let sub=if readable{format!("{} noticias{}",e(c,"storyCount"),first.map(|s|format!(" · {}",esc(&s))).unwrap_or_default())}else if status=="scheduled"{"Se generará a su hora".into()}else{esc(&crate::utf16::encode(crate::utf16::decode(&s(arr(at(c,"notes")).first().unwrap_or(&Value::Null))).into_iter().take(70)))};format!("<button type=\"button\" class=\"nr-slot{}\" data-edition=\"{}\" {} aria-pressed=\"{}\"><small>{}</small><b>{}</b><span class=\"nr-st st-{}\">{}</span><em>{sub}</em></button>",if at(c,"id")==cur&&field(self.state,"view")=="edition"{" on"}else{""},e(c,"id"),if status=="scheduled"{"disabled"}else{""},at(c,"id")==cur,e(c,"day"),e(c,"slot"),esc(&status),esc(&status_label(&status)))}).collect();
+        if day_row.is_empty() && slots.is_empty() {
+            return String::new();
+        }
+        format!("{day_row}<div class=\"nr-slots\">{slots}</div>")
     }
     pub fn story(&self, story: &Value, rank: usize) -> String {
         let (k, hot) = story_kicker(story);

@@ -433,6 +433,7 @@ struct Reader {
     drag: RefCell<Option<(JsValue, f64)>>,
     busy: RefCell<HashMap<String, u64>>,
     edition_html: RefCell<Option<String>>,
+    picker_html: RefCell<Option<String>>,
 }
 impl Reader {
     fn q(&self, sel: &str) -> JsValue {
@@ -695,7 +696,16 @@ impl Reader {
         let epoch = self.open_epoch.get();
         let c = self.clone();
         promise(async move {
-            let snapshot = c.snapshot();
+            let mut snapshot = c.snapshot();
+            let tz = view::field(view::at(view::at(&snapshot, "list"), "policy"), "timezone");
+            let today = date_day(
+                js_sys::Date::now(),
+                if tz.is_empty() { "America/Mexico_City" } else { &tz },
+                false,
+            );
+            if let Some(state) = snapshot.as_object_mut() {
+                state.insert("today".into(), today.into());
+            }
             let mut texts = Vec::new();
             fn collect(v: &Value, out: &mut Vec<String>) {
                 match v {
@@ -756,8 +766,26 @@ impl Reader {
                 groups: &group,
             };
             let picker = render.picker();
-            html(&c.q(".nr-day"), &picker);
-            let _ = set(&c.q(".nr-day"), "hidden", &picker.is_empty().into());
+            // Repaints are frequent; rewriting an unchanged row would reset its
+            // horizontal scroll back to today.
+            if c.picker_html.borrow().as_ref() != Some(&picker) {
+                html(&c.q(".nr-day"), &picker);
+                let _ = set(&c.q(".nr-day"), "hidden", &picker.is_empty().into());
+                // Only the row scrolls sideways, so the chosen day shows; the
+                // page itself never moves.
+                let row = c.q(".nr-days");
+                let chosen = c.q(".nr-days .on");
+                if truthy(&row) && truthy(&chosen) {
+                    let px = |o: &JsValue, k: &str| get(o, k).as_f64().unwrap_or(0.);
+                    let end = px(&chosen, "offsetLeft") - px(&row, "offsetLeft")
+                        + px(&chosen, "offsetWidth");
+                    let width = px(&row, "clientWidth");
+                    if end > width {
+                        let _ = set(&row, "scrollLeft", &(end - width + 24.).into());
+                    }
+                }
+                c.picker_html.replace(Some(picker));
+            }
             // Selection changes update existing cards, as the original reader does.
             // Replacing their DOM would lose focus and regenerate tooltip metadata.
             let mut edition_state = snapshot.clone();
@@ -2447,6 +2475,7 @@ fn mount_reader(opts: JsValue) -> Result<JsValue, JsValue> {
         drag: RefCell::new(None),
         busy: RefCell::new(HashMap::new()),
         edition_html: RefCell::new(None),
+        picker_html: RefCell::new(None),
     });
     c.prefs();
     c.wire();

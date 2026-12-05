@@ -334,7 +334,8 @@ async fn editions(native: &Arc<Native>) -> Answer {
         };
         let policy = news::policy_from_config(config.as_ref())?;
         let latest = news::latest_readable(conn)?;
-        let editions = news::list_editions(conn, 30, Some(now_ms))?;
+        // 31 días de tres horarios: el lector navega por día.
+        let editions = news::list_editions(conn, 93, Some(now_ms))?;
         let chain = chain(config.as_ref())?;
         out.insert(
             "latest".into(),
