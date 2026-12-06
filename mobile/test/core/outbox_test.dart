@@ -200,6 +200,32 @@ void main() {
       expect(h.only().state, OutboxState.delivered);
     });
 
+    test('a message stuck without signal can be discarded and is never sent', () async {
+      final Harness h = Harness();
+      await h.start();
+      h.transport.sendResults.add(const TransientFailure('x'));
+      await h.outbox.enqueue(session: 's1', text: 'prueba');
+      await h.outbox.pump();
+      expect(h.only().state, OutboxState.queued);
+      final int sends = h.transport.calls.length;
+      expect(await h.outbox.cancelQueued('id-1'), isTrue);
+      expect(h.outbox.items, isEmpty);
+      h.outbox.nudge();
+      await h.outbox.pump();
+      expect(h.transport.calls, hasLength(sends));
+    });
+
+    test('a message whose request is out cannot be discarded as queued', () async {
+      final Harness h = Harness();
+      await h.start();
+      await h.outbox.enqueue(session: 's1', text: 'hola');
+      final Future<void> going = h.outbox.pump();
+      expect(h.only().state, OutboxState.sending);
+      expect(await h.outbox.cancelQueued('id-1'), isFalse);
+      await going;
+      expect(h.only().state, OutboxState.delivered);
+    });
+
     test('strict FIFO per session; other sessions are independent', () async {
       final Harness h = Harness();
       await h.start();

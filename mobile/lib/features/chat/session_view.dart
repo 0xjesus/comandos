@@ -501,6 +501,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     }
   }
 
+  /// «Descartar»: a failed or uncertain message goes; one still waiting its
+  /// turn goes unless a request for it just went out.
+  Future<void> _discardOutbox(OutboxItem item) async {
+    if (!item.isPending) return _outbox.discard(item.id);
+    final bool gone = await _outbox.cancelQueued(item.id);
+    if (!gone) _say('Ya se está enviando; espera a ver si llega.');
+  }
+
   void _toggleMore() {
     _edits.finishOpen();
     // Older messages open above; what is on screen stays where it is.
@@ -644,7 +652,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           blocked: blocked,
           onRetry: () => _outbox.retry(item.id, pane: _pane),
           onEdit: () => _editOutbox(item),
-          onDiscard: () => _outbox.discard(item.id),
+          onDiscard: () => unawaited(_discardOutbox(item)),
           onArrived: () => _outbox.confirmArrived(item.id),
         ),
         key: ValueKey<String>('o:${item.id}'),

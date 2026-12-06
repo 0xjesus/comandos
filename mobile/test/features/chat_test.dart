@@ -296,6 +296,44 @@ void main() {
     expect(discarded, 1);
   });
 
+  testWidgets('a message stuck without signal offers only Descartar; a fresh one offers nothing', (WidgetTester tester) async {
+    int discarded = 0;
+    Future<void> show(int attempts) => tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: OutboxBubble(
+              item: OutboxItem(
+                id: 'x',
+                host: 'h',
+                session: 's',
+                text: 'hola',
+                createdAtMs: 1,
+                state: OutboxState.queued,
+                attempts: attempts,
+                lastError: 'No llego a tu equipo.',
+              ),
+              blocked: false,
+              onRetry: () {},
+              onEdit: () {},
+              onDiscard: () => discarded++,
+              onArrived: () {},
+            ),
+          ),
+        ));
+    await show(0);
+    expect(find.text('Descartar'), findsNothing);
+    await show(2);
+    expect(find.text('Descartar'), findsOneWidget);
+    expect(find.text('Reintentar'), findsNothing);
+    expect(find.text('Editar'), findsNothing);
+    await tester.tap(find.text('Descartar'));
+    await tester.pump();
+    expect(find.text('¿Descartar? No se enviará.'), findsOneWidget);
+    expect(discarded, 0);
+    await tester.tap(find.text('Descartar'));
+    await tester.pump();
+    expect(discarded, 1);
+  });
+
   group('SessionView', () {
     late Directory dir;
     late FakeTermInput term;

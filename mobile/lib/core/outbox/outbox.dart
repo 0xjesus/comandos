@@ -372,6 +372,17 @@ class Outbox extends ChangeNotifier {
     _kick();
   }
 
+  /// «Descartar» on a message still waiting its turn (no signal, a prompt
+  /// open, behind another message). Refused (`false`) while a request for it
+  /// is out: that one may already be arriving.
+  Future<bool> cancelQueued(String id) async {
+    final OutboxItem? item = byId(id);
+    if (item == null) return true;
+    if (item.state != OutboxState.queued) return false;
+    await discard(id);
+    return true;
+  }
+
   /// The person says an uncertain message did arrive.
   Future<void> confirmArrived(String id) => discard(id);
 

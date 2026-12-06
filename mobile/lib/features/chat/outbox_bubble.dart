@@ -9,6 +9,8 @@ import 'message_view.dart';
 /// way (`.cv-me.pending`: the brand bubble at 60 % with the text as typed),
 /// with its state under it and, when the person must decide, the actions:
 /// Sí llegó / Reenviar (uncertain), Reintentar (failed), Editar, Descartar.
+/// A message stuck waiting its turn (no signal, a prompt open, behind
+/// another one) can be discarded too, so it does not go out later.
 class OutboxBubble extends StatefulWidget {
   const OutboxBubble({
     super.key,
@@ -51,6 +53,9 @@ class _OutboxBubbleState extends State<OutboxBubble> {
       OutboxState.uncertain => (Orbita.waiting, outboxFailureMessage(FailCode.uncertain)),
     };
     final bool needsHuman = item.needsHuman;
+    // Waiting, not just queued for the next instant: it already tried once
+    // or waits behind another message. Never while a request is out.
+    final bool stuck = item.state == OutboxState.queued && (item.attempts > 0 || widget.blocked);
     final bool faded = item.isPending || item.state == OutboxState.delivered;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
@@ -94,7 +99,7 @@ class _OutboxBubbleState extends State<OutboxBubble> {
             style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: color),
           ),
         ),
-        if (needsHuman) ...<Widget>[
+        if (needsHuman || stuck) ...<Widget>[
           const SizedBox(height: 6),
           Wrap(
             alignment: WrapAlignment.end,
@@ -105,7 +110,9 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                     Padding(
                       padding: const EdgeInsets.only(top: 12),
                       child: Text(
-                        item.state == OutboxState.uncertain ? '¿Descartar? Puede que ya haya llegado.' : '¿Descartar? No se enviará.',
+                        item.state == OutboxState.uncertain || item.ambiguous
+                            ? '¿Descartar? Puede que ya haya llegado.'
+                            : '¿Descartar? No se enviará.',
                         style: const TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: Orbita.dim),
                       ),
                     ),
@@ -115,7 +122,9 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                       widget.onDiscard();
                     }),
                   ]
-                : <Widget>[
+                : stuck
+                    ? <Widget>[_danger('Descartar', () => setState(() => _confirm = true))]
+                    : <Widget>[
                     if (item.state == OutboxState.uncertain) CvAct(label: 'Sí llegó', onTap: widget.onArrived),
                     CvAct(label: item.state == OutboxState.uncertain ? 'Reenviar' : 'Reintentar', onTap: widget.onRetry),
                     CvAct(label: 'Editar', onTap: widget.onEdit),
