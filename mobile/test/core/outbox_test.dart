@@ -501,6 +501,33 @@ void main() {
       expect(h.outbox.items, isEmpty);
     });
 
+    test('a split session shows each message only in the pane it went to', () async {
+      final Harness h = Harness();
+      await h.start();
+      await h.outbox.enqueue(session: 'A', pane: '%1', text: 'para uno', transcriptBaseline: 0);
+      await h.outbox.enqueue(session: 'A', pane: '%2', text: 'para dos', transcriptBaseline: 0);
+      await h.outbox.enqueue(session: 'A', text: 'sin pane', transcriptBaseline: 0);
+      await h.outbox.enqueue(session: 'A', pane: '%9', text: 'pane cerrado', transcriptBaseline: 0);
+      List<String> texts(String? pane) => h.outbox
+          .itemsForPane('A', pane, livePanes: <String>['%1', '%2'])
+          .map((OutboxItem i) => i.text)
+          .toList();
+      expect(texts('%1'), <String>['para uno', 'sin pane', 'pane cerrado']);
+      expect(texts('%2'), <String>['para dos', 'sin pane', 'pane cerrado']);
+      expect(texts(null), hasLength(4));
+    });
+
+    test("another pane's transcript does not hide a bubble", () async {
+      final Harness h = Harness();
+      await h.start();
+      await h.outbox.enqueue(session: 'A', pane: '%1', text: 'sí', transcriptBaseline: 0);
+      await h.outbox.pump();
+      h.outbox.observeTranscript('A', <String>['sí'], pane: '%2');
+      expect(h.outbox.items, hasLength(1));
+      h.outbox.observeTranscript('A', <String>['sí'], pane: '%1');
+      expect(h.outbox.items, isEmpty);
+    });
+
     test('delivered bubble expires after its linger time', () async {
       final Harness h = Harness();
       await h.start();

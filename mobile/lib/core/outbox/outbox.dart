@@ -110,6 +110,23 @@ class Outbox extends ChangeNotifier {
   List<OutboxItem> itemsFor(String session) =>
       _items.where((OutboxItem i) => i.session == session).toList(growable: false);
 
+  /// Items of [session] that belong on the feed of [pane], oldest first. A
+  /// split session shows each message only in the pane it went to. An item
+  /// with no pane, or one whose pane is no longer among [livePanes] (closed),
+  /// shows in every pane so a failed message never goes out of sight.
+  List<OutboxItem> itemsForPane(String session, String? pane, {Iterable<String> livePanes = const <String>[]}) {
+    final Set<String> live = livePanes.toSet();
+    return _items
+        .where((OutboxItem i) => i.session == session && showsInPane(i, pane, live))
+        .toList(growable: false);
+  }
+
+  static bool showsInPane(OutboxItem i, String? pane, Set<String> live) {
+    final String? p = i.pane;
+    if (pane == null || pane.isEmpty || p == null || p.isEmpty || p == pane) return true;
+    return live.isNotEmpty && !live.contains(p);
+  }
+
   /// Queued or being sent.
   int get pendingCount => _items.where((OutboxItem i) => i.isPending).length;
 
@@ -360,14 +377,21 @@ class Outbox extends ChangeNotifier {
 
   /// The chat saw a new transcript window for [session]: hides delivered
   /// bubbles whose text appeared and settles uncertain items that appeared.
-  void observeTranscript(String session, List<String> userTexts) {
+  ///
+  /// [pane] is the pane whose transcript this is: an item sent to another
+  /// pane of the session is left alone, so the same words typed in two
+  /// panes do not hide each other's bubble.
+  void observeTranscript(String session, List<String> userTexts, {String? pane}) {
     bool changed = false;
     final Set<String> remove = <String>{};
     final List<OutboxItem> updated = <OutboxItem>[];
     final List<String> lastThree =
         userTexts.length <= 3 ? userTexts : userTexts.sublist(userTexts.length - 3);
     for (final OutboxItem i in _items) {
+      final String? ip = i.pane;
+      final bool otherPane = pane != null && pane.isNotEmpty && ip != null && ip.isNotEmpty && ip != pane;
       if (i.session != session ||
+          otherPane ||
           (i.state != OutboxState.delivered && i.state != OutboxState.uncertain)) {
         updated.add(i);
         continue;

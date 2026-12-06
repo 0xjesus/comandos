@@ -204,7 +204,7 @@ class ChatController extends ChangeNotifier {
         _outbox.observeTranscript(session, <String>[
           for (final ChatMessage msg in _messages)
             if (msg.role == ChatRole.user) msg.text,
-        ]);
+        ], pane: _pane);
       }
     }
     if (working != _lastWorking) {

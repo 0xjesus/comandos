@@ -192,7 +192,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _panes.addListener(_onPanes);
     _text.addListener(_onText);
     panePicks.addListener(_onPanePick);
-    _outboxCount = _outbox.itemsFor(session).length;
+    _outboxCount = _outboxHere();
     _scroll.addListener(_onScroll);
     markdownLinkTap = (String url) {
       unawaited(Clipboard.setData(ClipboardData(text: url)));
@@ -331,8 +331,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (_stick && _edits.editing == null) _jumpToBottomSoon();
   }
 
+  int _outboxHere() =>
+      _outbox.itemsForPane(session, _pane, livePanes: _panes.rows.map((PaneRow r) => r.pane)).length;
+
   void _onOutboxChanged() {
-    final int n = _outbox.itemsFor(session).length;
+    final int n = _outboxHere();
     if (n > _outboxCount) _stick = true; // our own new message: follow it
     _outboxCount = n;
     if (_stick) _jumpToBottomSoon();
@@ -596,8 +599,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     }
     final List<ChatMessage> msgs = _chat.messages;
     final List<OutboxItem> all = _outbox.itemsFor(session);
-    // The item being edited lives in the composer now.
-    final List<OutboxItem> mine = all.where((OutboxItem i) => !i.editing).toList();
+    // The item being edited lives in the composer now. In a split session a
+    // message shows only in the pane it went to.
+    final Set<String> live = <String>{for (final PaneRow r in _panes.rows) r.pane};
+    final List<OutboxItem> mine =
+        all.where((OutboxItem i) => !i.editing && Outbox.showsInPane(i, _pane, live)).toList();
     final AskPrompt? ask = _chat.ask;
     final bool working = _chat.working && ask == null;
     final int folded = foldIndex(msgs);
