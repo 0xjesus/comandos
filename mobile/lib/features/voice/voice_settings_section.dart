@@ -311,6 +311,13 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               (double d) => '${d.toStringAsFixed(1)} s',
               (double d) => _set((VoiceSettings x) => x.copyWith(silenceSeconds: d)),
             ),
+            SwitchListTile(
+              title: const Text('Sonidos del Modo auto'),
+              subtitle: const Text('Un tono corto al escucharte, al enviar, con una respuesta nueva, '
+                  'cuando algo pide permiso y si algo falla.'),
+              value: s.earcons,
+              onChanged: (bool on) => _set((VoiceSettings x) => x.copyWith(earcons: on)),
+            ),
             _choice<String>(
               'Voz del Modo auto',
               s.carVoice,

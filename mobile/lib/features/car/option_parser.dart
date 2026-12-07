@@ -171,6 +171,34 @@ AskOption? _parse(String heard, List<AskOption> options) {
   return null;
 }
 
+/// Words in a prompt that make approving it dangerous (deletes, overwrites,
+/// publishes, touches production or money).
+final RegExp _destructive = RegExp(
+  r'\b(rm|rmdir|delete|deleted|deleting|remove|drop|truncate|destroy|wipe|purge|kill|pkill|killall|'
+  r'force|reset|hard|rebase|push|deploy|publish|release|sudo|chmod|chown|mkfs|dd|format|overwrite|'
+  r'borra|borrar|elimina|eliminar|destruye|publica|publicar|despliega|desplegar|produccion|prod|'
+  r'migrate|migration|migracion|payment|pago|transfer|transferencia|send|envia|enviar)\b',
+);
+
+/// «Yes, and don't ask again», «always», «all edits»: approves more than
+/// this one action.
+final RegExp _broad = RegExp(
+  r'\b(always|siempre|dont ask|don t ask|no preguntes|no vuelvas|all|todas|todos|todo|session|sesion|'
+  r'bypass|auto|accept edits|permanently|for this project|para este proyecto)\b',
+);
+
+/// Whether choosing [o] in [ask] needs a spoken «sí» first. A refusal never
+/// does; an option that approves more than this once, or anything in a
+/// prompt about deleting, publishing or production, always does. A plain
+/// «Yes» to something harmless is answered directly.
+bool needsConfirmation(AskPrompt ask, AskOption o) {
+  if (labelIsNo(o.label)) return false;
+  final String label = foldSpoken(o.label);
+  if (_broad.hasMatch(label)) return true;
+  final String context = foldSpoken(<String>[ask.question, ...ask.detail, ...o.desc].join(' '));
+  return _destructive.hasMatch(context) || _destructive.hasMatch(label);
+}
+
 /// "Opción uno: sí. Opción dos: no."
 String describeOptions(List<AskOption> options) => options
     .map((AskOption o) => 'Opción ${optionWord(o.key)}: ${speakableLabel(o.label)}.')

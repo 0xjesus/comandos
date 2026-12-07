@@ -11,6 +11,7 @@ import '../../core/polling/connectivity_watch.dart';
 import '../chat/chat_controller.dart';
 import '../voice/audio_out.dart';
 import '../voice/dictation.dart';
+import '../voice/earcons.dart';
 import '../voice/text_prep.dart';
 import '../voice/voice_services.dart';
 import '../voice/voice_settings.dart';
@@ -98,6 +99,10 @@ abstract class CarPorts {
 
   /// Earcon + haptic: "your turn". Completes when the earcon ended.
   Future<void> cue();
+
+  /// A short sound for [e] (sent, new reply, needs approval, error), unless
+  /// the person turned the sounds off. Completes when it ended.
+  Future<void> earcon(Earcon e);
 }
 
 /// Buttons on the steering wheel or a headset (media keys).
@@ -573,8 +578,15 @@ class LiveCarPorts implements CarPorts {
   @override
   Future<void> cue() async {
     unawaited(HapticFeedback.mediumImpact());
+    await earcon(Earcon.listening);
+  }
+
+  @override
+  Future<void> earcon(Earcon e) async {
+    if (e == Earcon.approval || e == Earcon.error) unawaited(HapticFeedback.heavyImpact());
+    if (!_settings.earcons) return;
     try {
-      await _v.speech.playFile(await earconFile(await _v.cacheDir()));
+      await _v.speech.playFile(await earconPath(await _v.cacheDir(), e));
     } catch (_) {}
   }
 

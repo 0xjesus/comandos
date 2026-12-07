@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:comandos_mobile/core/models/ask_prompt.dart';
 import 'package:comandos_mobile/core/models/transcript.dart';
+import 'package:comandos_mobile/features/car/barge_in.dart';
 import 'package:comandos_mobile/features/car/car_ports.dart';
 import 'package:comandos_mobile/features/car/orchestrator_call.dart';
 import 'package:comandos_mobile/features/car/wake_phrase.dart';
 import 'package:comandos_mobile/features/voice/dictation.dart';
+import 'package:comandos_mobile/features/voice/earcons.dart';
+import 'package:comandos_mobile/features/voice/reply_feed.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -35,10 +38,14 @@ class FakeLink extends ChangeNotifier implements OrchestratorLink {
   @override
   void poke() {}
 
+  /// Questions it asks right after each answer, in order.
+  final List<AskPrompt> asksAfterAnswer = <AskPrompt>[];
+
   @override
   Future<String?> answer(AskPrompt ask, AskOption option) async {
     answered.add(option.key);
-    this.ask = null;
+    this.ask = asksAfterAnswer.isEmpty ? null : asksAfterAnswer.removeAt(0);
+    notifyListeners();
     return null;
   }
 
@@ -76,11 +83,13 @@ class FakeWake implements WakeListener {
   }
 }
 
+/// Set in a test to describe its state when [until] times out.
+String Function()? debugLog;
 Future<void> until(bool Function() ok) async {
   for (int i = 0; i < 400 && !ok(); i++) {
     await Future<void>.delayed(const Duration(milliseconds: 5));
   }
-  expect(ok(), isTrue);
+  expect(ok(), isTrue, reason: debugLog?.call());
 }
 
 void main() {
@@ -394,5 +403,206 @@ void main() {
     ]) {
       expect(isWakePhrase(no), isFalse, reason: no);
     }
+  });
+
+  group('permissions never leave it stuck', () {
+    const AskOption yes = AskOption(key: '1', label: 'Yes');
+    const AskOption no = AskOption(key: '2', label: 'No');
+    const AskPrompt lsAsk = AskPrompt(question: 'Do you want to proceed?', detail: <String>['ls -la'], options: <AskOption>[yes, no], sig: 'ls');
+    const AskPrompt rmAsk =
+        AskPrompt(question: 'Do you want to proceed?', detail: <String>['rm -rf build'], options: <AskOption>[yes, no], sig: 'rm');
+
+    Future<(FakePorts, FakeLink, OrchestratorCall)> awake() async {
+      final FakePorts p = FakePorts();
+      final FakeLink l = FakeLink();
+      final OrchestratorCall c = call(p, l);
+      unawaited(c.start());
+      await until(() => c.phase == OrchPhase.idle);
+      unawaited(c.talk());
+      await until(() => p.listening != null);
+      return (p, l, c);
+    }
+
+    test('a message waiting behind an open question offers the question, then reads the answer', () async {
+      final (FakePorts p, FakeLink l, OrchestratorCall c) = await awake();
+      p.sendResult = const SendOutcome(SendKind.waitingPrompt);
+      l.ask = lsAsk;
+      p.dictated(const DictationText('revisa relotto'));
+      await until(() => p.hearing != null);
+      expect(p.spoken, contains('Antes, el orquestador te pregunta algo.'));
+      expect(p.spoken.last, contains('Cuál opción?'));
+      expect(p.spoken.any((String s) => s.contains('No le llegó')), isFalse);
+      expect(p.earcons, contains(Earcon.approval));
+      // A harmless «sí» is answered at once, no confirmation round.
+      p.command('sí');
+      await until(() => l.answered.isNotEmpty);
+      expect(l.answered, <String>['1']);
+      // The outbox delivers the message now; its answer is read.
+      l.add(ChatRole.user, 'revisa relotto');
+      l.add(ChatRole.assistant, 'Relotto va bien.');
+      await until(() => p.spoken.contains('REPLY:Relotto va bien.'));
+      await until(() => p.listening != null);
+      expect(p.spoken.every((String s) => !s.contains('¿') && !s.contains('¡')), isTrue);
+      c.dispose();
+    });
+
+    test('a miss asks again, «repite» rereads, delicate needs «sí», and a new question is offered too', () async {
+      final (FakePorts p, FakeLink l, OrchestratorCall c) = await awake();
+      p.dictated(const DictationText('limpia el build'));
+      await until(() => p.sent.isNotEmpty);
+      l.asksAfterAnswer.add(lsAsk);
+      l.ask = rmAsk;
+      l.notifyListeners();
+      await until(() => p.hearing != null);
+      final int reads = p.spoken.where((String s) => s.startsWith('Pide permiso')).length;
+      p.command('mmm qué');
+      await until(() => p.hearing != null);
+      expect(p.earcons, contains(Earcon.error));
+      expect(p.spoken.last, contains('repite'));
+      p.command('repite');
+      await until(() => p.hearing != null);
+      expect(p.spoken.where((String s) => s.startsWith('Pide permiso')).length, reads + 1);
+      p.command('sí');
+      await until(() => p.hearing != null);
+      expect(p.spoken.last, contains('Confirmas?'));
+      expect(l.answered, isEmpty);
+      p.command('sí');
+      await until(() => l.answered.length == 1);
+      // It asked again right away: offered, not dropped.
+      await until(() => p.hearing != null && p.spoken.where((String s) => s.startsWith('Pide permiso')).length == reads + 2);
+      p.command('no');
+      await until(() => l.answered.length == 2);
+      expect(l.answered, <String>['1', '2']);
+      l.add(ChatRole.assistant, 'Va, no lo corro.');
+      await until(() => p.spoken.contains('REPLY:Va, no lo corro.'));
+      await until(() => p.listening != null);
+      c.dispose();
+    });
+
+    test('«cancela» leaves it open; «repite» on the next turn offers it again; «la dos» answers it', () async {
+      final (FakePorts p, FakeLink l, OrchestratorCall c) = await awake();
+      p.dictated(const DictationText('qué haces'));
+      await until(() => p.sent.isNotEmpty);
+      l.ask = lsAsk;
+      l.notifyListeners();
+      await until(() => p.hearing != null);
+      p.command('cancela');
+      await until(() => p.listening != null);
+      expect(p.spoken.any((String s) => s.contains('la dejo abierta')), isTrue);
+      expect(l.answered, isEmpty);
+      p.dictated(const DictationText('repite'));
+      await until(() => p.hearing != null);
+      expect(p.spoken.last, contains('Cuál opción?'));
+      p.command('');
+      await until(() => p.hearing != null);
+      expect(p.spoken.last, contains('No te oí'));
+      p.command('cancela');
+      await until(() => p.listening != null);
+      // What is said with a question open may be its answer: not sent.
+      final int sent = p.sent.length;
+      p.dictated(const DictationText('la dos'));
+      await until(() => l.answered.isNotEmpty);
+      expect(l.answered, <String>['2']);
+      expect(p.sent, hasLength(sent));
+      c.dispose();
+    });
+  });
+
+  group('announcements', () {
+    late StreamController<ReplyEvent> feed;
+    setUp(() => feed = StreamController<ReplyEvent>.broadcast());
+    tearDown(() => feed.close());
+
+    ReplyEvent done(String session, String turn, String text) =>
+        ReplyEvent(seq: 1, session: session, kind: ReplyKind.done, turn: turn, text: text);
+
+    Future<(FakePorts, FakeLink, FakeWake, OrchestratorCall)> asleep() async {
+      final FakePorts p = FakePorts();
+      final FakeLink l = FakeLink();
+      final FakeWake w = FakeWake();
+      final OrchestratorCall c = OrchestratorCall(
+          ports: p,
+          link: l,
+          wake: w,
+          events: feed.stream,
+          settle: const Duration(milliseconds: 30),
+          patience: const Duration(seconds: 5));
+      unawaited(c.start());
+      await until(() => w.waiting != null && c.phase == OrchPhase.sleeping);
+      return (p, l, w, c);
+    }
+
+    test('said between turns, one at a time, each turn once; «léela» reads it all', () async {
+      final (FakePorts p, FakeLink _, FakeWake w, OrchestratorCall c) = await asleep();
+      feed.add(done('ventas', 't1', 'Listo, ya quedó.'));
+      await until(() => p.spoken.contains('ventas. Listo, ya quedó.'));
+      expect(p.earcons, contains(Earcon.reply));
+      await until(() => c.phase == OrchPhase.sleeping && w.waiting != null);
+      feed.add(done('ventas', 't1', 'Listo, ya quedó.'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(p.spoken.where((String s) => s.startsWith('ventas.')), hasLength(1));
+      feed.add(done('relotto', 't2', 'Corrí los tests. Pasan todos. Además arreglé el login.'));
+      await until(() => p.listening != null);
+      expect(p.spoken.last, 'relotto. Corrí los tests. Pasan todos. Quieres la respuesta completa?');
+      p.dictated(const DictationText('léela'));
+      await until(() => p.spoken.last.startsWith('REPLY:Corrí los tests.'));
+      expect(p.sent, isEmpty);
+      c.dispose();
+    });
+
+    test('never while the person talks: it waits for the turn to end', () async {
+      final (FakePorts p, FakeLink l, FakeWake w, OrchestratorCall c) = await asleep();
+      w.hear();
+      await until(() => p.listening != null);
+      feed.add(done('ventas', 't1', 'Listo.'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(p.spoken.where((String s) => s.startsWith('ventas')), isEmpty);
+      p.dictated(const DictationText('qué hay'));
+      await until(() => p.sent.isNotEmpty);
+      // The orchestrator's own reply comes through the feed too: read once.
+      feed.add(done('auto', 'o1', 'Nada nuevo.'));
+      l.add(ChatRole.user, 'qué hay');
+      l.add(ChatRole.assistant, 'Nada nuevo.');
+      await until(() => p.listening != null && p.spoken.contains('REPLY:Nada nuevo.'));
+      p.dictated(const DictationCancelled());
+      await until(() => p.spoken.contains('ventas. Listo.'));
+      expect(p.spoken.where((String s) => s.contains('Nada nuevo')), hasLength(1));
+      c.dispose();
+    });
+
+    test('barge-in: «siguiente» skips, «repite» repeats, «cancela» drops the rest', () async {
+      final (FakePorts p, FakeLink _, FakeWake w, OrchestratorCall c) = await asleep();
+      p.autoSpeak = false;
+      feed.add(done('a', '1', 'Uno.'));
+      feed.add(done('b', '2', 'Dos.'));
+      feed.add(done('d', '3', 'Tres.'));
+      feed.add(done('e', '4', 'Cuatro.'));
+      await until(() => p.speaking != null && p.spoken.last == 'a. Uno.');
+      expect(c.talking, isTrue);
+      expect(c.bargeIn(BargeIn.next), isTrue);
+      await until(() => p.speaking != null && p.spoken.last == 'b. Dos.');
+      expect(c.bargeIn(BargeIn.repeat), isTrue);
+      await until(() => p.speaking != null && p.spoken.where((String s) => s == 'b. Dos.').length == 2);
+      p.spoke();
+      await until(() => p.speaking != null && p.spoken.last == 'd. Tres.');
+      expect(c.bargeIn(BargeIn.cancel), isTrue);
+      await until(() => w.waiting != null && c.phase == OrchPhase.sleeping);
+      expect(p.spoken.any((String s) => s.startsWith('e.')), isFalse);
+      expect(c.announcements.isEmpty, isTrue);
+      c.dispose();
+    });
+
+    test('«para» while it talks stops and gives the person the turn', () async {
+      final (FakePorts p, FakeLink _, FakeWake _, OrchestratorCall c) = await asleep();
+      p.autoSpeak = false;
+      feed.add(done('a', '1', 'Uno.'));
+      await until(() => p.speaking != null);
+      CarVoice.instance.attach(c);
+      expect(CarVoice.instance.heardWhileTalking('para'), isTrue);
+      await until(() => p.listening != null && c.phase == OrchPhase.listening);
+      expect(p.log, contains('stopSpeaking'));
+      CarVoice.instance.detach(c);
+      c.dispose();
+    });
   });
 }

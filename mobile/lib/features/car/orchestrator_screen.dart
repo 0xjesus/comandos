@@ -15,7 +15,9 @@ import '../../core/platform/native_channel.dart';
 import '../../core/polling/app_visibility.dart';
 import '../../core/polling/connectivity_watch.dart';
 import '../chat/chat_controller.dart';
+import '../voice/reply_feed.dart';
 import '../voice/voice_services.dart';
+import 'barge_in.dart';
 import 'car_mic.dart';
 import 'car_ports.dart';
 import 'orchestrator_view.dart';
@@ -149,8 +151,10 @@ class _OrchestratorScreenState extends State<OrchestratorScreen>  {
       dir: _v.cacheDir,
     ),
   );
+  /// What other sessions finish or ask (`GET /replies`), announced between turns.
+  final ReplyFeed _feed = ReplyFeed.shared;
   late final OrchestratorCall _call =
-      OrchestratorCall(ports: _ports, link: _link, wake: NativeWake(keepMic: true));
+      OrchestratorCall(ports: _ports, link: _link, wake: NativeWake(keepMic: true), events: _feed.events);
   bool _service = false;
   bool _closing = false;
 
@@ -162,6 +166,8 @@ class _OrchestratorScreenState extends State<OrchestratorScreen>  {
     unawaited(WakelockPlus.enable().catchError((Object _) {}));
     _call.addListener(_onCall);
     _appVisible.addListener(_onVisible);
+    _feed.acquire();
+    CarVoice.instance.attach(_call);
     unawaited(_v.ready().then((_) async {
       await _startService();
       if (mounted) unawaited(_call.start());
@@ -190,6 +196,7 @@ class _OrchestratorScreenState extends State<OrchestratorScreen>  {
   }
 
   void _onCall() {
+    CarVoice.instance.talkingChanged.value = _call.talking;
     if (_call.ended && !_closing && mounted) {
       _closing = true;
       unawaited(Navigator.of(context).maybePop());
@@ -200,6 +207,8 @@ class _OrchestratorScreenState extends State<OrchestratorScreen>  {
   void dispose() {
     _call.removeListener(_onCall);
     _appVisible.removeListener(_onVisible);
+    CarVoice.instance.detach(_call);
+    _feed.release();
     NativeChannel.instance.onCarButton = null;
     NativeChannel.instance.onTakeLevel = null;
     unawaited(NativeChannel.instance.stopCarCall());

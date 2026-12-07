@@ -66,6 +66,7 @@ class VoiceSettings {
     this.readWithOpenAi = false,
     this.transcribeWithOpenAi = false,
     this.silenceSeconds = 3.0,
+    this.earcons = true,
     this.autoReadSessions = const <String>{},
     this.lastRead = const <String, String>{},
   });
@@ -99,6 +100,10 @@ class VoiceSettings {
   /// Modo auto: the silence that ends the person's turn.
   final double silenceSeconds;
 
+  /// Modo auto: short sounds for «te escucho», «enviado», «respuesta nueva»,
+  /// «pide permiso» and «error».
+  final bool earcons;
+
   /// Chats with "Leer respuestas nuevas" on.
   final Set<String> autoReadSessions;
 
@@ -125,6 +130,7 @@ class VoiceSettings {
     bool? readWithOpenAi,
     bool? transcribeWithOpenAi,
     double? silenceSeconds,
+    bool? earcons,
     Set<String>? autoReadSessions,
     Map<String, String>? lastRead,
   }) =>
@@ -140,6 +146,7 @@ class VoiceSettings {
         readWithOpenAi: readWithOpenAi ?? this.readWithOpenAi,
         transcribeWithOpenAi: transcribeWithOpenAi ?? this.transcribeWithOpenAi,
         silenceSeconds: silenceSeconds ?? this.silenceSeconds,
+        earcons: earcons ?? this.earcons,
         autoReadSessions: autoReadSessions ?? this.autoReadSessions,
         lastRead: lastRead ?? this.lastRead,
       );
@@ -157,6 +164,7 @@ class VoiceSettings {
         'readWithOpenAi': readWithOpenAi,
         'transcribeWithOpenAi': transcribeWithOpenAi,
         'silenceSeconds': silenceSeconds,
+        'earcons': earcons,
         'autoReadSessions': autoReadSessions.toList(),
         'lastRead': lastRead,
       };
@@ -187,6 +195,7 @@ class VoiceSettings {
       readWithOpenAi: json['readWithOpenAi'] == true,
       transcribeWithOpenAi: json['transcribeWithOpenAi'] == true,
       silenceSeconds: dbl('silenceSeconds', 3.0).clamp(1.0, 6.0),
+      earcons: json['earcons'] != false,
       autoReadSessions: sessions is List ? <String>{for (final Object? s in sessions) if (s is String) s} : const <String>{},
       lastRead: last is Map
           ? <String, String>{

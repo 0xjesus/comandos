@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:comandos_mobile/features/car/car_mic.dart';
 import 'package:comandos_mobile/features/car/car_ports.dart';
 import 'package:comandos_mobile/features/voice/dictation.dart';
+import 'package:comandos_mobile/features/voice/earcons.dart';
 import 'package:flutter/foundation.dart';
 
 /// [CarPorts] for tests: records what Modo auto says, sends and hears.
@@ -167,6 +168,11 @@ class FakePorts implements CarPorts {
 
   @override
   Future<void> cue() async => cues++;
+
+  final List<Earcon> earcons = <Earcon>[];
+
+  @override
+  Future<void> earcon(Earcon e) async => earcons.add(e);
 }
 
 /// Modo auto's microphone for tests: each take waits for [done] (or

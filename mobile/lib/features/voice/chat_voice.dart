@@ -9,7 +9,9 @@ import '../../ui/web_kit.dart';
 import '../chat/chat_controller.dart';
 import 'dictation.dart';
 import 'openai_key_store.dart';
+import 'reply_feed.dart';
 import 'reply_watcher.dart';
+import 'text_prep.dart';
 import 'voice.dart';
 import 'voice_services.dart';
 
@@ -429,11 +431,20 @@ Future<void> toggleAutoRead(BuildContext context, String session) async {
 
 /// Invisible: while the chat is open and "Leer respuestas nuevas" is on,
 /// reads each new assistant reply once it completes. Never re-reads.
+///
+/// With the desktop's reply feed (`GET /replies`, [ReplyFeed]) a reply is
+/// read when the desktop says the turn is done: nothing is missed between
+/// polls. The transcript ([ReplyWatcher]) still catches up on what was not
+/// heard when the chat opens, and is the whole path on an older desktop
+/// (404) or while the feed is down. A reply is never read twice by both.
 class ChatAutoReader extends StatefulWidget {
-  const ChatAutoReader({super.key, required this.chat, required this.session});
+  const ChatAutoReader({super.key, required this.chat, required this.session, this.feed});
 
   final ChatController chat;
   final String session;
+
+  /// The reply feed (default: the app's [ReplyFeed.shared], used only while on).
+  final ReplyFeed? feed;
 
   @override
   State<ChatAutoReader> createState() => _ChatAutoReaderState();
@@ -450,6 +461,19 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
   /// The pane the watcher was built for: each pane of a split remembers its
   /// own last read reply.
   String? _pane;
+
+  ReplyFeed? _feed;
+  StreamSubscription<ReplyEvent>? _feedSub;
+
+  /// Feed replies that arrived during a dictation: read after it.
+  final List<ReplyEvent> _held = <ReplyEvent>[];
+
+  /// The transcript had its look at what was unread when the chat opened;
+  /// from now on, with the feed live, the feed reads.
+  bool _caughtUp = false;
+
+  /// What was read (speakable text digests), by either path.
+  final Set<String> _spoken = <String>{};
 
   @override
   void initState() {
@@ -473,6 +497,7 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
       widget.chat.removeListener(_onChat);
     }
     if (_waitingDictation) _v?.dictation.removeListener(_onDictation);
+    _stopFeed();
     super.dispose();
   }
 
@@ -487,26 +512,89 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
     final Map<String, String> read = v.settings.value.lastRead;
     final String? last = read[_key(pane)] ?? read[widget.session];
     _watcher = ReplyWatcher(alreadyRead: <String>{?last}, baselineFirst: false);
+    _caughtUp = false;
   }
 
   void _onSettings() {
-    final VoiceServices v = _v!;
-    final bool on = v.settings.autoReads(widget.session);
+    final bool on = _v!.settings.autoReads(widget.session);
     if (on == _on) return;
     _on = on;
     if (on) {
       _build();
+      _startFeed();
       _onChat();
     } else {
       _watcher = null;
       _recheck?.cancel();
+      _held.clear();
+      _stopFeed();
     }
+  }
+
+  void _startFeed() {
+    if (_feed != null) return;
+    final ReplyFeed f = _feed = widget.feed ?? ReplyFeed.shared;
+    _feedSub = f.events.listen(_onFeed);
+    f.acquire();
+  }
+
+  void _stopFeed() {
+    final ReplyFeed? f = _feed;
+    _feed = null;
+    unawaited(_feedSub?.cancel());
+    _feedSub = null;
+    f?.release();
+  }
+
+  bool get _feedLive => _feed?.live ?? false;
+
+  static String _digest(String text) =>
+      fnv64(prepareForSpeech(text).replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase());
+
+  /// Reads [text] unless it was already read. True when it was read.
+  bool _read(String text) {
+    final VoiceServices v = _v!;
+    if (!_spoken.add(_digest(text))) return false;
+    unawaited(readAloud(text, mode: v.settings.value.autoReadMode));
+    return true;
+  }
+
+  void _onFeed(ReplyEvent e) {
+    final VoiceServices? v = _v;
+    if (!_on || v == null || e.kind != ReplyKind.done || e.text.trim().isEmpty) return;
+    if (!e.isFor(widget.session, widget.chat.pane)) return;
+    // Never talk over a dictation in progress: the reply waits for it.
+    if (v.dictation.busy) {
+      _held.add(e);
+      _waitDictation();
+      return;
+    }
+    _readEvent(e);
+  }
+
+  void _readEvent(ReplyEvent e) {
+    if (!_read(e.text)) return;
+    // The transcript's reply is this one: never read again by the watcher.
+    final ReplyRef? r = currentReply(widget.chat.messages);
+    if (r != null && !widget.chat.working) {
+      _watcher?.markRead(r.id);
+      unawaited(_v!.settings.markRead(_key(_pane), r.id));
+    }
+  }
+
+  void _waitDictation() {
+    if (_waitingDictation) return;
+    _waitingDictation = true;
+    _v!.dictation.addListener(_onDictation);
   }
 
   void _onDictation() {
     if (_v?.dictation.busy ?? true) return;
     _v?.dictation.removeListener(_onDictation);
     _waitingDictation = false;
+    final List<ReplyEvent> held = List<ReplyEvent>.of(_held);
+    _held.clear();
+    if (_on) held.forEach(_readEvent);
     _onChat();
   }
 
@@ -516,20 +604,21 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
     if (widget.chat.pane != _pane) _build();
     // Never talk over a dictation in progress: the reply waits for it.
     if (v.dictation.busy) {
-      if (!_waitingDictation) {
-        _waitingDictation = true;
-        v.dictation.addListener(_onDictation);
-      }
+      _waitDictation();
       return;
     }
     final ReplyWatcher w = _watcher!;
     final ReplyRef? r = w.observe(widget.chat.messages, working: widget.chat.working);
     if (r != null) {
       unawaited(v.settings.markRead(_key(_pane), r.id));
-      unawaited(readAloud(r.text, mode: v.settings.value.autoReadMode));
+      // With the feed live the feed reads; the transcript only caught up.
+      if (!(_caughtUp && _feedLive)) _read(r.text);
+      _caughtUp = true;
     } else if (w.pending) {
       _recheck?.cancel();
       _recheck = Timer(w.settle + const Duration(milliseconds: 100), _onChat);
+    } else if (w.baselined) {
+      _caughtUp = true;
     }
   }
 

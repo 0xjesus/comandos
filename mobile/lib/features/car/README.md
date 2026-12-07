@@ -41,6 +41,40 @@ orchestrator call.
    wheel / headset buttons: ⏯ / ⏭ talk, end the turn or cut the reading;
    hang-up hangs up.
 
+## Announcements, barge-in, permissions, sounds
+
+- **Reply feed** (`voice/reply_feed.dart`): `GET /replies?after=&wait=25`, a
+  long-poll loop held while Modo auto or a chat with «Leer nuevas» is open.
+  Cursor persisted per desktop (`reply_feed.json`), events deduped by turn,
+  backoff 1 s → 30 s, first run starts at the present (no replay). 404 (older
+  desktop): `availability = unsupported`, probes every 5 min; callers keep
+  their transcript path (`ReplyWatcher`).
+- **Announcements** (`announcements.dart`): what other sessions finish or ask
+  goes into ONE serial queue (each turn once, «ask_cleared» removes its ask,
+  events older than 10 min dropped). Said only while the call sleeps or waits,
+  never during the person's turn: earcon, «sesión. one or two sentences»
+  (deterministic, `text_prep.dart`), and «Quieres la respuesta completa?» when
+  there is more; «sí» / «léela» reads it all, «no» / silence goes on. An ask
+  from another session opens the person's turn (the orchestrator answers it).
+- **Barge-in** (`barge_in.dart`): while it talks, «para»/«ya» stop and listen,
+  «siguiente» skips, «repite» repeats, «cancela» drops the queue. Hearing the
+  person over the car's speakers needs echo cancellation, so the native side
+  feeds it: `CarVoice.instance.heardWhileTalking(text)` (recognizer text while
+  `CarVoice.instance.talkingChanged` is true), or `interrupt()`, `next()`,
+  `repeat()`, `cancel()`, `pushToTalk()` from buttons. Steering wheel ⏭ / ⏮
+  skip / repeat an announcement.
+- **Permissions**: a message the outbox holds behind an open question
+  (`SendKind.waitingPrompt`) offers that question, then reads the answer to
+  the message. After each answer a new question is offered too. A miss plays
+  the error sound and asks again (3 tries), «repite» rereads, «cancela» leaves
+  it open (and «repite» on a later turn offers it). What is said with a
+  question open may be its answer («sí», «no», «la dos»). Options that approve
+  more than once or touch deletes / pushes / production need a spoken «sí»
+  (`needsConfirmation`); a plain «Yes» to something harmless is answered.
+- **Earcons** (`voice/earcons.dart`): listening, sent, reply, approval, error,
+  synthesised as tiny WAVs in the cache; «Sonidos del Modo auto» in Ajustes ›
+  Voz turns them off.
+
 ## One microphone: «OK ComandOS» and the turn
 
 `CarListener.kt` holds the microphone (AudioRecord, VOICE_RECOGNITION, 16 kHz)
