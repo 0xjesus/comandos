@@ -78,7 +78,11 @@ class NativeBridge :
             })
         }
 
-        /** A steering-wheel / headset button, or «Colgar» on the call notice. */
+        /**
+         * A steering-wheel / headset button (`talk`, `next`, `previous`,
+         * `cancel` = held ⏭/⏮ or a head unit's stop), or `hangup` from
+         * «Colgar» on the call notice.
+         */
         fun carButton(button: String) {
             Handler(Looper.getMainLooper()).post {
                 live?.channel?.invokeMethod("carButton", button)
@@ -240,6 +244,12 @@ class NativeBridge :
             }
             "watchRunning" -> result.success(WatchService.isRunning)
             "carStart" -> result.success(CarService.start(context))
+            // The steering wheel's buttons go to the app that played last:
+            // a moment of silence takes them back (only while the call runs).
+            "carClaimButtons" -> {
+                if (CarService.running) CarService.claimButtons()
+                result.success(CarService.running)
+            }
             "carStop" -> {
                 Thread { CarListener.stop() }.start()
                 CarService.stop(context)

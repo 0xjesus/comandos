@@ -8,17 +8,26 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 
 /**
  * Modo auto in a call: keeps ComandOS alive and listening with the screen off
  * or another app (Maps, Waze) in front, and receives the steering-wheel and
  * headset buttons through a media session:
- * ⏯ talk / cut the reading / confirm · ⏭ next split · ⏮ repeat.
+ * ⏯ talk / cut the reading / confirm · ⏭ next split · ⏮ repeat · held
+ * ⏭ / ⏮ cancel ([ButtonPresses]).
  * Started by Dart when the call starts (the app is on screen then, as Android
  * requires for the microphone) and stopped when it ends.
  */
@@ -28,9 +37,55 @@ class CarService : Service() {
         private const val CHANNEL = "car"
         const val ACTION_HANG_UP = "app.comandos.CAR_HANG_UP"
 
+        private const val TAG = "CarService"
+
         @Volatile
         var running: Boolean = false
             private set
+
+        /**
+         * Plays ~0.3 s of silence so this app is the one that «played last»
+         * and the steering wheel's buttons come to Modo auto's session. It
+         * asks for no audio focus: music already playing goes on.
+         */
+        fun claimButtons() {
+            Thread({
+                val rate = 16000
+                val frames = rate * 3 / 10
+                val track = try {
+                    AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(rate)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build(),
+                        )
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .setBufferSizeInBytes(frames * 2)
+                        .build()
+                } catch (e: Exception) {
+                    Log.w(TAG, "claim: no audio track", e)
+                    return@Thread
+                }
+                try {
+                    track.write(ShortArray(frames), 0, frames)
+                    track.play()
+                    Thread.sleep(400)
+                    track.stop()
+                } catch (e: Exception) {
+                    Log.w(TAG, "claim failed", e)
+                } finally {
+                    track.release()
+                }
+            }, "car-claim").start()
+        }
 
         fun start(context: Context): Boolean = try {
             context.startForegroundService(Intent(context, CarService::class.java))
@@ -74,12 +129,16 @@ class CarService : Service() {
             return START_NOT_STICKY
         }
         running = true
-        if (session == null) session = mediaSession()
+        if (session == null) {
+            session = mediaSession()
+            claimButtons()
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         running = false
+        main.removeCallbacksAndMessages(null)
         session?.run {
             isActive = false
             release()
@@ -88,7 +147,16 @@ class CarService : Service() {
         super.onDestroy()
     }
 
-    /** The phone routes media buttons to the active session that plays. */
+    private val main = Handler(Looper.getMainLooper())
+    private val presses = ButtonPresses()
+
+    /**
+     * The phone routes media buttons to the active session of the app that
+     * played audio last (Android 8+). The session says it is playing, and
+     * [claimButtons] plays a moment of silence at the start of the call (and
+     * whenever Dart asks, e.g. after the phone's own voice spoke, which plays
+     * from the TTS engine's process, not ours).
+     */
     private fun mediaSession(): MediaSession = MediaSession(this, "ComandOS · Modo auto").apply {
         setCallback(object : MediaSession.Callback() {
             override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
@@ -100,35 +168,54 @@ class CarService : Service() {
                         mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
                     }
                     ) ?: return super.onMediaButtonEvent(mediaButtonIntent)
-                val button = when (ev.keyCode) {
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY,
-                    KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK,
-                    -> "talk"
-                    KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
-                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "previous"
-                    else -> return super.onMediaButtonEvent(mediaButtonIntent)
+                if (ButtonPresses.actionFor(ev.keyCode) == null) return super.onMediaButtonEvent(mediaButtonIntent)
+                val now = SystemClock.uptimeMillis()
+                val action = when (ev.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        val a = presses.down(ev.keyCode, ev.repeatCount, ev.isLongPress, now)
+                        // A release that never comes still counts as a press.
+                        if (ev.repeatCount == 0) {
+                            main.postDelayed({ presses.pending(SystemClock.uptimeMillis())?.let(::press) }, 1600)
+                        }
+                        a
+                    }
+                    KeyEvent.ACTION_UP -> presses.up(ev.keyCode, now)
+                    else -> null
                 }
-                // One press, one action (no repeats while held).
-                if (ev.action == KeyEvent.ACTION_DOWN && ev.repeatCount == 0) NativeBridge.carButton(button)
+                action?.let(::press)
                 return true
             }
 
             // Head units that call the transport controls directly.
-            override fun onPlay() = NativeBridge.carButton("talk")
-            override fun onPause() = NativeBridge.carButton("talk")
-            override fun onSkipToNext() = NativeBridge.carButton("next")
-            override fun onSkipToPrevious() = NativeBridge.carButton("previous")
+            override fun onPlay() = press("talk")
+            override fun onPause() = press("talk")
+            override fun onStop() = press(ButtonPresses.CANCEL)
+            override fun onSkipToNext() = press("next")
+            override fun onSkipToPrevious() = press("previous")
         })
         setPlaybackState(
             PlaybackState.Builder()
                 .setActions(
                     PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS,
+                        PlaybackState.ACTION_STOP or PlaybackState.ACTION_SKIP_TO_NEXT or
+                        PlaybackState.ACTION_SKIP_TO_PREVIOUS,
                 )
                 .setState(PlaybackState.STATE_PLAYING, 0, 1f)
                 .build(),
         )
+        // What the car's screen shows for the «playing» session.
+        setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, getString(R.string.car_title))
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "ComandOS")
+                .build(),
+        )
         isActive = true
+    }
+
+    private fun press(action: String) {
+        Log.i(TAG, "button: $action")
+        NativeBridge.carButton(action)
     }
 
     private fun notification(): Notification {

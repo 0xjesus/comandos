@@ -148,7 +148,10 @@ class NativeChannel implements NotificationPlatform {
         case 'carRead':
           _onCarRead?.call(str('tag') ?? '', str('session'));
         case 'carButton':
-          if (call.arguments is String) _onCarButton?.call(call.arguments as String);
+          if (call.arguments is String) {
+            _onCarButton?.call(call.arguments as String);
+            _carButtons.add(call.arguments as String);
+          }
         case 'wakeText':
           _onWake?.call(str('text') ?? '', a['final'] == true);
         case 'wakeError':
@@ -169,8 +172,19 @@ class NativeChannel implements NotificationPlatform {
   void Function(String button)? _onCarButton;
 
   /// Steering-wheel / headset buttons while Modo auto is in a call
-  /// (`talk`, `next`, `previous`) and `hangup` from the call notice.
+  /// (`talk`, `next`, `previous`, `cancel`) and `hangup` from the call notice.
   set onCarButton(void Function(String button)? handler) => _onCarButton = handler;
+
+  final StreamController<String> _carButtons = StreamController<String>.broadcast();
+
+  /// The same buttons as [onCarButton], as a stream any number of listeners
+  /// can follow (`features/car/car_buttons.dart`).
+  Stream<String> get carButtons => _carButtons.stream;
+
+  /// Plays a moment of silence so the steering wheel's buttons come back to
+  /// Modo auto (Android gives them to the app that played audio last).
+  /// False when the call service is not running.
+  Future<bool> claimCarButtons() async => await _call<bool>('carClaimButtons') ?? false;
 
   /// Starts the Modo auto call service: ComandOS keeps listening with the
   /// screen off or another app in front, and gets the steering-wheel buttons.

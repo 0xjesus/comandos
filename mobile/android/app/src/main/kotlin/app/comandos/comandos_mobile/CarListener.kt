@@ -45,6 +45,9 @@ object CarListener {
     private const val RATE = 16000
     private const val CHUNK = RATE / 10 // 0.1 s
     private const val PRE_ROLL_MAX_MS = 3000
+    private const val TURNS = "comandos_car_turns"
+    private const val KEY_GAPS = "gaps"
+    private const val GAPS_KEPT = 60
 
     /** A take Dart asked for. [done] runs once, on the main thread. */
     class TakeSpec(
@@ -270,7 +273,10 @@ object CarListener {
             }
             val t = Take(
                 spec, file, out,
-                TakeEndpointer(now, spec.silenceMs, spec.noWordsMs, spec.maxMs, seed, open, spec.skipHint),
+                TakeEndpointer(
+                    now, spec.silenceMs, spec.noWordsMs, spec.maxMs, seed, open, spec.skipHint,
+                    pastGaps(app),
+                ),
             )
             if (fromSleep) {
                 // The pre-roll: the last [preRollMs] of the ring, oldest first.
@@ -279,7 +285,11 @@ object CarListener {
                 for (i in 0 until n) pre[i] = ring[(ringPos - n + i + ring.size) % ring.size]
                 write(t, pre, n)
             }
-            Log.i(TAG, "take started (pre-roll ${t.bytes / 32} ms, seeded ${seed.isNotBlank()})")
+            Log.i(
+                TAG,
+                "take started (pre-roll ${t.bytes / 32} ms, seeded ${seed.isNotBlank()}, " +
+                    "silence ${t.ends.baseSilenceMs} ms of ${spec.silenceMs})",
+            )
             return t
         }
 
@@ -296,6 +306,7 @@ object CarListener {
                 return
             }
             val words = t.ends.heardWords
+            if (words) learnGaps(app, t.ends.gapsMs)
             Log.i(TAG, "take ended: $end, ${t.bytes / 32} ms, words=$words")
             t.spec.finish(
                 mapOf("end" to end, "path" to t.file.path, "text" to t.ends.text, "words" to words, "ms" to t.bytes / 32),
@@ -418,6 +429,22 @@ object CarListener {
             // Stopped from outside (hang up, another start): nothing is kept.
             take?.let { drop(it) }
         }
+    }
+
+    /**
+     * The pauses after which the person went on talking, from their last
+     * turns (at most [GAPS_KEPT]): [TakeEndpointer] adapts the silence that
+     * ends a turn to them. On this phone only.
+     */
+    private fun pastGaps(app: Context): List<Long> =
+        app.getSharedPreferences(TURNS, Context.MODE_PRIVATE).getString(KEY_GAPS, "").orEmpty()
+            .split(',').mapNotNull { it.toLongOrNull() }
+
+    private fun learnGaps(app: Context, gaps: List<Long>) {
+        if (gaps.isEmpty()) return
+        val prefs = app.getSharedPreferences(TURNS, Context.MODE_PRIVATE)
+        val all = (pastGaps(app) + gaps).takeLast(GAPS_KEPT)
+        prefs.edit().putString(KEY_GAPS, all.joinToString(",")).apply()
     }
 
     private fun write(t: Take, pcm: ShortArray, n: Int) {

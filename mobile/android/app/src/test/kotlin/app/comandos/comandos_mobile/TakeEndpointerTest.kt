@@ -110,4 +110,62 @@ class TakeEndpointerTest {
         assertEquals(4, TakeEndpointer.wakeEnd(TakeEndpointer.words("aunque hay y comando revisa")))
         assertNull(TakeEndpointer.wakeEnd(TakeEndpointer.words("vamos por tacos")))
     }
+
+    @Test
+    fun `a sentence that trails off on a connector waits longer`() {
+        val e = ends()
+        e.partial("revisa el deploy y", 500)
+        e.final("revisa el deploy y", null, 900)
+        // 3 s would cut «…y»: it waits 3 s + 1.8 s.
+        assertNull(e.tick(3500))
+        assertNull(e.tick(5200))
+        assertEquals(End.SILENCE, e.tick(5300))
+    }
+
+    @Test
+    fun `the sentence finished after the connector ends at the normal silence`() {
+        val e = ends()
+        e.partial("dile que", 500)
+        e.partial("dile que sí lo suba", 4000)
+        e.final("dile que sí lo suba", null, 4400)
+        assertNull(e.tick(6900))
+        assertEquals(End.SILENCE, e.tick(7000))
+        assertEquals(listOf(3500L), e.gapsMs)
+    }
+
+    @Test
+    fun `a whole short answer ends fast`() {
+        val e = ends()
+        e.partial("sí", 500)
+        e.final("sí", listOf(0.9), 800)
+        assertNull(e.tick(1900))
+        assertEquals(End.SILENCE, e.tick(2000))
+        val two = ends()
+        two.partial("la dos", 500)
+        assertEquals(End.SILENCE, two.tick(2000))
+    }
+
+    @Test
+    fun `silence for text keeps its bounds`() {
+        assertEquals(3000L, TakeEndpointer.silenceFor("revisa el deploy", 3000))
+        assertEquals(4800L, TakeEndpointer.silenceFor("revisa el deploy para", 3000))
+        assertEquals(3000L, TakeEndpointer.silenceFor("abre el", 3000, setting = 1500)) // never over twice the setting
+        assertEquals(1000L, TakeEndpointer.silenceFor("no", 1000)) // never under the floor
+        assertEquals(1200L, TakeEndpointer.silenceFor("Sí.", 2000))
+    }
+
+    @Test
+    fun `the silence adapts to how the person pauses, within bounds`() {
+        // Too few pauses: the setting.
+        assertEquals(3000L, TakeEndpointer.adaptedSilence(3000, listOf(500, 600)))
+        // Someone who resumes after at most ~0.9 s: ends sooner, not under 0.75×.
+        assertEquals(2250L, TakeEndpointer.adaptedSilence(3000, List(20) { 500L + it * 20 }))
+        // Someone who often resumes after 2.8 s: waits longer, not over 1.5×.
+        assertEquals(3450L, TakeEndpointer.adaptedSilence(3000, List(20) { 2000L + it * 50 }))
+        assertEquals(4500L, TakeEndpointer.adaptedSilence(3000, List(20) { 4000L }))
+        val e = TakeEndpointer(0, 3000, 8000, 600_000, pastGapsMs = List(20) { 4000L })
+        e.partial("revisa el deploy", 500)
+        assertNull(e.tick(4900))
+        assertEquals(End.SILENCE, e.tick(5000))
+    }
 }
