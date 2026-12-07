@@ -78,6 +78,15 @@ pub(crate) async fn new_session_for(native: &Native, data: &Map<String, Value>) 
     launch::session_new(native, data).await
 }
 
+/// The words `/session-new` adds to `agent` for a session with `danger` (its
+/// `dangerFlags` in `config/agent-roles.json`, e.g. Claude's
+/// `--dangerously-skip-permissions`); empty when it has none. `None` when that
+/// file cannot be read for sure. Blocks (reads the file).
+pub(crate) fn danger_words(opts: &NativeOptions, agent: &str) -> Option<Vec<String>> {
+    let flag = launch::danger_flag(opts, agent, true).ok()?;
+    Some(flag.split_whitespace().map(str::to_owned).collect())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionsRoute {
     RecoverTab,

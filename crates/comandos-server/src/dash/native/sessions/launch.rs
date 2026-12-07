@@ -679,7 +679,7 @@ enum Launch {
 
 /// `load_agent_roles().get("dangerFlags") or {}` y su bandera para `agent`
 /// si `danger`. Lo que lanzaría tras los efectos declina antes.
-fn danger_flag(opts: &NativeOptions, agent: &str, danger: bool) -> Result<String, Fault> {
+pub(super) fn danger_flag(opts: &NativeOptions, agent: &str, danger: bool) -> Result<String, Fault> {
     if !danger {
         return Ok(String::new());
     }

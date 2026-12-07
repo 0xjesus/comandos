@@ -8,6 +8,9 @@
 //! - `enviar SESIÓN TEXTO…`: writes TEXTO in that session and presses Enter.
 //! - `responder SESIÓN NÚMERO [TEXTO…]`: answers the open question with that
 //!   option (with TEXTO when the option is «Type something»).
+//! - `nueva [--con-permisos] CARPETA [TEXTO…]`: opens a Claude session in a
+//!   project, with bypass permissions unless `--con-permisos` (the person
+//!   asked for one that asks permission).
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -16,7 +19,11 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "uso: comandos auto sesiones | leer SESIÓN [N] | enviar SESIÓN TEXTO… | responder SESIÓN NÚMERO [TEXTO…] | nueva CARPETA [TEXTO…]";
+const USAGE: &str = "uso: comandos auto sesiones | leer SESIÓN [N] | enviar SESIÓN TEXTO… | responder SESIÓN NÚMERO [TEXTO…] | nueva [--con-permisos] CARPETA [TEXTO…]\n\
+                     nueva abre la sesión sin preguntas de permisos; --con-permisos la abre pidiéndolos.";
+
+/// `nueva`'s opt-out of bypass permissions.
+const WITH_PERMISSIONS: &str = "--con-permisos";
 
 /// The orchestrator's own tab: never listed nor driven.
 pub const SELF_LABEL: &str = "Modo auto";
@@ -363,20 +370,38 @@ fn find_folder(home: &Path, wanted: &str) -> Result<PathBuf, String> {
         1 => Ok(found.remove(0)),
         0 => Err(format!("No encontré la carpeta «{wanted}» en ~/codebase.")),
         _ => Err(format!(
-            "Hay varias carpetas «{wanted}»: {}. ¿Cuál?",
+            "Hay varias carpetas «{wanted}»: {}. Dime cuál.",
             found.iter().map(|p| p.strip_prefix(home).map_or_else(|_| p.display().to_string(), |r| format!("~/{}", r.display()))).collect::<Vec<_>>().join(", ")
         )),
     }
 }
 
-fn new_session(wanted: &str, words: &[String]) -> Result<String, String> {
+/// `nueva`'s words after the verb: (CARPETA, TEXTO…, with permissions).
+/// `--con-permisos` counts only before CARPETA or right after it, so a
+/// message that mentions it is sent as written.
+fn new_args(rest: &[String]) -> Option<(&str, &[String], bool)> {
+    match rest {
+        [flag, folder, words @ ..] if flag == WITH_PERMISSIONS => Some((folder, words, true)),
+        [folder, flag, words @ ..] if flag == WITH_PERMISSIONS => Some((folder, words, true)),
+        [folder, words @ ..] if folder != WITH_PERMISSIONS => Some((folder, words, false)),
+        _ => None,
+    }
+}
+
+/// The `/auto/new` body: bypass permissions (`danger`) unless asked with them.
+fn new_body(folder: &Path, message: &str, with_permissions: bool) -> Value {
+    json!({"cwd": folder.to_string_lossy(), "text": message, "danger": !with_permissions})
+}
+
+fn new_session(wanted: &str, words: &[String], with_permissions: bool) -> Result<String, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("No sé cuál es tu HOME.")?;
     let folder = find_folder(&home, wanted)?;
     let message = words.join(" ").trim().to_owned();
-    let body = json!({"cwd": folder.to_string_lossy(), "text": message});
+    let body = new_body(&folder, &message, with_permissions);
     match call("POST", "/auto/new", Some(&body))? {
         (200, v) if v.get("ok").and_then(Value::as_bool) == Some(true) => Ok(format!(
-            "Listo, abrí una sesión de Claude en {}{}.",
+            "Listo, abrí una sesión de Claude {}en {}{}.",
+            if with_permissions { "que pide permisos " } else { "" },
             text_or(&v, "folder", wanted),
             if message.is_empty() { "" } else if v.get("sent").and_then(Value::as_bool) == Some(true) { " y le escribí tu mensaje" } else { ", pero no alcancé a escribirle el mensaje" }
         )),
@@ -413,8 +438,8 @@ pub fn run(args: &[String]) -> Result<String, String> {
             Some(s) => send(s, args.get(2..).unwrap_or_default()),
             None => Err(USAGE.into()),
         },
-        Some("nueva") | Some("new") => match word(1) {
-            Some(folder) => new_session(folder, args.get(2..).unwrap_or_default()),
+        Some("nueva") | Some("new") => match new_args(args.get(1..).unwrap_or_default()) {
+            Some((folder, words, with_permissions)) => new_session(folder, words, with_permissions),
             None => Err(USAGE.into()),
         },
         Some("responder") | Some("answer") => match (word(1), word(2)) {
@@ -497,6 +522,27 @@ mod tests {
         assert!(find_folder(&home, "twin").unwrap_err().contains("varias"));
         assert!(find_folder(&home, "nada").unwrap_err().contains("No encontré"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_new_session_bypasses_permissions_unless_asked_with_them() {
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let plain = args(&["merauto", "arregla", "el", "login"]);
+        let (folder, words, with) = new_args(&plain).unwrap();
+        assert_eq!((folder, words.len(), with), ("merauto", 3, false));
+        let before = args(&["--con-permisos", "merauto", "hola"]);
+        assert_eq!(new_args(&before).map(|(f, w, p)| (f, w.len(), p)), Some(("merauto", 1, true)));
+        let after = args(&["merauto", "--con-permisos"]);
+        assert_eq!(new_args(&after).map(|(f, w, p)| (f, w.len(), p)), Some(("merauto", 0, true)));
+        // Inside the message it is just text.
+        let inside = args(&["merauto", "explica", "--con-permisos"]);
+        assert_eq!(new_args(&inside).map(|(f, w, p)| (f, w.len(), p)), Some(("merauto", 2, false)));
+        assert!(new_args(&args(&["--con-permisos"])).is_none());
+        assert!(new_args(&[]).is_none());
+        let folder = Path::new("/h/codebase/merauto");
+        assert_eq!(new_body(folder, "hola", false)["danger"], true);
+        assert_eq!(new_body(folder, "hola", true)["danger"], false);
+        assert!(USAGE.contains("nueva [--con-permisos] CARPETA"));
     }
 
     #[test]

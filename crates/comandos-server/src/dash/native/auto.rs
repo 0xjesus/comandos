@@ -5,10 +5,13 @@
 //!
 //! POST `/auto/session` finds that session or starts it, in its own folder
 //! («Modo auto», which also names its tab on the desktop and the web), whose
-//! `CLAUDE.md` says how to talk by voice and `.claude/settings.json` lets it
-//! run `comandos auto` without asking. A session found running another model
-//! (or on an account far emptier than the best one) is relaunched in its pane
-//! before the answer, continuing its conversation when the account stays.
+//! `CLAUDE.md` says how to talk by voice. The orchestrator runs with bypass
+//! permissions (ComandOS's «danger» flag for Claude), and so do the sessions
+//! it opens with `comandos auto nueva` unless the person asks for one with
+//! permissions (Jesús, 6-dic-2026). A session found running another model,
+//! without bypass (or on an account far emptier than the best one) is
+//! relaunched in its pane before the answer, continuing its conversation when
+//! the account stays.
 use super::{Answer, Entry, Key, Native, NativeRoute, Verb, reply};
 use crate::{ReplyBody, Request};
 use http::StatusCode;
@@ -78,12 +81,25 @@ con estos comandos, siempre con la herramienta Bash:
 - `comandos auto enviar SESIÓN \"TEXTO\"`: escribe TEXTO en esa sesión y le da Enter.
 - `comandos auto responder SESIÓN NÚMERO [\"TEXTO\"]`: contesta la pregunta abierta con esa opción
   (TEXTO solo para la opción de escribir otra respuesta; «Enviar» manda las casillas marcadas).
-- `comandos auto nueva CARPETA [\"TEXTO\"]`: abre una sesión nueva de Claude en un proyecto de
-  ~/codebase (CARPETA es su ruta o su nombre, p. ej. `merauto`) y, si das TEXTO, se lo escribe como
-  primer mensaje. Si el nombre coincide con varias carpetas, te las lista: pregunta cuál.
+- `comandos auto nueva [--con-permisos] CARPETA [\"TEXTO\"]`: abre una sesión nueva de Claude en un
+  proyecto de ~/codebase (CARPETA es su ruta o su nombre, p. ej. `merauto`) y, si das TEXTO, se lo
+  escribe como primer mensaje. Si el nombre coincide con varias carpetas, te las lista: pregunta cuál.
+  La sesión corre sin pedir permisos; `--con-permisos` la abre pidiéndolos.
 
 SESIÓN es el nombre que sale en `sesiones`, o su id entre corchetes si hay dos parecidos. No inventes
 el estado de una sesión: consúltalo.
+
+## Permisos
+
+- Tú corres sin preguntas de permisos: lee, busca y trabaja en ~/codebase sin pedir permiso para tus
+  herramientas.
+- Las sesiones que abres con `nueva` también corren sin preguntas de permisos. Solo si Jesús pide
+  explícitamente una sesión con permisos (o crear u orquestar algo con permisos), ábrela con
+  `--con-permisos`.
+- Si otra sesión de repente pide permiso (en `sesiones` sale que te pregunta algo y `leer` muestra su
+  pregunta con sus opciones), díselo a Jesús en una o dos frases: qué sesión, qué quiere hacer y qué
+  opciones hay. Contesta con `comandos auto responder` la opción que él elija; no la apruebes por tu
+  cuenta.
 
 ## Cuidado
 
@@ -91,7 +107,8 @@ el estado de una sesión: consúltalo.
   dictado) y dile en una frase a cuál lo mandaste. Si no queda claro a qué sesión o qué decir, pregunta
   antes.
 - Antes de algo que borra, despliega, publica, envía mensajes a otras personas o gasta dinero, di qué
-  vas a hacer y espera su «sí».
+  vas a hacer y espera su «sí». Correr sin preguntas de permisos no cambia esto, tampoco para lo que
+  le pidas a otra sesión.
 
 ## Al empezar la llamada
 
@@ -106,6 +123,15 @@ pub const SETTINGS: &str = r#"{
 }
 "#;
 
+/// `.claude/settings.local.json`: Claude Code reads its consent to bypass
+/// permissions from here (not from the project's `settings.json`), so the
+/// orchestrator never stops on the «Bypass Permissions mode» warning on an
+/// account that never accepted it.
+pub const LOCAL_SETTINGS: &str = r#"{
+  "skipDangerousModePermissionPrompt": true
+}
+"#;
+
 fn error(status: StatusCode, message: &str) -> Answer {
     reply(status, &json!({"ok": false, "error": message}))
 }
@@ -114,7 +140,11 @@ fn error(status: StatusCode, message: &str) -> Answer {
 fn prepare(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir.join(".claude"))?;
-    for (path, body) in [(dir.join("CLAUDE.md"), INSTRUCTIONS), (dir.join(".claude/settings.json"), SETTINGS)] {
+    for (path, body) in [
+        (dir.join("CLAUDE.md"), INSTRUCTIONS),
+        (dir.join(".claude/settings.json"), SETTINGS),
+        (dir.join(".claude/settings.local.json"), LOCAL_SETTINGS),
+    ] {
         if std::fs::read_to_string(&path).ok().as_deref() != Some(body) {
             std::fs::write(&path, body)?;
         }
@@ -175,32 +205,68 @@ async fn accept_trust(native: &Native, pane: &str, tries: u32) {
     accept_trust_in(native, pane, tries, DIR_NAME).await;
 }
 
-/// [accept_trust] for the trust question about `folder` (a path's tail).
+/// [accept_trust] for the trust question about `folder` (a path's tail). Also
+/// accepts Claude's «Bypass Permissions mode» warning, which shows once per
+/// account when a session starts with bypass permissions (Modo auto's
+/// sessions do). Each question is answered at most once, so a screen that has
+/// not redrawn yet never gets a second Enter.
 async fn accept_trust_in(native: &Native, pane: &str, tries: u32, folder: &str) {
     let tmux = &native.options().tmux;
+    let mut answered: Vec<&str> = Vec::new();
     for _ in 0..tries {
         let screen = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map(|o| o.stdout).unwrap_or_default();
-        if screen.contains(folder)
-            && let Some(keys) = trust_keys(&screen)
+        if let Some((question, keys)) = startup_question(&screen, folder)
+            && !answered.contains(&question)
         {
             for key in keys {
                 let _ = tmux.run(&["send-keys", "-t", pane, key]).await;
                 tokio::time::sleep(std::time::Duration::from_millis(120)).await;
             }
-            return;
+            answered.push(question);
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            continue;
         }
-        if screen.contains("? for shortcuts") || screen.contains("shift+tab to cycle") {
+        if prompt_shown(&screen) || screen.contains("shift+tab to cycle") {
             return; // already in
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 }
 
+/// The question Claude Code shows before its prompt that Modo auto answers,
+/// and the keys that answer yes: «trust» (the folder, by its tail) or
+/// «bypass» (the warning about running with bypass permissions).
+pub fn startup_question(screen: &str, folder: &str) -> Option<(&'static str, Vec<&'static str>)> {
+    if screen.contains(folder)
+        && let Some(keys) = trust_keys(screen)
+    {
+        return Some(("trust", keys));
+    }
+    if screen.contains("Bypass Permissions mode") {
+        return pick_keys(screen, "Yes, I accept").map(|keys| ("bypass", keys));
+    }
+    None
+}
+
 /// The keys that pick «Yes, I trust this folder» on Claude's trust question
 /// (its rows have no numbers: `❯ No, exit` / `Yes, I trust this folder`).
 pub fn trust_keys(screen: &str) -> Option<Vec<&'static str>> {
+    pick_keys(screen, "Yes, I trust this folder")
+}
+
+/// The keys that move Claude's menu cursor (`❯`) to the row starting with
+/// `label` (numbered `2. …` or not) and press Enter.
+fn pick_keys(screen: &str, label: &str) -> Option<Vec<&'static str>> {
     let rows: Vec<&str> = screen.lines().map(str::trim).collect();
-    let yes = rows.iter().position(|l| l.trim_start_matches('❯').trim().starts_with("Yes, I trust this folder"))?;
+    let text = |l: &str| {
+        let l = l.trim_start_matches('❯').trim();
+        let unnumbered = l.trim_start_matches(|c: char| c.is_ascii_digit());
+        match unnumbered.strip_prefix(". ") {
+            Some(rest) if unnumbered.len() < l.len() => rest.trim_start().to_owned(),
+            _ => l.to_owned(),
+        }
+    };
+    let yes = rows.iter().position(|l| text(l).starts_with(label))?;
     let cursor = rows.iter().position(|l| l.starts_with('❯'))?;
     let mut keys = vec![if yes > cursor { "Down" } else { "Up" }; yes.abs_diff(cursor)];
     keys.push("Enter");
@@ -209,8 +275,8 @@ pub fn trust_keys(screen: &str) -> Option<Vec<&'static str>> {
 
 /// Starts Claude in a pane that shows only a shell: presses Enter on the
 /// launcher a new session leaves typed (waiting for it a moment), or runs
-/// `claude` again when it was closed.
-async fn start_claude(native: &Native, pane: &str, fresh: bool) {
+/// `claude` again (with `flags`) when it was closed.
+async fn start_claude(native: &Native, pane: &str, fresh: bool, flags: &[String]) {
     let tmux = &native.options().tmux;
     for _ in 0..(if fresh { 40 } else { 1 }) {
         let screen = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map(|o| o.stdout).unwrap_or_default();
@@ -220,7 +286,8 @@ async fn start_claude(native: &Native, pane: &str, fresh: bool) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
-    let _ = tmux.run(&["send-keys", "-t", pane, "-l", "claude"]).await;
+    let line = std::iter::once("claude").chain(flags.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    let _ = tmux.run(&["send-keys", "-t", pane, "-l", &line]).await;
     let _ = tmux.run(&["send-keys", "-t", pane, "Enter"]).await;
 }
 
@@ -301,6 +368,15 @@ pub fn launched_with(argv: &[String], config_dir: Option<&str>) -> (String, Stri
     (flag("--model"), flag("--effort"), account)
 }
 
+/// Whether a running Claude Code was started with bypass permissions.
+pub fn bypassed(argv: &[String]) -> bool {
+    argv.iter().enumerate().any(|(i, a)| {
+        a == "--dangerously-skip-permissions"
+            || a == "--permission-mode=bypassPermissions"
+            || (a == "--permission-mode" && argv.get(i + 1).map(String::as_str) == Some("bypassPermissions"))
+    })
+}
+
 /// The `claude` process under the pane's shell, read from `/proc`.
 fn claude_under(shell_pid: u32) -> Option<(Vec<String>, Option<String>)> {
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
@@ -349,14 +425,38 @@ async fn pane_command(native: &Native, pane: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The words ComandOS adds to Claude for a «danger» session (bypass
+/// permissions), from `config/agent-roles.json`; empty when unknown.
+async fn bypass_flags(native: &Native) -> Vec<String> {
+    let opts = native.options().clone();
+    tokio::task::spawn_blocking(move || super::sessions::danger_words(&opts, "claude"))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The orchestrator's `claude` command line on `account`: [MODEL], [EFFORT]
+/// and `bypass` (the «danger» words), like `/session-new` with `danger`.
+pub fn orchestrator_command(
+    ctx: &comandos_runtime::launch_command::Ctx,
+    account: &str,
+    bypass: &[String],
+) -> Option<String> {
+    comandos_runtime::launch_command::configuration_command(ctx, "claude", "claude", MODEL, EFFORT, account, "", bypass, false)
+        .ok()
+}
+
 /// The `claude` command line for the orchestrator on `account` (its
-/// `CLAUDE_CONFIG_DIR` and nothing else from the environment).
+/// `CLAUDE_CONFIG_DIR` and nothing else from the environment), with bypass
+/// permissions.
 async fn command_for(native: &Native, account: &str) -> Option<String> {
     let opts = native.options().clone();
     let cache = native.registry.clone();
     let account = account.to_owned();
     tokio::task::spawn_blocking(move || {
         let registry = super::states::gather::load_registry(&opts, &cache).ok()?;
+        let bypass = super::sessions::danger_words(&opts, "claude").unwrap_or_default();
         let ctx = comandos_runtime::launch_command::Ctx {
             registry,
             home: opts.home.clone(),
@@ -365,7 +465,7 @@ async fn command_for(native: &Native, account: &str) -> Option<String> {
             proxy_port: 0,
             repo_root: opts.repo_root.clone()?,
         };
-        comandos_runtime::launch_command::configuration_command(&ctx, "claude", "claude", MODEL, EFFORT, &account, "", &[], false).ok()
+        orchestrator_command(&ctx, &account, &bypass)
     })
     .await
     .ok()
@@ -424,8 +524,9 @@ pub fn prompt_shown(screen: &str) -> bool {
     ["? for shortcuts", "auto mode", "bypass permissions", "accept edits"].iter().any(|s| screen.contains(s))
 }
 
-/// Puts the running orchestrator on [MODEL]/[EFFORT] and a good account.
-/// Returns what it did, for the answer: "", "model" or "account".
+/// Puts the running orchestrator on [MODEL]/[EFFORT], bypass permissions and
+/// a good account. Returns what it did, for the answer: "", "model",
+/// "permissions" or "account".
 async fn tune(native: &Native, pane: &str, left: &[(String, f64)], best: &str) -> &'static str {
     let tmux = &native.options().tmux;
     let Some(shell) = tmux
@@ -442,14 +543,21 @@ async fn tune(native: &Native, pane: &str, left: &[(String, f64)], best: &str) -
     let (model, effort, account) = launched_with(&argv, dir.as_deref());
     let switch = should_switch(left, &account, best);
     let target = if switch { best } else { account.as_str() };
-    if !switch && model == MODEL && effort == EFFORT {
+    let tuned = model == MODEL && effort == EFFORT;
+    if !switch && tuned && bypassed(&argv) {
         return "";
     }
     if !relaunch(native, pane, target, !switch).await {
         return "";
     }
     let _ = ready(native, pane).await;
-    if switch { "account" } else { "model" }
+    if switch {
+        "account"
+    } else if tuned {
+        "permissions"
+    } else {
+        "model"
+    }
 }
 
 pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
@@ -486,7 +594,7 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
                     let _ = tmux.run(&["send-keys", "-t", &pane, "-l", &command]).await;
                     let _ = tmux.run(&["send-keys", "-t", &pane, "Enter"]).await;
                 }
-                None => start_claude(native, &pane, false).await,
+                None => start_claude(native, &pane, false, &bypass_flags(native).await).await,
             }
             accept_trust(native, &pane, 160).await;
             let _ = ready(native, &pane).await;
@@ -505,6 +613,8 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
     data.insert("effort".into(), json!(EFFORT));
     data.insert("harnessAccount".into(), json!(best));
     data.insert("cwd".into(), json!(dir_text));
+    // The orchestrator never asks permission for its own tools (Jesús, 6-dic-2026).
+    data.insert("danger".into(), json!(true));
     let made = super::sessions::new_session_for(native, &data).await?;
     let body: Value = match &made.body {
         ReplyBody::Bytes(b) => serde_json::from_slice(b).unwrap_or(Value::Null),
@@ -522,7 +632,7 @@ pub async fn session(native: &Arc<Native>, _request: &Request) -> Answer {
         .map(|o| o.stdout.trim().to_owned())
         .unwrap_or_default();
     if !pane.is_empty() {
-        start_claude(native, &pane, true).await;
+        start_claude(native, &pane, true, &bypass_flags(native).await).await;
         accept_trust(native, &pane, 160).await;
         let _ = ready(native, &pane).await;
     }
@@ -537,9 +647,17 @@ pub fn project_dir(home: &Path, cwd: &str) -> Option<std::path::PathBuf> {
     (dir.is_dir() && dir.starts_with(&root) && dir != root).then_some(dir)
 }
 
-/// POST `/auto/new` `{"cwd", "text"?}`: Modo auto's orchestrator opens a Claude
-/// session in one of the person's projects (Claude started and ready, its
-/// folder trusted), and writes `text` in it when given.
+/// Whether a session asked through `/auto/new` runs with bypass permissions:
+/// yes unless the body says `"danger": false` (`comandos auto nueva
+/// --con-permisos`, when the person asks for one with permissions).
+pub fn wants_danger(body: &Map<String, Value>) -> bool {
+    body.get("danger").is_none_or(comandos_core::json::truthy)
+}
+
+/// POST `/auto/new` `{"cwd", "text"?, "danger"?}`: Modo auto's orchestrator
+/// opens a Claude session in one of the person's projects (Claude started and
+/// ready, its folder trusted; with bypass permissions unless `danger` is
+/// false), and writes `text` in it when given.
 pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
     let body = request.data.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
     let cwd = body.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -561,6 +679,10 @@ pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
     data.insert("effort".into(), json!(EFFORT));
     data.insert("harnessAccount".into(), json!(best));
     data.insert("cwd".into(), json!(dir_text));
+    let danger = wants_danger(&body);
+    if danger {
+        data.insert("danger".into(), json!(true));
+    }
     let made = super::sessions::new_session_for(native, &data).await?;
     let answer: Value = match &made.body {
         ReplyBody::Bytes(b) => serde_json::from_slice(b).unwrap_or(Value::Null),
@@ -580,7 +702,8 @@ pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
         .unwrap_or_default();
     let mut sent = false;
     if !pane.is_empty() {
-        start_claude(native, &pane, true).await;
+        let flags = if danger { bypass_flags(native).await } else { Vec::new() };
+        start_claude(native, &pane, true, &flags).await;
         // The person asked for this project by voice: its trust question (if
         // Claude asks) is answered like Modo auto's own.
         let tail = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -599,7 +722,10 @@ pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
         }
     }
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    reply(StatusCode::OK, &json!({"ok": true, "session": session, "pane": pane, "folder": name, "sent": sent}))
+    reply(
+        StatusCode::OK,
+        &json!({"ok": true, "session": session, "pane": pane, "folder": name, "sent": sent, "danger": danger}),
+    )
 }
 
 /// What `/auto/new` says when Claude Code never showed its prompt.
@@ -627,6 +753,9 @@ mod tests {
         let trust = "Quick safety check\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm";
         assert_eq!(trust_keys(trust), Some(vec!["Down", "Enter"]));
         assert_eq!(trust_keys("nothing here"), None);
+        assert_eq!(startup_question(trust, "Modo auto"), None);
+        let named = format!("{trust}\n /h/{DIR_NAME}");
+        assert_eq!(startup_question(&named, DIR_NAME), Some(("trust", vec!["Down", "Enter"])));
         assert_eq!(last_line("a\n  ➜ x . ~/.local/share/comandos/launch/c  \n\n"), "➜ x . ~/.local/share/comandos/launch/c");
     }
 
@@ -680,7 +809,90 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(), INSTRUCTIONS);
         let settings: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".claude/settings.json")).unwrap()).unwrap();
         assert_eq!(settings["permissions"]["allow"][0], "Bash(comandos auto:*)");
+        // Nothing there holds the orchestrator back from bypass permissions.
+        assert!(settings["permissions"].get("defaultMode").is_none());
+        assert!(settings["permissions"].get("deny").is_none());
+        let local: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(".claude/settings.local.json")).unwrap()).unwrap();
+        assert_eq!(local["skipDangerousModePermissionPrompt"], true);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_orchestrator_launches_with_bypass_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("auto-bypass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        // The «danger» words come from the repo's `dangerFlags`, as for `/session-new`.
+        let repo = home.join("repo");
+        std::fs::create_dir_all(repo.join("config")).unwrap();
+        std::fs::write(
+            repo.join("config/agent-roles.json"),
+            r#"{"dangerFlags": {"claude": "--dangerously-skip-permissions", "codex": "--yolo"}}"#,
+        )
+        .unwrap();
+        let mut opts = crate::dash::native::NativeOptions::for_home(&home, home.join("state.sqlite3"));
+        opts.repo_root = Some(repo.clone());
+        let bypass = crate::dash::native::sessions::danger_words(&opts, "claude").unwrap();
+        assert_eq!(bypass, vec!["--dangerously-skip-permissions".to_owned()]);
+        // A fake `claude` on PATH: the command is built, not run.
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = comandos_runtime::launch_command::Ctx {
+            registry: json!({}),
+            home: home.clone(),
+            cwd: home.clone(),
+            search_path: Some(bin.clone().into_os_string()),
+            proxy_port: 0,
+            repo_root: repo,
+        };
+        let command = orchestrator_command(&ctx, "main", &bypass).unwrap();
+        assert!(command.contains(&format!("--model {MODEL} --effort {EFFORT}")), "{command}");
+        assert!(command.ends_with(" --dangerously-skip-permissions"), "{command}");
+        // Relaunching appends `--continue` to the same line: bypass stays.
+        assert!(bypassed(&shlex(&format!("{command} --continue"))));
+        assert!(!bypassed(&shlex(&orchestrator_command(&ctx, "main", &[]).unwrap())));
+        assert!(bypassed(&shlex("claude --permission-mode bypassPermissions")));
+        assert!(bypassed(&shlex("claude --permission-mode=bypassPermissions")));
+        assert!(!bypassed(&shlex("claude --permission-mode default")));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn shlex(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn the_bypass_warning_is_accepted_once_on_its_yes_row() {
+        let warning = " WARNING: Claude Code running in Bypass Permissions mode\n\
+                       In Bypass Permissions mode, Claude Code will not ask for your approval\n\
+                       ❯ 1. No, exit\n\
+                         2. Yes, I accept\n\
+                       Enter to confirm · Esc to exit";
+        assert_eq!(startup_question(warning, DIR_NAME), Some(("bypass", vec!["Down", "Enter"])));
+        let on_yes = warning.replace("❯ 1. No", "1. No").replace("2. Yes", "❯ 2. Yes");
+        assert_eq!(startup_question(&on_yes, DIR_NAME), Some(("bypass", vec!["Enter"])));
+        // The prompt with bypass on is Claude ready, not a question.
+        assert!(prompt_shown("❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)"));
+        assert_eq!(startup_question("❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)", DIR_NAME), None);
+    }
+
+    #[test]
+    fn new_sessions_bypass_permissions_unless_asked_with_them() {
+        let body = |v: Value| v.as_object().unwrap().clone();
+        assert!(wants_danger(&body(json!({"cwd": "/h/codebase/x"}))));
+        assert!(wants_danger(&body(json!({"cwd": "/h/codebase/x", "danger": true}))));
+        assert!(!wants_danger(&body(json!({"cwd": "/h/codebase/x", "danger": false}))));
+    }
+
+    #[test]
+    fn the_instructions_cover_permissions_and_never_open_with_inverted_marks() {
+        assert!(INSTRUCTIONS.contains("--con-permisos"));
+        assert!(INSTRUCTIONS.contains("comandos auto responder"));
+        assert!(INSTRUCTIONS.contains("espera su «sí»"));
+        assert!(!INSTRUCTIONS.contains('¿') && !INSTRUCTIONS.contains('¡'));
     }
 
     #[test]
