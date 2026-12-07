@@ -183,6 +183,11 @@ class _OrchestratorScreenState extends State<OrchestratorScreen>  {
         unawaited(_call.hangUp());
         return;
       }
+      // ⏭/⏮ held: stop the reading, or drop the turn being recorded.
+      if (b == 'cancel') {
+        if (!CarVoice.instance.cancel()) _ports.cancelListening();
+        return;
+      }
       final CarButton? button = CarButton.named(b);
       if (button != null) unawaited(_call.wheel(button));
     };
@@ -196,7 +201,11 @@ class _OrchestratorScreenState extends State<OrchestratorScreen>  {
   }
 
   void _onCall() {
+    final bool was = CarVoice.instance.talkingChanged.value;
     CarVoice.instance.talkingChanged.value = _call.talking;
+    // The phone's own voice plays from another app and takes the media
+    // buttons: take them back once it stops.
+    if (was && !_call.talking) unawaited(NativeChannel.instance.claimCarButtons().catchError((Object _) => false));
     if (_call.ended && !_closing && mounted) {
       _closing = true;
       unawaited(Navigator.of(context).maybePop());
