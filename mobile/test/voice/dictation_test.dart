@@ -89,7 +89,7 @@ void main() {
       results.add('hola');
       final Future<DictationOutcome> f = await record('s1');
       final Future<void> stopping = d.stop(send: true);
-      await waitFor(() => d.phase == DictationPhase.idle || d.sending);
+      await waitFor(() => d.phase == DictationPhase.idle || d.sendingFor('s1'));
       await stopping;
       await f;
       await waitFor(() => log.length == 2);
@@ -120,11 +120,53 @@ void main() {
       await waitFor(() => rec.starts > before && slow.phase == DictationPhase.recording);
       File(rec.path!).writeAsBytesSync(<int>[1]);
       unawaited(slow.stop(send: true));
-      await waitFor(() => slow.phase == DictationPhase.transcribing);
-      expect(slow.sending, isTrue);
+      await waitFor(() => slow.transcribingFor('s1') == 1);
+      expect(slow.sendingFor('s1'), isTrue);
       gate.complete('ok');
       await f;
-      expect(slow.sending, isFalse);
+      await waitFor(() => slow.transcribingFor('s1') == 0);
+      expect(slow.sendingFor('s1'), isFalse);
+    });
+
+    test('a transcription never holds the mic; texts arrive in the order they were recorded', () async {
+      final List<Completer<String>> gates = <Completer<String>>[Completer<String>(), Completer<String>()];
+      int n = 0;
+      final DictationController two = DictationController(
+        recorder: rec,
+        transcribe: (String p, Future<void> a) => gates[n++].future,
+        dir: () async => '${dir.path}/takes',
+        fallback: (String o, String t) async {},
+        now: clock.now,
+        timer: clock.call,
+      )
+        ..attach('s1', (String t) async => log.add('box:$t'))
+        ..attachSender('s1', () async => log.add('send'));
+      Future<Future<DictationOutcome>> take() async {
+        final int before = rec.starts;
+        final Future<DictationOutcome> f = two.start('s1');
+        await waitFor(() => rec.starts > before && two.phase == DictationPhase.recording);
+        File(rec.path!).writeAsBytesSync(<int>[1]);
+        return f;
+      }
+
+      final Future<DictationOutcome> first = await take();
+      unawaited(two.stop(send: true));
+      await waitFor(() => two.transcribingFor('s1') == 1);
+      // The first is still transcribing and the mic is already free.
+      expect(two.busy, isFalse);
+      final Future<DictationOutcome> second = await take();
+      unawaited(two.stop(send: true));
+      await waitFor(() => two.transcribingFor('s1') == 2);
+      // The second finishes first; it still waits for the first.
+      gates[1].complete('dos');
+      await settle();
+      expect(log, isEmpty);
+      gates[0].complete('uno');
+      await first;
+      await second;
+      await waitFor(() => log.length == 4);
+      expect(log, <String>['box:uno', 'send', 'box:dos', 'send']);
+      await waitFor(() => files().isEmpty);
     });
 
     test('no screen for the owner: the draft keeps it and nothing is sent', () async {
@@ -459,6 +501,22 @@ void main() {
     ChatMessage u(String t) => ChatMessage(ChatRole.user, t);
     ChatMessage a(String t) => ChatMessage(ChatRole.assistant, t);
     ChatMessage tool(String t) => ChatMessage(ChatRole.tool, t);
+
+    test('«Leer lo nuevo»: the unheard reply on screen when the chat opens is read; a heard one is not', () {
+      final FakeTimers c = FakeTimers();
+      final List<ChatMessage> m = <ChatMessage>[u('q'), a('respuesta')];
+      final ReplyWatcher w = ReplyWatcher(now: c.now, baselineFirst: false);
+      expect(w.observe(m, working: false), isNull);
+      c.nowMs += 5000;
+      expect(w.observe(m, working: false)?.text, 'respuesta');
+      c.nowMs += 5000;
+      expect(w.observe(m, working: false), isNull, reason: 'once');
+
+      final ReplyWatcher heard = ReplyWatcher(now: c.now, baselineFirst: false, alreadyRead: <String>{currentReply(m)!.id});
+      expect(heard.observe(m, working: false), isNull);
+      c.nowMs += 5000;
+      expect(heard.observe(m, working: false), isNull);
+    });
 
     test('reports a completed reply once, after it settles; never partial', () {
       final FakeTimers c = FakeTimers();

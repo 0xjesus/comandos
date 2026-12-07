@@ -134,11 +134,14 @@ class DictationController extends ChangeNotifier {
   int _startedMs = 0;
   int _elapsedMs = 0;
   double _level = 0;
-  int _attempt = 0;
   PendingTake? _current;
   Completer<DictationOutcome>? _done;
-  Completer<void>? _abort;
   bool _cancelled = false;
+  final List<_Job> _jobs = <_Job>[];
+
+  /// Per owner, the end of the last take handed in: texts reach the box in
+  /// the order they were recorded, whichever transcription finishes first.
+  final Map<String, Future<void>> _turns = <String, Future<void>>{};
   bool _requireSpeech = false;
   StreamSubscription<double>? _levels;
   Timer? _cap;
@@ -160,12 +163,19 @@ class DictationController extends ChangeNotifier {
   /// 0..1 input level while recording.
   double get level => _level;
 
-  /// 1-based attempt while transcribing.
-  int get attempt => _attempt;
+  /// The microphone is taken (recording, or the instant it stops). A
+  /// transcription never holds it: the next take can start right away.
   bool get busy => _phase != DictationPhase.idle;
 
-  /// The take being transcribed was ended with «Enviar».
-  bool get sending => _phase == DictationPhase.transcribing && (_current?.send ?? false);
+  /// Takes of [owner] being transcribed right now.
+  int transcribingFor(String owner) => _jobs.where((_Job j) => j.take.owner == owner).length;
+
+  /// One of them was ended with «Enviar».
+  bool sendingFor(String owner) => _jobs.any((_Job j) => j.take.owner == owner && j.take.send);
+
+  /// The highest 1-based attempt among them.
+  int attemptFor(String owner) =>
+      _jobs.where((_Job j) => j.take.owner == owner).fold(0, (int m, _Job j) => j.attempt > m ? j.attempt : m);
 
   /// Takes of [owner] ended with «Enviar» while moving on (Ponerse al día):
   /// transcribing and sending on their own, the microphone already free.
@@ -419,7 +429,10 @@ class DictationController extends ChangeNotifier {
       _finish(const DictationNothing());
       return;
     }
-    await _transcribeTake(take);
+    final _Job job = _hand(take, _done);
+    _done = null;
+    _release();
+    await _run(job);
   }
 
   /// «Enviar» when the person moves on at once (Ponerse al día): ends the
@@ -503,7 +516,8 @@ class DictationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Discards the recording or transcription in progress.
+  /// Discards the recording in progress or, with none, the newest
+  /// transcription.
   Future<void> cancel() async {
     if (_phase == DictationPhase.idle) return;
     _cancelled = true;
@@ -517,9 +531,15 @@ class DictationController extends ChangeNotifier {
       unawaited(_afterRecord?.call());
       await _forget(take);
       _finish(const DictationCancelled());
-    } else if (_phase == DictationPhase.transcribing) {
-      final Completer<void>? a = _abort;
-      if (a != null && !a.isCompleted) a.complete();
+    } else if (_jobs.isNotEmpty) {
+      _jobs.last.stop();
+    }
+  }
+
+  /// Discards the takes of [owner] being transcribed («Cancelar»).
+  void cancelTranscribing(String owner) {
+    for (final _Job j in _jobs.where((_Job j) => j.take.owner == owner).toList()) {
+      j.stop();
     }
   }
 
@@ -531,10 +551,6 @@ class DictationController extends ChangeNotifier {
   /// dictation (same retries, same rules: the file is deleted only once its
   /// text is safe with the owner, and kept for a retry when it fails).
   Future<DictationOutcome> adopt(String owner, String path) async {
-    if (_phase != DictationPhase.idle) return const DictationDenied('Ya hay una grabación en curso.');
-    _phase = DictationPhase.transcribing;
-    _owner = owner;
-    _cancelled = false;
     _notices.remove(owner);
     notifyListeners();
     await load();
@@ -557,35 +573,22 @@ class DictationController extends ChangeNotifier {
           }),
           flush: true);
     } catch (_) {}
-    _current = take;
-    final Completer<DictationOutcome> done = _done = Completer<DictationOutcome>();
-    if (_cancelled) {
-      await _forget(take);
-      _finish(const DictationCancelled());
-      return done.future;
-    }
+    final Completer<DictationOutcome> done = Completer<DictationOutcome>();
     // The outcome comes before the text is safe with its owner (Modo auto
     // holds it until it is sent): do not wait for that here.
-    unawaited(_transcribeTake(take));
+    unawaited(_run(_hand(take, done)));
     return done.future;
   }
 
   /// Transcribes a pending take again.
   Future<DictationOutcome> retry(String takeId) async {
-    if (_phase != DictationPhase.idle) return const DictationDenied('Espera a que termine la grabación en curso.');
     final PendingTake? take = _pending.where((PendingTake t) => t.id == takeId).firstOrNull;
     if (take == null) return const DictationCancelled();
     _pending.remove(take);
     take.send = false;
-    _phase = DictationPhase.transcribing;
-    _owner = take.owner;
-    _cancelled = false;
-    _current = take;
-    _done = Completer<DictationOutcome>();
-    final Future<DictationOutcome> f = _done!.future;
-    notifyListeners();
-    await _transcribeTake(take);
-    return f;
+    final Completer<DictationOutcome> done = Completer<DictationOutcome>();
+    await _run(_hand(take, done));
+    return done.future;
   }
 
   /// Deletes a pending take (the person chose Descartar).
@@ -596,68 +599,91 @@ class DictationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _transcribeTake(PendingTake take) async {
-    String? text;
-    OpenAiException? error;
-    for (int i = 0; i <= retryDelays.length; i++) {
-      _attempt = i + 1;
-      notifyListeners();
-      final Completer<void> abort = _abort = Completer<void>();
-      try {
-        text = await _transcribe(take.path, abort.future);
-        error = null;
-        break;
-      } on OpenAiException catch (e) {
-        error = e;
-      } catch (_) {
-        error = const OpenAiException(OpenAiErrorKind.badResponse);
-      }
-      if (_cancelled || error.kind == OpenAiErrorKind.aborted) break;
-      if (!error.retryable || i == retryDelays.length) break;
-      await _delay(retryDelays[i]);
-      if (_cancelled) break;
-    }
-    _abort = null;
-    if (_cancelled) {
-      await _forget(take);
-      _finish(const DictationCancelled());
-      return;
-    }
-    if (error != null || text == null) {
-      final OpenAiException e = error ?? const OpenAiException(OpenAiErrorKind.badResponse);
-      take.message = e.userMessage;
-      take.send = false;
-      _pending.add(take);
-      _finish(DictationFailed(take, e.userMessage, e.kind));
-      return;
-    }
-    final String heard = text.trim();
-    if (heard.isEmpty) {
-      await _forget(take);
-      _notices[take.owner] = 'No se oyó nada.';
-      _finish(const DictationNothing());
-      return;
-    }
-    _finish(DictationText(heard));
-    // The audio goes only once the text is safe with its owner.
+  /// A stopped take becomes a transcription of its own; [done] (the
+  /// caller of [start], [adopt] or [retry]) gets its outcome.
+  _Job _hand(PendingTake take, Completer<DictationOutcome>? done) {
+    final Future<void> before = _turns[take.owner] ?? Future<void>.value();
+    final _Job job = _Job(take, done, before);
+    _turns[take.owner] = job.handed.future;
+    _jobs.add(job);
+    notifyListeners();
+    return job;
+  }
+
+  Future<void> _run(_Job job) async {
+    final PendingTake take = job.take;
     try {
-      await deliver(take.owner, heard, send: take.send);
-      await _forget(take);
-    } catch (_) {
-      take.message = 'No pude guardar el texto. La grabación sigue aquí.';
-      _pending.add(take);
+      String? text;
+      OpenAiException? error;
+      for (int i = 0; i <= retryDelays.length; i++) {
+        job.attempt = i + 1;
+        notifyListeners();
+        try {
+          text = await _transcribe(take.path, job.abort.future);
+          error = null;
+          break;
+        } on OpenAiException catch (e) {
+          error = e;
+        } catch (_) {
+          error = const OpenAiException(OpenAiErrorKind.badResponse);
+        }
+        if (job.cancelled || error.kind == OpenAiErrorKind.aborted) break;
+        if (!error.retryable || i == retryDelays.length) break;
+        await _delay(retryDelays[i]);
+        if (job.cancelled) break;
+      }
+      // Earlier takes of this owner reach the box first.
+      await job.before;
+      _jobs.remove(job);
+      if (job.cancelled) {
+        await _forget(take);
+        job.finish(const DictationCancelled());
+        return;
+      }
+      if (error != null || text == null) {
+        final OpenAiException e = error ?? const OpenAiException(OpenAiErrorKind.badResponse);
+        take.message = e.userMessage;
+        take.send = false;
+        _pending.add(take);
+        job.finish(DictationFailed(take, e.userMessage, e.kind));
+        return;
+      }
+      final String heard = text.trim();
+      if (heard.isEmpty) {
+        await _forget(take);
+        _notices[take.owner] = 'No se oyó nada.';
+        job.finish(const DictationNothing());
+        return;
+      }
+      job.finish(DictationText(heard));
+      // The audio goes only once the text is safe with its owner.
+      try {
+        await deliver(take.owner, heard, send: take.send);
+        await _forget(take);
+      } catch (_) {
+        take.message = 'No pude guardar el texto. La grabación sigue aquí.';
+        _pending.add(take);
+      }
+    } finally {
+      _jobs.remove(job);
+      if (!job.handed.isCompleted) job.handed.complete();
+      if (identical(_turns[take.owner], job.handed.future)) _turns.remove(take.owner);
       notifyListeners();
     }
   }
 
-  void _finish(DictationOutcome outcome) {
+  /// The microphone is free again.
+  void _release() {
     _phase = DictationPhase.idle;
     _owner = null;
     _current = null;
-    _attempt = 0;
+    notifyListeners();
+  }
+
+  void _finish(DictationOutcome outcome) {
     final Completer<DictationOutcome>? d = _done;
     _done = null;
-    notifyListeners();
+    _release();
     if (d != null && !d.isCompleted) d.complete(outcome);
   }
 
@@ -691,4 +717,28 @@ class DictationController extends ChangeNotifier {
 String appendToDraft(String draft, String text) {
   final String d = draft.trimRight();
   return d.isEmpty ? text.trim() : '$d ${text.trim()}';
+}
+
+/// One take being transcribed, alongside any other and the next recording.
+class _Job {
+  _Job(this.take, this.done, this.before);
+
+  final PendingTake take;
+  final Completer<DictationOutcome>? done;
+
+  /// The previous take of the same owner has reached its box (or failed).
+  final Future<void> before;
+  final Completer<void> handed = Completer<void>();
+  final Completer<void> abort = Completer<void>();
+  int attempt = 0;
+  bool cancelled = false;
+
+  void stop() {
+    cancelled = true;
+    if (!abort.isCompleted) abort.complete();
+  }
+
+  void finish(DictationOutcome o) {
+    if (done != null && !done!.isCompleted) done!.complete(o);
+  }
 }

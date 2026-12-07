@@ -43,8 +43,8 @@ class DictationMic extends StatelessWidget {
             final Widget key;
             if (mine && d.phase != DictationPhase.idle) {
               final bool recording = d.phase == DictationPhase.recording;
-              // Transcribing for «Revisar»: its spinner; for «Enviar»: idle, off.
-              final bool spinning = !recording && !d.sending;
+              // The instant the recorder stops: a spinner, then the mic is free.
+              final bool spinning = !recording;
               // Its own key: a new button, not the round one animating its size.
               key = WebButton(
                 key: const ValueKey<String>('dictation-review'),
@@ -118,7 +118,7 @@ class DictationSendKey extends StatelessWidget {
       builder: (BuildContext context, Widget? _) {
         if (d.activeOwner != owner || d.phase == DictationPhase.idle) return idle;
         final bool recording = d.phase == DictationPhase.recording;
-        final bool spinning = !recording && d.sending;
+        final bool spinning = !recording;
         return WebButton(
           key: const ValueKey<String>('dictation-send'),
           tooltip: 'Terminar y enviar',
@@ -230,17 +230,18 @@ class _DictationPanelState extends State<DictationPanel> {
               const SizedBox(width: 8),
               _key('Cancelar', d.cancel),
             ]),
-          if (mine && d.phase == DictationPhase.transcribing)
+          if (d.transcribingFor(widget.owner) > 0)
             _row(<Widget>[
               const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Orbita.dim)),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                    '${d.sending ? 'Transcribiendo y enviando…' : 'Transcribiendo…'}'
-                    '${d.attempt > 1 ? ' (intento ${d.attempt} de 3)' : ''}',
+                    '${d.sendingFor(widget.owner) ? 'Transcribiendo y enviando' : 'Transcribiendo'}'
+                    '${d.transcribingFor(widget.owner) > 1 ? ' ${d.transcribingFor(widget.owner)} dictados' : ''}…'
+                    '${d.attemptFor(widget.owner) > 1 ? ' (intento ${d.attemptFor(widget.owner)} de 3)' : ''}',
                     style: _text),
               ),
-              _key('Cancelar', d.cancel),
+              _key('Cancelar', () => d.cancelTranscribing(widget.owner)),
             ]),
           if (d.awayFor(widget.owner) > 0)
             _row(<Widget>[
@@ -273,7 +274,7 @@ class _DictationPanelState extends State<DictationPanel> {
                   unawaited(d.discard(id));
                 }, danger: true),
               ] else ...<Widget>[
-                _key('Reintentar', d.busy ? null : () => unawaited(d.retry(pending.first.id))),
+                _key('Reintentar', () => unawaited(d.retry(pending.first.id))),
                 const SizedBox(width: 6),
                 _key('Descartar', () => setState(() => _confirmDiscard = pending.first.id), danger: true),
               ],
@@ -444,6 +445,11 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
   Timer? _recheck;
   bool _on = false;
   bool _attached = false;
+  bool _waitingDictation = false;
+
+  /// The pane the watcher was built for: each pane of a split remembers its
+  /// own last read reply.
+  String? _pane;
 
   @override
   void initState() {
@@ -466,7 +472,21 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
       _v?.settings.removeListener(_onSettings);
       widget.chat.removeListener(_onChat);
     }
+    if (_waitingDictation) _v?.dictation.removeListener(_onDictation);
     super.dispose();
+  }
+
+  String _key(String? pane) => pane == null || pane.isEmpty ? widget.session : '${widget.session} $pane';
+
+  /// The latest reply of this pane is read unless it was already heard
+  /// (opening a session, moving to another split): «lo nuevo» is what the
+  /// person has not heard yet, not what arrives after the screen opened.
+  void _build() {
+    final VoiceServices v = _v!;
+    final String? pane = _pane = widget.chat.pane;
+    final Map<String, String> read = v.settings.value.lastRead;
+    final String? last = read[_key(pane)] ?? read[widget.session];
+    _watcher = ReplyWatcher(alreadyRead: <String>{?last}, baselineFirst: false);
   }
 
   void _onSettings() {
@@ -475,24 +495,38 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
     if (on == _on) return;
     _on = on;
     if (on) {
-      final String? last = v.settings.value.lastRead[widget.session];
-      _watcher = ReplyWatcher(alreadyRead: <String>{?last});
-      if (widget.chat.loaded) _watcher!.baseline(widget.chat.messages);
+      _build();
+      _onChat();
     } else {
       _watcher = null;
       _recheck?.cancel();
     }
   }
 
+  void _onDictation() {
+    if (_v?.dictation.busy ?? true) return;
+    _v?.dictation.removeListener(_onDictation);
+    _waitingDictation = false;
+    _onChat();
+  }
+
   void _onChat() {
-    final ReplyWatcher? w = _watcher;
     final VoiceServices? v = _v;
-    if (!_on || w == null || v == null || !widget.chat.loaded) return;
+    if (!_on || _watcher == null || v == null || !widget.chat.loaded) return;
+    if (widget.chat.pane != _pane) _build();
+    // Never talk over a dictation in progress: the reply waits for it.
+    if (v.dictation.busy) {
+      if (!_waitingDictation) {
+        _waitingDictation = true;
+        v.dictation.addListener(_onDictation);
+      }
+      return;
+    }
+    final ReplyWatcher w = _watcher!;
     final ReplyRef? r = w.observe(widget.chat.messages, working: widget.chat.working);
     if (r != null) {
-      unawaited(v.settings.markRead(widget.session, r.id));
-      // Never talk over a dictation in progress.
-      if (!v.dictation.busy) unawaited(readAloud(r.text, mode: v.settings.value.autoReadMode));
+      unawaited(v.settings.markRead(_key(_pane), r.id));
+      unawaited(readAloud(r.text, mode: v.settings.value.autoReadMode));
     } else if (w.pending) {
       _recheck?.cancel();
       _recheck = Timer(w.settle + const Duration(milliseconds: 100), _onChat);

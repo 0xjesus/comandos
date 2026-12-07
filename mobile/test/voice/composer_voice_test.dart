@@ -124,6 +124,10 @@ void main() {
     await tester.runAsync(() async {
       await tester.tap(find.byTooltip(tooltip));
       await waitFor(() => v.dictation.phase == DictationPhase.idle && text.text.contains(heard));
+      // «Enviar» that can go: wait for it to be in the outbox.
+      if (tooltip == 'Terminar y enviar' && blocked == null) {
+        await waitFor(() => sl.get<Outbox>().items.isNotEmpty);
+      }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     await tester.pump();

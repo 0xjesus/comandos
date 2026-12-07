@@ -42,16 +42,23 @@ ReplyRef? currentReply(List<ChatMessage> messages) {
 /// must stay unchanged for [settle] (Claude often writes a sentence, then
 /// a tool call a moment later).
 class ReplyWatcher {
-  ReplyWatcher({NowMs now = systemNowMs, this.settle = const Duration(seconds: 4), Set<String>? alreadyRead})
-      : _now = now,
-        _read = alreadyRead ?? <String>{};
+  /// With [baselineFirst] false the reply on screen at the first look is
+  /// not taken as known: it is reported unless it is in [alreadyRead].
+  ReplyWatcher({
+    NowMs now = systemNowMs,
+    this.settle = const Duration(seconds: 4),
+    Set<String>? alreadyRead,
+    bool baselineFirst = true,
+  })  : _now = now,
+        _read = alreadyRead ?? <String>{},
+        _baselined = !baselineFirst;
 
   final NowMs _now;
   final Duration settle;
   final Set<String> _read;
   String? _candidate;
   int _since = 0;
-  bool _baselined = false;
+  bool _baselined;
 
   bool get baselined => _baselined;
 

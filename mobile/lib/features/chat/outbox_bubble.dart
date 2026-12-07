@@ -56,7 +56,9 @@ class _OutboxBubbleState extends State<OutboxBubble> {
     // Waiting, not just queued for the next instant: it already tried once
     // or waits behind another message. Never while a request is out.
     final bool stuck = item.state == OutboxState.queued && (item.attempts > 0 || widget.blocked);
-    final bool faded = item.isPending || item.state == OutboxState.delivered;
+    // Only a message still on its way is faded; a delivered one is a sent
+    // message like any other (the agent may not show it until its turn ends).
+    final bool faded = item.isPending;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisSize: MainAxisSize.min,

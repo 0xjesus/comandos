@@ -231,7 +231,9 @@ class LiveCarPorts implements CarPorts {
   Future<DictationOutcome> _watch(String owner, Future<DictationOutcome> Function() run, VoidCallback? onTranscribing) async {
     _attach(owner);
     void phase() {
-      if (_d.activeOwner == owner && _d.phase == DictationPhase.transcribing) onTranscribing?.call();
+      if ((_d.activeOwner == owner && _d.phase == DictationPhase.transcribing) || _d.transcribingFor(owner) > 0) {
+        onTranscribing?.call();
+      }
     }
 
     _d.addListener(phase);
