@@ -23,6 +23,8 @@ pub fn configure(input: &Value, home: &str, notify: &str, tool: &str) -> Result<
         ("UserPromptSubmit", notify, 15),
         ("Stop", notify, 15),
         ("Notification", notify, 15),
+        // The permission prompt on screen, for the phone's `/replies` feed.
+        ("PermissionRequest", notify, 15),
         ("SessionEnd", notify, 15),
         ("PreToolUse", tool, 5),
         ("PostToolUse", tool, 5),

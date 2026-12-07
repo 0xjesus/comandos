@@ -36,6 +36,7 @@ pub mod platform;
 pub mod procs;
 pub mod providers;
 pub mod quick_terminal;
+pub mod replies;
 pub mod session_configuration;
 pub mod session_operations;
 pub mod ssh_config;

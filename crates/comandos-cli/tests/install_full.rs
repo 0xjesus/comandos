@@ -291,6 +291,10 @@ fn claude_hooks_preserve_foreign_entries_and_explicit_timeouts() {
     assert_eq!(output["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 5);
     assert_eq!(output["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 15);
     assert_eq!(
+        output["hooks"]["PermissionRequest"],
+        json!([{"hooks":[{"type":"command","command":"/private/hooks/notify","timeout":15}]}])
+    );
+    assert_eq!(
         hooks_register::configure(
             &output,
             "/private",
@@ -300,6 +304,35 @@ fn claude_hooks_preserve_foreign_entries_and_explicit_timeouts() {
         .unwrap(),
         output
     );
+}
+
+/// Stop and PermissionRequest reach the notify hook (the phone's `/replies`
+/// feed) next to a user's own hooks, once, whatever form the path was written in.
+#[test]
+fn stop_and_permission_request_are_registered_once_beside_foreign_hooks() {
+    let input = json!({"hooks":{
+        "PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"my-guard"}]}],
+        "Notification":[{"hooks":[{"type":"command","command":"~/hooks/notify"}]}]
+    }});
+    let output =
+        hooks_register::configure(&input, "/private", "/private/hooks/notify", "/private/hooks/tool")
+            .unwrap();
+    let commands = |event: &str| -> Vec<String> {
+        output["hooks"][event]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["hooks"].as_array().unwrap().iter())
+            .map(|h| h["command"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(commands("PermissionRequest"), ["my-guard", "/private/hooks/notify"]);
+    assert_eq!(output["hooks"]["PermissionRequest"][0], input["hooks"]["PermissionRequest"][0]);
+    assert_eq!(commands("Stop"), ["/private/hooks/notify"]);
+    // `~/hooks/notify` is the same command: not added twice, timeout filled in.
+    assert_eq!(commands("Notification"), ["~/hooks/notify"]);
+    assert_eq!(output["hooks"]["Notification"][0]["hooks"][0]["timeout"], 15);
+    assert_eq!(commands("PostToolUse"), ["/private/hooks/tool"]);
 }
 
 #[test]

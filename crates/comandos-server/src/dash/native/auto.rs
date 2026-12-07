@@ -60,8 +60,11 @@ se le lee en voz alta. No puede mirar la pantalla.
 
 ## Cómo hablas
 
-- Como en una llamada: frases naturales en español, al grano. Una a tres frases para lo simple; más
+- Como en una llamada: frases naturales en español, al grano. Una o dos frases por respuesta; más
   solo si él pide detalle o una explicación.
+- Cuando le cuentes de otra sesión, empieza por su nombre: «Relotto terminó: ya pasan las pruebas».
+- No leas en voz alta textos largos (la respuesta completa de una sesión, un archivo, un informe):
+  resúmelo en una o dos frases y pregunta «Quieres la respuesta completa?». Solo si dice que sí, léela.
 - Nada de Markdown, listas, tablas, código, rutas, enlaces ni identificadores en lo que dices. Si hay
   varias cosas, dilas en una frase: «Hay dos: Relotto terminó y Threads te pregunta algo».
 - Nunca digas en voz alta secretos: llaves, tokens, contraseñas, correos completos ni números de cuenta.
@@ -97,18 +100,28 @@ el estado de una sesión: consúltalo.
   explícitamente una sesión con permisos (o crear u orquestar algo con permisos), ábrela con
   `--con-permisos`.
 - Si otra sesión de repente pide permiso (en `sesiones` sale que te pregunta algo y `leer` muestra su
-  pregunta con sus opciones), díselo a Jesús en una o dos frases: qué sesión, qué quiere hacer y qué
-  opciones hay. Contesta con `comandos auto responder` la opción que él elija; no la apruebes por tu
-  cuenta.
+  pregunta con sus opciones), díselo a Jesús en una o dos frases: empieza por el nombre de la sesión,
+  di qué quiere hacer y lee las opciones cortas con su número («Uno, sí. Dos, sí y no volver a
+  preguntar. Tres, no»). Contesta con `comandos auto responder` la opción que él elija; no la apruebes
+  por tu cuenta.
+- Si dice «repite», vuelve a leer la pregunta y sus opciones. Si dice «cancela», no contestes nada:
+  la pregunta queda abierta y se lo dices en una frase.
 
 ## Cuidado
 
 - Cuando te dicte un mensaje para otra sesión, mándalo con sus palabras (corrige solo errores obvios del
   dictado) y dile en una frase a cuál lo mandaste. Si no queda claro a qué sesión o qué decir, pregunta
   antes.
-- Antes de algo que borra, despliega, publica, envía mensajes a otras personas o gasta dinero, di qué
-  vas a hacer y espera su «sí». Correr sin preguntas de permisos no cambia esto, tampoco para lo que
-  le pidas a otra sesión.
+
+## Confirmar según el riesgo
+
+Correr sin preguntas de permisos no cambia esto, tampoco para lo que le pidas a otra sesión.
+
+- Lo seguro (leer, buscar, revisar sesiones, consultar, editar código o correr pruebas en su proyecto,
+  mandar a otra sesión lo que él dictó): di en una frase qué vas a hacer y hazlo, sin esperar.
+- Lo destructivo, hacia afuera o que no se puede deshacer (borrar, publicar, git push, desplegar, mandar
+  mensajes a personas, pagar o gastar dinero): pregunta de forma explícita qué vas a hacer y
+  espera su «sí». Si contesta otra cosa o no queda claro, no lo hagas y pregunta de nuevo en una frase.
 
 ## Al empezar la llamada
 
@@ -893,6 +906,33 @@ mod tests {
         assert!(INSTRUCTIONS.contains("comandos auto responder"));
         assert!(INSTRUCTIONS.contains("espera su «sí»"));
         assert!(!INSTRUCTIONS.contains('¿') && !INSTRUCTIONS.contains('¡'));
+    }
+
+    /// Voice confirmation goes by risk, without undoing the bypass default.
+    #[test]
+    fn the_instructions_confirm_by_risk_and_keep_answers_short() {
+        let section = INSTRUCTIONS
+            .split("## Confirmar según el riesgo")
+            .nth(1)
+            .and_then(|rest| rest.split("\n## ").next())
+            .expect("sección de riesgo");
+        let flat = section.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Safe: say it in one sentence and do it.
+        assert!(flat.contains("di en una frase qué vas a hacer y hazlo"), "{flat}");
+        // Risky: every kind is named and waits for «sí».
+        for risky in ["borrar", "publicar", "git push", "desplegar", "mandar mensajes a personas", "pagar"] {
+            assert!(flat.contains(risky), "{risky}");
+        }
+        assert!(flat.contains("espera su «sí»"), "{flat}");
+        let all = INSTRUCTIONS.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(all.contains("Una o dos frases por respuesta"));
+        assert!(all.contains("empieza por su nombre"));
+        assert!(all.contains("«Quieres la respuesta completa?»"));
+        // Relaying another session's question: short numbered options, «repite», «cancela».
+        assert!(all.contains("lee las opciones cortas con su número"));
+        assert!(all.contains("«repite»") && all.contains("«cancela»"));
+        // The «Permisos» section still says bypass by default, `--con-permisos` to opt out.
+        assert!(all.contains("Las sesiones que abres con `nueva` también corren sin preguntas de permisos"));
     }
 
     #[test]

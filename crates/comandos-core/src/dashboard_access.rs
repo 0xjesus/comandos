@@ -139,6 +139,8 @@ pub const API_GET: &[&str] = &[
     "/session/message",
     "/usage/board",
     "/credits/openrouter",
+    // Feed de respuestas y permisos del Modo auto del teléfono (`/replies`).
+    "/replies",
     // La llave de la voz de la app de Android: nunca sin token desde fuera.
     "/voice/",
 ];

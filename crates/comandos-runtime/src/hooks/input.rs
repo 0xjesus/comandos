@@ -45,6 +45,11 @@ pub struct Input {
     /// las del entorno en la contabilidad de uso.
     pub usage_model: Option<String>,
     pub usage_effort: Option<String>,
+    /// `last_assistant_message` del `Stop` de Claude Code (feed de `/replies`).
+    pub last_message: String,
+    /// `tool_name` y `tool_input` del `PermissionRequest`.
+    pub tool_name: String,
+    pub tool_input: Value,
 }
 
 pub fn adapter_input(args: &[String]) -> Input {
@@ -177,6 +182,12 @@ pub fn stdin_input() -> Option<Input> {
         agent_session_id: get(&["session_id", "sessionId"], &empty),
         turn_id: string(&["turn_id", "turnId"]),
         notification_type: string(&["notification_type"]),
+        last_message: payload["last_assistant_message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        tool_name: payload["tool_name"].as_str().unwrap_or_default().to_owned(),
+        tool_input: payload["tool_input"].clone(),
         ..Input::default()
     })
 }

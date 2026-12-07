@@ -13,6 +13,7 @@ use super::state_file::{self, State};
 use super::text::{contains_ci, cut, head_c, jq_lossy, mdclean, strip_nl, tr};
 use super::transcript::{TURN_LINES, last_block, question, read_tail, turn_text};
 use super::usage_hook::{self, Identity};
+use crate::replies::Signal;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -129,6 +130,23 @@ impl Hook {
         };
     }
 
+    /// Feed de `/replies` del teléfono (`crate::replies`): mismo `session`/`pane`
+    /// que el estado del pane.
+    fn reply(&self, signal: crate::replies::Signal) {
+        let (agent, session, conversation) = (
+            jq_lossy(&self.input.agent),
+            jq_lossy(&self.session),
+            jq_lossy(&self.input.agent_session_id),
+        );
+        let place = crate::replies::Place {
+            session: &session,
+            pane: &self.pane,
+            agent: &agent,
+            conversation: &conversation,
+        };
+        crate::replies::record(&self.home.join(".claude/hooks"), &place, signal, self.now_ms);
+    }
+
     /// Lanza el proceso de entrega (uso, voz, popup) y sale sin esperarlo.
     fn finish(self) -> i32 {
         notify_http::spawn(notify_http::Job {
@@ -241,6 +259,7 @@ fn dispatch(h: &mut Hook) {
             let last = state_file::previous_answer_domain(&h.home, &h.state_file);
             h.write_state("working", b"", b"", &last);
             h.event_v2(&name, b"");
+            h.reply(Signal::Prompt);
             return;
         }
         b"GrokIdle" => {
@@ -254,6 +273,7 @@ fn dispatch(h: &mut Hook) {
         }
         b"SessionEnd" => {
             h.event_v2(&name, b"");
+            h.reply(Signal::Cleared);
             h.lifecycle("end", false);
             let _ = std::fs::remove_file(&h.state_file);
             let mut grok = b".".to_vec();
@@ -308,6 +328,21 @@ fn dispatch(h: &mut Hook) {
             if opts.is_empty() && contains_ci(&h.input.msg, b"permi") {
                 opts = lang.yes_always.as_bytes().to_vec();
             }
+            // Respaldo del `PermissionRequest` (versiones sin él): no sustituye
+            // la pregunta que ese hook ya abrió.
+            let permission = match h.input.notification_type.as_slice() {
+                b"" => contains_ci(&h.input.msg, b"permi"),
+                kind => kind == b"permission_prompt",
+            };
+            if permission {
+                let text = jq_lossy(&b);
+                let material = jq_lossy(&h.input.msg);
+                h.reply(Signal::Ask {
+                    text: &text,
+                    material: &material,
+                    fallback: true,
+                });
+            }
             let detail = cut(if f.is_empty() { &b } else { &f }, 60000);
             h.write_state("waiting", &detail, &opts, &last);
             h.event_v2(&joined(&[&name, b" ", lang.attn.as_bytes()]), &b);
@@ -322,6 +357,18 @@ fn dispatch(h: &mut Hook) {
             }
             (body, full, options, sound, kind) =
                 (b, f, opts, h.conf.sound_attention.clone(), "waiting");
+        }
+        // El permiso a la vista, solo para el feed: el `Notification` que le sigue
+        // hace el estado, el aviso y la voz.
+        b"PermissionRequest" => {
+            let text = crate::replies::ask_summary(&h.input.tool_name, &h.input.tool_input);
+            let material = format!("{}{}", h.input.tool_name, h.input.tool_input);
+            h.reply(Signal::Ask {
+                text: &text,
+                material: &material,
+                fallback: false,
+            });
+            return;
         }
         b"GrokError" => {
             title = joined(&["🔴 [".as_bytes(), &h.proj, b"] ", &name, b" error"]);
@@ -370,6 +417,22 @@ fn dispatch(h: &mut Hook) {
                 preview
             };
             let detail = cut(if f.is_empty() { &b } else { &f }, 60000);
+            if event == b"Stop" {
+                // El texto del hook (el transcript puede ir atrás del turno).
+                let text = if !h.input.last_message.is_empty() {
+                    h.input.last_message.clone()
+                } else if !h.input.full_arg.is_empty() {
+                    jq_lossy(&h.input.full_arg)
+                } else {
+                    jq_lossy(&f)
+                };
+                let id = jq_lossy(if h.input.turn_id.is_empty() {
+                    &h.input.prompt_id
+                } else {
+                    &h.input.turn_id
+                });
+                h.reply(Signal::Done { text: &text, id: &id });
+            }
             h.write_state("done", &detail, b"", &last);
             h.event_v2(&joined(&[&name, b" ", lang.done.as_bytes()]), &b);
             (body, full, options, sound, kind) =

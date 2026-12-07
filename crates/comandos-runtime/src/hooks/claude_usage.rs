@@ -103,6 +103,17 @@ pub fn run(_args: &[String]) -> i32 {
         .iter()
         .filter_map(|v| tool_event(v, &session, &pane, at).ok().flatten())
         .collect();
+    // La herramienta corrió: la pregunta de permiso del pane, si había, ya no está.
+    if events.iter().any(|e| e["phase"] != "start") {
+        let place = crate::replies::Place {
+            session: &session,
+            pane: &pane,
+            agent: "claude",
+            conversation: "",
+        };
+        let hooks = PathBuf::from(OsStr::from_bytes(&env_bytes("HOME"))).join(".claude/hooks");
+        crate::replies::clear_if_open(&hooks, &place, at);
+    }
     // `python3 cc_usage.py tool-event` lee UN documento: con varios, `json.load` falla.
     let [event] = events.as_slice() else {
         return 0;

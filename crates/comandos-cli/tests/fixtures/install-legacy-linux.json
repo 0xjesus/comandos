@@ -205,6 +205,17 @@
               ]
             }
           ],
+          "PermissionRequest": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "{{HOME}}/.claude/hooks/cc-notify.sh",
+                  "timeout": 15
+                }
+              ]
+            }
+          ],
           "SessionEnd": [
             {
               "hooks": [
