@@ -186,7 +186,7 @@ fn tree(root: &std::path::Path) -> Vec<TreeStamp> {
             return;
         };
         let bytes = if m.is_file() {
-            fs::read(path).unwrap()
+            shm_free(path)
         } else {
             vec![]
         };
@@ -194,8 +194,8 @@ fn tree(root: &std::path::Path) -> Vec<TreeStamp> {
             path.to_owned(),
             m.ino(),
             m.mode(),
-            m.mtime(),
-            m.mtime_nsec(),
+            shm_time(path, m.mtime()),
+            shm_time(path, m.mtime_nsec()),
             bytes,
         ));
         if m.is_dir() {
@@ -534,4 +534,18 @@ fn repeated_live_layout_saves_do_not_copy_unrelated_wal_payloads() {
         written < 512 * 1024,
         "six tiny layout saves wrote {written} bytes"
     );
+}
+
+/// A SQLite reader records its read mark in `-shm` (shared memory, not data;
+/// the kernel stamps its mtime late): that file is compared by identity and
+/// mode only; every other byte and time must stay the same.
+fn shm_free(path: &std::path::Path) -> Vec<u8> {
+    if path.to_string_lossy().ends_with("-shm") {
+        vec![]
+    } else {
+        fs::read(path).unwrap()
+    }
+}
+fn shm_time(path: &std::path::Path, time: i64) -> i64 {
+    if path.to_string_lossy().ends_with("-shm") { 0 } else { time }
 }

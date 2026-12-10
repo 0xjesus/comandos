@@ -194,6 +194,44 @@ fn open_wal_snapshot(staged: &Path) -> Result<Connection> {
     conn.pragma_update(None, "query_only", true)?;
     Ok(conn)
 }
+/// A live WAL database (its `-wal` and `-shm` already present) is read in place
+/// through a read-only SQLite connection: one read transaction gives a
+/// consistent snapshot, a read-only connection never checkpoints or deletes the
+/// WAL, and with `-shm` present it creates no file beside the source. Copying
+/// instead rewrote the whole database (2.7 GB) to /tmp on every hook and poll,
+/// and retried that copy while other sessions kept writing.
+/// `None` when the layout does not allow it; callers then take the snapshot.
+fn live_read<T>(
+    path: &Path,
+    source: &StableSource,
+    body: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<Option<T>> {
+    if std::env::var_os("COMANDOS_SNAPSHOT_COPY").is_some()
+        || source.db.is_none()
+        || source.wal.as_ref().is_none_or(|wal| wal.len == 0)
+        || source.journal.as_ref().is_some_and(|j| j.len > 0)
+        || identity(&suffix(path, "-shm"))?.is_none_or(|shm| shm.len == 0)
+    {
+        return Ok(None);
+    }
+    let conn = match Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        Ok(conn) => conn,
+        Err(_) => return Ok(None),
+    };
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "query_only", true)?;
+    let journal: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    if !journal.eq_ignore_ascii_case("wal") {
+        return Ok(None);
+    }
+    conn.execute_batch("BEGIN DEFERRED")?;
+    let value = body(&conn);
+    let _ = conn.execute_batch("ROLLBACK");
+    value.map(Some)
+}
 fn read_snapshot<T>(
     path: &Path,
     home: Option<&Path>,
@@ -215,6 +253,11 @@ fn read_snapshot<T>(
             "journal activo: apertura requiere fuente estable".into(),
         ));
     }
+    let mut body = Some(body);
+    if let Some(value) = live_read(path, &source, |conn| (body.take().expect("body"))(conn))? {
+        return Ok((source, value));
+    }
+    let body = body.expect("live_read only consumes the body when it reads");
     let value = if let Some(wal) = source.wal.as_ref().filter(|wal| wal.len != 0) {
         let scratch = Scratch::new_outside(path, home)?;
         let staged = scratch.0.join("db.sqlite3");
@@ -252,6 +295,12 @@ fn read_metadata<T>(
     body: impl Fn(&Connection) -> Result<T>,
 ) -> Result<(StableSource, T)> {
     let source = StableSource::capture(path)?;
+    if source.db.as_ref().is_some_and(|db| db.mode & 0o7777 == 0o600)
+        && source.parent.mode & 0o7777 == 0o700
+        && let Some(value) = live_read(path, &source, &body)?
+    {
+        return Ok((source, value));
+    }
     if source.wal.as_ref().is_some_and(|wal| wal.len != 0)
         && source
             .db

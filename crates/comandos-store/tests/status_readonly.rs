@@ -54,7 +54,7 @@ fn tree(root: &Path) -> Vec<Stamp> {
             return;
         };
         let bytes = if m.is_file() {
-            fs::read(path).unwrap()
+            shm_free(path)
         } else {
             vec![]
         };
@@ -62,8 +62,8 @@ fn tree(root: &Path) -> Vec<Stamp> {
             path.to_owned(),
             m.ino(),
             m.mode(),
-            m.mtime(),
-            m.mtime_nsec(),
+            shm_time(path, m.mtime()),
+            shm_time(path, m.mtime_nsec()),
             bytes,
         ));
         if m.is_dir() {
@@ -156,4 +156,18 @@ fn existing_mode_lock_is_readonly_and_contended_lock_is_rejected() {
     assert!(f.check().is_err());
     held.unlock().unwrap();
     assert!(f.check().is_ok());
+}
+
+/// A SQLite reader records its read mark in `-shm` (shared memory, not data;
+/// the kernel stamps its mtime late): that file is compared by identity and
+/// mode only; every other byte and time must stay the same.
+fn shm_free(path: &Path) -> Vec<u8> {
+    if path.to_string_lossy().ends_with("-shm") {
+        vec![]
+    } else {
+        fs::read(path).unwrap()
+    }
+}
+fn shm_time(path: &Path, time: i64) -> i64 {
+    if path.to_string_lossy().ends_with("-shm") { 0 } else { time }
 }

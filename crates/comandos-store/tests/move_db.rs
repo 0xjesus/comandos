@@ -707,13 +707,20 @@ fn tree(path: &std::path::Path) -> Vec<(PathBuf, String, u64, u32, i64, i64)> {
             result.extend(tree(&path));
         } else {
             let m = fs::metadata(&path).unwrap();
+            let shm = path.to_string_lossy().ends_with("-shm");
             result.push((
                 path.clone(),
-                format!("{:x}", Sha256::digest(fs::read(path).unwrap())),
+                // A SQLite reader records its read mark in `-shm` (shared
+                // memory, not data): that file is compared by identity only.
+                if shm {
+                    String::new()
+                } else {
+                    format!("{:x}", Sha256::digest(fs::read(&path).unwrap()))
+                },
                 m.ino(),
                 m.mode(),
-                m.mtime(),
-                m.mtime_nsec(),
+                if shm { 0 } else { m.mtime() },
+                if shm { 0 } else { m.mtime_nsec() },
             ));
         }
     }

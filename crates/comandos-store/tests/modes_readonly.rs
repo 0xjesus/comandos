@@ -16,10 +16,10 @@ fn stamp(root: &Path) -> Vec<Stamp> {
             p.to_owned(),
             m.ino(),
             m.mode(),
-            m.mtime(),
-            m.mtime_nsec(),
+            shm_time(p, m.mtime()),
+            shm_time(p, m.mtime_nsec()),
             if m.is_file() {
-                fs::read(p).unwrap()
+                shm_free(p)
             } else {
                 vec![]
             },
@@ -94,4 +94,18 @@ fn modes_snapshot_no_create_and_all_authorities_with_live_wal() {
     assert!(store.modes_readonly().is_err());
     assert_eq!(stamp(&home), before);
     fs::remove_dir_all(&home).unwrap();
+}
+
+/// A SQLite reader records its read mark in `-shm` (shared memory, not data;
+/// the kernel stamps its mtime late): that file is compared by identity and
+/// mode only; every other byte and time must stay the same.
+fn shm_free(path: &Path) -> Vec<u8> {
+    if path.to_string_lossy().ends_with("-shm") {
+        vec![]
+    } else {
+        fs::read(path).unwrap()
+    }
+}
+fn shm_time(p: &Path, time: i64) -> i64 {
+    if p.to_string_lossy().ends_with("-shm") { 0 } else { time }
 }
