@@ -58,9 +58,41 @@ void main() {
       expect(find.text('Hablar de esto en el chat'), findsOneWidget);
       await t.tap(find.text('Videos'));
       await t.enterText(find.byType(TextField), 'GIFs también');
-      await t.tap(find.text('Enviar').first);
+      // In a multiple choice the field's button confirms the row; «Enviar» is Submit.
+      await t.tap(find.text('Listo'));
       await t.pump();
       expect(answered, <(int, String?)>[(1, null), (2, 'GIFs también')]);
+    });
+
+    testWidgets('«Type something» shows what the terminal has and fills it as it is written', (WidgetTester t) async {
+      final Map<String, Object?> typed = <String, Object?>{
+        ..._question,
+        'options': <Map<String, Object?>>[
+          <String, Object?>{'key': '1', 'label': 'Mermaid', 'on': false, 'checked': false, 'kind': 'option'},
+          <String, Object?>{'key': '2', 'label': 'Mango', 'on': true, 'checked': true, 'kind': 'free', 'value': 'Mango'},
+          <String, Object?>{'key': '', 'label': 'Next', 'on': false, 'kind': 'submit'},
+        ],
+      };
+      final List<String> filled = <String>[];
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: AskCard(
+              ask: AskPrompt.tryParse(typed)!,
+              onAnswer: (AskOption o, String? text) {},
+              onFill: (AskOption o, String text) async => filled.add('${o.row}:$text'),
+            ),
+          ),
+        ),
+      ));
+      expect(find.widgetWithText(TextField, 'Mango'), findsOneWidget);
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      await t.enterText(find.byType(TextField), 'Mangos');
+      await t.pump(const Duration(milliseconds: 200));
+      await t.enterText(find.byType(TextField), 'Mangos verdes');
+      expect(filled, isEmpty, reason: 'it waits for a pause');
+      await t.pump(const Duration(milliseconds: 500));
+      expect(filled, <String>['1:Mangos verdes']);
     });
 
     testWidgets('the card draws the web card: amber title, numbered rows 8 px apart, no shadows', (WidgetTester t) async {
@@ -102,8 +134,8 @@ void main() {
             body: SingleChildScrollView(child: AskCard(ask: AskPrompt.tryParse(_question)!, onAnswer: (AskOption o, String? text) {}))),
       ));
       expect(find.text('TE PREGUNTA'), findsOneWidget);
-      expect(find.descendant(of: row(0), matching: find.text('☑')), findsOneWidget);
-      expect(find.descendant(of: row(1), matching: find.text('☐')), findsOneWidget);
+      expect(find.descendant(of: row(0), matching: find.byIcon(Icons.check_rounded)), findsOneWidget, reason: 'ticked: a filled check');
+      expect(find.descendant(of: row(1), matching: find.byIcon(Icons.check_rounded)), findsNothing, reason: 'not ticked: an empty box');
       expect(find.descendant(of: row(2), matching: find.text('3')), findsOneWidget);
       expect(find.descendant(of: row(4), matching: find.text('4')), findsOneWidget);
       for (int i = 1; i < 5; i++) {

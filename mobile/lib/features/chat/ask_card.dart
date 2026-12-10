@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -16,12 +17,15 @@ import '../../ui/web_kit.dart';
 /// A tap answers that row (`ChatController.answerPrompt`: the desktop checks
 /// it is still this menu and moves the cursor to the row with ↑/↓).
 class AskCard extends StatelessWidget {
-  const AskCard({super.key, required this.ask, required this.onAnswer, this.busy = false});
+  const AskCard({super.key, required this.ask, required this.onAnswer, this.onFill, this.busy = false});
 
   final AskPrompt ask;
 
   /// A row chosen; [text] only for «Type something».
   final void Function(AskOption option, String? text) onAnswer;
+
+  /// «Type something» as it is written: the terminal's row fills with it.
+  final Future<void> Function(AskOption option, String text)? onFill;
   final bool busy;
 
   bool get _permission =>
@@ -77,14 +81,21 @@ class AskCard extends StatelessWidget {
           for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
             if (i > 0) const SizedBox(height: 8),
             if (o.kind == AskKind.free)
-              _Free(key: ValueKey<String>('ask-opt-${o.row}'), option: o, enabled: !busy, onSend: (String t) => onAnswer(o, t))
+              _Free(
+                key: ValueKey<String>('ask-opt-${o.row}'),
+                option: o,
+                multi: ask.multi,
+                enabled: !busy,
+                onSend: (String t) => onAnswer(o, t),
+                onFill: onFill == null ? null : (String t) => onFill!(o, t),
+              )
             else
               _Option(key: ValueKey<String>('ask-opt-${o.row}'), option: o, onTap: busy ? null : () => onAnswer(o, null)),
           ],
         ],
       ),
       if (ask.multi)
-        const Text('Marca las que quieras y toca Enviar.',
+        const Text('Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
             style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.faint)),
     ]);
   }
@@ -223,7 +234,23 @@ class _Badge extends StatelessWidget {
   final String mark;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) {
+    // A multiple choice: an empty box, or filled with a check when ticked.
+    if (mark == '☑' || mark == '☐') {
+      final bool on = mark == '☑';
+      return Container(
+        width: 24,
+        height: 24,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: on ? Orbita.brand : Orbita.panel,
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: on ? Orbita.brand : Orbita.line2, width: 1.5),
+        ),
+        child: on ? const Icon(Icons.check_rounded, size: 17, color: Orbita.onBrand) : null,
+      );
+    }
+    return Container(
         width: 24,
         height: 24,
         alignment: Alignment.center,
@@ -236,6 +263,7 @@ class _Badge extends StatelessWidget {
             maxLines: 1,
             style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12, height: 1, fontWeight: FontWeight.w600, color: Orbita.dim)),
       );
+  }
 }
 
 /// `.cv-ask-opt`: a flat row (no shadow, so rows never look stuck together),
@@ -374,25 +402,71 @@ class _Dashed extends CustomPainter {
   bool shouldRepaint(_Dashed old) => old.color != color;
 }
 
-/// «Type something»: a field and Enviar; the text answers on that row.
+/// «Type something»: a field and Enviar; the text answers on that row. What is
+/// written fills the terminal's row a moment after the last key, and the field
+/// shows what that row already has.
 class _Free extends StatefulWidget {
-  const _Free({super.key, required this.option, required this.enabled, required this.onSend});
+  const _Free({
+    super.key,
+    required this.option,
+    required this.enabled,
+    required this.onSend,
+    this.multi = false,
+    this.onFill,
+  });
   final AskOption option;
   final bool enabled;
+  final bool multi;
   final void Function(String text) onSend;
+  final Future<void> Function(String text)? onFill;
 
   @override
   State<_Free> createState() => _FreeState();
 }
 
 class _FreeState extends State<_Free> {
-  final TextEditingController _text = TextEditingController();
+  late final TextEditingController _text = TextEditingController(text: widget.option.value);
   final FocusNode _focus = FocusNode();
+  Timer? _fillTimer;
+  bool _filling = false;
+  String? _fillNext;
 
   @override
   void initState() {
     super.initState();
     _focus.addListener(_onFocus);
+  }
+
+  @override
+  void didUpdateWidget(_Free old) {
+    super.didUpdateWidget(old);
+    // Typed in the terminal (or elsewhere): shown here unless the person writes.
+    final String v = widget.option.value;
+    if (!_focus.hasFocus && _fillTimer == null && !_filling && v != _text.text) {
+      _text.value = TextEditingValue(text: v, selection: TextSelection.collapsed(offset: v.length));
+    }
+  }
+
+  void _changed(String t) {
+    if (widget.onFill == null) return;
+    _fillTimer?.cancel();
+    _fillTimer = Timer(const Duration(milliseconds: 450), () {
+      _fillTimer = null;
+      _fill(t);
+    });
+  }
+
+  Future<void> _fill(String t) async {
+    if (_filling) {
+      _fillNext = t;
+      return;
+    }
+    _filling = true;
+    await widget.onFill?.call(t);
+    _filling = false;
+    final String? next = _fillNext;
+    _fillNext = null;
+    if (next != null && mounted) await _fill(next);
   }
 
   void _onFocus() {
@@ -401,6 +475,7 @@ class _FreeState extends State<_Free> {
 
   @override
   void dispose() {
+    _fillTimer?.cancel();
     _focus.removeListener(_onFocus);
     _focus.dispose();
     _text.dispose();
@@ -409,7 +484,11 @@ class _FreeState extends State<_Free> {
 
   void _send() {
     final String t = _text.text.trim();
-    if (t.isNotEmpty && widget.enabled) widget.onSend(t);
+    if (t.isEmpty || !widget.enabled) return;
+    _fillTimer?.cancel();
+    _fillTimer = null;
+    _fillNext = null;
+    widget.onSend(t);
   }
 
   @override
@@ -420,11 +499,20 @@ class _FreeState extends State<_Free> {
       decoration: BoxDecoration(
         color: Orbita.bg,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _focus.hasFocus ? Orbita.brand : Orbita.line2),
+        border: Border.all(
+            color: _focus.hasFocus
+                ? Orbita.brand
+                : widget.option.highlighted
+                    ? webMix(Orbita.brand, .55, Orbita.line2)
+                    : Orbita.line2),
       ),
       child: Row(
         children: <Widget>[
-          _Badge(widget.option.key.isEmpty ? '✎' : widget.option.key),
+          _Badge(switch (widget.option.checked) {
+            true => '☑',
+            false => '☐',
+            null => widget.option.key.isEmpty ? '✎' : widget.option.key,
+          }),
           const SizedBox(width: 12),
           Expanded(
             child: TextField(
@@ -434,11 +522,12 @@ class _FreeState extends State<_Free> {
               minLines: 1,
               maxLines: 4,
               maxLength: 2000,
-              textInputAction: TextInputAction.send,
+              textInputAction: widget.multi ? TextInputAction.done : TextInputAction.send,
+              onChanged: _changed,
               onSubmitted: (_) => _send(),
               style: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: Orbita.text),
               decoration: const InputDecoration(
-                hintText: 'Escribe tu respuesta…',
+                hintText: 'Escribe otra respuesta…',
                 hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: Orbita.faint),
                 counterText: '',
                 border: InputBorder.none,
@@ -457,14 +546,14 @@ class _FreeState extends State<_Free> {
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   onTap: widget.enabled ? _send : null,
-                  child: const SizedBox(
+                  child: SizedBox(
                     height: 36,
                     child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
                       child: Center(
                         widthFactor: 1,
-                        child: Text('Enviar',
-                            style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: Orbita.onBrand)),
+                        child: Text(widget.multi ? 'Listo' : 'Enviar',
+                            style: const TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: Orbita.onBrand)),
                       ),
                     ),
                   ),

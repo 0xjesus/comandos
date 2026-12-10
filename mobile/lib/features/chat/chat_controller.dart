@@ -248,7 +248,9 @@ class ChatController extends ChangeNotifier {
         final String? why =
             await api.answerRow(session: session, pane: pane, sig: shown.sig, row: option.row, text: text);
         if (gen != _gen) return why;
-        if (why == null) _ask = null;
+        // A tick in a multiple choice leaves the menu open: the card stays and
+        // the next refresh shows the tick.
+        if (why == null && !staysOpen(shown, option)) _ask = null;
         notifyListeners();
         poke();
         return why;
@@ -279,6 +281,24 @@ class ChatController extends ChangeNotifier {
       return e.userMessage;
     }
     return answer(option.key);
+  }
+
+  /// A row of a multiple choice that ticks (or fills) instead of sending.
+  static bool staysOpen(AskPrompt shown, AskOption option) => shown.multi && option.kind != AskKind.submit;
+
+  /// «Type something» as it is written on the card: the row in the terminal
+  /// fills with [text] (no Enter). Null when filled, else the reason.
+  Future<String?> fillPrompt(AskPrompt shown, AskOption option, String text) async {
+    final ComandosApi? api = _connection.api;
+    if (api == null || shown.sig.isEmpty || option.row < 0) return null;
+    try {
+      final String? why =
+          await api.answerRow(session: session, pane: _pane, sig: shown.sig, row: option.row, text: text, fill: true);
+      poke();
+      return why;
+    } on ApiException catch (e) {
+      return e.userMessage;
+    }
   }
 
   /// Interrupts the agent (Escape).

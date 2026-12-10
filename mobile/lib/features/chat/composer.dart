@@ -38,6 +38,7 @@ class Composer extends StatefulWidget {
     this.focusNode,
     this.onSay,
     this.onVoiceAway,
+    this.onIntercept,
   });
 
   final String session;
@@ -66,6 +67,10 @@ class Composer extends StatefulWidget {
   /// transcription. It is sent in the background to this split and this is
   /// called at once (to move to the next one).
   final VoidCallback? onVoiceAway;
+
+  /// Takes the text instead of the outbox (an open question's «Type
+  /// something»): true when it did; the box then clears.
+  final Future<bool> Function(String text)? onIntercept;
 
   @override
   State<Composer> createState() => _ComposerState();
@@ -132,6 +137,21 @@ class _ComposerState extends State<Composer> {
   Future<void> _send() async {
     if (_sending) return;
     final String text = _ctl.text;
+    final Future<bool> Function(String text)? intercept = widget.onIntercept;
+    if (intercept != null && text.trim().isNotEmpty) {
+      setState(() => _sending = true);
+      bool taken = false;
+      try {
+        taken = await intercept(text);
+        if (taken) {
+          if (_ctl.text == text) _ctl.clear();
+          await _drafts.setNow(widget.session, _ctl.text);
+        }
+      } finally {
+        if (mounted) setState(() => _sending = false);
+      }
+      if (taken || !mounted) return;
+    }
     if (widget.sendBlockedReason != null) {
       _say(widget.sendBlockedReason!);
       return;

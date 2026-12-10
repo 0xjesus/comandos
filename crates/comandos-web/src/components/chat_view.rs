@@ -69,6 +69,13 @@ struct Chat {
     answering: Cell<bool>,
     /// The pane the drawn menu is on (the transcript's).
     ask_pane: RefCell<String>,
+    /// «Type something» as it is written on the card: the pending fill (a
+    /// `setTimeout` id; 0: none), one on its way, and the text to fill after it.
+    fill_timer: Cell<i32>,
+    filling: Cell<bool>,
+    fill_next: RefCell<Option<(usize, String)>>,
+    /// The answer on its way ticks a multiple choice: catching up stays on this split.
+    stay: Cell<bool>,
     /// «Ponerse al día»: the splits to go through (empty: off), the one shown, and the
     /// pending move to the next one (a `setTimeout` id; 0: none).
     deck: RefCell<Vec<CatchCard>>,
@@ -625,7 +632,19 @@ impl Chat {
         let host = query(&el(), ".cv-ask");
         let feed = query(&el(), ".cv-feed");
         let near = number(&get(&feed, "scrollHeight")) - number(&get(&feed, "scrollTop")) - number(&get(&feed, "clientHeight")) < 120.;
+        // The person is writing in «Type something»: the redraw keeps the field as is.
+        let old = query(&host, ".cv-ask-free input");
+        let writing = truthy(&old) && *self.ask.borrow() == sig && js_sys::Object::is(&get(&global("document"), "activeElement"), &old);
+        let kept = writing.then(|| (get(&old, "value"), get(&old, "selectionStart")));
         let _ = set(&host, "innerHTML", &ask_html(ask).into());
+        if let Some((value, at)) = kept {
+            let input = query(&host, ".cv-ask-free input");
+            if truthy(&input) {
+                let _ = set(&input, "value", &value);
+                let _ = call(&input, "focus", &[]);
+                let _ = call(&input, "setSelectionRange", &[at.clone(), at]);
+            }
+        }
         let _ = set(&host, "hidden", &sig.is_empty().into());
         self.ask.replace(sig);
         self.typing();
@@ -643,6 +662,7 @@ impl Chat {
             return;
         }
         let pane = Some(self.ask_pane.borrow().clone()).filter(|p| p.starts_with('%')).unwrap_or_else(|| self.target(&session).0);
+        self.fill_cancel();
         self.answering.set(true);
         for b in all(&query(&el(), ".cv-ask"), "button,input") {
             let _ = set(&b, "disabled", &true.into());
@@ -658,7 +678,10 @@ impl Chat {
             match reply {
                 Ok(r) if number(&get(&r, "status")) < 300. => {
                     me.ask_card(&serde_json::Value::Null);
-                    me.catch_later();
+                    // A tick in a multiple choice leaves the menu open: stay on it.
+                    if !me.stay.replace(false) {
+                        me.catch_later();
+                    }
                 }
                 Ok(r) => {
                     let why = text(&get(&get(&r, "body"), "error"));
@@ -671,6 +694,49 @@ impl Chat {
                 }
             }
             me.tick(true);
+        });
+    }
+    /// «Type something» as the person writes it: the row in the terminal fills
+    /// with the same text a moment after the last key (no Enter).
+    fn fill_later(self: &Rc<Self>, row: usize, typed: String) {
+        self.fill_cancel();
+        let me = self.clone();
+        let id = invoke(&global("setTimeout"), &[function(move |_| {
+            me.fill_timer.set(0);
+            me.fill(row, typed.clone());
+            Ok(JsValue::UNDEFINED)
+        }), 450.into()]);
+        self.fill_timer.set(id.ok().and_then(|v| v.as_f64()).unwrap_or(0.) as i32);
+    }
+    fn fill_cancel(&self) {
+        self.fill_next.replace(None);
+        let id = self.fill_timer.replace(0);
+        if id != 0 {
+            let _ = invoke(&global("clearTimeout"), &[id.into()]);
+        }
+    }
+    fn fill(self: &Rc<Self>, row: usize, typed: String) {
+        let session = text(&global("activeTerm"));
+        let sig = self.ask.borrow().clone();
+        if self.answering.get() || session.is_empty() || sig.is_empty() {
+            return;
+        }
+        if self.filling.get() {
+            self.fill_next.replace(Some((row, typed)));
+            return;
+        }
+        let pane = Some(self.ask_pane.borrow().clone()).filter(|p| p.starts_with('%')).unwrap_or_else(|| self.target(&session).0);
+        self.filling.set(true);
+        let me = self.clone();
+        spawn_local(async move {
+            let body = json!({"session": session, "pane": pane, "sig": sig, "row": row, "text": typed, "fill": true});
+            let _ = request("POST", "/chat/answer", from_json(&body).unwrap_or(JsValue::NULL)).await;
+            me.filling.set(false);
+            if let Some((row, typed)) = me.fill_next.take() {
+                me.fill(row, typed);
+            } else {
+                me.tick(true);
+            }
         });
     }
     fn catching(&self) -> bool {
@@ -1206,6 +1272,7 @@ pub fn install() -> Result<(), JsValue> {
         }
         let data = get(&button, "dataset");
         if let Ok(row) = text(&get(&data, "cvAsk")).parse::<usize>() {
+            me.stay.set(truthy(&get(&data, "cvStay")));
             me.answer(row, None);
             return Ok(JsValue::UNDEFINED);
         }
@@ -1215,6 +1282,7 @@ pub fn install() -> Result<(), JsValue> {
             if typed.is_empty() {
                 let _ = call(&input, "focus", &[]);
             } else {
+                me.stay.set(truthy(&get(&data, "cvStay")));
                 me.answer(row, Some(typed));
             }
             return Ok(JsValue::UNDEFINED);
@@ -1292,9 +1360,31 @@ pub fn install() -> Result<(), JsValue> {
         Ok(JsValue::UNDEFINED)
     }));
     let me = chat.clone();
-    listen(&el(), "input", function(move |_| {
+    listen(&el(), "input", function(move |args| {
         if me.editing.borrow().is_some() {
             me.dirty.set(true);
+        }
+        let target = get(&args.get(0), "target");
+        if let Ok(row) = text(&get(&get(&target, "dataset"), "cvAskFill")).parse::<usize>() {
+            me.fill_later(row, text(&get(&target, "value")));
+        }
+        Ok(JsValue::UNDEFINED)
+    }));
+    // Enter in «Type something» answers with it, like its button.
+    let me = chat.clone();
+    listen(&el(), "keydown", function(move |args| {
+        let e = args.get(0);
+        let target = get(&e, "target");
+        if text(&get(&e, "key")) != "Enter" || truthy(&get(&e, "isComposing")) {
+            return Ok(JsValue::UNDEFINED);
+        }
+        if let Ok(row) = text(&get(&get(&target, "dataset"), "cvAskFill")).parse::<usize>() {
+            stop(&e);
+            let typed = text(&get(&target, "value")).trim().to_owned();
+            if !typed.is_empty() {
+                me.stay.set(truthy(&get(&get(&target, "dataset"), "cvStay")));
+                me.answer(row, Some(typed));
+            }
         }
         Ok(JsValue::UNDEFINED)
     }));
@@ -1459,6 +1549,8 @@ pub struct AskRow {
     pub checked: Option<bool>,
     /// `option`, `free` («Type something»), `submit` or `chat` («Chat about this»).
     pub kind: String,
+    /// What is typed in «Type something» on the screen.
+    pub value: String,
 }
 /// Every row, in order: the row index is what `/chat/answer` moves the cursor to.
 pub fn ask_rows(ask: &serde_json::Value) -> Vec<AskRow> {
@@ -1473,6 +1565,7 @@ pub fn ask_rows(ask: &serde_json::Value) -> Vec<AskRow> {
                     on: o["on"] == true,
                     checked: o["checked"].as_bool(),
                     kind: o["kind"].as_str().unwrap_or("option").to_owned(),
+                    value: o["value"].as_str().unwrap_or("").to_owned(),
                 })
                 .collect()
         })
@@ -1499,8 +1592,12 @@ pub fn ask_signature(ask: &serde_json::Value) -> String {
 /// The menu and where its cursor is: a panel the person works with the key row
 /// (`/theme`, `/effort`) redraws its card as the cursor moves.
 pub fn ask_drawn(ask: &serde_json::Value) -> String {
-    let at = ask_rows(ask).iter().position(|r| r.on).map_or(String::new(), |i| i.to_string());
-    format!("{}:{at}", ask_signature(ask))
+    let rows = ask_rows(ask);
+    let at = rows.iter().position(|r| r.on).map_or(String::new(), |i| i.to_string());
+    // Ticks and what is typed in «Type something» redraw it too.
+    let marks: String = rows.iter().map(|r| match r.checked { Some(true) => 'x', Some(false) => 'o', None => '-' }).collect();
+    let typed: Vec<&str> = rows.iter().filter(|r| r.kind == "free").map(|r| r.value.as_str()).collect();
+    format!("{}:{at}:{marks}:{}", ask_signature(ask), typed.join("\u{1}"))
 }
 /// A Claude Code panel no row reader fits (`/memory`, `/mcp`), as its screen shows it.
 pub fn ask_panel(ask: &serde_json::Value) -> Vec<String> {
@@ -1525,6 +1622,7 @@ pub fn ask_html(ask: &serde_json::Value) -> String {
         );
     }
     let detail = ask_detail(ask);
+    let multi = ask["multi"] == true;
     let question = ask["question"].as_str().filter(|q| !q.trim().is_empty()).unwrap_or("El agente espera tu respuesta");
     let permission = ["proceed", "permit", "allow", "want to", "make this edit", "run"].iter().any(|w| question.to_lowercase().contains(w));
     let title = match (opened, permission) {
@@ -1551,11 +1649,21 @@ pub fn ask_html(ask: &serde_json::Value) -> String {
     }
     html += &format!("<p class=\"cv-ask-q\">{}</p><div class=\"cv-ask-opts\">", esc(question));
     for (i, r) in rows.iter().enumerate() {
+        let stay = if multi { " data-cv-stay" } else { "" };
         if r.kind == "free" {
+            // In a multiple choice the row ticks as it fills; its button confirms it.
+            let (tick, mark) = match r.checked {
+                Some(true) => (" class=\"tick on\"", "✓".to_owned()),
+                Some(false) => (" class=\"tick\"", String::new()),
+                None if r.key.is_empty() => ("", "✎".to_owned()),
+                None => ("", esc(&r.key)),
+            };
             html += &format!(
-                "<div class=\"cv-ask-free\"><b>{}</b><input type=\"text\" aria-label=\"{}\" placeholder=\"Escribe tu respuesta…\" maxlength=\"2000\"><button type=\"button\" data-flat data-cv-ask-free=\"{i}\">Enviar</button></div>",
-                esc(if r.key.is_empty() { "✎" } else { &r.key }),
-                esc(&r.label)
+                "<div class=\"cv-ask-free{}\"><b{tick}>{mark}</b><input type=\"text\" aria-label=\"Otra respuesta\" placeholder=\"Escribe otra respuesta…\" maxlength=\"2000\" enterkeyhint=\"{}\" value=\"{}\" data-cv-ask-fill=\"{i}\"{stay}><button type=\"button\" data-flat data-cv-ask-free=\"{i}\"{stay}>{}</button></div>",
+                if r.on { " on" } else { "" },
+                if multi { "done" } else { "send" },
+                esc(&r.value),
+                if multi { "Listo" } else { "Enviar" }
             );
             continue;
         }
@@ -1564,22 +1672,23 @@ pub fn ask_html(ask: &serde_json::Value) -> String {
             "submit" => " submit",
             _ => "",
         };
-        let mark = match (r.kind.as_str(), r.checked) {
-            ("submit", _) => "↵".to_owned(),
-            (_, Some(true)) => "☑".to_owned(),
-            (_, Some(false)) => "☐".to_owned(),
-            _ => esc(&r.key),
+        let (tick, mark) = match (r.kind.as_str(), r.checked) {
+            ("submit", _) => ("", "↵".to_owned()),
+            (_, Some(true)) => (" class=\"tick on\"", "✓".to_owned()),
+            (_, Some(false)) => (" class=\"tick\"", String::new()),
+            _ => ("", esc(&r.key)),
         };
         let label = if r.kind == "chat" { "Hablar de esto en el chat".to_owned() } else { esc(&r.label) };
         let desc: String = r.desc.iter().map(|d| format!("<small>{}</small>", esc(d))).collect();
         html += &format!(
-            "<button type=\"button\" class=\"cv-ask-opt{class}{}\" data-flat data-cv-ask=\"{i}\"><b>{mark}</b><span><em>{label}</em>{desc}</span></button>",
-            if r.on { " on" } else { "" }
+            "<button type=\"button\" class=\"cv-ask-opt{class}{}\" data-flat data-cv-ask=\"{i}\"{}><b{tick}>{mark}</b><span><em>{label}</em>{desc}</span></button>",
+            if r.on { " on" } else { "" },
+            if multi && r.kind != "submit" { " data-cv-stay" } else { "" }
         );
     }
     html += "</div>";
-    if ask["multi"] == true {
-        html += "<p class=\"cv-ask-hint\">Marca las que quieras y pulsa Enviar.</p>";
+    if multi {
+        html += "<p class=\"cv-ask-hint\">Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final pulsa el botón azul.</p>";
     }
     html
 }
@@ -1737,9 +1846,32 @@ mod tests {
             {"key":"2","label":"B","checked":false,"kind":"option"},
             {"key":"","label":"Submit","kind":"submit","on":true}]});
         let m = ask_html(&multi);
-        assert!(m.contains("☑") && m.contains("☐") && m.contains("cv-ask-opt submit on"));
+        assert!(m.contains("<b class=\"tick on\">✓</b>") && m.contains("<b class=\"tick\"></b>") && m.contains("cv-ask-opt submit on"));
         assert_eq!(ask_signature(&serde_json::Value::Null), "");
         assert_eq!(ask_options(&multi).len(), 2, "unnumbered rows are not digits");
+    }
+    #[test]
+    fn type_something_shows_what_is_typed_and_ticks_in_a_multiple_choice() {
+        let multi = serde_json::json!({"question":"Qué frutas?","sig":"s","multi":true,"options":[
+            {"key":"1","label":"Uva","checked":true,"kind":"option","on":false},
+            {"key":"2","label":"Mango","checked":true,"kind":"free","value":"Mango","on":true},
+            {"key":"","label":"Next","kind":"submit","on":false}]});
+        let html = ask_html(&multi);
+        assert!(html.contains("value=\"Mango\"") && html.contains("data-cv-ask-fill=\"1\""), "{html}");
+        assert!(html.contains("cv-ask-free on\"><b class=\"tick on\">✓</b>"), "{html}");
+        assert!(html.contains(">Listo</button>"));
+        let mut changed = multi.clone();
+        changed["options"][1]["value"] = "Mangos".into();
+        assert_ne!(ask_drawn(&changed), ask_drawn(&multi), "what is typed redraws the card");
+        let mut unticked = multi.clone();
+        unticked["options"][0]["checked"] = false.into();
+        assert_ne!(ask_drawn(&unticked), ask_drawn(&multi), "a tick redraws the card");
+        assert_eq!(ask_signature(&changed), ask_signature(&multi), "but it is the same menu");
+        let single = serde_json::json!({"question":"Qué color?","sig":"c","multi":false,"options":[
+            {"key":"1","label":"Rojo","kind":"option","on":true},
+            {"key":"2","label":"Type something else","kind":"free","value":""}]});
+        let one = ask_html(&single);
+        assert!(one.contains("<b>2</b>") && one.contains(">Enviar</button>") && one.contains("value=\"\""));
     }
     #[test]
     fn a_panel_the_person_opened_draws_its_rows_or_its_screen() {

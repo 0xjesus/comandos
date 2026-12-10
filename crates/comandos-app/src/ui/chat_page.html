@@ -152,9 +152,11 @@ button{font:inherit;color:inherit}
 #ask .opt.chat{color:var(--dim);border-style:dashed}
 #ask .opt.submit{background:var(--brand);border-color:var(--brand);color:var(--on-brand);justify-content:center;font-weight:700}
 #ask .opt.submit kbd{display:none}
-#ask kbd.box{font-size:15px}
+#ask kbd.box{font:700 14px/1 var(--sans);border-width:1.5px}
+#ask kbd.box.on{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
 #ask .free{display:flex;align-items:center;gap:12px;min-height:46px;padding:5px 5px 5px 14px;border:1px solid var(--line2);border-radius:12px;background:var(--bg)}
 #ask .free:focus-within{border-color:var(--brand)}
+#ask .free.here{border-color:color-mix(in srgb,var(--brand) 55%,var(--line2))}
 #ask .free kbd{flex:none;display:inline-grid;place-items:center;width:24px;height:24px;border-radius:7px;border:1px solid var(--line2);font:600 12px var(--mono);color:var(--dim);background:var(--panel)}
 #ask .free input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font:inherit;padding:8px 0}
 #ask .free .send{width:auto;min-height:34px;padding:4px 14px;background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
@@ -344,13 +346,26 @@ button{font:inherit;color:inherit}
     const same = JSON.stringify(a || null) === ask.dataset.sig;
     if (same) return;
     ask.dataset.sig = JSON.stringify(a || null);
+    // Writing in «Type something»: the redraw keeps the field as it is.
+    const old = ask.querySelector(".free input");
+    const kept = old && document.activeElement === old && a && a.sig === ask.dataset.menu
+      ? { value: old.value, at: old.selectionStart } : null;
+    ask.dataset.menu = (a && a.sig) || "";
+    clearTimeout(setAsk.fill);
     ask.textContent = "";
     ask.hidden = !a;
     if (a) {
       const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
       const answer = (row, text) => {
-        post({ type: "answer", sig: a.sig || "", row, text: text || "" });
+        clearTimeout(setAsk.fill);
+        const kind = (a.options[row] || {}).kind;
+        post({ type: "answer", sig: a.sig || "", row, text: text || "", stay: !!a.multi && kind !== "submit" });
         ask.querySelectorAll("button,input").forEach((x) => (x.disabled = true));
+      };
+      // What is written fills the row in the terminal a moment after the last key.
+      const fill = (row, text) => {
+        clearTimeout(setAsk.fill);
+        setAsk.fill = setTimeout(() => post({ type: "answer", sig: a.sig || "", row, text, fill: true }), 450);
       };
       ask.appendChild(el("div", "who", /proceed|permit|allow|want to|make this edit|run/i.test(a.question || "") ? "Pide permiso" : "Te pregunta"));
       if (a.tabs && a.tabs.length > 1) {
@@ -364,20 +379,25 @@ button{font:inherit;color:inherit}
       (a.options || []).forEach((o, row) => {
         const kind = o.kind || "option";
         if (kind === "free") {
-          const f = el("form", "free");
+          const f = el("form", "free" + (o.on ? " here" : ""));
           const input = el("input");
-          input.placeholder = "Escribe tu respuesta…";
-          input.setAttribute("aria-label", o.label);
-          const go = el("button", "opt send", "Enviar");
+          input.placeholder = "Escribe otra respuesta…";
+          input.setAttribute("aria-label", "Otra respuesta");
+          input.maxLength = 2000;
+          input.value = kept ? kept.value : (o.value || "");
+          input.oninput = () => fill(row, input.value);
+          const go = el("button", "opt send", a.multi ? "Listo" : "Enviar");
           go.type = "submit";
-          f.append(el("kbd", "", o.key || "✎"), input, go);
+          const mark = o.checked === true ? "✓" : o.checked === false ? "" : o.key || "✎";
+          f.append(el("kbd", o.checked != null ? "box" + (o.checked ? " on" : "") : "", mark), input, go);
           f.onsubmit = (e) => { e.preventDefault(); if (input.value.trim()) answer(row, input.value.trim()); };
           opts.appendChild(f);
+          if (kept) { input.focus(); input.setSelectionRange(kept.at, kept.at); }
           return;
         }
         const b = el("button", "opt" + (kind === "chat" ? " chat" : kind === "submit" ? " submit" : /^(yes|sí|si|allow|approve)\b/i.test(o.label) ? " yes" : /^(no|deny|cancel)\b/i.test(o.label) ? " no" : "") + (o.on ? " here" : ""));
-        const mark = kind === "submit" ? "↵" : o.checked === true ? "☑" : o.checked === false ? "☐" : o.key || "·";
-        b.appendChild(el("kbd", o.checked != null ? "box" : "", mark));
+        const mark = kind === "submit" ? "↵" : o.checked === true ? "✓" : o.checked === false ? "" : o.key || "·";
+        b.appendChild(el("kbd", o.checked != null ? "box" + (o.checked ? " on" : "") : "", mark));
         const text = el("span", "t");
         text.appendChild(el("b", "", kind === "chat" ? "Hablar de esto en el chat" : o.label));
         for (const d of o.desc || []) text.appendChild(el("small", "", d));
@@ -386,7 +406,7 @@ button{font:inherit;color:inherit}
         opts.appendChild(b);
       });
       ask.appendChild(opts);
-      ask.appendChild(el("div", "hint", a.multi ? "Marca las que quieras y pulsa Enviar." : "Toca una opción: se elige igual que con las flechas en la terminal."));
+      ask.appendChild(el("div", "hint", a.multi ? "Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final pulsa el botón azul." : "Toca una opción: se elige igual que con las flechas en la terminal."));
     }
     typing.hidden = !busy || !ask.hidden;
     if (pinned) toBottom();

@@ -220,6 +220,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   @override
   void dispose() {
+    _freeFill?.cancel();
     AppNavigator.routes.unsubscribe(this);
     if (AppNavigator.visibleChat.value == session) AppNavigator.visibleChat.value = null;
     _appVisible.removeListener(_syncVisible);
@@ -363,10 +364,37 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   // ---- Composer: Ctrl and Teclado directo ----------------------------------
 
+  /// The open question's «Type something» row, when the agent asks with one
+  /// (not a permission nor a panel the person opened).
+  AskOption? get _freeRow {
+    final AskPrompt? a = _chat.ask;
+    if (a == null || a.opened || w.terminal) return null;
+    for (final AskOption o in a.options) {
+      if (o.kind == AskKind.free) return o;
+    }
+    return null;
+  }
+
+  Timer? _freeFill;
+
+  /// The box under a question with «Type something» writes in that row: the
+  /// terminal's row fills a moment after the last key, as on the card.
+  void _mirrorFree(String t) {
+    final AskPrompt? a = _chat.ask;
+    final AskOption? o = _freeRow;
+    _freeFill?.cancel();
+    if (a == null || o == null || !_focus.hasFocus || t == o.value) return;
+    _freeFill = Timer(const Duration(milliseconds: 450), () {
+      _freeFill = null;
+      unawaited(_chat.fillPrompt(a, o, t.trim()));
+    });
+  }
+
   void _onText() {
     final String t = _text.text;
     final String before = _lastText;
     _lastText = t;
+    if (t != before) _mirrorFree(t);
     if (!_ctrlArmed || t.length != before.length + 1) return;
     // The next letter typed while «Ctrl» is armed goes to the pane as Ctrl+letter.
     int at = 0;
@@ -469,16 +497,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   // ---- Feed actions -------------------------------------------------------
 
-  Future<void> _answer(AskPrompt shown, AskOption o, {String? text}) async {
+  /// True when answered.
+  Future<bool> _answer(AskPrompt shown, AskOption o, {String? text}) async {
     setState(() => _answering = true);
     final String? err = await _chat.answerPrompt(shown, o, text: text);
-    if (!mounted) return;
+    if (!mounted) return err == null;
     setState(() => _answering = false);
     if (err != null) {
       _say(err);
-    } else {
+    } else if (!ChatController.staysOpen(shown, o)) {
       w.onDone?.call();
     }
+    return err == null;
   }
 
   /// "Editar" on a failed message: the text goes back to the composer. If
@@ -660,7 +690,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     }
     if (ask != null) {
       add(
-        AskCard(ask: ask, busy: _answering, onAnswer: (AskOption o, String? text) => _answer(ask, o, text: text)),
+        AskCard(
+          ask: ask,
+          busy: _answering,
+          onAnswer: (AskOption o, String? text) => _answer(ask, o, text: text),
+          onFill: (AskOption o, String text) async {
+            final String? err = await _chat.fillPrompt(ask, o, text);
+            if (err != null && mounted) _say(err);
+          },
+        ),
         key: ValueKey<String>(ask.signature),
       );
     }
@@ -743,7 +781,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                   onSay: _say,
                   // A message typed into a pane showing a permission prompt
                   // could answer it: sending waits until the prompt is gone.
-                  sendBlockedReason: !w.terminal && _chat.ask != null ? kAnswerPromptFirst : null,
+                  // A question with «Type something» takes the text there.
+                  sendBlockedReason: !w.terminal && _chat.ask != null && _freeRow == null ? kAnswerPromptFirst : null,
+                  onIntercept: _freeRow == null ? null : (String text) async {
+                    final AskPrompt? a = _chat.ask;
+                    final AskOption? o = _freeRow;
+                    if (a == null || o == null) return false;
+                    _freeFill?.cancel();
+                    return _answer(a, o, text: text.trim());
+                  },
                   onEmptySend: () => unawaited(_sendEnter()),
                   onVoiceAway: w.queue == null ? null : w.onNext,
                   onSent: () {

@@ -1796,6 +1796,9 @@ html.gtkapp.only-panel .modal-close{visibility:hidden}
 #chat-view .cv-ask-opt.chat{border-style:dashed}
 #chat-view .cv-ask-free{gap:12px;min-height:46px;padding:5px 5px 5px 14px;border-radius:12px;transition:border-color .12s}
 #chat-view .cv-ask-free:focus-within{border-color:var(--brand)}
+#chat-view .cv-ask-free.on{border-color:color-mix(in srgb,var(--brand) 55%,var(--line2))}
+#chat-view .cv-ask-opt b.tick,#chat-view .cv-ask-free b.tick{border-width:1.5px;font:700 14px/1 var(--sans)}
+#chat-view .cv-ask-opt b.tick.on,#chat-view .cv-ask-free b.tick.on{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
 #chat-view .cv-ask-free button{box-shadow:none;min-height:36px;border-radius:9px}
 #chat-view .cv-ask-hint{font-size:12px;color:var(--faint)}
 /* Consumos · «Uso de tus cuentas»: su propio ↻ (lee los límites ahora) y «hace N s».

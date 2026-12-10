@@ -224,19 +224,23 @@ class ComandosApi {
   /// menu is still [sig], moves the cursor to [row] with ↑/↓ (typing [text] for
   /// «Type something») and presses Enter. Null when answered, else the reason
   /// in Spanish. Throws [NotFoundException] when the desktop predates the route.
+  /// With [fill] the text only fills «Type something» (no Enter; empty clears
+  /// it): the terminal shows it as it is written.
   Future<String?> answerRow({
     required String session,
     String? pane,
     required String sig,
     required int row,
     String? text,
+    bool fill = false,
   }) async {
     final ApiResponse r = await request('POST', '/chat/answer', body: <String, Object?>{
       'session': session,
       'pane': ?pane,
       'sig': sig,
       'row': row,
-      if (text != null && text.trim().isNotEmpty) 'text': text.trim(),
+      if (fill) ...<String, Object?>{'text': text ?? '', 'fill': true}
+      else if (text != null && text.trim().isNotEmpty) 'text': text.trim(),
     });
     if (r.ok) return null;
     final Object? why = r.map['error'];

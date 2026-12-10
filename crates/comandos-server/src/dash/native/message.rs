@@ -452,16 +452,22 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
     let in_mode = in_mode.trim() == "1";
     // Un menú de permiso abierto: pegar texto y pulsar Enter ahí elegiría la
     // opción resaltada (normalmente «Yes»). Se rechaza sin recibo: el mismo id
-    // puede reintentarse cuando la persona haya respondido el permiso.
+    // puede reintentarse cuando la persona haya respondido el permiso. Una
+    // pregunta del agente con «Type something» sí recibe el texto: va en esa
+    // fila, como cuando se teclea en la terminal.
+    let mut free = false;
     if let Ok(screen) = native.options().tmux.run(&["capture-pane", "-p", "-t", &pane]).await
         && screen.ok
         && super::chat::ask(&screen.stdout).is_some()
     {
-        return rejected(
-            StatusCode::CONFLICT,
-            "prompt_open",
-            "La sesión tiene un menú o permiso abierto; respóndelo o ciérralo con Esc antes de enviar.",
-        );
+        free = message.submit && !message.text.trim().is_empty() && super::ask::free_row(&screen.stdout).is_some();
+        if !free {
+            return rejected(
+                StatusCode::CONFLICT,
+                "prompt_open",
+                "La sesión tiene un menú o permiso abierto; respóndelo o ciérralo con Esc antes de enviar.",
+            );
+        }
     }
     if !native.typing.locks.acquire(&pane) {
         // Quizá es el mismo id, que otra petición está entregando.
@@ -503,7 +509,11 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
                 // Registrado (y en disco) antes del primer efecto.
                 save(&native).await;
                 let (status, state, body) =
-                    deliver(&native, &message, &pt.sess, &pane, in_mode).await;
+                    if free {
+                        deliver_free(&native, &message, &pt.sess, &pane, in_mode).await
+                    } else {
+                        deliver(&native, &message, &pt.sess, &pane, in_mode).await
+                    };
                 match state {
                     Some(state) => native.messages.settle(&message.id, state, &body),
                     None => native.messages.forget(&message.id),
@@ -532,6 +542,38 @@ fn buffer_name() -> Result<String, ()> {
 fn stderr_or(out: &super::tmux::Output, fallback: &str) -> String {
     let text = py::strip(&out.stderr);
     if text.is_empty() { fallback.to_owned() } else { text.to_owned() }
+}
+
+/// El texto como respuesta de la fila «Type something» de la pregunta abierta.
+/// Si la pregunta ya no está, nada se tecleó: se rechaza sin recibo.
+async fn deliver_free(native: &Native, message: &Message, sess: &str, pane: &str, in_mode: bool) -> (StatusCode, Option<&'static str>, Value) {
+    let opts = native.options();
+    if in_mode {
+        let _ = opts.tmux.run(&["send-keys", "-X", "-t", pane, "cancel"]).await;
+    }
+    match super::ask::answer_free(&opts.tmux, pane, &message.text).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Some("delivered"),
+            json!({
+                "ok": true,
+                "clientMessageId": message.id,
+                "status": "delivered",
+                "duplicate": false,
+                "session": sess,
+                "pane": pane,
+                "submitted": true,
+                "answered": "free",
+                "deliveredAtMs": (opts.clock)(),
+                "chars": message.text.chars().count(),
+            }),
+        ),
+        Err(why) => (
+            StatusCode::CONFLICT,
+            None,
+            json!({"ok": false, "clientMessageId": message.id, "status": "rejected", "code": "prompt_open", "error": why}),
+        ),
+    }
 }
 
 /// `(estado HTTP, recibo final o None si no quedó nada pegado, cuerpo)`.

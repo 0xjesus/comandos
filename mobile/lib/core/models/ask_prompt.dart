@@ -33,6 +33,7 @@ class AskOption {
     this.checked,
     this.kind = AskKind.option,
     this.row = -1,
+    this.value = '',
   });
 
   /// «1», «2»…; empty for an unnumbered row.
@@ -52,6 +53,9 @@ class AskOption {
   /// Its position in the menu: what `/chat/answer` moves the cursor to.
   final int row;
 
+  /// «Type something»: what is typed in it on the screen (empty: nothing yet).
+  final String value;
+
   static AskOption? tryParse(Map<String, Object?> m, {int row = -1}) {
     final String key = readString(m, 'key');
     final AskKind kind = AskKind.named(readString(m, 'kind'));
@@ -67,6 +71,7 @@ class AskOption {
       checked: c is bool ? c : null,
       kind: kind,
       row: row,
+      value: readString(m, 'value'),
     );
   }
 }

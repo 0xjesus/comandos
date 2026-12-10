@@ -196,7 +196,17 @@ pub fn read(capture: &str) -> Screen {
     let from = lines.len().saturating_sub(TAIL_LINES);
     let tail = lines[from..].join("\n");
     let dialog = found(&QUESTION, &tail) && found(&CONFIRM, &tail);
+    // Claude's question menus (tabs, checkboxes, «Type something»): the full
+    // reader of `ask.rs` first, so the header line (`Ask · Lenguajes`) is not
+    // read as the question.
+    let full = lines[from..]
+        .iter()
+        .any(|l| option_line(l).is_some())
+        .then(|| crate::dash::native::ask::parse(&lines[from.saturating_sub(24)..].join("\n")))
+        .flatten()
+        .filter(|m| !m.opened && (!m.tabs.is_empty() || m.multi() || m.rows.iter().any(|r| r.kind == crate::dash::native::ask::Kind::Free)));
     let ask = match menu(&lines, from) {
+        _ if let Some(m) = &full => Some(crate::dash::native::ask::to_json(m)),
         // Una lista numerada es menú si tiene cursor o si la pantalla ya es un
         // diálogo de confirmación (`QUESTION` y `CONFIRM` de `/state`).
         Some((first, options)) if dialog || options.iter().any(|o| o.0) => Some(json!({
@@ -235,6 +245,13 @@ pub fn read(capture: &str) -> Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_code_question_is_previewed_by_its_question_not_its_tabs() {
+        let screen = "● Pregunto.\n────────────\n  Ask · Lenguajes\n\n  Qué lenguajes usas?\n  ❯ 1. [ ] Rust\n           Rust\n    2. [ ] Go\n           Go\n    3. [ ] Type something else\n       Submit\n\n  ↑/↓ to navigate · space to toggle · esc to cancel\n";
+        let ask = read(screen).ask.expect("menu");
+        assert_eq!(ask["question"], "Qué lenguajes usas?");
+    }
 
     const CLAUDE_BOX: &str = "\
 ● Voy a subirlo.

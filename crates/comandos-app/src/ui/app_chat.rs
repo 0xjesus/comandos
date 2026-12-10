@@ -260,7 +260,15 @@ impl App {
                 if let (Some(sig), Some(row)) = (message["sig"].as_str(), message["row"].as_u64()) {
                     let text = message["text"].as_str().unwrap_or("");
                     let mut body = json!({"sig": sig, "row": row});
-                    if !text.trim().is_empty() {
+                    // A tick in a multiple choice keeps the split while catching up.
+                    if message["fill"] == true || message["stay"] == true {
+                        body["stay"] = true.into();
+                    }
+                    // `fill`: «Type something» as it is written (even emptied), no Enter.
+                    if message["fill"] == true {
+                        body["fill"] = true.into();
+                        body["text"] = text.into();
+                    } else if !text.trim().is_empty() {
                         body["text"] = text.into();
                     }
                     self.chat_post("/chat/answer", body);
@@ -564,6 +572,7 @@ impl App {
             if answered.is_empty() { self.chat.pane.borrow().clone() } else { answered }
         };
         body["pane"] = pane.into();
+        let stay = body.as_object_mut().and_then(|b| b.remove("stay")).is_some();
         let dash = self.dash.clone();
         let weak = Rc::downgrade(self);
         self.jobs.spawn(
@@ -579,7 +588,7 @@ impl App {
                 }
                 // Sent or answered while catching up: on to the next split once the
                 // bubble had a moment on screen.
-                if done && matches!(path, "/send" | "/chat/answer") && app.chat.deck.borrow().on() {
+                if done && !stay && matches!(path, "/send" | "/chat/answer") && app.chat.deck.borrow().on() {
                     app.catch_later();
                 }
                 app.chat_tick(true);

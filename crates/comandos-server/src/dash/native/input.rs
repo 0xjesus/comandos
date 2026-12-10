@@ -286,6 +286,18 @@ async fn send(
         let message = format!("No hay sesion tmux '{}'. Levantala primero.", pt.sess);
         return error_reply(StatusCode::NOT_FOUND, &message);
     }
+    // A question with «Type something» open: the text answers on that row
+    // (what is typed there before is replaced), as typing in the terminal does.
+    if let Ok(screen) = tmux(opts, &["capture-pane", "-p", "-t", &pt.pane]).await
+        && screen.ok
+        && super::ask::free_row(&screen.stdout).is_some()
+    {
+        mark(fx);
+        return match super::ask::answer_free(&opts.tmux, &pt.pane, &text).await {
+            Ok(()) => ok_reply(),
+            Err(why) => error_reply(StatusCode::CONFLICT, why),
+        };
+    }
     let typed = mutate(fx, opts, &["send-keys", "-t", &pt.pane, "-l", "--", &text]).await?;
     if !typed.ok {
         return error_reply(

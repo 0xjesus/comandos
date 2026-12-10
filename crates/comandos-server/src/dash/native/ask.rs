@@ -147,6 +147,9 @@ fn hint_line(line: &str) -> bool {
 /// «Submit» is where the answers are sent, not a question.
 fn tabs_line(line: &str) -> Option<Vec<(String, bool)>> {
     let t = screen_line(line);
+    if let Some(found) = ask_tabs(t) {
+        return Some(found);
+    }
     if !(t.starts_with('←') && t.ends_with('→')) {
         return None;
     }
@@ -175,6 +178,33 @@ fn tabs_line(line: &str) -> Option<Vec<(String, bool)>> {
     (!tabs.is_empty()).then_some(tabs)
 }
 
+/// Claude Code 2.1.3xx: `Ask  Frutas ✔   Color   Submit` (several questions, the
+/// answered ones ticked) or `Ask · Lenguajes` (one).
+fn ask_tabs(t: &str) -> Option<Vec<(String, bool)>> {
+    let rest = t.strip_prefix("Ask")?;
+    if t.ends_with('?') {
+        return None;
+    }
+    let rest = if let Some(one) = rest.strip_prefix(" · ") {
+        one.to_owned()
+    } else if rest.starts_with("  ") {
+        rest.to_owned()
+    } else {
+        return None;
+    };
+    let tabs: Vec<(String, bool)> = rest
+        .split("  ")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.strip_suffix('✔').or_else(|| p.strip_suffix('✓')) {
+            Some(label) => (label.trim().to_owned(), true),
+            None => (p.to_owned(), false),
+        })
+        .filter(|(l, _)| !l.eq_ignore_ascii_case("submit"))
+        .collect();
+    (!tabs.is_empty()).then_some(tabs)
+}
+
 /// A line of Claude's quoted question block: `│ text`, open on the right (a boxed
 /// dialog closes its lines with `│` too).
 fn quoted(line: &str) -> bool {
@@ -194,13 +224,19 @@ fn checkbox(label: &str) -> (Option<bool>, String) {
 
 fn kind_of(label: &str) -> Kind {
     let l = label.trim().trim_end_matches('.').to_lowercase();
-    if l == "type something" || l == "escribe algo" {
+    if ["type something", "type something else", "escribe algo", "escribe otra cosa", "escribe algo más"].contains(&l.as_str()) {
         Kind::Free
     } else if l == "chat about this" || l == "hablar de esto" {
         Kind::Chat
     } else {
         Kind::Option
     }
+}
+
+/// What the person typed in a «Type something» row: its label once it is not the
+/// placeholder any more (Claude Code draws the typed text in its place).
+pub fn free_value(row: &Row) -> &str {
+    if row.kind == Kind::Free && kind_of(&row.label) != Kind::Free { &row.label } else { "" }
 }
 
 /// A line that belongs to the menu but is not a row: a description or a wrapped label
@@ -343,7 +379,10 @@ fn numbered(screen: &str) -> Option<Menu> {
     }
     // Claude's question menus put a description under each option; everywhere else
     // (permissions, plans, Codex) an indented line is the label wrapping.
-    let footer = lines[end + 1..].iter().take(4).any(|l| l.contains("Enter to select") || l.contains("to navigate"));
+    let footer = lines[end + 1..].iter().take(4).any(|l| {
+        let l = l.to_lowercase();
+        l.contains("enter to select") || l.contains("to navigate")
+    });
     let question_menu = footer || rows.iter().any(|r| r.checked.is_some() || r.kind != Kind::Option);
     if !question_menu {
         for r in &mut rows {
@@ -438,6 +477,42 @@ fn numbered(screen: &str) -> Option<Menu> {
         }
         detail.reverse();
         detail.extend(paragraph_rest);
+    }
+    // Claude Code's question menus always end their options with «Type something
+    // else»; once the person types, the row shows the text instead. The last option
+    // of a question menu is that row.
+    let review = rows.iter().any(|r| r.label.eq_ignore_ascii_case("submit answers"));
+    let hints = lines[end + 1..].iter().take(4).any(|l| {
+        let l = l.to_lowercase();
+        l.contains("to toggle") || l.contains("to edit in") || l.contains("enter to submit")
+    });
+    let asking = !tabs.is_empty() || hints || rows.iter().any(|r| r.checked.is_some());
+    if asking && !review && !rows.iter().any(|r| r.kind == Kind::Free)
+        && let Some(r) = rows.iter_mut().rev().find(|r| r.kind == Kind::Option && !r.key.is_empty())
+    {
+        r.kind = Kind::Free;
+        for more in r.desc.drain(..) {
+            r.label.push(' ');
+            r.label.push_str(&more);
+        }
+    }
+    // The last tab («Submit») reviews every answer before sending them.
+    if review {
+        let mut above = Vec::new();
+        let mut i = first;
+        while i > 0 {
+            i -= 1;
+            if tabs_line(lines[i]).is_some() || is_rule(lines[i]) {
+                break;
+            }
+            let t = one_line(screen_line(lines[i]));
+            if !t.is_empty() {
+                above.push(t);
+            }
+        }
+        above.reverse();
+        question = "Revisa tus respuestas".to_owned();
+        detail = above;
     }
     Some(Menu { question, detail, tabs, rows, across: false, opened: false, panel: Vec::new() })
 }
@@ -673,6 +748,7 @@ pub fn to_json(m: &Menu) -> Value {
             "on": r.cursor,
             "checked": r.checked,
             "kind": r.kind.name(),
+            "value": free_value(r),
         })).collect::<Vec<_>>(),
     })
 }
@@ -697,7 +773,95 @@ fn error(status: StatusCode, message: &str) -> Answer {
     reply(status, &json!({"ok": false, "error": message}))
 }
 
-/// POST `/chat/answer` `{session, pane, sig, row, text?}`.
+/// Moves the cursor of [`menu`] (read from [`pane`] just now) to [`row`] and, on a
+/// «Type something» row with [`text`], replaces what is typed there with it. Enter
+/// goes last when [`enter`]: it picks the row, or ticks it and moves on in a
+/// multiple choice. The caller holds the pane's typing lock.
+async fn drive(tmux: &super::tmux::Tmux, pane: &str, menu: &Menu, row: usize, text: Option<&str>, enter: bool) -> Result<(), &'static str> {
+    let Some(mut keys) = moves(menu, row) else {
+        return Err("Esa opción ya no está; no respondí");
+    };
+    let wanted = menu.rows[row].label.clone();
+    let free = menu.rows[row].kind == Kind::Free;
+    // A panel's cursor may skip a line read as a row (a note in `/config`): the
+    // screen is read again after each move and Enter goes only on the chosen row.
+    for _ in 0..4 {
+        if keys.is_empty() {
+            break;
+        }
+        let mut args = vec!["send-keys", "-t", pane];
+        args.extend(std::mem::take(&mut keys));
+        if !tmux.run(&args).await.is_ok_and(|o| o.ok) {
+            return Err("tmux no pudo mover la selección");
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if !menu.opened {
+            break;
+        }
+        let now = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map_err(|_| "No pude leer el pane")?;
+        let Some(seen) = parse(&now.stdout) else {
+            return Err("El menú se cerró; no respondí");
+        };
+        let Some(target) = seen.rows.iter().position(|r| r.label == wanted) else {
+            return Err("Esa opción ya no se ve; no respondí");
+        };
+        keys = moves(&seen, target).unwrap_or_default();
+    }
+    if !keys.is_empty() {
+        return Err("No pude llevar el cursor a esa opción; no respondí");
+    }
+    if free && let Some(t) = text {
+        // What was typed before goes first: the caret may sit anywhere in it.
+        if !free_value(&menu.rows[row]).is_empty() {
+            if !tmux.run(&["send-keys", "-t", pane, "End", "C-u"]).await.is_ok_and(|o| o.ok) {
+                return Err("tmux no pudo borrar el texto anterior");
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        if !t.is_empty() {
+            if !tmux.run(&["send-keys", "-t", pane, "-l", t]).await.is_ok_and(|o| o.ok) {
+                return Err("tmux no pudo escribir el texto");
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+    }
+    if enter && !tmux.run(&["send-keys", "-t", pane, "Enter"]).await.is_ok_and(|o| o.ok) {
+        return Err("tmux no pudo confirmar");
+    }
+    Ok(())
+}
+
+/// One line for «Type something»: newlines would press Enter in the menu.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A question the agent asks with a «Type something» row, open in [`screen`]: the
+/// menu and that row. Permissions and panels the person opened have none.
+pub fn free_row(screen: &str) -> Option<(Menu, usize)> {
+    let menu = parse(screen)?;
+    if menu.opened {
+        return None;
+    }
+    let row = menu.rows.iter().position(|r| r.kind == Kind::Free)?;
+    Some((menu, row))
+}
+
+/// Text sent to [`pane`] while it shows a question with a «Type something» row
+/// ([`free_row`]): it answers on that row, as typing into the terminal does, and
+/// Enter confirms it. The caller holds the pane's typing lock.
+pub async fn answer_free(tmux: &super::tmux::Tmux, pane: &str, text: &str) -> Result<(), &'static str> {
+    let screen = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map_err(|_| "No pude leer el pane")?;
+    let Some((menu, row)) = free_row(&screen.stdout) else {
+        return Err("Ya no hay una pregunta abierta");
+    };
+    let text = one_line(text);
+    drive(tmux, pane, &menu, row, Some(&text), true).await
+}
+
+/// POST `/chat/answer` `{session, pane, sig, row, text?, fill?}`. With `fill` the
+/// text only fills the «Type something» row (no Enter): the terminal shows it as
+/// it is written on the card.
 pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     let Some(body) = request.data.as_ref().and_then(Value::as_object) else {
         return error(StatusCode::BAD_REQUEST, "Se esperaba {session, pane, sig, row}");
@@ -708,12 +872,16 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     let Some(row) = body.get("row").and_then(Value::as_u64).and_then(|r| usize::try_from(r).ok()) else {
         return error(StatusCode::BAD_REQUEST, "Falta la opción");
     };
-    let text = body.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+    let fill = body.get("fill").and_then(Value::as_bool).unwrap_or(false);
+    let raw = body.get("text").and_then(Value::as_str);
+    if raw.is_some_and(|t| t.chars().count() > MAX_TEXT || t.chars().any(|c| c.is_control() && c != '\n')) {
+        return error(StatusCode::BAD_REQUEST, "Texto no válido");
+    }
+    let text = raw.map(one_line);
+    // Without `fill` an empty text is no text; filling with nothing clears the row.
+    let text = if fill { Some(text.unwrap_or_default()) } else { text.filter(|t| !t.is_empty()) };
     if session.is_empty() || sig.is_empty() || super::py::is_pane(pane) != Some(true) {
         return error(StatusCode::BAD_REQUEST, "Sesión o pane inválidos");
-    }
-    if text.is_some_and(|t| t.chars().count() > MAX_TEXT || t.chars().any(|c| c.is_control() && c != '\n')) {
-        return error(StatusCode::BAD_REQUEST, "Texto no válido");
     }
     let pt = match target::post_target(native, "/chat/answer", &json!({"session": session, "pane": pane})).await {
         Ok(pt) => pt,
@@ -742,50 +910,21 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         if signature(&menu) != sig {
             return Err("La pregunta cambió; no respondí");
         }
-        let Some(mut keys) = moves(&menu, row) else {
+        if row >= menu.rows.len() {
             return Err("Esa opción ya no está; no respondí");
-        };
-        if text.is_some() != (menu.rows[row].kind == Kind::Free) {
+        }
+        let free = menu.rows[row].kind == Kind::Free;
+        if text.is_some() && !free {
             return Err("Esa opción no lleva texto");
         }
-        let wanted = menu.rows[row].label.clone();
-        // A panel's cursor may skip a line read as a row (a note in `/config`): the
-        // screen is read again after each move and Enter goes only on the chosen row.
-        for _ in 0..4 {
-            if keys.is_empty() {
-                break;
-            }
-            let mut args = vec!["send-keys", "-t", pane];
-            args.extend(std::mem::take(&mut keys));
-            if !tmux.run(&args).await.is_ok_and(|o| o.ok) {
-                return Err("tmux no pudo mover la selección");
-            }
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            if !menu.opened {
-                break;
-            }
-            let now = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map_err(|_| "No pude leer el pane")?;
-            let Some(seen) = parse(&now.stdout) else {
-                return Err("El menú se cerró; no respondí");
-            };
-            let Some(target) = seen.rows.iter().position(|r| r.label == wanted) else {
-                return Err("Esa opción ya no se ve; no respondí");
-            };
-            keys = moves(&seen, target).unwrap_or_default();
+        // «Type something» with nothing typed, here or before: nothing to send.
+        if free && !fill && text.is_none() && free_value(&menu.rows[row]).is_empty() {
+            return Err("Escribe tu respuesta primero");
         }
-        if !keys.is_empty() {
-            return Err("No pude llevar el cursor a esa opción; no respondí");
+        if fill && !free {
+            return Err("Esa opción no lleva texto");
         }
-        if let Some(t) = text {
-            if !tmux.run(&["send-keys", "-t", pane, "-l", t]).await.is_ok_and(|o| o.ok) {
-                return Err("tmux no pudo escribir el texto");
-            }
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-        if !tmux.run(&["send-keys", "-t", pane, "Enter"]).await.is_ok_and(|o| o.ok) {
-            return Err("tmux no pudo confirmar");
-        }
-        Ok(())
+        drive(tmux, pane, &menu, row, text.as_deref(), !fill).await
     }
     .await;
     native.typing.locks.release(pane);
@@ -1296,5 +1435,164 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         assert_eq!(v["options"][1]["desc"][1], "esté donde esté.");
         assert_eq!(v["multi"], false);
         assert!(v["sig"].as_str().is_some_and(|s| s.len() == 16));
+    }
+
+    /// Claude Code 2.1.341, as tmux captured it: two questions, the first a
+    /// multiple choice; then the same with text typed in «Type something else»;
+    /// a single choice with text; the review tab; one question alone.
+    const NEW_MULTI: &str = "\
+────────────────────────────────────────────────────────────
+  Ask  Frutas   Color   Submit
+
+  Qué frutas te gustan?
+  ❯ 1. [ ] Manzana
+           Manzana
+    2. [ ] Pera
+           Pera
+    3. [ ] Uva
+           Uva
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel
+";
+    const NEW_TYPED: &str = "\
+────────────────────────────────────────────────────────────
+  Ask  Frutas ✔   Color   Submit
+
+  Qué frutas te gustan?
+    1. [ ] Manzana
+           Manzana
+    2. [ ] Pera
+           Pera
+  ❯ 3. [✔] Uva
+           Uva
+    4. [✔] Mango
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel
+";
+    const NEW_SINGLE_TYPED: &str = "\
+────────────────────────────────────────────────────────────
+  Ask  Frutas ✔   Color   Submit
+
+  Qué color?
+    1. Rojo
+       Rojo
+    2. Azul
+       Azul
+  ❯ 3. Verde
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in VS Code · esc to cancel
+";
+    const NEW_REVIEW: &str = "\
+────────────────────────────────────────────────────────────
+  Ask  Frutas ✔   Color ✔   Submit
+
+  Frutas:  Manita
+  Color:   Verde
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+";
+    const NEW_ONE: &str = "\
+────────────────────────────────────────────────────────────
+  Ask · Lenguajes
+
+  Qué lenguajes usas?
+  ❯ 1. [ ] Rust
+           Rust
+    2. [ ] Dart
+           Dart
+    3. [ ] Go
+           Go
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
+";
+
+    #[test]
+    fn claude_code_2_1_question_menus_read_their_tabs_and_free_row() {
+        let m = parse(NEW_MULTI).expect("menu");
+        assert_eq!(m.question, "Qué frutas te gustan?");
+        assert!(m.detail.is_empty(), "{:?}", m.detail);
+        assert_eq!(m.tabs, vec![("Frutas".to_owned(), false), ("Color".to_owned(), false)]);
+        assert!(m.multi());
+        assert_eq!(m.rows[3].kind, Kind::Free);
+        assert_eq!(free_value(&m.rows[3]), "");
+        assert_eq!(m.rows[4].kind, Kind::Submit);
+        assert_eq!(m.rows[4].label, "Next");
+        // Typing replaces the placeholder: still the free row, same menu.
+        let t = parse(NEW_TYPED).expect("typed");
+        assert_eq!(t.tabs[0], ("Frutas".to_owned(), true));
+        assert_eq!(t.rows[3].kind, Kind::Free);
+        assert_eq!(t.rows[3].checked, Some(true));
+        assert_eq!(free_value(&t.rows[3]), "Mango");
+        assert_eq!(t.rows[2].kind, Kind::Option);
+        assert_eq!(signature(&t), signature(&m));
+        assert_eq!(to_json(&t)["options"][3]["value"], "Mango");
+        let s = parse(NEW_SINGLE_TYPED).expect("single");
+        assert_eq!(s.question, "Qué color?");
+        assert_eq!(s.rows[0].label, "Rojo");
+        assert_eq!(s.rows[0].desc, ["Rojo"]);
+        assert_eq!(s.rows[2].kind, Kind::Free);
+        assert_eq!(free_value(&s.rows[2]), "Verde");
+        assert!(free_row(NEW_SINGLE_TYPED).is_some_and(|(_, r)| r == 2));
+        let one = parse(NEW_ONE).expect("one");
+        assert_eq!(one.tabs, vec![("Lenguajes".to_owned(), false)]);
+        assert_eq!(one.rows[3].kind, Kind::Free);
+        assert_eq!(one.rows[4].kind, Kind::Submit);
+    }
+
+    #[test]
+    fn the_review_tab_lists_the_answers_and_has_no_free_row() {
+        let m = parse(NEW_REVIEW).expect("review");
+        assert_eq!(m.question, "Revisa tus respuestas");
+        assert_eq!(m.detail, ["Frutas: Manita", "Color: Verde"]);
+        assert!(m.rows.iter().all(|r| r.kind == Kind::Option));
+        assert!(free_row(NEW_REVIEW).is_none());
+    }
+
+    #[test]
+    fn permissions_take_no_typed_answer() {
+        let perm = "Bash command\n\n  rm -rf build\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Claude what to do differently (esc)\n";
+        assert!(free_row(perm).is_none());
+        assert!(parse(perm).unwrap().rows.iter().all(|r| r.kind == Kind::Option));
+        assert_eq!(one_line("uno\n dos  tres"), "uno dos tres");
+    }
+
+    /// Against a real Claude Code question open in a private tmux:
+    /// `COMANDOS_LIVE_ASK=<socket dir>:<pane>` (never the person's tmux).
+    #[tokio::test]
+    #[ignore]
+    async fn live_claude_code_question_fills_ticks_and_answers() {
+        let Ok(spec) = std::env::var("COMANDOS_LIVE_ASK") else { return };
+        let (dir, pane) = spec.rsplit_once(':').unwrap();
+        let tmux = crate::dash::native::tmux::Tmux::private(std::path::Path::new(dir));
+        let read = || async { parse(&tmux.run(&["capture-pane", "-p", "-t", pane]).await.unwrap().stdout).expect("menu") };
+        let m = read().await;
+        let free = m.rows.iter().position(|r| r.kind == Kind::Free).expect("free row");
+        drive(&tmux, pane, &m, free, Some("Kotlin"), false).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let m = read().await;
+        assert_eq!(free_value(&m.rows[free]), "Kotlin", "{m:?}");
+        drive(&tmux, pane, &m, free, Some("Zig"), false).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let m = read().await;
+        assert_eq!(free_value(&m.rows[free]), "Zig", "replaced, not appended: {m:?}");
+        let before = m.rows[0].checked;
+        drive(&tmux, pane, &m, 0, None, true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let m = read().await;
+        assert_ne!(m.rows[0].checked, before, "Enter ticks in a multiple choice");
+        answer_free(&tmux, pane, "Rust y\nZig").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let m = read().await;
+        assert_eq!(free_value(&m.rows[free]), "Rust y Zig");
+        assert_eq!(m.rows[free].checked, Some(true));
+        assert_eq!(m.cursor().map(|c| m.rows[c].kind), Some(Kind::Submit), "Enter moved on to Submit");
     }
 }
