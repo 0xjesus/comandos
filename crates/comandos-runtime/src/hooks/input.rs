@@ -201,6 +201,7 @@ pub fn agent_name(agent: &[u8]) -> Vec<u8> {
         b"gemini" => b"Gemini".to_vec(),
         b"agy" => b"Antigravity".to_vec(),
         b"omp" => b"Oh My Pi".to_vec(),
+        b"muse" => b"Muse Code".to_vec(),
         other => other.to_vec(),
     }
 }

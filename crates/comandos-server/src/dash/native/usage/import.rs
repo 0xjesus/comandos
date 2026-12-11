@@ -292,7 +292,7 @@ impl Cycle {
             handle: &self.handle,
             cache: RefCell::default(),
         };
-        // 5. Codex → Grok → Claude por cuenta → OpenCode → Oh My Pi → Antigravity.
+        // 5. Codex → Grok → Claude por cuenta → OpenCode → Oh My Pi → Muse Code → Antigravity.
         usage_import::record_local_codex_rollouts(conn, &plan, seen, &roots)?;
         let grok: Vec<PathBuf> = comandos_runtime::limits::grok_account_homes(&self.home)
             .into_iter()
@@ -308,8 +308,9 @@ impl Cycle {
             usage_import::record_local_claude_jsonl(conn, &plan, &projects, &alias, seen, &roots)?;
         }
         usage_import::record_local_opencode_db(conn, &plan, &roots)?;
-        // Oh My Pi y Antigravity: sus sesiones locales también cuentan en Consumos.
+        // Oh My Pi, Muse Code y Antigravity: sus sesiones locales también cuentan en Consumos.
         usage_import::record_local_omp_sessions(conn, &plan, seen, &roots)?;
+        usage_import::record_local_muse_sessions(conn, &plan, seen, &roots)?;
         usage_import::record_local_agy_conversations(conn, &plan, seen, &roots)?;
         Ok(())
     }

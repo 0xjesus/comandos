@@ -95,6 +95,8 @@ String paneLabel(PaneRow row) {
       agent = 'Codex';
     case 'omp':
       agent = 'Oh My Pi';
+    case 'muse':
+      agent = 'Muse Code';
     case 'opencode':
       agent = 'OpenCode';
     case 'agy':

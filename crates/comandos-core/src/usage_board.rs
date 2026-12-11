@@ -119,6 +119,7 @@ fn cli_name(provider: &str) -> &str {
         "grok" => "Grok",
         "opencode" => "OpenCode",
         "omp" => "Oh My Pi",
+        "muse" => "Muse Code",
         "agy" => "Antigravity",
         other => other,
     }
@@ -128,6 +129,7 @@ fn cli_color(provider: &str) -> &'static str {
     match provider {
         "opencode" => "#2fd3c0",
         "omp" => "#f2a65a",
+        "muse" => "#4f8cff",
         "agy" => "#5BD6A0",
         "codex" => "#7A9DFF",
         "grok" => "#c9cdd6",

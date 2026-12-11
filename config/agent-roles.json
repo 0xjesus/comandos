@@ -7,6 +7,7 @@
     "grok": "--always-approve",
     "agy": "--dangerously-skip-permissions",
     "acp": "--danger",
-    "omp": "--approval-mode=yolo"
+    "omp": "--approval-mode=yolo",
+    "muse": "--yolo"
   }
 }

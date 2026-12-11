@@ -604,7 +604,7 @@ pub fn observe_pane(
             let metadata = caches.grok.read(pid, &grok_home)?;
             pane_observe::project_metadata(&metadata, &conversation_id, "lastActiveAt")
         }
-        "opencode" | "agy" | "omp" => match snap.get("nativeMetadata").filter(|v| truthy(v)) {
+        "opencode" | "agy" | "omp" | "muse" => match snap.get("nativeMetadata").filter(|v| truthy(v)) {
             None => Map::new(),
             Some(Value::Object(metadata)) => {
                 pane_observe::project_metadata(metadata, &conversation_id, "updatedAt")
@@ -702,7 +702,7 @@ pub fn harness_pane_busy(env: &Env, sess: &str, pane: &str, harness: &str) -> Re
     if matches!(harness, "" | "shell") {
         return Ok(false);
     }
-    if matches!(harness, "opencode" | "agy" | "omp") {
+    if matches!(harness, "opencode" | "agy" | "omp" | "muse") {
         let info = agent_info_for_pane(env, pane)?;
         let pid = info.map_or(0, |i| i.pid);
         let metadata =
@@ -1586,7 +1586,7 @@ impl SessionConfiguration {
             Some(info) => info.agent.clone(),
             None => as_text(get(&self.data, "harness"))?,
         };
-        if !["claude", "codex", "grok", "opencode", "agy", "omp"].contains(&harness.as_str()) {
+        if !["claude", "codex", "grok", "opencode", "agy", "omp", "muse"].contains(&harness.as_str()) {
             return Err(py("elige un CLI compatible para este panel"));
         }
         if info.is_some()
@@ -1873,7 +1873,7 @@ impl SessionConfiguration {
             Value::String(t)
                 if matches!(
                     t.as_str(),
-                    "claude" | "codex" | "grok" | "acp" | "opencode" | "agy" | "omp"
+                    "claude" | "codex" | "grok" | "acp" | "opencode" | "agy" | "omp" | "muse"
                 ) =>
             {
                 t.clone()
@@ -1934,7 +1934,7 @@ impl SessionConfiguration {
                 )));
             }
         }
-        if matches!(to_text.as_str(), "opencode" | "agy" | "omp")
+        if matches!(to_text.as_str(), "opencode" | "agy" | "omp" | "muse")
             || (to_text == "acp" && !acp_resume(&registry, &motor)?)
         {
             return Err(py(format!(

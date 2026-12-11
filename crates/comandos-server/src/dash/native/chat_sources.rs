@@ -15,7 +15,7 @@ use std::{
 /// What the chat reads for a pane.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
-    /// A JSONL transcript (Claude Code, Codex, Oh My Pi).
+    /// A JSONL transcript (Claude Code, Codex, Oh My Pi, Muse Code).
     File(String),
     /// One session of OpenCode's base.
     OpenCode { db: String, session: String },
@@ -89,6 +89,10 @@ pub fn locate(home: &Path, proc_root: &Path, snapshot: &Map<String, Value>) -> O
     };
     match agent {
         "omp" => omp_session(home, &cwd()?, text("resume_id").as_deref()).map(Source::File),
+        "muse" => {
+            let pid = snapshot.get("processPid").and_then(Value::as_i64).unwrap_or(0);
+            muse_session(home, &cwd()?, pid, text("resume_id").as_deref()).map(Source::File)
+        }
         "opencode" => {
             let db = home.join(".local/share/opencode/opencode.db");
             let db = db.to_str()?.to_owned();
@@ -135,6 +139,60 @@ fn omp_session(home: &Path, cwd: &Path, resume: Option<&str>) -> Option<String> 
         }
     }
     best.and_then(|(_, p)| p.to_str().map(str::to_owned))
+}
+
+/// The `session.jsonl` of a Muse Code in `cwd`, from Muse's own session index: the
+/// session named by `muse resume <id>`, else the top session of that folder whose
+/// log says it runs in process `pid` (`route_facts`), else the one that moved last.
+/// A subagent's or a side chat's session is never the pane's.
+fn muse_session(home: &Path, cwd: &Path, pid: i64, resume: Option<&str>) -> Option<String> {
+    let db = home.join(".local/share/muse/session-index.db");
+    let conn = open(db.to_str()?).ok()?;
+    if let Some(id) = resume
+        && let Ok(path) = conn.query_row(
+            "select session_log_path from sessions where session_id = ?1 or session_name = ?1 limit 1",
+            params![id],
+            |r| r.get::<_, String>(0),
+        )
+        && Path::new(&path).is_file()
+    {
+        return Some(path);
+    }
+    let mut stmt = conn
+        .prepare(
+            "select session_log_path from sessions where workspace_root = ?1 \
+             and layout = 'session_jsonl' and msp_parent_session_id is null \
+             and msp_spawned_by_parent_session_id is null \
+             order by coalesce(updated_at_us, created_at_us) desc limit 8",
+        )
+        .ok()?;
+    let paths: Vec<String> = stmt
+        .query_map(params![cwd.to_str()?], |r| r.get(0))
+        .ok()?
+        .flatten()
+        .filter(|p: &String| Path::new(p).is_file())
+        .collect();
+    paths
+        .iter()
+        .find(|p| pid > 0 && muse_pid(p) == Some(pid))
+        .or_else(|| paths.first())
+        .cloned()
+}
+
+/// The process a Muse Code session log says it runs in: `route_facts.record.pid`,
+/// written in the first lines.
+pub fn muse_pid(path: &str) -> Option<i64> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    std::io::BufReader::new(file)
+        .lines()
+        .take(40)
+        .map_while(std::io::Result::ok)
+        .filter(|l| l.contains("\"route_facts\""))
+        .find_map(|l| {
+            let v: Value = serde_json::from_str(&l).ok()?;
+            v["payload"]["record"]["pid"].as_i64()
+        })
 }
 
 /// Read-only. A base in WAL mode that nobody has open has no `-shm` yet, and a

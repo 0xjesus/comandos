@@ -164,6 +164,26 @@ pub fn parse(records: &str) -> Vec<(&'static str, String)> {
             }
             continue;
         }
+        // Muse Code: `{"payload_type":"runtime.session","payload":{"event":{"kind":…}}}`;
+        // `started` with a `prompt` is what the person sent, the committed message
+        // the reply.
+        if record["payload_type"] == "runtime.session" {
+            let ev = &record["payload"]["event"];
+            match ev["kind"].as_str() {
+                Some("started") => {
+                    if let Some(text) = ev["prompt"].as_str().filter(|t| !noise(t)) {
+                        push("u", clip(text));
+                    }
+                }
+                Some("assistant_message_committed") => {
+                    if let Some(text) = ev["text"].as_str().filter(|t| !noise(t)) {
+                        push("a", clip(text));
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
         // Oh My Pi: `{"type":"message","message":{"role":…,"content":[…]}}`.
         if record["type"] == "message" {
             let m = &record["message"];
@@ -414,7 +434,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                     continue;
                 };
                 let agent = snapshot.get("agent").and_then(Value::as_str).unwrap_or("");
-                if !matches!(agent, "claude" | "codex" | "omp" | "opencode" | "agy") {
+                if !matches!(agent, "claude" | "codex" | "omp" | "muse" | "opencode" | "agy") {
                     continue;
                 }
                 let path = if matches!(agent, "claude" | "codex") {
@@ -533,6 +553,21 @@ mod tests {
         let input = serde_json::Value::String("const r = await tools.exec_command({cmd:\"find . -maxdepth 1 -type f | wc -l\",workdir:\"/tmp/x\"}); text(r.output)\n".into());
         assert_eq!(super::tool_line("exec", &input), "exec · find . -maxdepth 1 -type f | wc -l");
         assert_eq!(super::tool_line("exec", &serde_json::Value::String("print(1)".into())), "exec · print(1)");
+    }
+    #[test]
+    fn muse_code_prompt_and_reply_without_task_starts() {
+        let rows = [
+            r#"{"payload_type":"runtime.session.route_facts","payload":{"kind":"route_facts","record":{"cwd":"/p","pid":7}}}"#,
+            r#"{"payload_type":"runtime.session","payload":{"event":{"kind":"started","prompt":"hola muse"}}}"#,
+            r#"{"payload_type":"runtime.session","payload":{"event":{"kind":"started","task_id":"t1"}}}"#,
+            r#"{"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":3}}}}"#,
+            r#"{"payload_type":"runtime.session","payload":{"event":{"kind":"assistant_message_committed","text":"¡Hola! ¿En qué te ayudo?"}}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            parse(&rows),
+            vec![("u", "hola muse".to_owned()), ("a", "¡Hola! ¿En qué te ayudo?".to_owned())]
+        );
     }
     #[test]
     fn oh_my_pi_turns_tools_and_noise() {

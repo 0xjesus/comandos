@@ -835,7 +835,7 @@ fn agent_command(
             )
             .map_err(decline)?
         }
-        "opencode" | "agy" | "omp" => {
+        "opencode" | "agy" | "omp" | "muse" => {
             let ctx = launch_command::Ctx {
                 registry: registry.clone(),
                 home: opts.home.clone(),

@@ -534,6 +534,11 @@ abstract final class WebIcons {
     'p:M15.5 5.5v9.5a3 3 0 0 0 3 3',
   ]);
 
+  /// Muse Code (`dash/icons/muse.svg`): an M.
+  static const WebIconData muse = WebIconData(<String>[
+    'p:M4 18V7.5c0-1.4 1.8-2 2.7-.9L12 13l5.3-6.4c.9-1.1 2.7-.5 2.7.9V18',
+  ]);
+
   /// Names as in `foundation_icons.json`, for data-driven call sites.
   static const Map<String, WebIconData> byName = <String, WebIconData>{
     'chevron-left': chevronLeft,
@@ -583,6 +588,7 @@ abstract final class WebIcons {
     'folder': folder,
     'git-branch': gitBranch,
     'omp': omp,
+    'muse': muse,
   };
 }
 

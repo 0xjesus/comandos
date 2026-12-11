@@ -26,6 +26,7 @@ abstract final class ProviderMarks {
     ProviderRule('glm|zhipu|zai', 'glm'),
     ProviderRule('opencode', 'opencode'),
     ProviderRule('omp|oh-my-pi|refuseless', 'omp'),
+    ProviderRule('muse', 'muse'),
   ];
 
   static List<(RegExp, String)> _rules = _compile(defaults);
@@ -86,7 +87,7 @@ abstract final class ProviderMarks {
 
   /// Agents with a glyph of their own even when the server's rules (from
   /// `/model-tiers`) predate them.
-  static const Map<String, String> _own = <String, String>{'omp': 'omp', 'oh-my-pi': 'omp'};
+  static const Map<String, String> _own = <String, String>{'omp': 'omp', 'oh-my-pi': 'omp', 'muse': 'muse'};
 
   /// The glyph for [agent]/[model], or null when a mono badge is due.
   static WebIconData? resolve(String agent, String model) {

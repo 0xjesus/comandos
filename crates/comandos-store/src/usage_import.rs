@@ -2599,6 +2599,158 @@ fn omp_turn(
     })
 }
 
+// ---------------------------------------------------------------- Muse Code
+
+/// Las sesiones de Muse Code (`~/.local/share/muse/sessions/AAAA/MM/DD/<id>/session.jsonl`):
+/// cada llamada al modelo deja un evento `model_completed` con su `usage` (entrada,
+/// salida, caché y razonamiento). La carpeta y el modelo salen de los primeros
+/// registros (`route_facts`, `metadata`).
+pub fn record_local_muse_sessions(
+    conn: &Connection,
+    plan: &ImportPlan<'_>,
+    seen: &mut ImportSeen,
+    roots: &dyn GitRoots,
+) -> Result<usize> {
+    let top = plan.home.join(".local/share/muse/sessions");
+    if !top.is_dir() {
+        return Ok(0);
+    }
+    let cutoff = plan.cutoff()?;
+    let mut files = Vec::new();
+    walk(&top, &[], &mut |path, name| {
+        if name != "session.jsonl" {
+            return;
+        }
+        if let Some(m) = mtime(&path)
+            && m >= cutoff as f64
+        {
+            files.push((m, path));
+        }
+    });
+    let files = sort_and_cut(files, Some(OMP_MAX_FILES));
+    let mut sink = Sink::new(plan);
+    for (_mtime, path) in seen.changed("muse:main", &files) {
+        plan.check()?;
+        let Some(handle) = open_regular(&path) else {
+            continue;
+        };
+        seen.reads += 1;
+        let mut cwd = String::new();
+        let mut git_root = String::new();
+        let mut model = String::new();
+        for text in BufReader::new(handle).lines().map_while(std::io::Result::ok) {
+            // Casi todas las líneas son eventos sin tokens: solo se parsean las que pueden contar.
+            if !text.contains("\"model_completed\"")
+                && !text.contains("\"route_facts\"")
+                && !text.contains("\"runtime.session.metadata\"")
+            {
+                continue;
+            }
+            let Ok(Value::Object(line)) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let record = line.get("payload").and_then(|p| p.get("record"));
+            match line.get("payload_type").and_then(Value::as_str) {
+                Some("runtime.session.route_facts") => {
+                    cwd = record
+                        .and_then(|r| r.get("cwd"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    git_root = or_str(root(roots, &cwd), &cwd);
+                    continue;
+                }
+                Some("runtime.session.metadata") => {
+                    if let Some(m) = record
+                        .and_then(|r| r.get("model_id").or_else(|| r.get("model")))
+                        .and_then(Value::as_str)
+                    {
+                        model = m.to_owned();
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(turn) = muse_turn(&line, &cwd, &git_root, &model, cutoff) else {
+                continue;
+            };
+            sink.turn(conn, turn)?;
+        }
+    }
+    sink.finish(conn)
+}
+
+/// Un `model_completed` de Muse Code con tokens. `recorded_at` va en microsegundos.
+fn muse_turn(line: &Object, cwd: &str, git_root: &str, model: &str, cutoff: i64) -> Option<Turn> {
+    let event = line.get("payload")?.get("event")?.as_object()?;
+    if event.get("kind").and_then(Value::as_str) != Some("model_completed") {
+        return None;
+    }
+    let usage = event.get("usage")?.as_object()?;
+    let n = |k: &str| usage.get(k).and_then(Value::as_i64).unwrap_or(0).max(0);
+    // `input_tokens` ya incluye lo leído de caché.
+    let cache_read = n("cached_tokens");
+    let input = (n("input_tokens") - cache_read).max(0);
+    let output = n("output_tokens");
+    let total = input + output + cache_read;
+    if total <= 0 {
+        return None;
+    }
+    let finished = line.get("recorded_at").and_then(Value::as_i64)? / 1_000_000;
+    if finished < cutoff {
+        return None;
+    }
+    let session = line
+        .get("stream")
+        .and_then(|s| s.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let id = line.get("id").and_then(Value::as_str).unwrap_or_default();
+    let model = event
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or(model)
+        .to_owned();
+    let started = event
+        .get("duration_ms")
+        .and_then(Value::as_i64)
+        .map_or(finished, |ms| finished - ms / 1000);
+    let mut raw = Object::new();
+    raw.insert("session".into(), session.into());
+    raw.insert("id".into(), id.into());
+    raw.insert("usage".into(), Value::Object(usage.clone()));
+    Some(Turn {
+        id: format!("muse-{session}-{id}"),
+        provider: "muse".into(),
+        agent: "muse",
+        tmux_session: txt(session),
+        tmux_pane: txt(""),
+        pane_pwd: cwd.to_owned(),
+        git_root: git_root.to_owned(),
+        model,
+        reasoning_effort: String::new(),
+        started,
+        finished,
+        input,
+        output,
+        cache_read,
+        cache_write: 0,
+        total,
+        cost: 0.0,
+        source: "muse_jsonl",
+        confidence: "local",
+        raw: serde_json::to_string(&raw).ok()?,
+        harness: None,
+        motor: Some("muse"),
+        route_id: None,
+        harness_account: txt("main"),
+        motor_account: txt("main"),
+        interaction_id: txt(""),
+        duration_ms: event.get("duration_ms").and_then(Value::as_i64).map(Some),
+        reasoning_tokens: usage.get("reasoning_tokens").and_then(Value::as_i64),
+    })
+}
+
 // ---------------------------------------------------------------- Antigravity
 
 /// Las conversaciones de Antigravity (`~/.gemini/antigravity-cli/conversations/*.db`):

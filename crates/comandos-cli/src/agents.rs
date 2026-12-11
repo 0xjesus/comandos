@@ -111,6 +111,12 @@ pub fn main(args: &[String]) -> i32 {
                 );
             }
         }
+        // Muse Code no tiene hooks: ComandOS reconoce su proceso en el pane.
+        if present("muse") {
+            ok(&mut out, "muse code: instalado (detectado por su proceso)");
+        } else {
+            missing(&mut out, "muse code: no instalado");
+        }
         out.push_str("\nPara conectar las que falten:  cc-agents setup\n");
     }
     print!("{out}");

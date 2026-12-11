@@ -604,6 +604,10 @@ impl PaneInspector {
             {
                 exe = "omp";
             }
+            // Muse Code: el lanzador `muse` hace exec de `muse-bin-<versión>`.
+            if exe.starts_with("muse-bin-") {
+                exe = "muse";
+            }
             if exe == "claude" {
                 if self.claude.contains_key(&pid) {
                     return Ok(self.known(&self.claude, pid, "claude"));
@@ -614,7 +618,7 @@ impl PaneInspector {
             if GROK_EXES.contains(&exe) {
                 return Ok(self.known(&self.grok, pid, "grok"));
             }
-            if exe == "opencode" || exe == "agy" || exe == "omp" {
+            if exe == "opencode" || exe == "agy" || exe == "omp" || exe == "muse" {
                 return self.inspect_native(pid, exe, &args, &dir);
             }
             if exe == "codex" {
@@ -695,6 +699,8 @@ impl PaneInspector {
         let flag_names: &[&str] = match exe {
             "opencode" => &["--session", "-s"],
             "omp" => &["--resume", "-r"],
+            // `muse resume <uuid>`: subcomando, no opción.
+            "muse" => &["resume"],
             _ => &["--conversation"],
         };
         let mut explicit = args
@@ -723,6 +729,19 @@ impl PaneInspector {
                 Value::Object(Map::new())
             }
         };
+        if exe == "muse" {
+            let sid = if truthy(&meta_sid) {
+                meta_sid.clone()
+            } else {
+                explicit
+            };
+            if truthy(&sid) {
+                let native = native_for(&sid);
+                result.insert("resume_id".into(), sid);
+                result.insert("nativeMetadata".into(), native);
+            }
+            return Ok(result);
+        }
         if exe == "opencode" {
             let sid = if truthy(&meta_sid) {
                 meta_sid.clone()

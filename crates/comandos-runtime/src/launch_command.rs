@@ -299,7 +299,7 @@ pub fn native_harness_command(
     model: &str,
     effort: &str,
 ) -> Result<String, Unsure> {
-    if !matches!(harness, "opencode" | "agy" | "omp") {
+    if !matches!(harness, "opencode" | "agy" | "omp" | "muse") {
         return Err(Unsure);
     }
     let (model, effort) = native_launch_model(&ctx.registry, harness, model, effort)?;
@@ -312,6 +312,8 @@ pub fn native_harness_command(
             "agy" => command += &format!(" --effort {}", shlex_quote(&effort)),
             // Oh My Pi llama «thinking» al esfuerzo.
             "omp" => command += &format!(" --thinking {}", shlex_quote(&effort)),
+            // Muse Code (Meta) llama «reasoning effort» al esfuerzo.
+            "muse" => command += &format!(" --reasoning-effort {}", shlex_quote(&effort)),
             _ => {}
         }
     }
@@ -416,6 +418,8 @@ pub fn configuration_command(
             argv.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
         } else if harness == "omp" {
             argv.extend(["--thinking".into(), effort.into()]);
+        } else if harness == "muse" {
+            argv.extend(["--reasoning-effort".into(), effort.into()]);
         } else {
             argv.extend(["--effort".into(), effort.into()]);
         }

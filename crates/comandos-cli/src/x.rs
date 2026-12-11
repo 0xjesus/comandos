@@ -134,6 +134,7 @@ fn launch(agent: &str, config: &str) -> String {
         "opencode" => "opencode --continue 2>/dev/null || opencode",
         "agy" => "agy --continue 2>/dev/null || agy",
         "omp" => "omp --continue 2>/dev/null || omp",
+        "muse" => "muse resume --last 2>/dev/null || muse",
         "gemini" => "gemini",
         custom => custom,
     }

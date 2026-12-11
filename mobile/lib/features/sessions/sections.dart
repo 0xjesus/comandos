@@ -105,6 +105,7 @@ String? feedGlyph(String agent) => switch (agent) {
       'claude' => '✻',
       'codex' => '◎',
       'omp' => 'π',
+      'muse' => 'M',
       _ => null,
     };
 

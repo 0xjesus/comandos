@@ -8,7 +8,7 @@ import '../../ui/web_kit.dart';
 /// True when [provider] has a painted logo (otherwise the card shows the
 /// first letter of the CLI name).
 bool hasUsageLogo(String provider) =>
-    const <String>{'claude', 'codex', 'grok', 'opencode', 'agy', 'omp'}.contains(provider);
+    const <String>{'claude', 'codex', 'grok', 'opencode', 'agy', 'omp', 'muse'}.contains(provider);
 
 /// CSS `filter: grayscale(1) opacity(.55)` as one colour matrix: the provider
 /// logo as a discreet mark, so the project's icon stays the protagonist.
@@ -69,6 +69,7 @@ const String _grok =
 
 /// Oh My Pi: an amber π on a dark brown tile.
 const String _omp = 'M6 8h12M9.5 8v9M14.5 8v7a2 2 0 0 0 2 2';
+const String _muse = 'M6 17V9c0-1 1.3-1.5 2-.7L12 13l4-4.7c.7-.8 2-.3 2 .7v8';
 
 const String _agyMask =
     'M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z';
@@ -128,6 +129,21 @@ class _LogoPainter extends CustomPainter {
           ..strokeWidth = 2.2
           ..strokeCap = StrokeCap.round;
         canvas.drawPath(_p(_omp), stroke);
+      case 'muse':
+        // Muse Code (Meta): `dash/icons/logo-muse.svg`.
+        canvas.scale(size.width / 24);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(const Rect.fromLTWH(0, 0, 24, 24), const Radius.circular(5)),
+          paint..color = const Color(0xFF0B1A33),
+        );
+        final Paint museStroke = Paint()
+          ..isAntiAlias = true
+          ..color = const Color(0xFF4F8CFF)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round;
+        canvas.drawPath(_p(_muse), museStroke);
       case 'agy':
         // The Antigravity arch filled with Google's blurred colour blobs.
         canvas.scale(size.width / 24);

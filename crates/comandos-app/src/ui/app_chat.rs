@@ -64,7 +64,7 @@ fn cut(messages: &[Message]) -> usize {
 
 /// Agents whose transcript the chat can show.
 pub(super) fn is_agent(command: &str) -> bool {
-    matches!(command, "claude" | "codex" | "opencode" | "omp" | "agy")
+    matches!(command, "claude" | "codex" | "opencode" | "omp" | "muse" | "agy")
 }
 
 /// Chip text for a pane: its number and what runs there.
@@ -74,6 +74,7 @@ fn pane_label(n: usize, command: &str) -> String {
         "codex" => "Codex".to_owned(),
         "opencode" => "OpenCode".to_owned(),
         "omp" => "Oh My Pi".to_owned(),
+        "muse" => "Muse Code".to_owned(),
         "agy" => "Antigravity".to_owned(),
         c if ui::overlays::is_shell(c) => "Terminal".to_owned(),
         c => c.to_owned(),

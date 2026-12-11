@@ -58,6 +58,11 @@
       "label": "Oh My Pi"
     },
     {
+      "match": "^muse\\b|muse-spark|muse code",
+      "icon": "muse",
+      "label": "Muse Code"
+    },
+    {
       "match": "grok|xai",
       "icon": "xai",
       "label": "xAI / Grok"

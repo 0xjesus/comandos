@@ -1043,6 +1043,7 @@ fn svg_image(name: &str, size: i32, color: &str) -> gtk::Widget {
         "openai" => include_str!("../../../../dash/icons/openai.svg"),
         "grok" => include_str!("../../../../dash/icons/grok.svg"),
         "omp" => include_str!("../../../../dash/icons/omp.svg"),
+        "muse" => include_str!("../../../../dash/icons/muse.svg"),
         _ => return gtk::Label::new(Some("⬤")).upcast(),
     };
     if let Ok(loader) = gdk_pixbuf::PixbufLoader::with_type("svg") {
@@ -1109,7 +1110,7 @@ fn pane_card(p: &Value, title: &str, fg: &str) -> gtk::Box {
     };
     let known = matches!(
         motor,
-        "claude" | "codex" | "grok" | "opencode" | "gemini" | "acp" | "agy" | "omp"
+        "claude" | "codex" | "grok" | "opencode" | "gemini" | "acp" | "agy" | "omp" | "muse"
     );
     let card = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     for class in [
@@ -1139,6 +1140,7 @@ fn pane_card(p: &Value, title: &str, fg: &str) -> gtk::Box {
             "acp" | "opencode" => Some("layers"),
             "agy" => Some("gemini"),
             "omp" => Some("omp"),
+            "muse" => Some("muse"),
             _ => None,
         }
     {
@@ -1152,6 +1154,7 @@ fn pane_card(p: &Value, title: &str, fg: &str) -> gtk::Box {
         "gemini" => ("G".into(), "#4285f4"),
         "agy" => ("AG".into(), "#93c5fd"),
         "omp" => ("π".into(), "#c4b5fd"),
+        "muse" => ("M".into(), "#4f8cff"),
         "acp" => ("AC".into(), "#67e8f9"),
         _ => (
             motor.chars().take(2).collect::<String>().to_uppercase(),
@@ -1280,7 +1283,7 @@ fn account_default_model(home: &std::path::Path, account: &str) -> String {
         .unwrap_or_default()
 }
 /// CLIs whose panes get the header chip.
-const CHIP_HARNESSES: &[&str] = &["claude", "codex", "grok", "opencode", "agy", "omp"];
+const CHIP_HARNESSES: &[&str] = &["claude", "codex", "grok", "opencode", "agy", "omp", "muse"];
 /// How long a chip summary stays fresh before the header asks the dashboard again. Each
 /// answer costs the dashboard seconds of work, so the list asks again when opened instead.
 const CHIP_FRESH_SECONDS: f64 = 600.0;

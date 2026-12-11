@@ -1700,6 +1700,7 @@ pub fn pane_label(row: &PaneRow) -> String {
         "codex" => "Codex".to_owned(),
         "opencode" => "OpenCode".to_owned(),
         "omp" => "Oh My Pi".to_owned(),
+        "muse" => "Muse Code".to_owned(),
         "agy" => "Antigravity".to_owned(),
         other => {
             let mut c = other.chars();

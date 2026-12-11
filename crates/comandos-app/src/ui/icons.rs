@@ -29,6 +29,7 @@ pub fn image(name: &str, pixels: i32, color: &str) -> gtk::Image {
         "eye" => include_str!("../../../../dash/icons/eye.svg"),
         "eye-off" => include_str!("../../../../dash/icons/eye-off.svg"),
         "omp" => include_str!("../../../../dash/icons/omp.svg"),
+        "muse" => include_str!("../../../../dash/icons/muse.svg"),
         "user" => include_str!("../../../../dash/icons/user.svg"),
 
         _ => return gtk::Image::from_icon_name(Some(name), gtk::IconSize::SmallToolbar),
@@ -52,6 +53,7 @@ pub fn logo_svg(agent: &str) -> Option<&'static str> {
         "opencode" => include_str!("../../../../dash/icons/logo-opencode.svg"),
         "agy" => include_str!("../../../../dash/icons/logo-agy.svg"),
         "omp" => include_str!("../../../../dash/icons/logo-omp.svg"),
+        "muse" => include_str!("../../../../dash/icons/logo-muse.svg"),
         _ => return None,
     })
 }

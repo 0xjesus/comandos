@@ -332,6 +332,7 @@ pub fn logo(id: &str) -> &'static str {
         "opencode" => include_str!("../../../dash/icons/logo-opencode.svg").trim_end(),
         "agy" => include_str!("../../../dash/icons/logo-agy.svg").trim_end(),
         "omp" => include_str!("../../../dash/icons/logo-omp.svg").trim_end(),
+        "muse" => include_str!("../../../dash/icons/logo-muse.svg").trim_end(),
         _ => "",
     }
 }
