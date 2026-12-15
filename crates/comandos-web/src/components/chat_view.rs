@@ -409,31 +409,27 @@ impl Chat {
     fn chips(&self, session: &str, pane: &str, rows: &[PaneRow]) {
         let split = rows.len() > 1;
         // Chips on any width, a lone pane too: it names the conversation and the account.
-        let html: String = if !rows.is_empty() {
-            rows.iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    let on = r.pane == pane;
-                    format!(
-                        "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\" title=\"{}\"><i class=\"{}\"></i><b>{}</b>{}{}</button>",
-                        esc(&r.pane),
-                        esc(&chip_tooltip(r)),
-                        esc(&r.status),
-                        i + 1,
-                        comandos_web_view::command_sidebar::logo_mark(&r.agent),
-                        // The account goes in its own chip beside it.
-                        chip_text(&if ext_harness(&r.agent) { PaneRow { account: String::new(), ..r.clone() } } else { r.clone() })
-                    ) + &if ext_harness(&r.agent) {
-                        let summary = self.ext.borrow().get(&format!("{session}|{}", r.pane)).map(|(_, v)| v.clone()).unwrap_or_default();
-                        acct_chip(r, &summary)
-                    } else {
-                        String::new()
-                    }
-                })
-                .collect()
-        } else {
-            String::new()
-        };
+        let mut html: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let on = r.pane == pane;
+                format!(
+                    "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\" title=\"{}\"><i class=\"{}\"></i><b>{}</b>{}{}</button>",
+                    esc(&r.pane),
+                    esc(&chip_tooltip(r)),
+                    esc(&r.status),
+                    i + 1,
+                    comandos_web_view::command_sidebar::logo_mark(&r.agent),
+                    chip_text(r)
+                )
+            })
+            .collect();
+        // One MCP/skills chip, for the pane being read, pinned at the row's end.
+        if let Some(r) = rows.iter().find(|r| r.pane == pane).filter(|r| ext_harness(&r.agent)) {
+            let summary = self.ext.borrow().get(&format!("{session}|{}", r.pane)).map(|(_, v)| v.clone()).unwrap_or_default();
+            html.push_str(&acct_chip(r, &summary));
+        }
         // Wide screens have no chips: the placeholder alone names the split it writes to.
         let target = rows
             .iter()
@@ -1535,24 +1531,21 @@ pub fn ext_harness(agent: &str) -> bool {
 /// the pane's list (Cuenta · MCPs · Skills). `summary` is `/pane-extensions … summary=1`.
 pub fn acct_chip(row: &PaneRow, summary: &serde_json::Value) -> String {
     use comandos_web_view::escape::text as esc;
-    let mut parts: Vec<String> = Vec::new();
-    if !row.account.is_empty() && row.account != "unknown" {
-        parts.push(format!("<em>{}</em>", esc(&row.account)));
-    }
     let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
     let down = summary["mcps"]["down"].as_array().map_or(0, Vec::len);
-    if summary["ok"] == true {
-        parts.push(format!("{}/{} MCP", n(&summary["mcps"]["on"]), n(&summary["mcps"]["total"])));
-        parts.push(format!("{} skills", n(&summary["skills"]["on"])));
+    let (top, sub) = if summary["ok"] == true {
+        (
+            format!("{}/{} MCP", n(&summary["mcps"]["on"]), n(&summary["mcps"]["total"])),
+            format!("{} skills", n(&summary["skills"]["on"])),
+        )
     } else {
-        parts.push("MCPs · Skills".into());
-    }
+        ("MCPs".into(), "Skills".into())
+    };
     let warn = if down > 0 { format!("<i class=\"down\">⚠{down}</i>") } else { String::new() };
     format!(
-        "<button type=\"button\" class=\"cv-acct\" data-cv-ext=\"{}\" data-cv-h=\"{}\" title=\"Cuenta, MCPs y skills de este pane\">{}{warn}</button>",
+        "<button type=\"button\" class=\"cv-acct\" data-cv-ext=\"{}\" data-cv-h=\"{}\" title=\"Cuenta, MCPs y skills de este pane\"><span class=\"cv-pane-t\"><em>{top}{warn}</em><small>{sub}</small></span></button>",
         esc(&row.pane),
         esc(&row.agent),
-        parts.join(" · ")
     )
 }
 /// The whole chip text on hover (the title may be cut on screen).
@@ -2013,10 +2006,10 @@ mod tests {
         let mut r = row("%7", "claude", "", false);
         r.account = "main".into();
         let waiting = acct_chip(&r, &serde_json::Value::Null);
-        assert!(waiting.contains("data-cv-ext=\"%7\"") && waiting.contains("<em>main</em> · MCPs · Skills"), "{waiting}");
+        assert!(waiting.contains("data-cv-ext=\"%7\"") && waiting.contains("<em>MCPs</em><small>Skills</small>"), "{waiting}");
         let s = serde_json::json!({"ok":true,"mcps":{"on":34,"total":40,"down":["a","b"]},"skills":{"on":136}});
         let html = acct_chip(&r, &s);
-        assert!(html.contains("<em>main</em> · 34/40 MCP · 136 skills<i class=\"down\">⚠2</i>"), "{html}");
+        assert!(html.contains("<em>34/40 MCP<i class=\"down\">⚠2</i></em><small>136 skills</small>"), "{html}");
         assert!(!ext_harness("") && ext_harness("codex"));
     }
     #[test]

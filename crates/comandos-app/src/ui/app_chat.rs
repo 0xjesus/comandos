@@ -520,7 +520,7 @@ impl App {
         }
         for (n, (pane, command, _)) in records.iter().enumerate() {
             let (title, account) = &extra[n];
-            let detail = chip_detail(n + 1, command, if ext[n].is_some() { "" } else { account });
+            let detail = chip_detail(n + 1, command, account);
             let chip = gtk::Button::new();
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
             if !title.is_empty() {
@@ -554,29 +554,53 @@ impl App {
                 }
             });
             view.chips.pack_start(&chip, false, false, 0);
-            // Account · MCP · skills, as in the terminal's pane header; a click opens
-            // the same list (Cuenta · MCPs · Skills).
-            if let (Some((harness, account, summary)), Some(owner)) = (&ext[n], &owner) {
-                let alias = Some(account.as_str()).filter(|a| !a.is_empty() && *a != "unknown" && matches!(harness.as_str(), "claude" | "codex" | "grok"));
-                let fg = self
-                    .applied_theme
-                    .borrow()
-                    .as_ref()
-                    .and_then(|t| t.values.get("fg").and_then(Value::as_str).map(str::to_owned))
-                    .unwrap_or_else(|| "#ECECEC".into());
-                let keys = app_t17_panes::chip_button(alias, summary.as_ref(), self.english.get(), &fg);
-                keys.style_context().add_class("cv-acct");
-                keys.set_valign(gtk::Align::Center);
-                let weak = Rc::downgrade(self);
-                let owner_w = Rc::downgrade(owner);
-                let target = (records[n].0.clone(), harness.clone(), alias.unwrap_or_default().to_owned());
-                keys.connect_clicked(move |b| {
-                    if let (Some(app), Some(owner)) = (weak.upgrade(), owner_w.upgrade()) {
-                        app.chip_popover(b, &owner, &target.0, &target.1, &target.2);
-                    }
-                });
-                view.chips.pack_start(&keys, false, false, 0);
-            }
+        }
+        // One MCP/skills chip, for the pane being read, after the pane chips; a click
+        // opens the terminal header's list (Cuenta · MCPs · Skills).
+        let at = records.iter().position(|(p, _, _)| *p == chosen);
+        if let (Some(n), Some(owner)) = (at, &owner)
+            && let Some((harness, account, summary)) = &ext[n]
+        {
+            let alias = Some(account.as_str()).filter(|a| !a.is_empty() && *a != "unknown" && matches!(harness.as_str(), "claude" | "codex" | "grok"));
+            let count = |v: &Value| v.as_u64().unwrap_or(0);
+            let (top, sub, down) = match summary {
+                Some(d) => (
+                    format!("{}/{} MCP", count(&d["mcps"]["on"]), count(&d["mcps"]["total"])),
+                    format!("{} skills", count(&d["skills"]["on"])),
+                    d["mcps"]["down"].as_array().map_or(0, Vec::len),
+                ),
+                None => ("MCPs".into(), "Skills".into(), 0),
+            };
+            let keys = gtk::Button::new();
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let head = gtk::Label::new(None);
+            let esc = |t: &str| glib::markup_escape_text(t).to_string();
+            head.set_markup(&if down > 0 {
+                format!("{}  <span foreground=\"#F25F5C\" weight=\"bold\">⚠{down}</span>", esc(&top))
+            } else {
+                esc(&top)
+            });
+            head.style_context().add_class("cv-chip-title");
+            head.set_xalign(0.0);
+            let sub = gtk::Label::new(Some(&sub));
+            sub.style_context().add_class("cv-chip-sub");
+            sub.set_xalign(0.0);
+            column.pack_start(&head, false, false, 0);
+            column.pack_start(&sub, false, false, 0);
+            keys.add(&column);
+            keys.style_context().add_class("cv-chip");
+            keys.style_context().add_class("cv-acct");
+            keys.set_can_focus(false);
+            keys.set_tooltip_text(Some("Cuenta, MCPs y skills de este pane"));
+            let weak = Rc::downgrade(self);
+            let owner_w = Rc::downgrade(owner);
+            let target = (records[n].0.clone(), harness.clone(), alias.unwrap_or_default().to_owned());
+            keys.connect_clicked(move |b| {
+                if let (Some(app), Some(owner)) = (weak.upgrade(), owner_w.upgrade()) {
+                    app.chip_popover(b, &owner, &target.0, &target.1, &target.2);
+                }
+            });
+            view.chips.pack_start(&keys, false, false, 0);
         }
         view.chips.show_all();
     }

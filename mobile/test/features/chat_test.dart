@@ -242,15 +242,14 @@ void main() {
       expect(find.text('Claude · opus-5.5 · main'), findsOneWidget);
     });
 
-    test('the account chip names account, MCPs and skills', () {
-      const PaneRow r = PaneRow(pane: '%5', agent: 'claude', account: 'main');
-      expect(acctChipText(r, null), 'main · MCPs · Skills');
+    test('the MCP chip names MCPs and skills', () {
+      expect(acctChipText(null), ('MCPs', 'Skills'));
       final Map<String, Object?> s = <String, Object?>{
         'ok': true,
         'mcps': <String, Object?>{'on': 34, 'total': 40, 'down': <Object?>['a', 'b']},
         'skills': <String, Object?>{'on': 136},
       };
-      expect(acctChipText(r, s), 'main · 34/40 MCP · 136 skills');
+      expect(acctChipText(s), ('34/40 MCP', '136 skills'));
       expect(downCount(s), 2);
       expect(extHarness(''), isFalse);
     });

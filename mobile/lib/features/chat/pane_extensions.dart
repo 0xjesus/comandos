@@ -15,18 +15,12 @@ import 'pane_rows.dart';
 bool extHarness(String agent) =>
     const <String>{'claude', 'codex', 'grok', 'opencode', 'agy', 'omp', 'muse'}.contains(agent);
 
-/// «main · 34/40 MCP · 136 skills»; «main · MCPs · Skills» before the summary.
-String acctChipText(PaneRow row, Map<String, Object?>? summary) {
-  final List<String> parts = <String>[if (row.account.isNotEmpty) row.account];
-  if (summary != null && summary['ok'] == true) {
-    final Map<String, Object?> mcps = _map(summary['mcps']);
-    final Map<String, Object?> skills = _map(summary['skills']);
-    parts.add('${_n(mcps['on'])}/${_n(mcps['total'])} MCP');
-    parts.add('${_n(skills['on'])} skills');
-  } else {
-    parts.add('MCPs · Skills');
-  }
-  return parts.join(' · ');
+/// The chip's two lines: «34/40 MCP» over «136 skills»; «MCPs» over «Skills» before the summary.
+(String, String) acctChipText(Map<String, Object?>? summary) {
+  if (summary == null || summary['ok'] != true) return ('MCPs', 'Skills');
+  final Map<String, Object?> mcps = _map(summary['mcps']);
+  final Map<String, Object?> skills = _map(summary['skills']);
+  return ('${_n(mcps['on'])}/${_n(mcps['total'])} MCP', '${_n(skills['on'])} skills');
 }
 
 /// MCPs that did not connect, from a summary.
@@ -101,30 +95,34 @@ class AcctChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final int down = downCount(summary);
+    final (String top, String sub) = acctChipText(summary);
     return Semantics(
       button: true,
       label: 'Cuenta, MCPs y skills de este pane',
       child: WebButton(
         onTap: onTap,
         face: Orbita.panel2,
-        ink: Orbita.dim,
-        radius: 999,
+        ink: Orbita.text,
+        radius: 12,
         lip: 2,
         minHeight: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 13),
-        child: Row(
+        padding: const EdgeInsets.symmetric(horizontal: 11),
+        child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Icon(Icons.person_outline, size: 15, color: Orbita.dim),
-            const SizedBox(width: 6),
-            Text(acctChipText(row, summary),
-                maxLines: 1,
-                softWrap: false,
-                style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, fontWeight: FontWeight.w500, color: Orbita.text)),
-            if (down > 0) ...<Widget>[
-              const SizedBox(width: 6),
-              Text('⚠$down', style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: Orbita.err)),
-            ],
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(top,
+                    style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, fontWeight: FontWeight.w700, color: Orbita.text)),
+                if (down > 0) ...<Widget>[
+                  const SizedBox(width: 5),
+                  Text('⚠$down', style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: Orbita.err)),
+                ],
+              ],
+            ),
+            Text(sub, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: Orbita.dim)),
           ],
         ),
       ),

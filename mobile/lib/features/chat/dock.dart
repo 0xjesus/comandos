@@ -157,40 +157,45 @@ class PaneChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (rows.isEmpty) return const SizedBox.shrink();
+    final List<PaneRow> read = rows.where((PaneRow r) => r.pane == pane).toList();
+    final PaneRow? current = read.isEmpty ? null : read.first;
+    final bool acct = onAccount != null && current != null && extHarness(current.agent);
+    final Widget list = ListView.separated(
+      scrollDirection: Axis.horizontal,
+      padding: EdgeInsets.fromLTRB(8, 8, acct ? 4 : 8, 2),
+      // A handful of chips: all built, so the ones past the edge are ready to scroll to.
+      cacheExtent: 2000,
+      itemCount: rows.length,
+      separatorBuilder: (BuildContext context, int i) => const SizedBox(width: 6),
+      itemBuilder: (BuildContext context, int i) {
+        final PaneRow r = rows[i];
+        return PaneChip(
+          key: ValueKey<String>(r.pane),
+          number: i + 1,
+          label: paneDetail(r),
+          title: r.title,
+          agent: r.agent,
+          status: r.status,
+          on: r.pane == pane,
+          onTap: () => onSelect(r.pane),
+          maxText: rows.length > 1 ? 132 : 210,
+        );
+      },
+    );
     return SizedBox(
       height: 56,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
-        // A handful of chips: all built, so the ones past the edge are ready to scroll to.
-        cacheExtent: 2000,
-        itemCount: rows.length,
-        separatorBuilder: (BuildContext context, int i) => const SizedBox(width: 6),
-        itemBuilder: (BuildContext context, int i) {
-          final PaneRow r = rows[i];
-          final bool acct = onAccount != null && extHarness(r.agent);
-          final Widget chip = PaneChip(
-            key: ValueKey<String>(r.pane),
-            number: i + 1,
-            // The account goes in its own chip beside it.
-            label: acct ? paneLabel(r) : paneDetail(r),
-            title: r.title,
-            agent: r.agent,
-            status: r.status,
-            on: r.pane == pane,
-            onTap: () => onSelect(r.pane),
-          );
-          if (!acct) return chip;
-          return Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              chip,
-              const SizedBox(width: 6),
-              AcctChip(key: ValueKey<String>('acct:${r.pane}'), row: r, summary: summaryOf?.call(r.pane), onTap: () => onAccount!(r)),
-            ],
-          );
-        },
-      ),
+      child: !acct
+          ? list
+          : Row(
+              children: <Widget>[
+                Expanded(child: list),
+                // One MCP/skills chip, for the pane being read, pinned at the end.
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 8, 8, 2),
+                  child: AcctChip(row: current, summary: summaryOf?.call(current.pane), onTap: () => onAccount!(current)),
+                ),
+              ],
+            ),
     );
   }
 }
@@ -205,7 +210,11 @@ class PaneChip extends StatelessWidget {
     required this.status,
     required this.on,
     required this.onTap,
+    this.maxText = 210,
   });
+
+  /// Widest the text may grow: narrower in a split, so the next chip shows.
+  final double maxText;
 
   final int number;
   final String label;
@@ -266,7 +275,7 @@ class PaneChip extends StatelessWidget {
                   style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.dim))
             else
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 210),
+                constraints: BoxConstraints(maxWidth: maxText),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
