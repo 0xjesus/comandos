@@ -17,6 +17,8 @@ class PaneRow {
     this.model = '',
     this.status = '',
     this.active = false,
+    this.title = '',
+    this.account = '',
   });
 
   final String pane;
@@ -29,6 +31,12 @@ class PaneRow {
   /// tmux's active pane (`paneActive`).
   final bool active;
 
+  /// The conversation's short title (`agentTitle`: Claude's, or the person's `/rename`).
+  final String title;
+
+  /// The agent account the pane runs on (`account`: «main», «relotto-jesus»).
+  final String account;
+
   @override
   bool operator ==(Object other) =>
       other is PaneRow &&
@@ -36,10 +44,12 @@ class PaneRow {
       other.agent == agent &&
       other.model == model &&
       other.status == status &&
+      other.title == title &&
+      other.account == account &&
       other.active == active;
 
   @override
-  int get hashCode => Object.hash(pane, agent, model, status, active);
+  int get hashCode => Object.hash(pane, agent, model, status, active, title, account);
 }
 
 int paneNumber(String pane) => int.tryParse(pane.startsWith('%') ? pane.substring(1) : pane) ?? 1 << 62;
@@ -62,6 +72,8 @@ List<PaneRow> paneRowsFor(Object? json, String session) {
       model: str('model'),
       status: str('status'),
       active: it['paneActive'] == true,
+      title: str('agentTitle'),
+      account: str('account') == 'unknown' ? '' : str('account'),
     ));
   }
   out.sort((PaneRow a, PaneRow b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
@@ -112,6 +124,9 @@ String paneLabel(PaneRow row) {
   }
   return model.isEmpty ? agent : '$agent · $model';
 }
+
+/// «Claude · opus-5.5 · main»: [paneLabel] and the account the pane runs on.
+String paneDetail(PaneRow row) => row.account.isEmpty ? paneLabel(row) : '${paneLabel(row)} · ${row.account}';
 
 /// The composer's placeholder: «Escribe a 1 · Claude · fable-5.2…» on a
 /// split, «Escribe a la sesión…» otherwise (`Chat::chips`).

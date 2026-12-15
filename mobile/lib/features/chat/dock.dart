@@ -162,7 +162,8 @@ class PaneChips extends StatelessWidget {
           return PaneChip(
             key: ValueKey<String>(r.pane),
             number: i + 1,
-            label: paneLabel(r),
+            label: paneDetail(r),
+            title: r.title,
             agent: r.agent,
             status: r.status,
             on: r.pane == pane,
@@ -179,6 +180,7 @@ class PaneChip extends StatelessWidget {
     super.key,
     required this.number,
     required this.label,
+    this.title = '',
     this.agent = '',
     required this.status,
     required this.on,
@@ -187,6 +189,9 @@ class PaneChip extends StatelessWidget {
 
   final int number;
   final String label;
+
+  /// The conversation's short title, over [label]. Empty: [label] alone.
+  final String title;
 
   /// The pane's tool: its discreet mark leads [label]. Empty: a terminal, none.
   final String agent;
@@ -234,10 +239,33 @@ class PaneChip extends StatelessWidget {
               logo,
               const SizedBox(width: 6),
             ],
-            Text(label,
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.dim)),
+            if (title.isEmpty)
+              Text(label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.dim))
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 210),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(title,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontFamily: Orbita.sans, fontSize: 13.5, height: 1.15, fontWeight: FontWeight.w700, color: on ? Colors.white : Orbita.text)),
+                    Text(label,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontFamily: Orbita.sans, fontSize: 11, height: 1.15, fontWeight: FontWeight.w500, color: on ? Colors.white70 : Orbita.dim)),
+                  ],
+                ),
+              ),
           ],
         ),
       ),

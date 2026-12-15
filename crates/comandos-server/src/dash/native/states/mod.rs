@@ -10,6 +10,7 @@ pub mod records;
 pub mod serial;
 pub mod suggest;
 pub mod tab_models;
+pub mod titles;
 
 use super::{Answer, Entry, Fault, Key, Native, NativeRoute, Verb, tmux::TmuxError};
 use crate::{HandlerError, Reply};
@@ -77,8 +78,23 @@ pub async fn answer(native: &Native, target: &str) -> Answer {
             states.body.clone(),
         ));
     }
-    Reply::json(http::StatusCode::OK, &Value::Array(live_items(&states.items)))
-        .map_err(Fault::Error)
+    let items = live_items(&states.items);
+    Reply::json(http::StatusCode::OK, &Value::Array(items)).map_err(Fault::Error)
+}
+
+/// `agentTitle`: the short title Claude gave (or the person gave with `/rename`)
+/// to the conversation running in each live Claude pane. Absent when unknown.
+pub fn add_titles(items: &mut [Value], home: &std::path::Path) {
+    for it in items.iter_mut() {
+        if it["agent"] != "claude" || it["alive"] != true {
+            continue;
+        }
+        let Some(sid) = it["agentSessionId"].as_str() else { continue };
+        let title = titles::claude_title(home, sid);
+        if !title.is_empty() {
+            it["agentTitle"] = Value::from(title);
+        }
+    }
 }
 
 /// Longest `detail` sent to the web page (notifications show a line of it).

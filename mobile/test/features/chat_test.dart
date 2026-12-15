@@ -218,6 +218,29 @@ void main() {
       expect(rows.last.status, 'waiting');
     });
 
+    test('a split chip carries its conversation title and account', () {
+      final List<PaneRow> rows = paneRowsFor(<Object?>[
+        <String, Object?>{
+          'session': 's', 'pane': '%5', 'agent': 'claude', 'model': 'claude-opus-5-5', 'alive': true,
+          'agentTitle': 'Arreglo del dictado', 'account': 'relotto-jesus',
+        },
+        <String, Object?>{'session': 's', 'pane': '%6', 'agent': '', 'alive': true, 'account': 'unknown'},
+      ], 's');
+      expect(rows.first.title, 'Arreglo del dictado');
+      expect(paneDetail(rows.first), 'Claude · opus-5.5 · relotto-jesus');
+      expect(paneDetail(rows.last), 'Terminal');
+    });
+
+    testWidgets('the chip shows the title over the detail', (WidgetTester tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: PaneChip(number: 1, label: 'Claude · opus-5.5 · main', title: 'Arreglo del dictado', status: 'done', on: false, onTap: () {}),
+        ),
+      ));
+      expect(find.text('Arreglo del dictado'), findsOneWidget);
+      expect(find.text('Claude · opus-5.5 · main'), findsOneWidget);
+    });
+
     test('collapsed view starts at the last answer', () {
       final List<ChatMessage> list = <ChatMessage>[u('a'), a('b'), u('c'), tool('Bash'), a('d'), tool('Read')];
       expect(foldIndex(list), 4);

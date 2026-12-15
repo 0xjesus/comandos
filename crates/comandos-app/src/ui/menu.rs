@@ -338,7 +338,17 @@ pub fn read_context(
     point: (u16, u16),
     cancelled: impl Fn() -> bool,
 ) -> Result<Context, String> {
-    read_context_inner(tmux, tty, point, cancelled, true)
+    read_context_inner(tmux, tty, point, None, cancelled, true)
+}
+/// The menu's target for the chat view: the pane the chat shows (not one under the
+/// pointer), checked to still belong to the tab's session. tmux's focus is left alone.
+pub fn read_context_for_pane(
+    tmux: &impl super::clipboard::TmuxIo,
+    tty: Option<&str>,
+    pane: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<Context, String> {
+    read_context_inner(tmux, tty, (0, 0), Some(pane), cancelled, true)
 }
 /// A link the agent printed across two lines is seen half at a time in the window grid.
 /// Completes it from the clicked pane alone; on any failure the clicked fragment is
@@ -399,12 +409,13 @@ pub fn capture_click(
     point: (u16, u16),
     cancelled: impl Fn() -> bool,
 ) -> Result<Context, String> {
-    read_context_inner(tmux, tty, point, cancelled, false)
+    read_context_inner(tmux, tty, point, None, cancelled, false)
 }
 fn read_context_inner(
     tmux: &impl super::clipboard::TmuxIo,
     tty: Option<&str>,
     point: (u16, u16),
+    chosen: Option<&str>,
     cancelled: impl Fn() -> bool,
     select: bool,
 ) -> Result<Context, String> {
@@ -426,7 +437,18 @@ fn read_context_inner(
                 "#{pane_id}|#{pane_left}|#{pane_top}|#{pane_right}|#{pane_bottom}",
             ])
             .map_err(|e| format!("{e:?}"))?;
-        pane_at(&out.stdout, point.0, point.1)
+        match chosen {
+            Some(want) => {
+                let rows: Vec<&str> = out
+                    .stdout
+                    .lines()
+                    .filter(|line| !line.is_empty() && line.matches('|').count() == 4)
+                    .collect();
+                let found = rows.iter().any(|line| line.split('|').next() == Some(want));
+                (found.then(|| want.to_owned()), rows.len())
+            }
+            None => pane_at(&out.stdout, point.0, point.1),
+        }
     } else {
         (None, 0)
     };
@@ -461,7 +483,7 @@ fn read_context_inner(
             return Err("El destino cambio".into());
         }
     }
-    if select && let Some(pane) = &pane {
+    if select && chosen.is_none() && let Some(pane) = &pane {
         if cancelled() {
             return Err("Menu cancelado".into());
         }

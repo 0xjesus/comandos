@@ -78,6 +78,8 @@ pub struct App {
     drag_layer: ui::drag::DragLayer,
     previous_order: RefCell<Option<Vec<String>>>,
     state_items: RefCell<BTreeMap<String, Value>>,
+    /// The live `/state` row of each pane (`%id`): its account and conversation title.
+    pub(super) pane_items: RefCell<BTreeMap<String, Value>>,
     marks: RefCell<BTreeMap<String, Value>>,
     work_marks: RefCell<ui::marks::Marks>,
     marks_fetching: Cell<bool>,
@@ -538,6 +540,7 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
             drag_layer,
             previous_order: RefCell::new(None),
             state_items: RefCell::new(BTreeMap::new()),
+            pane_items: RefCell::new(BTreeMap::new()),
             marks: RefCell::new(BTreeMap::new()),
             work_marks: RefCell::new(ui::marks::Marks::default()),
             marks_fetching: Cell::new(false),
@@ -1357,6 +1360,15 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
             }
             PollUpdate::State(value) => {
                 self.state_received.set(true);
+                let mut panes = BTreeMap::new();
+                for item in value.as_array().into_iter().flatten() {
+                    if item.get("alive") == Some(&Value::Bool(true))
+                        && let Some(pane) = item.get("pane").and_then(Value::as_str).filter(|p| p.starts_with('%'))
+                    {
+                        panes.insert(pane.to_owned(), item.clone());
+                    }
+                }
+                *self.pane_items.borrow_mut() = panes;
                 for item in value
                     .as_array()
                     .or_else(|| {

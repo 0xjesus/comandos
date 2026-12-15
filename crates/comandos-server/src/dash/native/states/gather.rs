@@ -329,6 +329,15 @@ async fn steps(native: &Native, phase: &mut &'static str) -> Result<States, Stat
     *phase = "orden y modelos de pestaña";
     cards::sort_items(&mut items)?;
     let models = tab_models::tab_models(&items, &registry, &motor, &scanned.tiers, now)?;
+    // Each live Claude pane's conversation title (`agentTitle`), for the chat chips.
+    *phase = "títulos de conversación";
+    let home = opts.home.clone();
+    let items = tokio::task::spawn_blocking(move || {
+        super::add_titles(&mut items, &home);
+        items
+    })
+    .await
+    .map_err(|_| StateFault::Failure)?;
     // 7. Serializar antes de escribir: nada se escribe si algo declinó.
     *phase = "serialización";
     let items = Value::Array(items);

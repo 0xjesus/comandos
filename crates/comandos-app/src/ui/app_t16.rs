@@ -6,7 +6,14 @@ use ui::{
     menu::{Context, MenuAction, MenuRow, OpenIntent},
     snippets,
 };
-type PendingMenu = (String, gdk::EventButton, (u16, u16), Arc<AtomicBool>);
+type PendingMenu = (String, gdk::EventButton, MenuAt, Arc<AtomicBool>);
+/// What the menu acts on: the pane under the pointer in the terminal, or the pane the
+/// chat view shows (whose Copy and Paste work on the chat page).
+#[derive(Clone, Debug)]
+pub(super) enum MenuAt {
+    Point((u16, u16)),
+    Chat(String),
+}
 pub(super) struct Owned {
     pub dialog: RefCell<Option<Rc<snippets::Dialog>>>,
     loading: Cell<bool>,
@@ -106,7 +113,7 @@ impl App {
         let instance = term.cleanup_cancellation();
         term.on_context_menu(Rc::new(move |event, point| {
             if let Some(app) = weak.upgrade().filter(|a| a.instance(&key_, &instance)) {
-                app.terminal_menu(&key_, event, point);
+                app.terminal_menu(&key_, event, MenuAt::Point(point));
             }
         }));
         let click = Rc::new(RefCell::new(ClickState::default()));
@@ -730,7 +737,7 @@ impl App {
         self: &Rc<Self>,
         key: &str,
         event: &gdk::EventButton,
-        point: (u16, u16),
+        point: MenuAt,
     ) {
         let Some((tty, instance)) = self
             .term_for_action(key)
@@ -755,13 +762,18 @@ impl App {
         let weak = Rc::downgrade(self);
         let key = key.to_string();
         let event = event.clone();
+        let at = point.clone();
         self.jobs.spawn(
             move || {
-                ui::menu::read_context(&tmux, tty.as_deref(), point, || {
+                let cancelled = || {
                     closed.load(Ordering::Acquire)
                         || cancel.load(Ordering::Acquire)
                         || token.load(Ordering::Acquire) != epoch
-                })
+                };
+                match &at {
+                    MenuAt::Point(point) => ui::menu::read_context(&tmux, tty.as_deref(), *point, cancelled),
+                    MenuAt::Chat(pane) => ui::menu::read_context_for_pane(&tmux, tty.as_deref(), pane, cancelled),
+                }
             },
             move |result| {
                 let Some(app) = weak.upgrade() else {
@@ -869,13 +881,18 @@ impl App {
                                 let key = key.clone();
                                 let instance = instance.clone();
                                 let ctx = ctx.clone();
+                                let point = point.clone();
                                 item.connect_activate(move |_| {
                                     if let Some(app) = weak.upgrade().filter(|a| {
                                         a.instance(&key, &instance)
                                             && a.action_session().as_deref() == Some(&key)
                                             && a.t16.menu_epoch.load(Ordering::Acquire) == epoch
                                     }) {
-                                        app.menu_action(&key, &ctx, action);
+                                        match (&point, action) {
+                                            (MenuAt::Chat(_), MenuAction::Copy) => app.chat_edit("Copy"),
+                                            (MenuAt::Chat(_), MenuAction::Paste) => app.chat_edit("Paste"),
+                                            _ => app.menu_action(&key, &ctx, action),
+                                        }
                                     }
                                 });
                             }

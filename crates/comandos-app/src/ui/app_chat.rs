@@ -82,6 +82,12 @@ fn pane_label(n: usize, command: &str) -> String {
     format!("{n} · {what}")
 }
 
+/// «1 · Claude · relotto-jesus»: the pane's number, what runs there and its account.
+fn chip_detail(n: usize, command: &str, account: &str) -> String {
+    let label = pane_label(n, command);
+    if account.is_empty() { label } else { format!("{label} · {account}") }
+}
+
 /// Text and HTML on the clipboard (HTML pastes with formatting in docs and mail).
 fn copy_to_clipboard(plain: &str, html: Option<&str>) {
     if !gtk::is_initialized_main_thread() || plain.is_empty() {
@@ -178,6 +184,27 @@ impl App {
                 app.chat_message(&message);
             }
         });
+        // Right-click: the same menu as the terminal (copy, paste, the reply, splits,
+        // close…) for the pane the chat shows. The composer keeps WebKit's text menu.
+        let weak = Rc::downgrade(self);
+        web.connect_context_menu(move |_, _, event, hit| {
+            use webkit2gtk::HitTestResultExt;
+            if hit.context_is_editable() {
+                return false;
+            }
+            let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else { return false };
+            let Ok(button) = event.clone().downcast::<gdk::EventButton>() else { return false };
+            let Some(key) = app.current_session() else { return false };
+            let pane = {
+                let answered = app.chat.answered.borrow().clone();
+                if answered.starts_with('%') { answered } else { app.chat.pane.borrow().clone() }
+            };
+            if !pane.starts_with('%') {
+                return false;
+            }
+            app.terminal_menu(&key, &button, app_t16::MenuAt::Chat(pane));
+            true
+        });
         root.pack_start(&bar, false, false, 0);
         root.pack_start(&web, true, true, 0);
         root.show_all();
@@ -219,6 +246,12 @@ impl App {
             app.chat_tick(false);
             glib::ControlFlow::Continue
         });
+    }
+    /// Copy or Paste in the chat page (the selected text; the composer).
+    pub(super) fn chat_edit(&self, command: &str) {
+        if let Some(view) = &*self.chat.view.borrow() {
+            view.web.execute_editing_command(command);
+        }
     }
     /// Runs `CV.<function>(arg)` in the page, or queues it until the page is ready.
     fn chat_js(&self, function: &str, arg: &Value) {
@@ -428,7 +461,20 @@ impl App {
             let answered = self.chat.answered.borrow().clone();
             if answered.is_empty() { records.iter().find(|r| r.2).map(|r| r.0.clone()).unwrap_or_default() } else { answered }
         };
-        let signature = format!("{chosen}|{records:?}");
+        // Title and account of each pane, from the server's live rows.
+        let extra: Vec<(String, String)> = {
+            let items = self.pane_items.borrow();
+            records
+                .iter()
+                .map(|(pane, _, _)| {
+                    let it = items.get(pane);
+                    let text = |k: &str| it.and_then(|v| v.get(k)).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let account = text("account");
+                    (text("agentTitle"), if account == "unknown" { String::new() } else { account })
+                })
+                .collect()
+        };
+        let signature = format!("{chosen}|{records:?}|{extra:?}");
         if *self.chat.chips.borrow() == signature {
             return;
         }
@@ -441,13 +487,33 @@ impl App {
             return;
         }
         for (n, (pane, command, _)) in records.iter().enumerate() {
-            let chip = gtk::Button::with_label(&pane_label(n + 1, command));
+            let (title, account) = &extra[n];
+            let detail = chip_detail(n + 1, command, account);
+            let chip = gtk::Button::new();
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            if !title.is_empty() {
+                let head = gtk::Label::new(Some(title));
+                head.style_context().add_class("cv-chip-title");
+                head.set_ellipsize(pango::EllipsizeMode::End);
+                head.set_max_width_chars(26);
+                head.set_xalign(0.0);
+                column.pack_start(&head, false, false, 0);
+            }
+            let sub = gtk::Label::new(Some(&detail));
+            sub.style_context().add_class(if title.is_empty() { "cv-chip-only" } else { "cv-chip-sub" });
+            sub.set_ellipsize(pango::EllipsizeMode::End);
+            sub.set_max_width_chars(34);
+            sub.set_xalign(0.0);
+            column.pack_start(&sub, false, false, 0);
+            chip.add(&column);
             chip.style_context().add_class("cv-chip");
             if *pane == chosen {
                 chip.style_context().add_class("on");
             }
             chip.set_can_focus(false);
-            chip.set_tooltip_text(Some(if is_agent(command) { "Ver la conversación de este pane" } else { "Este pane no tiene un agente" }));
+            let hint = if is_agent(command) { "Ver la conversación de este pane" } else { "Este pane no tiene un agente" };
+            let tip = if title.is_empty() { format!("{detail}\n{hint}") } else { format!("{title}\n{detail}\n{hint}") };
+            chip.set_tooltip_text(Some(&tip));
             let (weak, pane) = (Rc::downgrade(self), pane.clone());
             chip.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -713,6 +779,11 @@ mod tests {
         assert_eq!(pane_label(3, "htop"), "3 · htop");
     }
 
+    #[test]
+    fn chip_detail_names_the_account() {
+        assert_eq!(chip_detail(2, "claude", "relotto-jesus"), "2 · Claude · relotto-jesus");
+        assert_eq!(chip_detail(1, "zsh", ""), "1 · Terminal");
+    }
     #[test]
     fn pasted_images_are_saved_and_other_data_is_refused() {
         // 1×1 transparent PNG.

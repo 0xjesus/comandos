@@ -155,6 +155,11 @@ paned separator { background: @LINE@; min-width: 2px; }
 .cv-chip { background-image: none; background-color: @BAR@; color: @DIM@; border: 1px solid @LINE2@; border-radius: 999px; padding: 2px 12px; min-height: 26px; font-size: 12px; font-weight: 600; }
 .cv-chip:hover { color: @TEXT@; border-color: @BRAND@; }
 .cv-chip.on { background-color: @BRAND@; border-color: @BRAND@; color: #ffffff; }
+.cv-chip { border-radius: 12px; padding: 3px 12px; }
+.cv-chip .cv-chip-title { font-size: 12.5px; font-weight: 700; color: @TEXT@; }
+.cv-chip .cv-chip-sub { font-size: 10.5px; font-weight: 500; color: @DIM@; }
+.cv-chip .cv-chip-only { font-size: 12px; font-weight: 600; }
+.cv-chip.on .cv-chip-title, .cv-chip.on .cv-chip-sub { color: #ffffff; }
 .cv-ghost { background-image: none; background-color: transparent; color: @FAINT@; border: 1px solid transparent; border-radius: 8px; padding: 2px 9px; min-height: 26px; font-size: 12px; font-weight: 600; box-shadow: none; }
 .cv-ghost:hover { color: @TEXT@; background-color: @BAR@; border-color: @LINE2@; }
 .cv-ghost.cv-primary { background-color: @BRAND@; border-color: @BRAND@; color: #ffffff; }

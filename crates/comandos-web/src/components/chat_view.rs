@@ -12,7 +12,7 @@ pub use web::{install, tab_agent, tab_detail, tab_pane};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-use super::{CatchCard, PaneRow, Verdict, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
+use super::{CatchCard, PaneRow, Verdict, chip_text, chip_tooltip, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
 use comandos_web_view::escape::text as esc;
 use crate::components::web_support::*;
 use comandos_web_dom::port::*;
@@ -164,6 +164,8 @@ fn rows(session: &str) -> Vec<PaneRow> {
             model: text(&get(&it, "model")),
             status: text(&get(&it, "status")),
             active: truthy(&get(&it, "paneActive")),
+            title: text(&get(&it, "agentTitle")),
+            account: text(&get(&it, "account")),
         });
     }
     out.sort_by_key(|r| pane_number(&r.pane));
@@ -377,12 +379,13 @@ impl Chat {
                 .map(|(i, r)| {
                     let on = r.pane == pane;
                     format!(
-                        "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\"><i class=\"{}\"></i><b>{}</b>{}{}</button>",
+                        "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\" title=\"{}\"><i class=\"{}\"></i><b>{}</b>{}{}</button>",
                         esc(&r.pane),
+                        esc(&chip_tooltip(r)),
                         esc(&r.status),
                         i + 1,
                         comandos_web_view::command_sidebar::logo_mark(&r.agent),
-                        esc(&pane_label(r))
+                        chip_text(r)
                     )
                 })
                 .collect()
@@ -1449,6 +1452,33 @@ pub struct PaneRow {
     pub model: String,
     pub status: String,
     pub active: bool,
+    /// The conversation's short title (`agentTitle`: Claude's, or the person's `/rename`).
+    pub title: String,
+    /// The agent account the pane runs on (`account`: «main», «relotto-jesus»).
+    pub account: String,
+}
+/// «Claude · opus-5.5 · main»: the tool, its model and the account it runs on.
+pub fn pane_detail(row: &PaneRow) -> String {
+    let label = pane_label(row);
+    match row.account.as_str() {
+        "" | "unknown" => label,
+        account if row.agent.is_empty() => label + " · " + account,
+        account => format!("{label} · {account}"),
+    }
+}
+/// The chip's text: the title over the detail, or the detail alone (escaped HTML).
+pub fn chip_text(row: &PaneRow) -> String {
+    use comandos_web_view::escape::text as esc;
+    let detail = esc(&pane_detail(row));
+    if row.title.is_empty() {
+        format!("<span class=\"cv-pane-t\"><small>{detail}</small></span>")
+    } else {
+        format!("<span class=\"cv-pane-t\"><em>{}</em><small>{detail}</small></span>", esc(&row.title))
+    }
+}
+/// The whole chip text on hover (the title may be cut on screen).
+pub fn chip_tooltip(row: &PaneRow) -> String {
+    if row.title.is_empty() { pane_detail(row) } else { format!("{} — {}", row.title, pane_detail(row)) }
 }
 pub fn pane_number(pane: &str) -> u64 {
     pane.trim_start_matches('%').parse().unwrap_or(u64::MAX)
@@ -1897,7 +1927,22 @@ mod tests {
         (r.into(), t.into())
     }
     fn row(pane: &str, agent: &str, model: &str, active: bool) -> PaneRow {
-        PaneRow { pane: pane.into(), agent: agent.into(), model: model.into(), status: String::new(), active }
+        PaneRow { pane: pane.into(), agent: agent.into(), model: model.into(), active, ..PaneRow::default() }
+    }
+    #[test]
+    fn a_split_chip_names_its_conversation_and_account() {
+        let mut r = row("%7", "claude", "claude-opus-5-5", false);
+        assert_eq!(chip_text(&r), "<span class=\"cv-pane-t\"><small>Claude · opus-5.5</small></span>");
+        r.account = "relotto-jesus".into();
+        r.title = "Arreglo <del> dictado".into();
+        assert_eq!(pane_detail(&r), "Claude · opus-5.5 · relotto-jesus");
+        assert_eq!(
+            chip_text(&r),
+            "<span class=\"cv-pane-t\"><em>Arreglo &lt;del&gt; dictado</em><small>Claude · opus-5.5 · relotto-jesus</small></span>"
+        );
+        assert_eq!(chip_tooltip(&r), "Arreglo <del> dictado — Claude · opus-5.5 · relotto-jesus");
+        r.account = "unknown".into();
+        assert_eq!(pane_detail(&r), "Claude · opus-5.5");
     }
     #[test]
     fn the_phone_keeps_its_pane_and_moves_on_when_it_closes() {
