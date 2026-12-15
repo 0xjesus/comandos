@@ -28,6 +28,7 @@ import 'dock.dart';
 import 'markdown.dart';
 import 'message_view.dart';
 import 'outbox_bubble.dart';
+import 'pane_extensions.dart';
 import 'pane_rows.dart';
 import 'queue_bar.dart';
 import 'pinned_scroll.dart';
@@ -142,6 +143,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     outbox: _outbox,
   );
   late final PaneTracker _panes = PaneTracker(session: session, connection: _connection);
+  late final PaneExtensions _ext = PaneExtensions(_connection);
   late final TermKeys _keys = TermKeys(connection: _connection);
   late final TextEditingController _text = TextEditingController(text: _drafts.get(session));
   final FocusNode _focus = FocusNode(debugLabel: 'cv-compose');
@@ -190,6 +192,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _chat.addListener(_onChatChanged);
     _outbox.addListener(_onOutboxChanged);
     _panes.addListener(_onPanes);
+    _ext.addListener(_onExt);
     _text.addListener(_onText);
     panePicks.addListener(_onPanePick);
     _outboxCount = _outboxHere();
@@ -228,6 +231,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _chat.removeListener(_onChatChanged);
     _outbox.removeListener(_onOutboxChanged);
     _panes.removeListener(_onPanes);
+    _ext.removeListener(_onExt);
+    _ext.dispose();
     _text.removeListener(_onText);
     panePicks.removeListener(_onPanePick);
     unawaited(_drafts.flush());
@@ -267,7 +272,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   // ---- Panes ---------------------------------------------------------------
 
+  void _onExt() {
+    if (mounted) setState(() {});
+  }
+
+  /// Cuenta · MCPs · Skills of [r] (the pane header's list on the desktop).
+  void _openAccount(PaneRow r) {
+    _ext.want(session, <PaneRow>[r], fresh: const Duration(minutes: 1));
+    unawaited(showPaneExtensions(context, r, _ext, session));
+  }
+
   void _onPanes() {
+    _ext.want(session, _panes.rows);
     final ({String pane, bool closed}) c = choosePane(_panes.rows, savedPanes[session] ?? '');
     if (c.closed) {
       final PaneRow? row = _panes.rows.where((PaneRow r) => r.pane == c.pane).firstOrNull;
@@ -736,7 +752,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           children: <Widget>[
             if (w.queue case final QueueBar bar)
               QueueBarView(bar: bar, onPrev: () => w.onPrev?.call(), onNext: () => w.onNext?.call()),
-            PaneChips(rows: rows, pane: pane, onSelect: _selectPane),
+            PaneChips(
+              rows: rows,
+              pane: pane,
+              onSelect: _selectPane,
+              summaryOf: (String p) => _ext.summary(session, p),
+              onAccount: _openAccount,
+            ),
             DockKeys(
               onKey: (DockKey k) => unawaited(_onKey(k)),
               ctrlArmed: _ctrlArmed,

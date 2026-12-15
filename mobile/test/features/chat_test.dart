@@ -19,6 +19,7 @@ import 'package:comandos_mobile/core/polling/app_visibility.dart';
 import 'package:comandos_mobile/features/chat/dock.dart';
 import 'package:comandos_mobile/features/chat/markdown.dart';
 import 'package:comandos_mobile/features/chat/outbox_bubble.dart';
+import 'package:comandos_mobile/features/chat/pane_extensions.dart';
 import 'package:comandos_mobile/features/chat/pane_rows.dart';
 import 'package:comandos_mobile/features/chat/session_view.dart';
 import 'package:comandos_mobile/features/chat/term_keys.dart';
@@ -239,6 +240,45 @@ void main() {
       ));
       expect(find.text('Arreglo del dictado'), findsOneWidget);
       expect(find.text('Claude · opus-5.5 · main'), findsOneWidget);
+    });
+
+    test('the account chip names account, MCPs and skills', () {
+      const PaneRow r = PaneRow(pane: '%5', agent: 'claude', account: 'main');
+      expect(acctChipText(r, null), 'main · MCPs · Skills');
+      final Map<String, Object?> s = <String, Object?>{
+        'ok': true,
+        'mcps': <String, Object?>{'on': 34, 'total': 40, 'down': <Object?>['a', 'b']},
+        'skills': <String, Object?>{'on': 136},
+      };
+      expect(acctChipText(r, s), 'main · 34/40 MCP · 136 skills');
+      expect(downCount(s), 2);
+      expect(extHarness(''), isFalse);
+    });
+
+    testWidgets('the account sheet lists the account, MCPs and skills', (WidgetTester tester) async {
+      const PaneRow r = PaneRow(pane: '%5', agent: 'claude', account: 'relotto-jesus', title: 'Dictado');
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: PaneExtensionsSheet(row: r, summary: <String, Object?>{
+            'ok': true,
+            'account': 'relotto-jesus',
+            'mcps': <String, Object?>{
+              'on': 1, 'total': 2,
+              'up': <Object?>[<String, Object?>{'name': 'gmail'}],
+              'down': <Object?>[<String, Object?>{'name': 'atlassian'}],
+            },
+            'skills': <String, Object?>{'on': 1, 'list': <Object?>[<String, Object?>{'name': 'humanamente'}]},
+          }),
+        ),
+      ));
+      expect(find.text('relotto-jesus'), findsOneWidget);
+      await tester.tap(find.text('MCPs 1/2'));
+      await tester.pumpAndSettle();
+      expect(find.text('atlassian'), findsOneWidget);
+      expect(find.text('gmail'), findsOneWidget);
+      await tester.tap(find.text('Skills 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('humanamente'), findsOneWidget);
     });
 
     test('collapsed view starts at the last answer', () {
@@ -494,7 +534,7 @@ void main() {
       expect(find.text('✎ Editar'), findsOneWidget);
 
       // Pane chips (a split) and the composer naming its target.
-      expect(find.text('Claude · fable-5.2'), findsNWidgets(2));
+      expect(find.text('Claude · fable-5.2', skipOffstage: false), findsNWidgets(2));
       expect(find.text('Escribe a 1 · Claude · fable-5.2…'), findsOneWidget);
       // The web's keys, in its order.
       final List<String> labels = <String>[
@@ -576,15 +616,15 @@ void main() {
       await pumpView(tester, agent: 'claude');
       expect(headLogo('claude'), findsOneWidget);
       // The pane chips carry their own.
-      expect(find.descendant(of: find.byType(PaneChips), matching: find.byType(UsageLogo)), findsNWidgets(2));
-      final Finder chip2 = find.byWidgetPredicate((Widget w) => w is PaneChip && w.number == 2);
+      expect(find.descendant(of: find.byType(PaneChips, skipOffstage: false), matching: find.byType(UsageLogo, skipOffstage: false), skipOffstage: false), findsNWidgets(2));
+      final Finder chip2 = find.byWidgetPredicate((Widget w) => w is PaneChip && w.number == 2, skipOffstage: false);
       await tester.ensureVisible(chip2);
       await tester.pump();
       await tester.tap(chip2);
       await settle(tester);
       expect(headLogo('codex'), findsOneWidget);
       expect(headLogo('claude'), findsNothing);
-      final Finder chip3 = find.byWidgetPredicate((Widget w) => w is PaneChip && w.number == 3);
+      final Finder chip3 = find.byWidgetPredicate((Widget w) => w is PaneChip && w.number == 3, skipOffstage: false);
       await tester.ensureVisible(chip3);
       await tester.pump();
       await tester.tap(chip3);
@@ -596,7 +636,7 @@ void main() {
 
     testWidgets('a pane chip switches what the chat reads and where it writes', (WidgetTester tester) async {
       await pumpView(tester);
-      final Finder chip2 = find.byWidgetPredicate((Widget w) => w is PaneChip && w.number == 2);
+      final Finder chip2 = find.byWidgetPredicate((Widget w) => w is PaneChip && w.number == 2, skipOffstage: false);
       await tester.ensureVisible(chip2);
       await tester.pump();
       await tester.tap(chip2);

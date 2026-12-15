@@ -474,8 +474,40 @@ impl App {
                 })
                 .collect()
         };
-        let signature = format!("{chosen}|{records:?}|{extra:?}");
-        if *self.chat.chips.borrow() == signature {
+        // The terminal's account chip for each pane: harness and account from the tab
+        // models, the MCP/skills summary from the same cache the pane header uses.
+        let session = key.split(':').next().unwrap_or(&key).to_owned();
+        let owner = self.t17.boxes.borrow().get(&key).cloned();
+        let ext: Vec<Option<(String, String, Option<Value>)>> = {
+            let models = self.t17.models.borrow();
+            let panes = models.get(&session).and_then(|v| v.get("panes")).and_then(Value::as_array).cloned().unwrap_or_default();
+            records
+                .iter()
+                .map(|(pane, _, _)| {
+                    let row = panes.iter().find(|p| p.get("pane").and_then(Value::as_str) == Some(pane.as_str()))?;
+                    let field = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+                    let harness = field("harness");
+                    if !app_t17_panes::CHIP_HARNESSES.contains(&harness.as_str()) {
+                        return None;
+                    }
+                    let account = field("hAcct");
+                    if let Some(owner) = &owner {
+                        self.want_chip(owner, pane, &harness, &account, app_t17_panes::CHIP_FRESH_SECONDS);
+                    }
+                    let summary = owner.as_ref().and_then(|o| {
+                        self.t17.chips.borrow().get(&app_t17_panes::chip_key(&o.session, pane)).map(|(_, v)| v.clone()).filter(|v| v["ok"] == true)
+                    });
+                    Some((harness, account, summary))
+                })
+                .collect()
+        };
+        let digest: Vec<String> = ext
+            .iter()
+            .map(|e| e.as_ref().map(|(h, a, s)| format!("{h}/{a}/{}", s.as_ref().map(|v| format!("{}{}{}", v["mcps"]["on"], v["mcps"]["total"], v["skills"]["on"])).unwrap_or_default())).unwrap_or_default())
+            .collect();
+        let signature = format!("{chosen}|{records:?}|{extra:?}|{digest:?}");
+        // An open account list keeps its chip: a rebuild would take its anchor away.
+        if *self.chat.chips.borrow() == signature || self.t17.chip_open.borrow().is_some() {
             return;
         }
         self.chat.chips.replace(signature);
@@ -488,7 +520,7 @@ impl App {
         }
         for (n, (pane, command, _)) in records.iter().enumerate() {
             let (title, account) = &extra[n];
-            let detail = chip_detail(n + 1, command, account);
+            let detail = chip_detail(n + 1, command, if ext[n].is_some() { "" } else { account });
             let chip = gtk::Button::new();
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
             if !title.is_empty() {
@@ -522,6 +554,29 @@ impl App {
                 }
             });
             view.chips.pack_start(&chip, false, false, 0);
+            // Account · MCP · skills, as in the terminal's pane header; a click opens
+            // the same list (Cuenta · MCPs · Skills).
+            if let (Some((harness, account, summary)), Some(owner)) = (&ext[n], &owner) {
+                let alias = Some(account.as_str()).filter(|a| !a.is_empty() && *a != "unknown" && matches!(harness.as_str(), "claude" | "codex" | "grok"));
+                let fg = self
+                    .applied_theme
+                    .borrow()
+                    .as_ref()
+                    .and_then(|t| t.values.get("fg").and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_else(|| "#ECECEC".into());
+                let keys = app_t17_panes::chip_button(alias, summary.as_ref(), self.english.get(), &fg);
+                keys.style_context().add_class("cv-acct");
+                keys.set_valign(gtk::Align::Center);
+                let weak = Rc::downgrade(self);
+                let owner_w = Rc::downgrade(owner);
+                let target = (records[n].0.clone(), harness.clone(), alias.unwrap_or_default().to_owned());
+                keys.connect_clicked(move |b| {
+                    if let (Some(app), Some(owner)) = (weak.upgrade(), owner_w.upgrade()) {
+                        app.chip_popover(b, &owner, &target.0, &target.1, &target.2);
+                    }
+                });
+                view.chips.pack_start(&keys, false, false, 0);
+            }
         }
         view.chips.show_all();
     }

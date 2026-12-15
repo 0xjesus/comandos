@@ -12,7 +12,7 @@ pub use web::{install, tab_agent, tab_detail, tab_pane};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-use super::{CatchCard, PaneRow, Verdict, chip_text, chip_tooltip, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
+use super::{CatchCard, PaneRow, Verdict, acct_chip, chip_text, chip_tooltip, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
 use comandos_web_view::escape::text as esc;
 use crate::components::web_support::*;
 use comandos_web_dom::port::*;
@@ -52,6 +52,10 @@ struct Chat {
     titled: RefCell<String>,
     /// Chips drawn in the dock (unchanged rows skip the DOM).
     chips: RefCell<String>,
+    /// `session|pane` → (when, MCP/skills summary) for the account chip, as the
+    /// terminal's pane header reads it (`/pane-extensions … summary=1`).
+    ext: RefCell<std::collections::HashMap<String, (f64, serde_json::Value)>>,
+    ext_busy: RefCell<std::collections::HashSet<String>>,
     /// `session|pane` last focused in the terminal frame for this phone.
     synced: RefCell<String>,
     /// The bubble being edited in place (only here; the agent never sees it). While it is
@@ -370,7 +374,39 @@ impl Chat {
         (pane, rows)
     }
     /// Big chips above the keys (every pane, one alone too: its title and account) and the composer naming its target.
-    fn chips(&self, pane: &str, rows: &[PaneRow]) {
+    /// Fetches the MCP/skills summary of each agent pane at most every 10 minutes.
+    fn want_ext(self: &Rc<Self>, session: &str, rows: &[PaneRow]) {
+        let now = js_sys::Date::now();
+        for r in rows.iter().filter(|r| ext_harness(&r.agent)) {
+            let key = format!("{session}|{}", r.pane);
+            if self.ext.borrow().get(&key).is_some_and(|(at, _)| now - at < 600_000.)
+                || !self.ext_busy.borrow_mut().insert(key.clone())
+            {
+                continue;
+            }
+            let enc = |v: &str| text(&invoke(&global("encodeURIComponent"), &[v.into()]).unwrap_or(JsValue::NULL));
+            let path = format!(
+                "/pane-extensions?session={}&pane={}&harness={}&account={}&summary=1",
+                enc(session),
+                enc(&r.pane),
+                enc(&r.agent),
+                enc(&r.account)
+            );
+            let me = self.clone();
+            spawn_local(async move {
+                let reply = request("GET", &path, JsValue::UNDEFINED).await;
+                me.ext_busy.borrow_mut().remove(&key);
+                let data = reply
+                    .ok()
+                    .filter(|r| number(&get(r, "status")) < 300.)
+                    .map(|r| to_json(&get(&r, "body")))
+                    .filter(|v| v["ok"] == true)
+                    .unwrap_or(serde_json::Value::Null);
+                me.ext.borrow_mut().insert(key, (js_sys::Date::now(), data));
+            });
+        }
+    }
+    fn chips(&self, session: &str, pane: &str, rows: &[PaneRow]) {
         let split = rows.len() > 1;
         // Chips on any width, a lone pane too: it names the conversation and the account.
         let html: String = if !rows.is_empty() {
@@ -385,8 +421,14 @@ impl Chat {
                         esc(&r.status),
                         i + 1,
                         comandos_web_view::command_sidebar::logo_mark(&r.agent),
-                        chip_text(r)
-                    )
+                        // The account goes in its own chip beside it.
+                        chip_text(&if ext_harness(&r.agent) { PaneRow { account: String::new(), ..r.clone() } } else { r.clone() })
+                    ) + &if ext_harness(&r.agent) {
+                        let summary = self.ext.borrow().get(&format!("{session}|{}", r.pane)).map(|(_, v)| v.clone()).unwrap_or_default();
+                        acct_chip(r, &summary)
+                    } else {
+                        String::new()
+                    }
                 })
                 .collect()
         } else {
@@ -480,7 +522,8 @@ impl Chat {
         }
         self.ticks.set(self.ticks.get().wrapping_add(1));
         let (pane, rows) = self.target(&session);
-        self.chips(&pane, &rows);
+        self.want_ext(&session, &rows);
+        self.chips(&session, &pane, &rows);
         self.sync(&session, &pane, rows.len() > 1);
         keyboard_key();
         // The header also shows over the terminal on phones; names and models change
@@ -1308,6 +1351,14 @@ pub fn install() -> Result<(), JsValue> {
             "more" => me.toggle_more(),
             _ => {}
         }
+        let ext = text(&get(&data, "cvExt"));
+        if !ext.is_empty() {
+            let session = text(&global("activeTerm"));
+            if !session.is_empty() {
+                let _ = invoke(&global("openPaneExtensions"), &[session.into(), ext.into(), text(&get(&data, "cvH")).into()]);
+            }
+            return Ok(JsValue::UNDEFINED);
+        }
         let pane = text(&get(&data, "cvPane"));
         if !pane.is_empty() {
             let session = text(&global("activeTerm"));
@@ -1475,6 +1526,34 @@ pub fn chip_text(row: &PaneRow) -> String {
     } else {
         format!("<span class=\"cv-pane-t\"><em>{}</em><small>{detail}</small></span>", esc(&row.title))
     }
+}
+/// Tools whose pane header shows the account · MCP · skills chip.
+pub fn ext_harness(agent: &str) -> bool {
+    matches!(agent, "claude" | "codex" | "grok" | "opencode" | "agy" | "omp" | "muse")
+}
+/// The terminal header's chip in the chat dock: account, MCPs and skills; a tap opens
+/// the pane's list (Cuenta · MCPs · Skills). `summary` is `/pane-extensions … summary=1`.
+pub fn acct_chip(row: &PaneRow, summary: &serde_json::Value) -> String {
+    use comandos_web_view::escape::text as esc;
+    let mut parts: Vec<String> = Vec::new();
+    if !row.account.is_empty() && row.account != "unknown" {
+        parts.push(format!("<em>{}</em>", esc(&row.account)));
+    }
+    let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
+    let down = summary["mcps"]["down"].as_array().map_or(0, Vec::len);
+    if summary["ok"] == true {
+        parts.push(format!("{}/{} MCP", n(&summary["mcps"]["on"]), n(&summary["mcps"]["total"])));
+        parts.push(format!("{} skills", n(&summary["skills"]["on"])));
+    } else {
+        parts.push("MCPs · Skills".into());
+    }
+    let warn = if down > 0 { format!("<i class=\"down\">⚠{down}</i>") } else { String::new() };
+    format!(
+        "<button type=\"button\" class=\"cv-acct\" data-cv-ext=\"{}\" data-cv-h=\"{}\" title=\"Cuenta, MCPs y skills de este pane\">{}{warn}</button>",
+        esc(&row.pane),
+        esc(&row.agent),
+        parts.join(" · ")
+    )
 }
 /// The whole chip text on hover (the title may be cut on screen).
 pub fn chip_tooltip(row: &PaneRow) -> String {
@@ -1928,6 +2007,17 @@ mod tests {
     }
     fn row(pane: &str, agent: &str, model: &str, active: bool) -> PaneRow {
         PaneRow { pane: pane.into(), agent: agent.into(), model: model.into(), active, ..PaneRow::default() }
+    }
+    #[test]
+    fn the_account_chip_shows_mcps_and_skills_and_opens_the_list() {
+        let mut r = row("%7", "claude", "", false);
+        r.account = "main".into();
+        let waiting = acct_chip(&r, &serde_json::Value::Null);
+        assert!(waiting.contains("data-cv-ext=\"%7\"") && waiting.contains("<em>main</em> · MCPs · Skills"), "{waiting}");
+        let s = serde_json::json!({"ok":true,"mcps":{"on":34,"total":40,"down":["a","b"]},"skills":{"on":136}});
+        let html = acct_chip(&r, &s);
+        assert!(html.contains("<em>main</em> · 34/40 MCP · 136 skills<i class=\"down\">⚠2</i>"), "{html}");
+        assert!(!ext_harness("") && ext_harness("codex"));
     }
     #[test]
     fn a_split_chip_names_its_conversation_and_account() {

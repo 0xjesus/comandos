@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../usage/usage_logos.dart';
+import 'pane_extensions.dart';
 import 'pane_rows.dart';
 
 /// The keys of `#cv-dock .cv-keys`, in the web's order (`chat_view.rs` `BARS`).
@@ -141,11 +142,17 @@ class DockKeys extends StatelessWidget {
 /// `.cv-panes`: one big chip per pane of a split (number, agent · model, state
 /// dot); the one this phone targets is brand-filled. Hidden without a split.
 class PaneChips extends StatelessWidget {
-  const PaneChips({super.key, required this.rows, required this.pane, required this.onSelect});
+  const PaneChips({super.key, required this.rows, required this.pane, required this.onSelect, this.summaryOf, this.onAccount});
 
   final List<PaneRow> rows;
   final String pane;
   final void Function(String pane) onSelect;
+
+  /// The MCP/skills summary of a pane, for its account chip.
+  final Map<String, Object?>? Function(String pane)? summaryOf;
+
+  /// Opens Cuenta · MCPs · Skills of a pane. Null: no account chips.
+  final void Function(PaneRow row)? onAccount;
 
   @override
   Widget build(BuildContext context) {
@@ -155,19 +162,32 @@ class PaneChips extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
+        // A handful of chips: all built, so the ones past the edge are ready to scroll to.
+        cacheExtent: 2000,
         itemCount: rows.length,
         separatorBuilder: (BuildContext context, int i) => const SizedBox(width: 6),
         itemBuilder: (BuildContext context, int i) {
           final PaneRow r = rows[i];
-          return PaneChip(
+          final bool acct = onAccount != null && extHarness(r.agent);
+          final Widget chip = PaneChip(
             key: ValueKey<String>(r.pane),
             number: i + 1,
-            label: paneDetail(r),
+            // The account goes in its own chip beside it.
+            label: acct ? paneLabel(r) : paneDetail(r),
             title: r.title,
             agent: r.agent,
             status: r.status,
             on: r.pane == pane,
             onTap: () => onSelect(r.pane),
+          );
+          if (!acct) return chip;
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              chip,
+              const SizedBox(width: 6),
+              AcctChip(key: ValueKey<String>('acct:${r.pane}'), row: r, summary: summaryOf?.call(r.pane), onTap: () => onAccount!(r)),
+            ],
           );
         },
       ),

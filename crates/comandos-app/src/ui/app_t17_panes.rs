@@ -1283,13 +1283,13 @@ fn account_default_model(home: &std::path::Path, account: &str) -> String {
         .unwrap_or_default()
 }
 /// CLIs whose panes get the header chip.
-const CHIP_HARNESSES: &[&str] = &["claude", "codex", "grok", "opencode", "agy", "omp", "muse"];
+pub(super) const CHIP_HARNESSES: &[&str] = &["claude", "codex", "grok", "opencode", "agy", "omp", "muse"];
 /// How long a chip summary stays fresh before the header asks the dashboard again. Each
 /// answer costs the dashboard seconds of work, so the list asks again when opened instead.
-const CHIP_FRESH_SECONDS: f64 = 600.0;
+pub(super) const CHIP_FRESH_SECONDS: f64 = 600.0;
 /// Opening the list refreshes a summary older than this.
 const CHIP_OPEN_FRESH_SECONDS: f64 = 60.0;
-fn chip_key(session: &str, pane: &str) -> String {
+pub(super) fn chip_key(session: &str, pane: &str) -> String {
     format!("{session}|{pane}")
 }
 fn now_seconds() -> f64 {
@@ -1307,7 +1307,7 @@ fn chip_digest(data: &Value) -> String {
 }
 /// The header chip (grill 7): account and extensions in one piece. Each part is named
 /// after the widths it shows at — `F` wide, `S` short, `D` just a dot — for `fit_keys`.
-fn chip_button(alias: Option<&str>, summary: Option<&Value>, english: bool, fg: &str) -> gtk::Button {
+pub(super) fn chip_button(alias: Option<&str>, summary: Option<&Value>, english: bool, fg: &str) -> gtk::Button {
     let button = gtk::Button::new();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     let part = |widget: gtk::Widget, tiers: &str| {
@@ -1392,7 +1392,7 @@ fn chip_button(alias: Option<&str>, summary: Option<&Value>, english: bool, fg: 
 }
 impl App {
     /// Asks the dashboard for a pane's chip summary when it has none or it went stale.
-    fn want_chip(self: &Rc<Self>, owner: &Rc<PaneOverlay>, pane: &str, harness: &str, account: &str, fresh: f64) {
+    pub(super) fn want_chip(self: &Rc<Self>, owner: &Rc<PaneOverlay>, pane: &str, harness: &str, account: &str, fresh: f64) {
         let key = chip_key(&owner.session, pane);
         let now = now_seconds();
         if self
@@ -1443,7 +1443,7 @@ impl App {
     }
     /// The chip's list: Cuenta · MCPs · Skills, built from the cached summary. Nothing
     /// web and no full extensions panel (Jesús, grill 7).
-    fn chip_popover(
+    pub(super) fn chip_popover(
         self: &Rc<Self>,
         chip: &gtk::Button,
         owner: &Rc<PaneOverlay>,
