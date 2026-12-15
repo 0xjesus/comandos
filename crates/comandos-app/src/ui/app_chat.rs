@@ -47,7 +47,7 @@ struct View {
     stack: gtk::Stack,
     web: webkit2gtk::WebView,
     title: gtk::Label,
-    chips: gtk::Box,
+    chips: gtk::FlowBox,
     toggle: gtk::Button,
     catch_key: gtk::Button,
 }
@@ -156,7 +156,7 @@ fn save_image(data_url: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Header: the session's name and, in a split, one chip per pane.
-fn build_head() -> (gtk::Box, gtk::Label, gtk::Box) {
+fn build_head() -> (gtk::Box, gtk::Label, gtk::FlowBox) {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     bar.style_context().add_class("cv-head");
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -164,10 +164,17 @@ fn build_head() -> (gtk::Box, gtk::Label, gtk::Box) {
     title.style_context().add_class("cv-title");
     title.set_xalign(0.);
     title.set_ellipsize(pango::EllipsizeMode::End);
-    let chips = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    // The chips wrap onto more rows instead of being cut: every one whole.
+    let chips = gtk::FlowBox::new();
+    chips.set_selection_mode(gtk::SelectionMode::None);
+    chips.set_homogeneous(false);
+    chips.set_max_children_per_line(24);
+    chips.set_column_spacing(6);
+    chips.set_row_spacing(6);
+    chips.set_valign(gtk::Align::Center);
     chips.style_context().add_class("cv-chips");
     head.pack_start(&title, false, false, 0);
-    head.pack_start(&chips, false, false, 0);
+    head.pack_start(&chips, true, true, 0);
     bar.pack_start(&ui::column::Column::new(&head, 780, 32), true, true, 0);
     (bar, title, chips)
 }
@@ -526,15 +533,17 @@ impl App {
             if !title.is_empty() {
                 let head = gtk::Label::new(Some(title));
                 head.style_context().add_class("cv-chip-title");
-                head.set_ellipsize(pango::EllipsizeMode::End);
-                head.set_max_width_chars(26);
+                head.set_line_wrap(true);
+                head.set_line_wrap_mode(pango::WrapMode::WordChar);
+                head.set_max_width_chars(40);
                 head.set_xalign(0.0);
                 column.pack_start(&head, false, false, 0);
             }
             let sub = gtk::Label::new(Some(&detail));
             sub.style_context().add_class(if title.is_empty() { "cv-chip-only" } else { "cv-chip-sub" });
-            sub.set_ellipsize(pango::EllipsizeMode::End);
-            sub.set_max_width_chars(34);
+            sub.set_line_wrap(true);
+            sub.set_line_wrap_mode(pango::WrapMode::WordChar);
+            sub.set_max_width_chars(40);
             sub.set_xalign(0.0);
             column.pack_start(&sub, false, false, 0);
             chip.add(&column);
@@ -553,7 +562,7 @@ impl App {
                     app.chat_tick(true);
                 }
             });
-            view.chips.pack_start(&chip, false, false, 0);
+            view.chips.insert(&chip, -1);
         }
         // One MCP/skills chip, for the pane being read, after the pane chips; a click
         // opens the terminal header's list (Cuenta · MCPs · Skills).
@@ -600,7 +609,7 @@ impl App {
                     app.chip_popover(b, &owner, &target.0, &target.1, &target.2);
                 }
             });
-            view.chips.pack_start(&keys, false, false, 0);
+            view.chips.insert(&keys, -1);
         }
         view.chips.show_all();
     }

@@ -1516,10 +1516,10 @@ body.chat-on .termpane{visibility:hidden}
 #cv-dock .cv-q-next{padding:0 18px;border:1px solid var(--brand);background:var(--brand);color:#fff}
 #cv-dock .cv-q-next:active{filter:brightness(.9)}
 #cv-dock .cv-queue button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-#cv-dock .cv-panes{display:flex;gap:6px;overflow-x:auto;padding:8px 8px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#cv-dock .cv-panes{display:flex;flex-wrap:wrap;gap:6px;max-height:30vh;overflow-y:auto;padding:8px 8px 2px;scrollbar-width:none}
 #cv-dock .cv-panes::-webkit-scrollbar{display:none}
 #cv-dock .cv-panes[hidden]{display:none}
-#cv-dock .cv-pane{flex:none;display:flex;align-items:center;gap:7px;min-height:44px;padding:0 15px;border:1px solid var(--line2);border-radius:999px;background:var(--bg);color:var(--dim);font:600 14px var(--sans);white-space:nowrap;cursor:pointer}
+#cv-dock .cv-pane{flex:0 1 auto;max-width:100%;display:flex;align-items:center;gap:7px;min-height:44px;padding:5px 15px;border:1px solid var(--line2);border-radius:22px;background:var(--bg);color:var(--dim);font:600 14px var(--sans);text-align:left;cursor:pointer}
 #cv-dock .cv-pane b{font:700 12px var(--mono);color:var(--faint)}
 #cv-dock .cv-pane i{flex:none;width:9px;height:9px;border-radius:50%;background:var(--line2)}
 #cv-dock .cv-pane i.waiting{background:var(--waiting)}
@@ -1529,12 +1529,12 @@ body.chat-on .termpane{visibility:hidden}
 #cv-dock .cv-pane[aria-pressed=true] b{color:#fff}
 #cv-dock .cv-pane[aria-pressed=true] i{box-shadow:0 0 0 2px #fff}
 #cv-dock .cv-pane-t{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;line-height:1.2}
-#cv-dock .cv-pane-t em{max-width:24ch;overflow:hidden;text-overflow:ellipsis;font-style:normal;font-weight:600;color:var(--text)}
-#cv-dock .cv-pane-t small{max-width:30ch;overflow:hidden;text-overflow:ellipsis;font:500 11.5px var(--sans);color:var(--dim)}
+#cv-dock .cv-pane-t em{overflow-wrap:anywhere;font-style:normal;font-weight:600;color:var(--text)}
+#cv-dock .cv-pane-t small{overflow-wrap:anywhere;font:500 11.5px var(--sans);color:var(--dim)}
 #cv-dock .cv-pane-t em+small{color:var(--faint)}
 #cv-dock .cv-pane[aria-pressed=true] .cv-pane-t em,#cv-dock .cv-pane[aria-pressed=true] .cv-pane-t small{color:#fff}
 #cv-dock .cv-pane[aria-pressed=true] .cv-pane-t em+small{opacity:.85}
-#cv-dock .cv-acct{flex:none;position:sticky;right:0;margin-left:auto;display:flex;align-items:center;min-height:44px;padding:0 12px;border:1px solid var(--line2);border-radius:12px;background:var(--panel);box-shadow:-10px 0 12px -4px var(--bg);color:var(--text);cursor:pointer;text-align:left}
+#cv-dock .cv-acct{flex:none;display:flex;align-items:center;min-height:44px;padding:0 12px;border:1px solid var(--line2);border-radius:12px;background:var(--panel);color:var(--text);cursor:pointer;text-align:left}
 #cv-dock .cv-acct .cv-pane-t em{font:600 12.5px var(--mono);max-width:none}
 #cv-dock .cv-acct i.down{margin-left:5px;font-style:normal;font-weight:700;color:var(--err,#F25F5C)}
 #cv-dock .cv-acct:hover,#cv-dock .cv-acct:focus-visible{border-color:var(--brand);outline:none}

@@ -160,16 +160,11 @@ class PaneChips extends StatelessWidget {
     final List<PaneRow> read = rows.where((PaneRow r) => r.pane == pane).toList();
     final PaneRow? current = read.isEmpty ? null : read.first;
     final bool acct = onAccount != null && current != null && extHarness(current.agent);
-    final Widget list = ListView.separated(
-      scrollDirection: Axis.horizontal,
-      padding: EdgeInsets.fromLTRB(8, 8, acct ? 4 : 8, 2),
-      // A handful of chips: all built, so the ones past the edge are ready to scroll to.
-      cacheExtent: 2000,
-      itemCount: rows.length,
-      separatorBuilder: (BuildContext context, int i) => const SizedBox(width: 6),
-      itemBuilder: (BuildContext context, int i) {
-        final PaneRow r = rows[i];
-        return PaneChip(
+    // Every chip whole, never cut: they wrap onto as many rows as they need,
+    // and only a very tall stack (many splits) scrolls.
+    final List<Widget> chips = <Widget>[
+      for (final (int i, PaneRow r) in rows.indexed)
+        PaneChip(
           key: ValueKey<String>(r.pane),
           number: i + 1,
           label: paneDetail(r),
@@ -178,24 +173,18 @@ class PaneChips extends StatelessWidget {
           status: r.status,
           on: r.pane == pane,
           onTap: () => onSelect(r.pane),
-          maxText: rows.length > 1 ? 132 : 210,
-        );
-      },
-    );
-    return SizedBox(
-      height: 56,
-      child: !acct
-          ? list
-          : Row(
-              children: <Widget>[
-                Expanded(child: list),
-                // One MCP/skills chip, for the pane being read, pinned at the end.
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 8, 8, 2),
-                  child: AcctChip(row: current, summary: summaryOf?.call(current.pane), onTap: () => onAccount!(current)),
-                ),
-              ],
-            ),
+        ),
+      if (acct) AcctChip(row: current, summary: summaryOf?.call(current.pane), onTap: () => onAccount!(current)),
+    ];
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .3),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
+        child: SizedBox(
+          width: double.infinity,
+          child: Wrap(spacing: 6, runSpacing: 6, children: chips),
+        ),
+      ),
     );
   }
 }
@@ -210,11 +199,7 @@ class PaneChip extends StatelessWidget {
     required this.status,
     required this.on,
     required this.onTap,
-    this.maxText = 210,
   });
-
-  /// Widest the text may grow: narrower in a split, so the next chip shows.
-  final double maxText;
 
   final int number;
   final String label;
@@ -244,10 +229,10 @@ class PaneChip extends StatelessWidget {
         on: on,
         face: on ? Orbita.brand : Orbita.bg,
         ink: on ? Colors.white : Orbita.dim,
-        radius: 999,
+        radius: 22,
         lip: 2,
         minHeight: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 15),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 5),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -269,27 +254,20 @@ class PaneChip extends StatelessWidget {
               const SizedBox(width: 6),
             ],
             if (title.isEmpty)
-              Text(label,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.dim))
+              Flexible(
+                child: Text(label,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.dim)),
+              )
             else
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxText),
+              Flexible(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(title,
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             fontFamily: Orbita.sans, fontSize: 13.5, height: 1.15, fontWeight: FontWeight.w700, color: on ? Colors.white : Orbita.text)),
                     Text(label,
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             fontFamily: Orbita.sans, fontSize: 11, height: 1.15, fontWeight: FontWeight.w500, color: on ? Colors.white70 : Orbita.dim)),
                   ],
