@@ -277,6 +277,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   /// Cuenta · MCPs · Skills of [r] (the pane header's list on the desktop).
+  /// The pane being read: its MCP/skills in the header, after model and account.
+  Widget? _headExt() {
+    final PaneRow? r = _panes.rows.where((PaneRow r) => r.pane == (_pane ?? '')).firstOrNull;
+    if (r == null || !extHarness(r.agent)) return null;
+    return AcctChip(row: r, summary: _ext.summary(session, r.pane), onTap: () => _openAccount(r));
+  }
+
   void _openAccount(PaneRow r) {
     _ext.want(session, <PaneRow>[r], fresh: const Duration(minutes: 1));
     unawaited(showPaneExtensions(context, r, _ext, session));
@@ -596,7 +603,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (!w.terminal)
-            _Head(title: w.title, subtitle: w.subtitle, agent: _agent, account: w.account, onPrev: w.onPrev, onNext: w.onNext),
+            _Head(title: w.title, subtitle: w.subtitle, agent: _agent, account: w.account, ext: _headExt(), onPrev: w.onPrev, onNext: w.onNext),
           Expanded(
             child: w.terminal
                 ? TerminalPane(session: session, pane: _pane, label: w.title)
@@ -832,8 +839,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 /// `#cv-head`: ‹ (40 px, radius 12) · centred bold title over the mono model
 /// line · ›, on `--panel` with a bottom rule.
 class _Head extends StatelessWidget {
-  const _Head({required this.title, this.subtitle, this.agent = '', this.account = '', this.onPrev, this.onNext});
+  const _Head({required this.title, this.subtitle, this.agent = '', this.account = '', this.ext, this.onPrev, this.onNext});
   final String title;
+
+  /// MCP/skills of the pane being read, tappable; after the account.
+  final Widget? ext;
   final String? subtitle;
 
   /// «signara»: after the model line, with a person mark (as the web's cv-head).
@@ -877,20 +887,18 @@ class _Head extends StatelessWidget {
                     style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w600, color: Orbita.text)),
                 if ((subtitle != null && subtitle!.isNotEmpty) || logo != null || account.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 1),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  // One line; the MCP part drops below only when it doesn't fit.
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
                       ?logo,
                       if (logo != null && subtitle != null && subtitle!.isNotEmpty) const SizedBox(width: 5),
                       if (subtitle != null && subtitle!.isNotEmpty)
-                        Flexible(
-                          child: Text(subtitle!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                  fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
-                        ),
+                        Text(subtitle!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
                       if (account.isNotEmpty) ...<Widget>[
                         const SizedBox(width: 8),
                         WebIcon(WebIcons.user, size: 11, color: Orbita.faint.withValues(alpha: .55)),
@@ -901,6 +909,7 @@ class _Head extends StatelessWidget {
                             style: const TextStyle(
                                 fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
                       ],
+                      if (ext case final Widget e) ...<Widget>[const SizedBox(width: 8), e],
                     ],
                   ),
                 ],

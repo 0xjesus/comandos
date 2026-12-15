@@ -56,6 +56,8 @@ struct Chat {
     /// terminal's pane header reads it (`/pane-extensions … summary=1`).
     ext: RefCell<std::collections::HashMap<String, (f64, serde_json::Value)>>,
     ext_busy: RefCell<std::collections::HashSet<String>>,
+    /// MCP/skills of the pane being read, shown in the header after the account.
+    ext_html: RefCell<String>,
     /// `session|pane` last focused in the terminal frame for this phone.
     synced: RefCell<String>,
     /// The bubble being edited in place (only here; the agent never sees it). While it is
@@ -409,7 +411,7 @@ impl Chat {
     fn chips(&self, session: &str, pane: &str, rows: &[PaneRow]) {
         let split = rows.len() > 1;
         // Chips on any width, a lone pane too: it names the conversation and the account.
-        let mut html: String = rows
+        let html: String = rows
             .iter()
             .enumerate()
             .map(|(i, r)| {
@@ -425,10 +427,23 @@ impl Chat {
                 )
             })
             .collect();
-        // One MCP/skills chip, for the pane being read, pinned at the row's end.
-        if let Some(r) = rows.iter().find(|r| r.pane == pane).filter(|r| ext_harness(&r.agent)) {
-            let summary = self.ext.borrow().get(&format!("{session}|{}", r.pane)).map(|(_, v)| v.clone()).unwrap_or_default();
-            html.push_str(&acct_chip(r, &summary));
+        // MCP/skills of the pane being read go to the header, after the account:
+        // the pane line keeps only the panes.
+        let ext = rows
+            .iter()
+            .find(|r| r.pane == pane)
+            .filter(|r| ext_harness(&r.agent))
+            .map(|r| {
+                let summary = self.ext.borrow().get(&format!("{session}|{}", r.pane)).map(|(_, v)| v.clone()).unwrap_or_default();
+                acct_chip(r, &summary)
+            })
+            .unwrap_or_default();
+        if *self.ext_html.borrow() != ext {
+            let slot = query(&id("cv-head"), ".cv-title span .cv-ext");
+            if truthy(&slot) {
+                let _ = set(&slot, "innerHTML", &ext.clone().into());
+            }
+            self.ext_html.replace(ext);
         }
         // Wide screens have no chips: the placeholder alone names the split it writes to.
         let target = rows
@@ -487,7 +502,7 @@ impl Chat {
         let name = Some(field(".lbl")).filter(|n| !n.is_empty()).unwrap_or(session);
         let _ = set(&query(&id("cv-head"), ".cv-title b"), "textContent", &name.into());
         // The tool's logo before «Codex · gpt-6-luna».
-        let _ = set(&query(&id("cv-head"), ".cv-title span"), "innerHTML", &format!("{logo}{}{account}", esc(&model)).into());
+        let _ = set(&query(&id("cv-head"), ".cv-title span"), "innerHTML", &format!("{logo}{}{account}<span class=\"cv-ext\">{}</span>", esc(&model), self.ext_html.borrow()).into());
     }
     fn show(self: &Rc<Self>, on: bool) {
         self.on.set(on);

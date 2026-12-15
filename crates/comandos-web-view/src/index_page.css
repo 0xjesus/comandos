@@ -1516,8 +1516,8 @@ body.chat-on .termpane{visibility:hidden}
 #cv-dock .cv-q-next{padding:0 18px;border:1px solid var(--brand);background:var(--brand);color:#fff}
 #cv-dock .cv-q-next:active{filter:brightness(.9)}
 #cv-dock .cv-queue button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-#cv-dock .cv-panes{display:flex;align-items:center;gap:5px;height:36px;overflow-x:auto;padding:0 8px;scrollbar-width:none}
-#cv-dock .cv-pane{flex:none;display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--line2);border-radius:999px;background:var(--panel2,var(--panel));color:var(--dim);font:600 12px var(--sans);white-space:nowrap;cursor:pointer}
+#cv-dock .cv-panes{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 8px 0}
+#cv-dock .cv-pane{flex:0 1 auto;max-width:100%;display:flex;align-items:center;gap:6px;min-height:28px;padding:3px 10px;border:1px solid var(--line2);border-radius:999px;background:var(--panel2,var(--panel));color:var(--dim);font:600 12px var(--sans);text-align:left;cursor:pointer}
 #cv-dock .cv-pane b{font:700 11px var(--mono);color:var(--faint)}
 #cv-dock .cv-pane i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--line2)}
 #cv-dock .cv-pane i.waiting{background:var(--waiting)}
@@ -1525,18 +1525,12 @@ body.chat-on .termpane{visibility:hidden}
 #cv-dock .cv-pane i.done{background:var(--done)}
 #cv-dock .cv-pane[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
 #cv-dock .cv-pane[aria-pressed=true] b{color:#fff}
-#cv-dock .cv-pane-t{display:flex;align-items:center;gap:6px;line-height:1}
+#cv-dock .cv-pane-t{display:flex;align-items:center;gap:6px;min-width:0;line-height:1.2}
 #cv-dock .cv-pane-t em{font-style:normal;font-weight:600;color:var(--text)}
 #cv-dock .cv-pane-t small{font:400 11.5px var(--sans);color:var(--dim)}
 #cv-dock .cv-pane-t em+small{display:none}
 #cv-dock .cv-pane[aria-pressed=true] .cv-pane-t em,#cv-dock .cv-pane[aria-pressed=true] .cv-pane-t small{color:#fff}
 #cv-dock .cv-pane .plogo{width:13px;height:13px}
-#cv-dock .cv-acct{flex:none;position:sticky;right:0;margin-left:auto;display:flex;align-items:center;height:28px;padding:0 9px;border:1px solid var(--line2);border-radius:999px;background:var(--panel2,var(--panel));box-shadow:-8px 0 8px -2px var(--bg);color:var(--text);cursor:pointer}
-#cv-dock .cv-acct .cv-pane-t em{font:700 11px var(--mono)}
-#cv-dock .cv-acct .cv-pane-t small{font-size:11px}
-#cv-dock .cv-acct .cv-pane-t em+small{display:inline}
-#cv-dock .cv-acct i.down{margin-left:4px;font-style:normal;font-weight:700;color:var(--err,#F25F5C)}
-#cv-dock .cv-acct:hover,#cv-dock .cv-acct:focus-visible{border-color:var(--brand);outline:none}
 #cv-dock .cv-panes::-webkit-scrollbar{display:none}
 #cv-dock .cv-panes[hidden]{display:none}
 #cv-dock .cv-compose{flex:none;display:flex;gap:8px;align-items:flex-end;padding:2px 8px calc(8px + env(safe-area-inset-bottom,0px))}
@@ -1715,6 +1709,15 @@ html body #tabbar .apptab :is(.tlogo,.fs-mk,.x){flex:none}
 .apptab .acct-i{width:10px;height:10px;flex:none;opacity:.55}
 html body #tabbar .apptab .mdl[hidden] + .acct{margin-left:auto}
 #cv-head .cv-title span .acct{display:inline-flex;align-items:center;gap:3px;margin-left:8px;flex:none}
+#cv-head .cv-title>span{flex-wrap:wrap}
+#cv-head .cv-ext:empty{display:none}
+#cv-head .cv-ext .cv-acct{display:inline-flex;width:auto;height:auto;margin-left:8px;padding:2px 0;border:0;border-radius:0;background:none;color:var(--dim);font:600 10px var(--mono);white-space:nowrap;cursor:pointer}
+#cv-head .cv-ext .cv-pane-t{display:inline-flex;align-items:center;gap:0}
+#cv-head .cv-ext em{font-style:normal;text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:2px}
+#cv-head .cv-ext small{font:inherit;color:var(--faint)}
+#cv-head .cv-ext small::before{content:" · "}
+#cv-head .cv-ext i.down{margin-left:3px;font-style:normal;font-weight:700;color:var(--err,#F25F5C)}
+#cv-head .cv-ext .cv-acct:hover em,#cv-head .cv-ext .cv-acct:focus-visible em{color:var(--text)}
 #cv-head .cv-title span .acct-i{width:11px;height:11px;flex:none;opacity:.55}
 /* «Calma total» + «En sombra» (30-nov-2026): los íconos de proyecto en penumbra, con su color;
    se iluminan en la pestaña abierta, al pasar el mouse y mientras su sesión trabaja. El tinte

@@ -96,30 +96,25 @@ class AcctChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final int down = downCount(summary);
     final (String top, String sub) = acctChipText(summary);
+    const TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint);
+    // Same weight as the model line beside it: a quiet, tappable «40/40 MCP · 255 skills».
     return Semantics(
       button: true,
       label: 'Cuenta, MCPs y skills de este pane',
       child: GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
-        child: Container(
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 9),
-          decoration: BoxDecoration(
-            color: Orbita.panel2,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: Orbita.line2),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Text(top, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: Orbita.text)),
+              Text(top, style: mono.copyWith(color: Orbita.dim, decoration: TextDecoration.underline, decorationColor: Orbita.line2)),
               if (down > 0) ...<Widget>[
-                const SizedBox(width: 4),
-                Text('⚠$down', style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w700, color: Orbita.err)),
+                const SizedBox(width: 3),
+                Text('⚠$down', style: mono.copyWith(color: Orbita.err, fontWeight: FontWeight.w700)),
               ],
-              const SizedBox(width: 6),
-              Text(sub, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: Orbita.dim)),
+              Text(' · $sub', style: mono),
             ],
           ),
         ),

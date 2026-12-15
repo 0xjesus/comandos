@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../usage/usage_logos.dart';
-import 'pane_extensions.dart';
 import 'pane_rows.dart';
 
 /// The keys of `#cv-dock .cv-keys`, in the web's order (`chat_view.rs` `BARS`).
@@ -157,42 +156,24 @@ class PaneChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (rows.isEmpty) return const SizedBox.shrink();
-    final List<PaneRow> read = rows.where((PaneRow r) => r.pane == pane).toList();
-    final PaneRow? current = read.isEmpty ? null : read.first;
-    final bool acct = onAccount != null && current != null && extHarness(current.agent);
-    // One slim line, always the same height: small pills with their whole text
-    // (the line scrolls sideways when they don't fit), MCP/skills at the end.
-    final Widget list = ListView.separated(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      cacheExtent: 2000,
-      itemCount: rows.length,
-      separatorBuilder: (BuildContext context, int i) => const SizedBox(width: 5),
-      itemBuilder: (BuildContext context, int i) {
-        final PaneRow r = rows[i];
-        return Center(
-          child: PaneChip(
-            key: ValueKey<String>(r.pane),
-            number: i + 1,
-            label: paneDetail(r),
-            title: r.title,
-            agent: r.agent,
-            status: r.status,
-            on: r.pane == pane,
-            onTap: () => onSelect(r.pane),
-          ),
-        );
-      },
-    );
-    return SizedBox(
-      height: 36,
-      child: Row(
+    // Small pills that wrap onto a second slim line only when they don't fit:
+    // no sideways scroll. MCP/skills live in the header.
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+      child: Wrap(
+        spacing: 5,
+        runSpacing: 5,
         children: <Widget>[
-          Expanded(child: list),
-          if (acct)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: AcctChip(row: current, summary: summaryOf?.call(current.pane), onTap: () => onAccount!(current)),
+          for (final (int i, PaneRow r) in rows.indexed)
+            PaneChip(
+              key: ValueKey<String>(r.pane),
+              number: i + 1,
+              label: paneDetail(r),
+              title: r.title,
+              agent: r.agent,
+              status: r.status,
+              on: r.pane == pane,
+              onTap: () => onSelect(r.pane),
             ),
         ],
       ),
@@ -239,8 +220,8 @@ class PaneChip extends StatelessWidget {
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
         child: Container(
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          constraints: const BoxConstraints(minHeight: 28),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
             color: on ? Orbita.brand : Orbita.panel2,
             borderRadius: BorderRadius.circular(999),
@@ -260,10 +241,12 @@ class PaneChip extends StatelessWidget {
               ],
               // The title alone: agent, model and account are in the header.
               if (title.isNotEmpty)
-                Text(title,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.text))
+                Flexible(
+                  child: Text(title,
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.text)),
+                )
               else
-                Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: on ? Colors.white : Orbita.dim)),
+                Flexible(child: Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: on ? Colors.white : Orbita.dim))),
             ],
           ),
         ),
