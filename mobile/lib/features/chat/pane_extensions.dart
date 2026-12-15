@@ -86,10 +86,7 @@ class PaneExtensions extends ChangeNotifier {
 
 /// The chip beside a pane chip.
 class AcctChip extends StatelessWidget {
-  const AcctChip({super.key, required this.row, required this.summary, required this.onTap, this.inset = false});
-
-  /// Inside the pane's own (brand) bar: a darker inset with white ink.
-  final bool inset;
+  const AcctChip({super.key, required this.row, required this.summary, required this.onTap});
 
   final PaneRow row;
   final Map<String, Object?>? summary;
@@ -102,31 +99,29 @@ class AcctChip extends StatelessWidget {
     return Semantics(
       button: true,
       label: 'Cuenta, MCPs y skills de este pane',
-      child: WebButton(
+      child: GestureDetector(
         onTap: onTap,
-        face: inset ? const Color(0x40000000) : Orbita.panel2,
-        ink: inset ? Colors.white : Orbita.text,
-        radius: 10,
-        lip: inset ? 0 : 2,
-        minHeight: inset ? 38 : 44,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(top,
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, fontWeight: FontWeight.w700, color: inset ? Colors.white : Orbita.text)),
-                if (down > 0) ...<Widget>[
-                  const SizedBox(width: 5),
-                  Text('⚠$down', style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: inset ? const Color(0xFFFFB4B0) : Orbita.err)),
-                ],
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            color: Orbita.panel2,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Orbita.line2),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(top, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: Orbita.text)),
+              if (down > 0) ...<Widget>[
+                const SizedBox(width: 4),
+                Text('⚠$down', style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w700, color: Orbita.err)),
               ],
-            ),
-            Text(sub, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: inset ? Colors.white70 : Orbita.dim)),
-          ],
+              const SizedBox(width: 6),
+              Text(sub, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: Orbita.dim)),
+            ],
+          ),
         ),
       ),
     );

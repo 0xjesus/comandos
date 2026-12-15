@@ -160,33 +160,41 @@ class PaneChips extends StatelessWidget {
     final List<PaneRow> read = rows.where((PaneRow r) => r.pane == pane).toList();
     final PaneRow? current = read.isEmpty ? null : read.first;
     final bool acct = onAccount != null && current != null && extHarness(current.agent);
-    // One full-width bar per pane, nothing cut. The pane being read carries its
-    // MCP/skills inside its own bar, on the right; only many splits scroll.
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .3),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            for (final (int i, PaneRow r) in rows.indexed) ...<Widget>[
-              if (i > 0) const SizedBox(height: 5),
-              PaneChip(
-                key: ValueKey<String>(r.pane),
-                number: i + 1,
-                label: paneDetail(r),
-                title: r.title,
-                agent: r.agent,
-                status: r.status,
-                on: r.pane == pane,
-                onTap: () => onSelect(r.pane),
-                trailing: acct && r.pane == current.pane
-                    ? AcctChip(row: current, summary: summaryOf?.call(current.pane), onTap: () => onAccount!(current), inset: true)
-                    : null,
-              ),
-            ],
-          ],
-        ),
+    // One slim line, always the same height: small pills with their whole text
+    // (the line scrolls sideways when they don't fit), MCP/skills at the end.
+    final Widget list = ListView.separated(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      cacheExtent: 2000,
+      itemCount: rows.length,
+      separatorBuilder: (BuildContext context, int i) => const SizedBox(width: 5),
+      itemBuilder: (BuildContext context, int i) {
+        final PaneRow r = rows[i];
+        return Center(
+          child: PaneChip(
+            key: ValueKey<String>(r.pane),
+            number: i + 1,
+            label: paneDetail(r),
+            title: r.title,
+            agent: r.agent,
+            status: r.status,
+            on: r.pane == pane,
+            onTap: () => onSelect(r.pane),
+          ),
+        );
+      },
+    );
+    return SizedBox(
+      height: 36,
+      child: Row(
+        children: <Widget>[
+          Expanded(child: list),
+          if (acct)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: AcctChip(row: current, summary: summaryOf?.call(current.pane), onTap: () => onAccount!(current)),
+            ),
+        ],
       ),
     );
   }
@@ -202,11 +210,7 @@ class PaneChip extends StatelessWidget {
     required this.status,
     required this.on,
     required this.onTap,
-    this.trailing,
   });
-
-  /// Shown at the bar's right end: the MCP/skills of the pane being read.
-  final Widget? trailing;
 
   final int number;
   final String label;
@@ -231,59 +235,37 @@ class PaneChip extends StatelessWidget {
     final Widget? logo = agentMark(agent);
     return Semantics(
       selected: on,
-      child: WebButton(
+      child: GestureDetector(
         onTap: onTap,
-        on: on,
-        face: on ? Orbita.brand : Orbita.bg,
-        ink: on ? Colors.white : Orbita.dim,
-        radius: 14,
-        lip: 2,
-        minHeight: 44,
-        padding: EdgeInsets.fromLTRB(14, 5, trailing == null ? 14 : 5, 5),
-        child: Row(
-          children: <Widget>[
-            Container(
-              width: 9,
-              height: 9,
-              decoration: BoxDecoration(
-                color: dot,
-                shape: BoxShape.circle,
-                boxShadow: on ? const <BoxShadow>[BoxShadow(color: Colors.white, spreadRadius: 2)] : null,
-              ),
-            ),
-            const SizedBox(width: 7),
-            Text('$number',
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700, color: on ? Colors.white : Orbita.faint)),
-            const SizedBox(width: 7),
-            if (logo != null) ...<Widget>[
-              logo,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: on ? Orbita.brand : Orbita.panel2,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: on ? Orbita.brand : Orbita.line2),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
               const SizedBox(width: 6),
+              Text('$number',
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: on ? Colors.white : Orbita.faint)),
+              const SizedBox(width: 6),
+              if (logo != null) ...<Widget>[
+                SizedBox(width: 13, height: 13, child: FittedBox(child: logo)),
+                const SizedBox(width: 5),
+              ],
+              // The title alone: agent, model and account are in the header.
+              if (title.isNotEmpty)
+                Text(title,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.text))
+              else
+                Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: on ? Colors.white : Orbita.dim)),
             ],
-            if (title.isEmpty)
-              Expanded(
-                child: Text(label,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.dim)),
-              )
-            else
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(title,
-                        style: TextStyle(
-                            fontFamily: Orbita.sans, fontSize: 13.5, height: 1.15, fontWeight: FontWeight.w700, color: on ? Colors.white : Orbita.text)),
-                    Text(label,
-                        style: TextStyle(
-                            fontFamily: Orbita.sans, fontSize: 11, height: 1.15, fontWeight: FontWeight.w500, color: on ? Colors.white70 : Orbita.dim)),
-                  ],
-                ),
-              ),
-            if (trailing case final Widget t) ...<Widget>[
-              const SizedBox(width: 8),
-              t,
-            ],
-          ],
+          ),
         ),
       ),
     );

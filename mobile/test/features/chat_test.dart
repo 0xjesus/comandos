@@ -232,14 +232,14 @@ void main() {
       expect(paneDetail(rows.last), 'Terminal');
     });
 
-    testWidgets('the chip shows the title over the detail', (WidgetTester tester) async {
+    testWidgets('the chip shows the title; the detail is in the header', (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
           body: PaneChip(number: 1, label: 'Claude · opus-5.5 · main', title: 'Arreglo del dictado', status: 'done', on: false, onTap: () {}),
         ),
       ));
       expect(find.text('Arreglo del dictado'), findsOneWidget);
-      expect(find.text('Claude · opus-5.5 · main'), findsOneWidget);
+      expect(find.text('Claude · opus-5.5 · main'), findsNothing);
     });
 
     test('the MCP chip names MCPs and skills', () {

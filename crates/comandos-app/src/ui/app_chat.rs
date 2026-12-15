@@ -533,19 +533,17 @@ impl App {
             if !title.is_empty() {
                 let head = gtk::Label::new(Some(title));
                 head.style_context().add_class("cv-chip-title");
-                head.set_line_wrap(true);
-                head.set_line_wrap_mode(pango::WrapMode::WordChar);
-                head.set_max_width_chars(40);
                 head.set_xalign(0.0);
                 column.pack_start(&head, false, false, 0);
             }
-            let sub = gtk::Label::new(Some(&detail));
-            sub.style_context().add_class(if title.is_empty() { "cv-chip-only" } else { "cv-chip-sub" });
-            sub.set_line_wrap(true);
-            sub.set_line_wrap_mode(pango::WrapMode::WordChar);
-            sub.set_max_width_chars(40);
-            sub.set_xalign(0.0);
-            column.pack_start(&sub, false, false, 0);
+            // The title alone, one line: agent, model and account are in the tooltip
+            // and in the pane's own header.
+            if title.is_empty() {
+                let sub = gtk::Label::new(Some(&detail));
+                sub.style_context().add_class("cv-chip-only");
+                sub.set_xalign(0.0);
+                column.pack_start(&sub, false, false, 0);
+            }
             chip.add(&column);
             chip.style_context().add_class("cv-chip");
             if *pane == chosen {
@@ -581,7 +579,6 @@ impl App {
                 None => ("MCPs".into(), "Skills".into(), 0),
             };
             let keys = gtk::Button::new();
-            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let head = gtk::Label::new(None);
             let esc = |t: &str| glib::markup_escape_text(t).to_string();
             head.set_markup(&if down > 0 {
@@ -594,9 +591,10 @@ impl App {
             let sub = gtk::Label::new(Some(&sub));
             sub.style_context().add_class("cv-chip-sub");
             sub.set_xalign(0.0);
-            column.pack_start(&head, false, false, 0);
-            column.pack_start(&sub, false, false, 0);
-            keys.add(&column);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            line.pack_start(&head, false, false, 0);
+            line.pack_start(&sub, false, false, 0);
+            keys.add(&line);
             keys.style_context().add_class("cv-chip");
             keys.style_context().add_class("cv-acct");
             keys.set_can_focus(false);

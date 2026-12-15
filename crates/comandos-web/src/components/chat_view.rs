@@ -409,21 +409,13 @@ impl Chat {
     fn chips(&self, session: &str, pane: &str, rows: &[PaneRow]) {
         let split = rows.len() > 1;
         // Chips on any width, a lone pane too: it names the conversation and the account.
-        // One full-width bar per pane; the pane being read carries its MCP/skills
-        // chip right after it, which the grid puts at the right end of its bar.
-        let html: String = rows
+        let mut html: String = rows
             .iter()
             .enumerate()
             .map(|(i, r)| {
                 let on = r.pane == pane;
-                let acct = if on && ext_harness(&r.agent) {
-                    let summary = self.ext.borrow().get(&format!("{session}|{}", r.pane)).map(|(_, v)| v.clone()).unwrap_or_default();
-                    acct_chip(r, &summary)
-                } else {
-                    String::new()
-                };
                 format!(
-                    "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\" title=\"{}\"><i class=\"{}\"></i><b>{}</b>{}{}</button>{acct}",
+                    "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\" title=\"{}\"><i class=\"{}\"></i><b>{}</b>{}{}</button>",
                     esc(&r.pane),
                     esc(&chip_tooltip(r)),
                     esc(&r.status),
@@ -433,6 +425,11 @@ impl Chat {
                 )
             })
             .collect();
+        // One MCP/skills chip, for the pane being read, pinned at the row's end.
+        if let Some(r) = rows.iter().find(|r| r.pane == pane).filter(|r| ext_harness(&r.agent)) {
+            let summary = self.ext.borrow().get(&format!("{session}|{}", r.pane)).map(|(_, v)| v.clone()).unwrap_or_default();
+            html.push_str(&acct_chip(r, &summary));
+        }
         // Wide screens have no chips: the placeholder alone names the split it writes to.
         let target = rows
             .iter()
