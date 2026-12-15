@@ -160,29 +160,32 @@ class PaneChips extends StatelessWidget {
     final List<PaneRow> read = rows.where((PaneRow r) => r.pane == pane).toList();
     final PaneRow? current = read.isEmpty ? null : read.first;
     final bool acct = onAccount != null && current != null && extHarness(current.agent);
-    // Every chip whole, never cut: they wrap onto as many rows as they need,
-    // and only a very tall stack (many splits) scrolls.
-    final List<Widget> chips = <Widget>[
-      for (final (int i, PaneRow r) in rows.indexed)
-        PaneChip(
-          key: ValueKey<String>(r.pane),
-          number: i + 1,
-          label: paneDetail(r),
-          title: r.title,
-          agent: r.agent,
-          status: r.status,
-          on: r.pane == pane,
-          onTap: () => onSelect(r.pane),
-        ),
-      if (acct) AcctChip(row: current, summary: summaryOf?.call(current.pane), onTap: () => onAccount!(current)),
-    ];
+    // One full-width bar per pane, nothing cut. The pane being read carries its
+    // MCP/skills inside its own bar, on the right; only many splits scroll.
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .3),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
-        child: SizedBox(
-          width: double.infinity,
-          child: Wrap(spacing: 6, runSpacing: 6, children: chips),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (final (int i, PaneRow r) in rows.indexed) ...<Widget>[
+              if (i > 0) const SizedBox(height: 5),
+              PaneChip(
+                key: ValueKey<String>(r.pane),
+                number: i + 1,
+                label: paneDetail(r),
+                title: r.title,
+                agent: r.agent,
+                status: r.status,
+                on: r.pane == pane,
+                onTap: () => onSelect(r.pane),
+                trailing: acct && r.pane == current.pane
+                    ? AcctChip(row: current, summary: summaryOf?.call(current.pane), onTap: () => onAccount!(current), inset: true)
+                    : null,
+              ),
+            ],
+          ],
         ),
       ),
     );
@@ -199,7 +202,11 @@ class PaneChip extends StatelessWidget {
     required this.status,
     required this.on,
     required this.onTap,
+    this.trailing,
   });
+
+  /// Shown at the bar's right end: the MCP/skills of the pane being read.
+  final Widget? trailing;
 
   final int number;
   final String label;
@@ -229,12 +236,11 @@ class PaneChip extends StatelessWidget {
         on: on,
         face: on ? Orbita.brand : Orbita.bg,
         ink: on ? Colors.white : Orbita.dim,
-        radius: 22,
+        radius: 14,
         lip: 2,
         minHeight: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 5),
+        padding: EdgeInsets.fromLTRB(14, 5, trailing == null ? 14 : 5, 5),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Container(
               width: 9,
@@ -254,12 +260,12 @@ class PaneChip extends StatelessWidget {
               const SizedBox(width: 6),
             ],
             if (title.isEmpty)
-              Flexible(
+              Expanded(
                 child: Text(label,
                     style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.dim)),
               )
             else
-              Flexible(
+              Expanded(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -273,6 +279,10 @@ class PaneChip extends StatelessWidget {
                   ],
                 ),
               ),
+            if (trailing case final Widget t) ...<Widget>[
+              const SizedBox(width: 8),
+              t,
+            ],
           ],
         ),
       ),
