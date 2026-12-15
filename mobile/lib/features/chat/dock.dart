@@ -149,7 +149,7 @@ class PaneChips extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (rows.length < 2) return const SizedBox.shrink();
+    if (rows.isEmpty) return const SizedBox.shrink();
     return SizedBox(
       height: 56,
       child: ListView.separated(

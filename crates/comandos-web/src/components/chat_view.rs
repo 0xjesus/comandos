@@ -369,11 +369,11 @@ impl Chat {
         }
         (pane, rows)
     }
-    /// Big chips above the keys (phones, splits only) and the composer naming its target.
+    /// Big chips above the keys (every pane, one alone too: its title and account) and the composer naming its target.
     fn chips(&self, pane: &str, rows: &[PaneRow]) {
         let split = rows.len() > 1;
-        // Chips on any width with a split (the APK shows them always): one tap picks it.
-        let html: String = if split {
+        // Chips on any width, a lone pane too: it names the conversation and the account.
+        let html: String = if !rows.is_empty() {
             rows.iter()
                 .enumerate()
                 .map(|(i, r)| {

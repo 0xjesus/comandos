@@ -483,7 +483,7 @@ impl App {
         for child in view.chips.children() {
             view.chips.remove(&child);
         }
-        if records.len() < 2 {
+        if records.is_empty() {
             return;
         }
         for (n, (pane, command, _)) in records.iter().enumerate() {
