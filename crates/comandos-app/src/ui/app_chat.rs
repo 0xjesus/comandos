@@ -167,7 +167,8 @@ fn build_head() -> (gtk::Box, gtk::Label, gtk::FlowBox) {
     // The chips wrap onto more rows instead of being cut: every one whole.
     let chips = gtk::FlowBox::new();
     chips.set_selection_mode(gtk::SelectionMode::None);
-    chips.set_homogeneous(false);
+    // Every chip the same width, so the panes read as equals.
+    chips.set_homogeneous(true);
     chips.set_max_children_per_line(24);
     chips.set_column_spacing(6);
     chips.set_row_spacing(6);
@@ -534,6 +535,10 @@ impl App {
                 let head = gtk::Label::new(Some(title));
                 head.style_context().add_class("cv-chip-title");
                 head.set_xalign(0.0);
+                // A long title wraps inside its chip, so one title doesn't widen them all.
+                head.set_line_wrap(true);
+                head.set_line_wrap_mode(pango::WrapMode::WordChar);
+                head.set_max_width_chars(26);
                 column.pack_start(&head, false, false, 0);
             }
             // The title alone, one line: agent, model and account are in the tooltip

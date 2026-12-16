@@ -156,26 +156,50 @@ class PaneChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (rows.isEmpty) return const SizedBox.shrink();
-    // Small pills that wrap onto a second slim line only when they don't fit:
-    // no sideways scroll. MCP/skills live in the header.
+    // Equal pills in equal columns: as many per line as fit at 150px or more,
+    // the next ones on a second line; a long title wraps inside its pill, never
+    // a sideways scroll. MCP/skills live in the header.
+    final List<Widget> chips = <Widget>[
+      for (final (int i, PaneRow r) in rows.indexed)
+        PaneChip(
+          key: ValueKey<String>(r.pane),
+          number: i + 1,
+          label: paneDetail(r),
+          title: r.title,
+          agent: r.agent,
+          status: r.status,
+          on: r.pane == pane,
+          onTap: () => onSelect(r.pane),
+        ),
+    ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
-      child: Wrap(
-        spacing: 5,
-        runSpacing: 5,
-        children: <Widget>[
-          for (final (int i, PaneRow r) in rows.indexed)
-            PaneChip(
-              key: ValueKey<String>(r.pane),
-              number: i + 1,
-              label: paneDetail(r),
-              title: r.title,
-              agent: r.agent,
-              status: r.status,
-              on: r.pane == pane,
-              onTap: () => onSelect(r.pane),
-            ),
-        ],
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints box) {
+          const double gap = 5;
+          final int fit = box.maxWidth.isFinite ? ((box.maxWidth + gap) / (150 + gap)).floor() : chips.length;
+          final int cols = fit.clamp(1, chips.length);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              for (int at = 0; at < chips.length; at += cols)
+                Padding(
+                  padding: EdgeInsets.only(top: at == 0 ? 0 : gap),
+                  child: IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        for (int k = 0; k < cols; k++) ...<Widget>[
+                          if (k > 0) const SizedBox(width: gap),
+                          Expanded(child: at + k < chips.length ? chips[at + k] : const SizedBox.shrink()),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -224,11 +248,10 @@ class PaneChip extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
             color: on ? Orbita.brand : Orbita.panel2,
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(14),
             border: Border.all(color: on ? Orbita.brand : Orbita.line2),
           ),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
               const SizedBox(width: 6),
