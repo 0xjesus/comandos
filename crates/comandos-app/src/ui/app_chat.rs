@@ -407,7 +407,7 @@ impl App {
         let work = move || {
             // Base64 of 16-bit 16 kHz audio: 4 characters per 3 bytes, 32 000 bytes a second.
             let seconds = (audio.len() as u64 * 3 / 4) / 32_000;
-            let answer = match dash.post("/stt", &json!({"audio": audio, "format": "wav"}), Duration::from_secs(60 + seconds)) {
+            let answer = match dash.post("/stt", &json!({"audio": audio, "format": "wav"}), Duration::from_secs(60 + 2 * seconds)) {
                 Ok((200, body)) => json!({"id": id, "text": body["text"].as_str().unwrap_or("")}),
                 Ok((_, body)) => json!({"id": id, "error": body["error"].as_str().unwrap_or("Tu computadora no pudo transcribir.")}),
                 Err(_) => json!({"id": id, "error": "No pude llegar al servidor de ComandOS para transcribir."}),

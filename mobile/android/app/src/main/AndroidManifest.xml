@@ -85,6 +85,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- A chat dictation keeps hearing with the screen off (DictationService). -->
+        <service
+            android:name=".DictationService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"/>
+
         <!-- Android Auto: each session is a conversation the car reads aloud and
              answers by voice (CarReplyReceiver). No car UI of our own. -->
         <service

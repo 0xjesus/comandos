@@ -314,6 +314,15 @@ fn reject(status: u16, message: &'static str, close: bool) -> http::Response<Out
     response(reply, close)
 }
 
+/// Transcribing an hour of dictation with Whisper on a CPU takes about as long as
+/// the audio itself: `/stt` gets two hours. Every other route keeps the
+/// transport's limit.
+const SLOW_HANDLER: Duration = Duration::from_secs(2 * 60 * 60);
+
+fn slow_route(path: &str) -> bool {
+    path == "/stt"
+}
+
 async fn body_bytes(mut body: Incoming, length: usize) -> Result<Bytes, ()> {
     let mut bytes = Vec::with_capacity(length);
     while let Some(frame) = body.frame().await {
@@ -518,7 +527,9 @@ async fn dispatch(
             return reject(503, "Tablero ocupado", true);
         };
         budget = Some(permit);
-        let raw = match timeout(state.config.limits.body_timeout, body_bytes(body, length)).await {
+        // A long dictation's audio takes a while to arrive over a phone's network.
+        let body_wait = if slow_route(parts.uri.path()) { Duration::from_secs(600) } else { state.config.limits.body_timeout };
+        let raw = match timeout(body_wait, body_bytes(body, length)).await {
             Ok(Ok(raw)) => raw,
             _ => return reject(400, "JSON invalido", true),
         };
@@ -549,13 +560,14 @@ async fn dispatch(
         body: raw_body,
         internal_producer,
     };
+    let slow = slow_route(request.target.split('?').next().unwrap_or_default());
     let future =
         match std::panic::catch_unwind(AssertUnwindSafe(|| (state.config.handler)(request))) {
             Ok(future) => future,
             Err(_) => return reject(500, "Error interno del tablero", true),
         };
     let result = timeout(
-        state.config.limits.handler_timeout,
+        if slow { SLOW_HANDLER } else { state.config.limits.handler_timeout },
         AssertUnwindSafe(future).catch_unwind(),
     )
     .await;

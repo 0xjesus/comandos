@@ -193,6 +193,12 @@ class NativeChannel implements NotificationPlatform {
 
   Future<void> stopCarCall() => _call<void>('carStop');
 
+  /// Keeps a chat dictation hearing with the screen off or another app in
+  /// front (a microphone foreground service). False when Android refused.
+  Future<bool> startDictation() async => await _call<bool>('dictationStart') ?? false;
+
+  Future<void> stopDictation() => _call<void>('dictationStop');
+
   void Function(String text, bool last)? _onWake;
   void Function(String why)? _onWakeError;
 

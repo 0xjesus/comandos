@@ -262,7 +262,7 @@
     draw();
     let text = "";
     try {
-      text = ((await api.stt(audio.wav, 30000 + audio.seconds * 1000)) || "").trim();
+      text = ((await api.stt(audio.wav, 60000 + audio.seconds * 2000)) || "").trim();
     } catch (e) {
       if (mine !== job) return;
       phase = "idle";

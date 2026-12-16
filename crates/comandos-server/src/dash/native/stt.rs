@@ -33,7 +33,8 @@ const MODEL_URL: &str =
 const MODEL_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
 const MODEL_BYTES: u64 = 574_041_195;
 /// Diez minutos de audio, el tope de una toma del Modo auto.
-const MAX_SECONDS: usize = 600;
+/// An hour of dictation (the phone records up to 60 minutes).
+const MAX_SECONDS: usize = 3700;
 const RATE: u32 = 16_000;
 /// Palabras que el dictado suele traer y Whisper escribiría mal sin pista.
 /// Whisper follows a prompt written as natural sentences in the language spoken far
@@ -140,7 +141,7 @@ pub fn decode(audio: &[u8], format: &str) -> Result<Vec<f32>, &'static str> {
             mono.push(frame.iter().sum::<f32>() / channels as f32);
         }
         if mono.len() > cap {
-            return Err("La grabación pasa de 10 minutos");
+            return Err("La grabación pasa de una hora");
         }
     }
     Ok(resample(&mono, rate))
@@ -236,8 +237,48 @@ fn transcribe(
     language: &str,
     prompt: &str,
 ) -> Result<String, &'static str> {
-    transcribe_with(ctx, samples, language, prompt, threads(), true)
+    // One window at a time: fed a long take whole, whisper.cpp skipped more than
+    // half of a 5-minute dictation. Each piece is under 30 s and is read whole.
+    let mut text = Vec::new();
+    for piece in pieces(samples) {
+        let said = transcribe_with(ctx, &samples[piece], language, prompt, threads(), true)?;
+        if !said.is_empty() {
+            text.push(said);
+        }
+    }
+    Ok(text.join(" "))
 }
+
+/// Cuts [samples] into pieces of at most [PIECE_MAX] seconds, each ending at
+/// the quietest 30 ms between [PIECE_MIN] and [PIECE_MAX] (a pause, not a word).
+pub fn pieces(samples: &[f32]) -> Vec<std::ops::Range<usize>> {
+    let rate = RATE as usize;
+    let (min, max, frame) = (PIECE_MIN * rate, PIECE_MAX * rate, rate * 3 / 100);
+    let mut out = Vec::new();
+    let mut start = 0;
+    while samples.len() - start > max {
+        let mut cut = start + max;
+        let mut quietest = f32::MAX;
+        let mut at = start + min;
+        while at + frame <= start + max {
+            let f = &samples[at..at + frame];
+            let rms = (f.iter().map(|x| x * x).sum::<f32>() / frame as f32).sqrt();
+            if rms < quietest {
+                quietest = rms;
+                cut = at + frame / 2;
+            }
+            at += frame;
+        }
+        out.push(start..cut);
+        start = cut;
+    }
+    if start < samples.len() {
+        out.push(start..samples.len());
+    }
+    out
+}
+const PIECE_MIN: usize = 18;
+const PIECE_MAX: usize = 28;
 
 /// Encoder frames for [samples] (50 per second), with margin; 1500 = the full 30 s
 /// window. Whisper encodes the whole window even for a short phrase, and that
@@ -286,13 +327,17 @@ fn transcribe_with(
     };
     state.full(params, audio).map_err(|_| "Whisper falló")?;
     let mut text = String::new();
+    // A ghost line («Subtítulos realizados por la comunidad de Amara.org») in a
+    // pause drops that line only: it never takes the rest of the take with it.
     for segment in state.as_iter() {
-        if let Ok(s) = segment.to_str_lossy() {
+        if let Ok(s) = segment.to_str_lossy()
+            && !hallucination(&s)
+        {
+            text.push(' ');
             text.push_str(&s);
         }
     }
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    Ok(if hallucination(&text) { String::new() } else { text })
+    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
@@ -417,6 +462,29 @@ mod tests {
         assert_eq!(language(Some("en")), Some("en"));
         assert_eq!(language(Some("auto")), Some("auto"));
         assert_eq!(language(Some("xx; rm")), None);
+    }
+
+    #[test]
+    fn a_long_take_is_cut_at_pauses_into_whole_windows() {
+        let rate = RATE as usize;
+        assert_eq!(pieces(&vec![0.1; 20 * rate]), vec![0..20 * rate]);
+        // Five minutes of speech with a pause every 22 s.
+        let mut take = vec![0.1f32; 300 * rate];
+        for pause in (22..300).step_by(22) {
+            take[pause * rate..pause * rate + rate / 2].fill(0.0);
+        }
+        let cuts = pieces(&take);
+        assert_eq!(cuts.first().unwrap().start, 0);
+        assert_eq!(cuts.last().unwrap().end, take.len());
+        for w in cuts.windows(2) {
+            assert_eq!(w[0].end, w[1].start, "no gap, no overlap");
+        }
+        for c in &cuts {
+            assert!(c.len() <= PIECE_MAX * rate, "{c:?}");
+            if c.end != take.len() {
+                assert_eq!(take[c.end], 0.0, "cut in the pause: {c:?}");
+            }
+        }
     }
 
     #[test]

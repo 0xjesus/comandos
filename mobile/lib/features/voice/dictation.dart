@@ -96,7 +96,7 @@ class DictationController extends ChangeNotifier {
     NowMs now = systemNowMs,
     TimerFactory timer = systemTimer,
     Future<void> Function(Duration d)? delay,
-    this.maxDuration = const Duration(minutes: 20),
+    this.maxDuration = const Duration(minutes: 60),
     this.retryDelays = const <Duration>[Duration(seconds: 1), Duration(seconds: 3)],
   })  : _recorder = recorder,
         _transcribe = transcribe,
@@ -649,6 +649,15 @@ class DictationController extends ChangeNotifier {
         return;
       }
       final String heard = text.trim();
+      if (heard.isEmpty && await _long(take)) {
+        // A long take that came back empty is a transcriber failure, not
+        // silence: the recording stays for a retry, never deleted.
+        take.message = 'No salió texto de una grabación larga. La grabación sigue aquí: reintenta.';
+        take.send = false;
+        _pending.add(take);
+        job.finish(DictationFailed(take, take.message!, null));
+        return;
+      }
       if (heard.isEmpty) {
         await _forget(take);
         _notices[take.owner] = 'No se oyó nada.';
@@ -669,6 +678,15 @@ class DictationController extends ChangeNotifier {
       if (!job.handed.isCompleted) job.handed.complete();
       if (identical(_turns[take.owner], job.handed.future)) _turns.remove(take.owner);
       notifyListeners();
+    }
+  }
+
+  /// More than about 15 seconds of audio (AAC at 32 kbit/s, WAV at 32 kB/s).
+  static Future<bool> _long(PendingTake take) async {
+    try {
+      return await File(take.path).length() > (take.path.endsWith('.wav') ? 480000 : 60000);
+    } catch (_) {
+      return false;
     }
   }
 

@@ -9,6 +9,7 @@ import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/outbox/drafts.dart';
+import '../../core/platform/native_channel.dart';
 import 'audio_out.dart';
 import 'dictation.dart';
 import 'openai_client.dart';
@@ -94,14 +95,15 @@ Future<String> desktopTranscribe(ComandosApi api, String path, SttLanguage langu
   }
   if (audio.length > kMaxDesktopAudioBytes) throw const OpenAiException(OpenAiErrorKind.desktopFailed);
   final bool wav = path.endsWith('.wav');
-  // Whisper runs faster than real time; this covers the upload and a busy desktop.
+  // Whisper on the desktop's CPU takes about as long as the audio; twice that
+  // plus a minute covers the upload and a take queued behind another.
   final int seconds = audio.length ~/ (wav ? 32000 : 4000);
   try {
     return await api.transcribe(
       audio: audio,
       format: wav ? 'wav' : 'm4a',
       language: language.name,
-      timeout: Duration(seconds: 30 + seconds),
+      timeout: Duration(seconds: 60 + 2 * seconds),
       cancel: abort,
     );
   } on ServerException catch (e) {
@@ -166,9 +168,15 @@ class VoiceServices {
       },
       beforeRecord: () async {
         await speech.stop(); // recording stops read-aloud first
+        // The microphone keeps hearing with the screen off or another app in
+        // front: without it Android records silence and a long take loses its end.
+        if (Platform.isAndroid) await NativeChannel.instance.startDictation();
         await holdFocusForRecording();
       },
-      afterRecord: releaseAudioFocus,
+      afterRecord: () async {
+        if (Platform.isAndroid) await NativeChannel.instance.stopDictation();
+        await releaseAudioFocus();
+      },
       silenceSeconds: () => settings.value.silenceSeconds,
     );
     TtsOptions tts() => TtsOptions(model: settings.value.ttsModel, voice: settings.value.effectiveVoice);

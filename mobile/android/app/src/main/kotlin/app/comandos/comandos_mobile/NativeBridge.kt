@@ -243,6 +243,11 @@ class NativeBridge :
                 result.success(null)
             }
             "watchRunning" -> result.success(WatchService.isRunning)
+            "dictationStart" -> result.success(DictationService.start(context))
+            "dictationStop" -> {
+                DictationService.stop(context)
+                result.success(null)
+            }
             "carStart" -> result.success(CarService.start(context))
             // The steering wheel's buttons go to the app that played last:
             // a moment of silence takes them back (only while the call runs).

@@ -393,7 +393,7 @@ void main() {
     expect(calls, 1);
   });
 
-  test('a tapped dictation never ends on a pause; only the tap or the 20-minute cap', () async {
+  test('a tapped dictation never ends on a pause; only the tap or the 60-minute cap', () async {
     final Future<DictationOutcome> f = await record('s1');
     void level(double db) => rec.levelsCtl.add(db);
     // Ten minutes of talking with pauses of up to 8 s: still recording.
@@ -410,7 +410,7 @@ void main() {
     expect(await f, isA<DictationText>());
 
     final Future<DictationOutcome> g = await record('s1');
-    await clock.elapse(const Duration(minutes: 19));
+    await clock.elapse(const Duration(minutes: 59));
     expect(d.phase, DictationPhase.recording);
     await clock.elapse(const Duration(minutes: 1));
     await settle();
