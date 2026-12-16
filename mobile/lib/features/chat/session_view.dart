@@ -284,6 +284,16 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     return AcctChip(row: r, summary: _ext.summary(session, r.pane), onTap: () => _openAccount(r));
   }
 
+  /// «2 · Respuesta a Juna en Teams»: the whole title of the pane being read, in a split.
+  String _headSplit() {
+    final List<PaneRow> rows = _panes.rows;
+    if (rows.length < 2) return '';
+    final int at = rows.indexWhere((PaneRow r) => r.pane == (_pane ?? ''));
+    if (at < 0) return '';
+    final PaneRow r = rows[at];
+    return '${at + 1} · ${r.title.isNotEmpty ? r.title : paneDetail(r)}';
+  }
+
   void _openAccount(PaneRow r) {
     _ext.want(session, <PaneRow>[r], fresh: const Duration(minutes: 1));
     unawaited(showPaneExtensions(context, r, _ext, session));
@@ -603,7 +613,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (!w.terminal)
-            _Head(title: w.title, subtitle: w.subtitle, agent: _agent, account: w.account, ext: _headExt(), onPrev: w.onPrev, onNext: w.onNext),
+            _Head(title: w.title, subtitle: w.subtitle, agent: _agent, account: w.account, ext: _headExt(), split: _headSplit(), onPrev: w.onPrev, onNext: w.onNext),
           Expanded(
             child: w.terminal
                 ? TerminalPane(session: session, pane: _pane, label: w.title)
@@ -839,7 +849,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 /// `#cv-head`: ‹ (40 px, radius 12) · centred bold title over the mono model
 /// line · ›, on `--panel` with a bottom rule.
 class _Head extends StatelessWidget {
-  const _Head({required this.title, this.subtitle, this.agent = '', this.account = '', this.ext, this.onPrev, this.onNext});
+  const _Head({required this.title, this.subtitle, this.agent = '', this.account = '', this.ext, this.split = '', this.onPrev, this.onNext});
+
+  /// In a split, «1 · the whole title» of the pane being read; its pill shows one word.
+  final String split;
   final String title;
 
   /// MCP/skills of the pane being read, tappable; after the account.
@@ -912,6 +925,13 @@ class _Head extends StatelessWidget {
                       if (ext case final Widget e) ...<Widget>[const SizedBox(width: 8), e],
                     ],
                   ),
+                ],
+                if (split.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 3),
+                  Text(split,
+                      key: const ValueKey<String>('head-split'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: Orbita.text)),
                 ],
               ],
             ),

@@ -12,7 +12,7 @@ pub use web::{install, tab_agent, tab_detail, tab_pane};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-use super::{CatchCard, PaneRow, Verdict, acct_chip, chip_text, chip_tooltip, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
+use super::{CatchCard, PaneRow, Verdict, acct_chip, chip_tooltip, pane_detail, pill_text, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
 use comandos_web_view::escape::text as esc;
 use crate::components::web_support::*;
 use comandos_web_dom::port::*;
@@ -58,6 +58,8 @@ struct Chat {
     ext_busy: RefCell<std::collections::HashSet<String>>,
     /// MCP/skills of the pane being read, shown in the header after the account.
     ext_html: RefCell<String>,
+    /// «1 · the whole title» of the pane being read, in a split (header line).
+    split_text: RefCell<String>,
     /// `session|pane` last focused in the terminal frame for this phone.
     synced: RefCell<String>,
     /// The bubble being edited in place (only here; the agent never sees it). While it is
@@ -423,7 +425,7 @@ impl Chat {
                     esc(&r.status),
                     i + 1,
                     comandos_web_view::command_sidebar::logo_mark(&r.agent),
-                    chip_text(r)
+                    pill_text(r)
                 )
             })
             .collect();
@@ -438,6 +440,20 @@ impl Chat {
                 acct_chip(r, &summary)
             })
             .unwrap_or_default();
+        // The pills carry one word each; the header names the pane read, whole.
+        let whole = rows
+            .iter()
+            .position(|r| r.pane == pane)
+            .filter(|_| split)
+            .map(|i| format!("{} · {}", i + 1, if rows[i].title.is_empty() { pane_detail(&rows[i]) } else { rows[i].title.clone() }))
+            .unwrap_or_default();
+        if *self.split_text.borrow() != whole {
+            let slot = query(&id("cv-head"), ".cv-title span .cv-split");
+            if truthy(&slot) {
+                let _ = set(&slot, "textContent", &whole.clone().into());
+            }
+            self.split_text.replace(whole);
+        }
         if *self.ext_html.borrow() != ext {
             let slot = query(&id("cv-head"), ".cv-title span .cv-ext");
             if truthy(&slot) {
@@ -502,7 +518,7 @@ impl Chat {
         let name = Some(field(".lbl")).filter(|n| !n.is_empty()).unwrap_or(session);
         let _ = set(&query(&id("cv-head"), ".cv-title b"), "textContent", &name.into());
         // The tool's logo before «Codex · gpt-6-luna».
-        let _ = set(&query(&id("cv-head"), ".cv-title span"), "innerHTML", &format!("{logo}{}{account}<span class=\"cv-ext\">{}</span>", esc(&model), self.ext_html.borrow()).into());
+        let _ = set(&query(&id("cv-head"), ".cv-title span"), "innerHTML", &format!("{logo}{}{account}<span class=\"cv-ext\">{}</span><span class=\"cv-split\">{}</span>", esc(&model), self.ext_html.borrow(), esc(&self.split_text.borrow())).into());
     }
     fn show(self: &Rc<Self>, on: bool) {
         self.on.set(on);
@@ -1538,6 +1554,31 @@ pub fn chip_text(row: &PaneRow) -> String {
         format!("<span class=\"cv-pane-t\"><em>{}</em><small>{detail}</small></span>", esc(&row.title))
     }
 }
+/// A split pill's text: one short word (escaped HTML); the whole title is in the header.
+pub fn pill_text(row: &PaneRow) -> String {
+    use comandos_web_view::escape::text as esc;
+    format!("<span class=\"cv-pane-t\"><em>{}</em></span>", esc(&pane_word(row)))
+}
+/// Words that never name a split on their own.
+const FILLER: &[&str] = &[
+    "de", "del", "la", "las", "el", "los", "en", "con", "para", "por", "a", "al", "y", "o", "u", "un", "una", "unos", "unas", "que", "se", "su", "sus",
+    "lo", "le", "mi", "tu", "es", "the", "of", "and", "to", "for", "in", "on", "with",
+];
+/// One short word for a split's pill: the first name-like word after the first
+/// (a capital, as in «Respuesta a Juna en Teams» → «Juna»), else the first word
+/// that isn't filler; no title: the tool («Claude», «Terminal»). Same rule as the app.
+pub fn pane_word(row: &PaneRow) -> String {
+    let words: Vec<&str> = row
+        .title
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty() && !FILLER.contains(&w.to_lowercase().as_str()))
+        .collect();
+    let Some(first) = words.first() else {
+        return pane_detail(row).split(" · ").next().unwrap_or_default().to_owned();
+    };
+    words.iter().skip(1).find(|w| w.chars().next().is_some_and(char::is_uppercase)).unwrap_or(first).to_string()
+}
 /// Tools whose pane header shows the account · MCP · skills chip.
 pub fn ext_harness(agent: &str) -> bool {
     matches!(agent, "claude" | "codex" | "grok" | "opencode" | "agy" | "omp" | "muse")
@@ -2026,6 +2067,21 @@ mod tests {
         let html = acct_chip(&r, &s);
         assert!(html.contains("<em>34/40 MCP<i class=\"down\">⚠2</i></em><small>136 skills</small>"), "{html}");
         assert!(!ext_harness("") && ext_harness("codex"));
+    }
+    #[test]
+    fn a_pill_names_its_split_with_one_word() {
+        let mut r = row("%7", "claude", "claude-opus-5-5", false);
+        assert_eq!(pane_word(&r), "Claude");
+        for (title, word) in [
+            ("Respuesta a Juna en Teams", "Juna"),
+            ("Matriz de notificaciones para feature testing", "Matriz"),
+            ("«Video» de reportería v3", "Video"),
+        ] {
+            r.title = title.into();
+            assert_eq!(pane_word(&r), word);
+        }
+        r.title = "<b>Hola</b>".into();
+        assert_eq!(pill_text(&r), "<span class=\"cv-pane-t\"><em>b&gt;Hola&lt;/b</em></span>");
     }
     #[test]
     fn a_split_chip_names_its_conversation_and_account() {

@@ -138,8 +138,30 @@ class DockKeys extends StatelessWidget {
   }
 }
 
-/// `.cv-panes`: one big chip per pane of a split (number, agent · model, state
-/// dot); the one this phone targets is brand-filled. Hidden without a split.
+/// Words that never name a split on their own.
+const Set<String> _filler = <String>{
+  'de', 'del', 'la', 'las', 'el', 'los', 'en', 'con', 'para', 'por', 'a', 'al', 'y', 'o', 'u', 'un', 'una', 'unos',
+  'unas', 'que', 'se', 'su', 'sus', 'lo', 'le', 'mi', 'tu', 'es', 'the', 'of', 'and', 'to', 'for', 'in', 'on', 'with',
+};
+
+/// One short word for a split's pill: the first name-like word after the first
+/// (a capital, as in «Respuesta a Juna en Teams» → «Juna»), else the first word
+/// that isn't filler; no title: the tool («Claude», «Terminal»).
+String paneWord(PaneRow r) {
+  final List<String> words = r.title
+      .split(RegExp(r'\s+'))
+      .map((String w) => w.replaceAll(RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true), ''))
+      .where((String w) => w.isNotEmpty && !_filler.contains(w.toLowerCase()))
+      .toList();
+  if (words.isEmpty) return paneDetail(r).split(' · ').first;
+  for (final String w in words.skip(1)) {
+    if (w[0] != w[0].toLowerCase()) return w;
+  }
+  return words.first;
+}
+
+/// `.cv-panes`: one equal pill per pane of a split (state dot, number, tool mark,
+/// one word); the one this phone targets is brand-filled.
 class PaneChips extends StatelessWidget {
   const PaneChips({super.key, required this.rows, required this.pane, required this.onSelect, this.summaryOf, this.onAccount});
 
@@ -156,16 +178,16 @@ class PaneChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (rows.isEmpty) return const SizedBox.shrink();
-    // Equal pills in equal columns: as many per line as fit at 150px or more,
-    // the next ones on a second line; a long title wraps inside its pill, never
-    // a sideways scroll. MCP/skills live in the header.
+    // Equal pills in equal columns, one short word each: as many per line as fit
+    // at 96px or more, the next ones on a second line, never a sideways scroll.
+    // The whole title of the pane being read is in the header.
     final List<Widget> chips = <Widget>[
       for (final (int i, PaneRow r) in rows.indexed)
         PaneChip(
           key: ValueKey<String>(r.pane),
           number: i + 1,
           label: paneDetail(r),
-          title: r.title,
+          title: paneWord(r),
           agent: r.agent,
           status: r.status,
           on: r.pane == pane,
@@ -177,7 +199,7 @@ class PaneChips extends StatelessWidget {
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints box) {
           const double gap = 5;
-          final int fit = box.maxWidth.isFinite ? ((box.maxWidth + gap) / (150 + gap)).floor() : chips.length;
+          final int fit = box.maxWidth.isFinite ? ((box.maxWidth + gap) / (96 + gap)).floor() : chips.length;
           final int cols = fit.clamp(1, chips.length);
           return Column(
             mainAxisSize: MainAxisSize.min,
@@ -252,6 +274,7 @@ class PaneChip extends StatelessWidget {
             border: Border.all(color: on ? Orbita.brand : Orbita.line2),
           ),
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
               Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
               const SizedBox(width: 6),
@@ -262,14 +285,14 @@ class PaneChip extends StatelessWidget {
                 SizedBox(width: 13, height: 13, child: FittedBox(child: logo)),
                 const SizedBox(width: 5),
               ],
-              // The title alone: agent, model and account are in the header.
-              if (title.isNotEmpty)
-                Flexible(
-                  child: Text(title,
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.text)),
-                )
-              else
-                Flexible(child: Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: on ? Colors.white : Orbita.dim))),
+              // One word; the whole title, agent, model and account are in the header.
+              Flexible(
+                child: Text(title.isNotEmpty ? title : label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.text)),
+              ),
             ],
           ),
         ),

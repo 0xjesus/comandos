@@ -232,13 +232,21 @@ void main() {
       expect(paneDetail(rows.last), 'Terminal');
     });
 
-    testWidgets('the chip shows the title; the detail is in the header', (WidgetTester tester) async {
+    test('a pill names its split with one word', () {
+      String w(String t, [String agent = 'claude']) => paneWord(PaneRow(pane: '%1', agent: agent, title: t));
+      expect(w('Respuesta a Juna en Teams'), 'Juna');
+      expect(w('Matriz de notificaciones para feature testing'), 'Matriz');
+      expect(w('«Video» de reportería v3'), 'Video');
+      expect(w('', ''), 'Terminal');
+    });
+
+    testWidgets('the pill shows one word; the whole title is in the header', (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
-          body: PaneChip(number: 1, label: 'Claude · opus-5.5 · main', title: 'Arreglo del dictado', status: 'done', on: false, onTap: () {}),
+          body: PaneChip(number: 1, label: 'Claude · opus-5.5 · main', title: 'Dictado', status: 'done', on: false, onTap: () {}),
         ),
       ));
-      expect(find.text('Arreglo del dictado'), findsOneWidget);
+      expect(find.text('Dictado'), findsOneWidget);
       expect(find.text('Claude · opus-5.5 · main'), findsNothing);
     });
 
@@ -532,8 +540,10 @@ void main() {
       expect(find.text('Copiar'), findsWidgets);
       expect(find.text('✎ Editar'), findsOneWidget);
 
-      // Pane chips (a split) and the composer naming its target.
-      expect(find.text('Claude · fable-5.2', skipOffstage: false), findsNWidgets(2));
+      // Pane pills (a split: one word each), the header naming the pane read, and
+      // the composer naming its target.
+      expect(find.text('Claude', skipOffstage: false), findsNWidgets(2));
+      expect(find.byKey(const ValueKey<String>('head-split')), findsOneWidget);
       expect(find.text('Escribe a 1 · Claude · fable-5.2…'), findsOneWidget);
       // The web's keys, in its order.
       final List<String> labels = <String>[

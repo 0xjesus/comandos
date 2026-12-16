@@ -82,6 +82,27 @@ fn pane_label(n: usize, command: &str) -> String {
     format!("{n} · {what}")
 }
 
+/// Words that never name a split on their own.
+const FILLER: &[&str] = &[
+    "de", "del", "la", "las", "el", "los", "en", "con", "para", "por", "a", "al", "y", "o", "u", "un", "una", "unos", "unas", "que", "se", "su", "sus",
+    "lo", "le", "mi", "tu", "es", "the", "of", "and", "to", "for", "in", "on", "with",
+];
+
+/// One short word for a split's chip: the first name-like word after the first
+/// (a capital, as in «Respuesta a Juna en Teams» → «Juna»), else the first word
+/// that isn't filler; no title: what runs there. Same rule as the web and the app.
+fn pane_word(title: &str, command: &str) -> String {
+    let words: Vec<&str> = title
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty() && !FILLER.contains(&w.to_lowercase().as_str()))
+        .collect();
+    let Some(first) = words.first() else {
+        return pane_label(0, command).trim_start_matches("0 · ").to_owned();
+    };
+    words.iter().skip(1).find(|w| w.chars().next().is_some_and(char::is_uppercase)).unwrap_or(first).to_string()
+}
+
 /// «1 · Claude · relotto-jesus»: the pane's number, what runs there and its account.
 fn chip_detail(n: usize, command: &str, account: &str) -> String {
     let label = pane_label(n, command);
@@ -523,6 +544,20 @@ impl App {
         for child in view.chips.children() {
             view.chips.remove(&child);
         }
+        // The header names the session and, in a split, the whole title of the pane read.
+        let session = self.chat_target();
+        let whole = records
+            .iter()
+            .position(|(p, _, _)| *p == chosen)
+            .filter(|_| records.len() > 1)
+            .map(|n| {
+                let (title, account) = &extra[n];
+                let what = if title.is_empty() { chip_detail(n + 1, &records[n].1, account) } else { format!("{} · {title}", n + 1) };
+                format!("{} — {what}", self.chat_title(&session))
+            })
+            .unwrap_or_else(|| self.chat_title(&session));
+        view.title.set_text(&whole);
+        view.title.set_tooltip_text(Some(&whole));
         if records.is_empty() {
             return;
         }
@@ -531,24 +566,11 @@ impl App {
             let detail = chip_detail(n + 1, command, account);
             let chip = gtk::Button::new();
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            if !title.is_empty() {
-                let head = gtk::Label::new(Some(title));
-                head.style_context().add_class("cv-chip-title");
-                head.set_xalign(0.0);
-                // A long title wraps inside its chip, so one title doesn't widen them all.
-                head.set_line_wrap(true);
-                head.set_line_wrap_mode(pango::WrapMode::WordChar);
-                head.set_max_width_chars(26);
-                column.pack_start(&head, false, false, 0);
-            }
-            // The title alone, one line: agent, model and account are in the tooltip
-            // and in the pane's own header.
-            if title.is_empty() {
-                let sub = gtk::Label::new(Some(&detail));
-                sub.style_context().add_class("cv-chip-only");
-                sub.set_xalign(0.0);
-                column.pack_start(&sub, false, false, 0);
-            }
+            // One word for the pane, «1 · Juna»; the whole title is in the header.
+            let head = gtk::Label::new(Some(&format!("{} · {}", n + 1, pane_word(title, command))));
+            head.style_context().add_class("cv-chip-title");
+            head.set_ellipsize(pango::EllipsizeMode::End);
+            column.pack_start(&head, false, false, 0);
             chip.add(&column);
             chip.style_context().add_class("cv-chip");
             if *pane == chosen {
@@ -870,6 +892,12 @@ mod tests {
         assert_eq!(pane_label(3, "htop"), "3 · htop");
     }
 
+    #[test]
+    fn a_chip_names_its_split_with_one_word() {
+        assert_eq!(pane_word("Respuesta a Juna en Teams", "claude"), "Juna");
+        assert_eq!(pane_word("Matriz de notificaciones para feature testing", "claude"), "Matriz");
+        assert_eq!(pane_word("", "codex"), "Codex");
+    }
     #[test]
     fn chip_detail_names_the_account() {
         assert_eq!(chip_detail(2, "claude", "relotto-jesus"), "2 · Claude · relotto-jesus");
