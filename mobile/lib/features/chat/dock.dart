@@ -177,7 +177,8 @@ class PaneChips extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (rows.isEmpty) return const SizedBox.shrink();
+    // Only in a split: a lone pane is the session itself, named in the header.
+    if (rows.length < 2) return const SizedBox.shrink();
     // Equal pills in equal columns, one short word each: as many per line as fit
     // at 96px or more, the next ones on a second line, never a sideways scroll.
     // The whole title of the pane being read is in the header.

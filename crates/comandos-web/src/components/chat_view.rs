@@ -412,9 +412,10 @@ impl Chat {
     }
     fn chips(&self, session: &str, pane: &str, rows: &[PaneRow]) {
         let split = rows.len() > 1;
-        // Chips on any width, a lone pane too: it names the conversation and the account.
+        // Pills only in a split: a lone pane is the session itself, named in the header.
         let html: String = rows
             .iter()
+            .filter(|_| split)
             .enumerate()
             .map(|(i, r)| {
                 let on = r.pane == pane;

@@ -561,7 +561,8 @@ impl App {
         if records.is_empty() {
             return;
         }
-        for (n, (pane, command, _)) in records.iter().enumerate() {
+        // Pane chips only in a split: a lone pane is the session itself.
+        for (n, (pane, command, _)) in records.iter().enumerate().filter(|_| records.len() > 1) {
             let (title, account) = &extra[n];
             let detail = chip_detail(n + 1, command, account);
             let chip = gtk::Button::new();
