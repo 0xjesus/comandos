@@ -54,7 +54,7 @@ class Outbox extends ChangeNotifier {
         _newId = newId ?? (() => const Uuid().v4());
 
   /// Longest accepted message. Longer text is refused, never truncated.
-  static const int maxChars = 20000;
+  static const int maxChars = 200000;
 
   /// Legacy `/send` silently truncates above this; we refuse instead.
   static const int legacyMaxChars = 4000;

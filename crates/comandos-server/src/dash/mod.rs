@@ -452,7 +452,8 @@ pub fn limits() -> Limits {
         connections: 256,
         websockets: 64,
         header_bytes: 64 * 1024,
-        buffered_wire_bytes: 20_000_000 + 64 * 1024,
+        // Room for one 3-hour dictation (~58 MB of base64 audio) on /stt.
+        buffered_wire_bytes: 100_000_000 + 64 * 1024,
         header_timeout: Duration::from_secs(30),
         body_timeout: Duration::from_secs(30),
         handler_timeout: Duration::from_secs(120),

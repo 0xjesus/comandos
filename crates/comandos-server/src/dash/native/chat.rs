@@ -29,7 +29,9 @@ const TAIL: u64 = 1536 * 1024;
 /// taking them. The window grows (×4) until it holds [`MAX_MESSAGES`], up to this.
 const MAX_TAIL: u64 = 24 * 1024 * 1024;
 pub(super) const MAX_MESSAGES: usize = 80;
-const MAX_TEXT: usize = 6000;
+/// Far above any message a person sends (a 3-hour dictation is ~130 000
+/// characters): the rendered chat shows a dictation whole, never cut.
+const MAX_TEXT: usize = 400_000;
 /// Inspecting processes is the expensive part; a pane keeps its transcript while its pid does.
 const PATH_TTL: Duration = Duration::from_secs(20);
 

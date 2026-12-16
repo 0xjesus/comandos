@@ -55,7 +55,7 @@ pub const FILE: &str = "session-messages.json";
 /// Recibos que se conservan (los más recientes).
 pub const KEEP: usize = 512;
 /// Tope del texto, en caracteres (el de `/paste`).
-pub const MAX_CHARS: usize = 20_000;
+pub const MAX_CHARS: usize = 200_000;
 /// Pausa entre el pegado y el Enter: la TUI termina de procesar el pegado.
 const ENTER_PAUSE: Duration = Duration::from_millis(200);
 
@@ -354,7 +354,7 @@ fn parse(data: &Map<String, Value>) -> Result<Message, &'static str> {
         return Err("Texto vacío");
     }
     if text.chars().count() > MAX_CHARS {
-        return Err("Texto demasiado largo (máx. 20000 caracteres)");
+        return Err("Texto demasiado largo (máx. 200000 caracteres)");
     }
     // Un ESC dentro del pegado podría cerrar los corchetes y teclear fuera.
     if text

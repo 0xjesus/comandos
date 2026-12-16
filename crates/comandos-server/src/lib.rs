@@ -528,7 +528,7 @@ async fn dispatch(
         };
         budget = Some(permit);
         // A long dictation's audio takes a while to arrive over a phone's network.
-        let body_wait = if slow_route(parts.uri.path()) { Duration::from_secs(600) } else { state.config.limits.body_timeout };
+        let body_wait = if slow_route(parts.uri.path()) { Duration::from_secs(1800) } else { state.config.limits.body_timeout };
         let raw = match timeout(body_wait, body_bytes(body, length)).await {
             Ok(Ok(raw)) => raw,
             _ => return reject(400, "JSON invalido", true),

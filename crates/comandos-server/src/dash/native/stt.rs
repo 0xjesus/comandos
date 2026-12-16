@@ -34,7 +34,7 @@ const MODEL_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c
 const MODEL_BYTES: u64 = 574_041_195;
 /// Diez minutos de audio, el tope de una toma del Modo auto.
 /// An hour of dictation (the phone records up to 60 minutes).
-const MAX_SECONDS: usize = 3700;
+const MAX_SECONDS: usize = 3 * 3600 + 100;
 const RATE: u32 = 16_000;
 /// Palabras que el dictado suele traer y Whisper escribiría mal sin pista.
 /// Whisper follows a prompt written as natural sentences in the language spoken far
@@ -141,7 +141,7 @@ pub fn decode(audio: &[u8], format: &str) -> Result<Vec<f32>, &'static str> {
             mono.push(frame.iter().sum::<f32>() / channels as f32);
         }
         if mono.len() > cap {
-            return Err("La grabación pasa de una hora");
+            return Err("La grabación pasa de tres horas");
         }
     }
     Ok(resample(&mono, rate))

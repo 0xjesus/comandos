@@ -84,8 +84,6 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                 ),
                 child: Text(
                   item.text,
-                  maxLines: 12,
-                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, height: 1.5, color: Colors.white),
                 ),
               ),

@@ -96,7 +96,7 @@ class DictationController extends ChangeNotifier {
     NowMs now = systemNowMs,
     TimerFactory timer = systemTimer,
     Future<void> Function(Duration d)? delay,
-    this.maxDuration = const Duration(minutes: 60),
+    this.maxDuration = const Duration(hours: 3),
     this.retryDelays = const <Duration>[Duration(seconds: 1), Duration(seconds: 3)],
   })  : _recorder = recorder,
         _transcribe = transcribe,

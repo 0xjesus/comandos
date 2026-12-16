@@ -601,7 +601,7 @@ pub fn public_asset(path: &str, existing_file: bool) -> Result<bool, Rejection> 
     Ok(lexical && existing_file)
 }
 
-fn content_length(headers: Headers<'_>, method: Method) -> Result<usize, Rejection> {
+fn content_length(headers: Headers<'_>, method: Method, path: &str) -> Result<usize, Rejection> {
     let raw = first_header(headers, "Content-Length").unwrap_or("0");
     // int() rejects ASCII file/group/record/unit separators even though str's
     // strip() accepts them. Keep that HTTP string distinction at this boundary.
@@ -624,6 +624,9 @@ fn content_length(headers: Headers<'_>, method: Method) -> Result<usize, Rejecti
     }
     let cap = if method == Method::Delete {
         "64000"
+    } else if path == "/stt" {
+        // A 3-hour dictation is ~58 MB of base64 audio.
+        "100000000"
     } else {
         "20000000"
     };
@@ -658,7 +661,7 @@ pub fn request_admission(
         return Err(rejection);
     }
     Ok(Admission {
-        body_length: Some(content_length(request.headers, request.method)?),
+        body_length: Some(content_length(request.headers, request.method, request.path)?),
     })
 }
 /// None means JSON decoding failed. A parsed non-object differs from a decoder
