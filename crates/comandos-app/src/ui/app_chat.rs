@@ -178,6 +178,12 @@ fn save_image(data_url: &str) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
+/// Present while the person reads sessions as a chat, so a relaunch keeps the view.
+fn chat_mark() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::Path::new(&home).join(".local/state/comandos/chat-view"))
+}
+
 /// Header, centered like the app's: the session's name, the MCP/skills pill, the
 /// whole title of the split being read, and one equal pill per pane.
 fn build_head() -> (gtk::Box, gtk::Label, gtk::Label, gtk::Box, gtk::FlowBox) {
@@ -281,6 +287,15 @@ impl App {
         catch_key.show();
         toggle.show();
         *self.chat.view.borrow_mut() = Some(View { stack: stack.clone(), web, title, split, meta, chips, toggle, catch_key });
+        // A relaunch comes back in the view the person left (chat or terminal).
+        if chat_mark().is_some_and(|p| p.exists()) {
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.chat_show(true);
+                }
+            });
+        }
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(1500), move || {
             let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
@@ -457,6 +472,14 @@ impl App {
     }
     fn chat_show(self: &Rc<Self>, on: bool) {
         self.chat.on.set(on);
+        if let Some(mark) = chat_mark() {
+            if on {
+                let _ = mark.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::write(&mark, "");
+            } else {
+                let _ = std::fs::remove_file(&mark);
+            }
+        }
         if let Some(view) = &*self.chat.view.borrow() {
             view.stack.set_visible_child_name(if on { "chat" } else { "term" });
             if on {
@@ -521,7 +544,7 @@ impl App {
         // models, the MCP/skills summary from the same cache the pane header uses.
         let session = key.split(':').next().unwrap_or(&key).to_owned();
         let owner = self.t17.boxes.borrow().get(&key).cloned();
-        let ext: Vec<Option<(String, String, Option<Value>)>> = {
+        let ext: Vec<Option<(String, String, Option<Value>, String)>> = {
             let models = self.t17.models.borrow();
             let panes = models.get(&session).and_then(|v| v.get("panes")).and_then(Value::as_array).cloned().unwrap_or_default();
             records
@@ -540,13 +563,14 @@ impl App {
                     let summary = owner.as_ref().and_then(|o| {
                         self.t17.chips.borrow().get(&app_t17_panes::chip_key(&o.session, pane)).map(|(_, v)| v.clone()).filter(|v| v["ok"] == true)
                     });
-                    Some((harness, account, summary))
+                    let model = [field("model"), field("effort")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                    Some((harness, account, summary, model))
                 })
                 .collect()
         };
         let digest: Vec<String> = ext
             .iter()
-            .map(|e| e.as_ref().map(|(h, a, s)| format!("{h}/{a}/{}", s.as_ref().map(|v| format!("{}{}{}", v["mcps"]["on"], v["mcps"]["total"], v["skills"]["on"])).unwrap_or_default())).unwrap_or_default())
+            .map(|e| e.as_ref().map(|(h, a, s, m)| format!("{h}/{a}/{m}/{}", s.as_ref().map(|v| format!("{}{}{}", v["mcps"]["on"], v["mcps"]["total"], v["skills"]["on"])).unwrap_or_default())).unwrap_or_default())
             .collect();
         let signature = format!("{chosen}|{records:?}|{extra:?}|{digest:?}");
         // An open account list keeps its chip: a rebuild would take its anchor away.
@@ -622,8 +646,26 @@ impl App {
         // opens the terminal header's list (Cuenta · MCPs · Skills).
         let at = records.iter().position(|(p, _, _)| *p == chosen);
         if let (Some(n), Some(owner)) = (at, &owner)
-            && let Some((harness, account, summary)) = &ext[n]
+            && let Some((harness, account, summary, model)) = &ext[n]
         {
+            // The app's line: model · person mark + account · the MCP/skills pill.
+            if !model.is_empty() {
+                let m = gtk::Label::new(Some(model));
+                m.style_context().add_class("cv-meta");
+                view.meta.pack_start(&m, false, false, 0);
+            }
+            if let Some(a) = Some(account.as_str()).filter(|a| !a.is_empty() && *a != "unknown") {
+                let who = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+                who.set_margin_start(4);
+                let icon = gtk::Image::from_icon_name(Some("avatar-default-symbolic"), gtk::IconSize::Menu);
+                icon.set_pixel_size(11);
+                icon.style_context().add_class("cv-meta");
+                let l = gtk::Label::new(Some(a));
+                l.style_context().add_class("cv-meta");
+                who.pack_start(&icon, false, false, 0);
+                who.pack_start(&l, false, false, 0);
+                view.meta.pack_start(&who, false, false, 0);
+            }
             let alias = Some(account.as_str()).filter(|a| !a.is_empty() && *a != "unknown" && matches!(harness.as_str(), "claude" | "codex" | "grok"));
             let count = |v: &Value| v.as_u64().unwrap_or(0);
             let (top, sub, down) = match summary {
@@ -664,12 +706,18 @@ impl App {
                     app.chip_popover(b, &owner, &target.0, &target.1, &target.2);
                 }
             });
+            keys.set_margin_start(4);
             view.meta.pack_start(&keys, false, false, 0);
-            view.meta.show_all();
+            // show_all() does nothing on a no_show_all widget: show its children.
+            for child in view.meta.children() {
+                child.show_all();
+            }
             view.meta.set_visible(true);
         }
         if records.len() > 1 {
-            view.chips.show_all();
+            for child in view.chips.children() {
+                child.show_all();
+            }
         }
     }
     fn chat_tick(self: &Rc<Self>, force: bool) {

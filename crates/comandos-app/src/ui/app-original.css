@@ -161,7 +161,9 @@ paned separator { background: @LINE@; min-width: 2px; }
 .cv-chip .cv-chip-only { font-size: 12px; font-weight: 600; }
 .cv-chip.on .cv-chip-title, .cv-chip.on .cv-chip-sub { color: #ffffff; }
 /* Header like the app's: centered lines, a slim MCP pill, equal split pills. */
-.cv-head { padding: 12px 0 10px; }
+.cv-head { padding: 8px 0 9px; background-color: @PANEL@; }
+.cv-title { font-size: 15px; font-weight: 600; }
+.cv-meta { color: @DIM@; font-family: 'Ubuntu Sans Mono', monospace; font-size: 10.5px; font-weight: 600; }
 .cv-split { color: @TEXT@; font-size: 12.5px; font-weight: 600; }
 .cv-chips .cv-chip { min-height: 34px; padding: 0 10px; }
 .cv-chip .cv-num { background-color: @LINE2@; color: @TEXT@; border-radius: 5px; min-width: 17px; min-height: 17px; padding: 0 4px; font-size: 10.5px; font-weight: 700; }
