@@ -202,7 +202,7 @@ void main() {
 
     test('placeholder names the target on a split', () {
       final List<PaneRow> rows = <PaneRow>[row('%1', 'claude', 'claude-fable-5-2'), row('%2', 'claude', 'claude-fable-5-2')];
-      expect(composerHint(rows, '%1'), 'Escribe a 1 · Claude · fable-5.2…');
+      expect(composerHint(rows, '%1'), 'Escribe a 1 · Claude…');
       expect(composerHint(rows.sublist(0, 1), '%1'), 'Escribe a la sesión…');
     });
 
@@ -544,7 +544,7 @@ void main() {
       // the composer naming its target.
       expect(find.text('Claude', skipOffstage: false), findsNWidgets(2));
       expect(find.byKey(const ValueKey<String>('head-split')), findsOneWidget);
-      expect(find.text('Escribe a 1 · Claude · fable-5.2…'), findsOneWidget);
+      expect(find.text('Escribe a 1 · Claude…'), findsOneWidget);
       // The web's keys, in its order.
       final List<String> labels = <String>[
         for (final Element e in find.byType(DockKeyButton).evaluate()) (e.widget as DockKeyButton).label,
@@ -651,7 +651,7 @@ void main() {
       await tester.tap(chip2);
       await settle(tester);
       expect(calls.where(((String, Map<String, Object?>) c) => c.$1 == '/chat/transcript').last.$2['pane'], '%2');
-      expect(find.text('Escribe a 2 · Claude · fable-5.2…'), findsOneWidget);
+      expect(find.text('Escribe a 2 · Claude…'), findsOneWidget);
       await leave(tester);
     });
 

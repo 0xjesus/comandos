@@ -96,25 +96,35 @@ class AcctChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final int down = downCount(summary);
     final (String top, String sub) = acctChipText(summary);
-    const TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint);
-    // Same weight as the model line beside it: a quiet, tappable «40/40 MCP · 255 skills».
+    const TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, height: 1.2, fontWeight: FontWeight.w600, color: Orbita.dim);
+    // A small outlined pill with the plug and sparkles marks: «🔌 40/40 MCP ✦ 255 skills».
     return Semantics(
       button: true,
       label: 'Cuenta, MCPs y skills de este pane',
       child: GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Container(
+          height: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Orbita.line2),
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Text(top, style: mono.copyWith(color: Orbita.dim, decoration: TextDecoration.underline, decorationColor: Orbita.line2)),
+              WebIcon(WebIcons.plug, size: 12, color: Orbita.dim),
+              const SizedBox(width: 4),
+              Text(top, style: mono.copyWith(color: Orbita.text)),
               if (down > 0) ...<Widget>[
                 const SizedBox(width: 3),
                 Text('⚠$down', style: mono.copyWith(color: Orbita.err, fontWeight: FontWeight.w700)),
               ],
-              Text(' · $sub', style: mono),
+              const SizedBox(width: 8),
+              WebIcon(WebIcons.sparkles, size: 11, color: Orbita.dim),
+              const SizedBox(width: 4),
+              Text(sub, style: mono),
             ],
           ),
         ),

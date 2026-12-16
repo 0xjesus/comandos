@@ -130,10 +130,32 @@ String paneDetail(PaneRow row) => row.account.isEmpty ? paneLabel(row) : '${pane
 
 /// The composer's placeholder: «Escribe a 1 · Claude · fable-5.2…» on a
 /// split, «Escribe a la sesión…» otherwise (`Chat::chips`).
+/// Words that never name a split on their own.
+const Set<String> _filler = <String>{
+  'de', 'del', 'la', 'las', 'el', 'los', 'en', 'con', 'para', 'por', 'a', 'al', 'y', 'o', 'u', 'un', 'una', 'unos',
+  'unas', 'que', 'se', 'su', 'sus', 'lo', 'le', 'mi', 'tu', 'es', 'the', 'of', 'and', 'to', 'for', 'in', 'on', 'with',
+};
+
+/// One short word for a split's pill: the first name-like word after the first
+/// (a capital, as in «Respuesta a Juna en Teams» → «Juna»), else the first word
+/// that isn't filler; no title: the tool («Claude», «Terminal»).
+String paneWord(PaneRow r) {
+  final List<String> words = r.title
+      .split(RegExp(r'\s+'))
+      .map((String w) => w.replaceAll(RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true), ''))
+      .where((String w) => w.isNotEmpty && !_filler.contains(w.toLowerCase()))
+      .toList();
+  if (words.isEmpty) return paneDetail(r).split(' · ').first;
+  for (final String w in words.skip(1)) {
+    if (w[0] != w[0].toLowerCase()) return w;
+  }
+  return words.first;
+}
+
 String composerHint(List<PaneRow> rows, String pane) {
   if (rows.length > 1) {
     final int i = rows.indexWhere((PaneRow r) => r.pane == pane);
-    if (i >= 0) return 'Escribe a ${i + 1} · ${paneLabel(rows[i])}…';
+    if (i >= 0) return 'Escribe a ${i + 1} · ${paneWord(rows[i])}…';
   }
   return 'Escribe a la sesión…';
 }

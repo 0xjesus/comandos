@@ -571,6 +571,7 @@ impl App {
             let head = gtk::Label::new(Some(&format!("{} · {}", n + 1, pane_word(title, command))));
             head.style_context().add_class("cv-chip-title");
             head.set_ellipsize(pango::EllipsizeMode::End);
+            head.set_xalign(0.5);
             column.pack_start(&head, false, false, 0);
             chip.add(&column);
             chip.style_context().add_class("cv-chip");
@@ -610,16 +611,17 @@ impl App {
             let head = gtk::Label::new(None);
             let esc = |t: &str| glib::markup_escape_text(t).to_string();
             head.set_markup(&if down > 0 {
-                format!("{}  <span foreground=\"#F25F5C\" weight=\"bold\">⚠{down}</span>", esc(&top))
+                format!("⌁ {}  <span foreground=\"#F25F5C\" weight=\"bold\">⚠{down}</span>", esc(&top))
             } else {
-                esc(&top)
+                format!("⌁ {}", esc(&top))
             });
             head.style_context().add_class("cv-chip-title");
             head.set_xalign(0.0);
-            let sub = gtk::Label::new(Some(&sub));
+            let sub = gtk::Label::new(Some(&format!("✦ {sub}")));
             sub.style_context().add_class("cv-chip-sub");
             sub.set_xalign(0.0);
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            line.set_halign(gtk::Align::Center);
             line.pack_start(&head, false, false, 0);
             line.pack_start(&sub, false, false, 0);
             keys.add(&line);

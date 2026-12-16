@@ -904,6 +904,7 @@ class _Head extends StatelessWidget {
                   Wrap(
                     alignment: WrapAlignment.center,
                     crossAxisAlignment: WrapCrossAlignment.center,
+                    runSpacing: 5,
                     children: <Widget>[
                       ?logo,
                       if (logo != null && subtitle != null && subtitle!.isNotEmpty) const SizedBox(width: 5),
@@ -911,23 +912,23 @@ class _Head extends StatelessWidget {
                         Text(subtitle!,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
-                                fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
+                                fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim)),
                       if (account.isNotEmpty) ...<Widget>[
                         const SizedBox(width: 8),
-                        WebIcon(WebIcons.user, size: 11, color: Orbita.faint.withValues(alpha: .55)),
+                        WebIcon(WebIcons.user, size: 11, color: Orbita.dim),
                         const SizedBox(width: 3),
                         Text(account,
                             key: const ValueKey<String>('head-account'),
                             maxLines: 1,
                             style: const TextStyle(
-                                fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: Orbita.faint)),
+                                fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim)),
                       ],
                       if (ext case final Widget e) ...<Widget>[const SizedBox(width: 8), e],
                     ],
                   ),
                 ],
                 if (split.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   Text(split,
                       key: const ValueKey<String>('head-split'),
                       textAlign: TextAlign.center,

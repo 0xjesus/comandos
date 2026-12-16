@@ -138,28 +138,6 @@ class DockKeys extends StatelessWidget {
   }
 }
 
-/// Words that never name a split on their own.
-const Set<String> _filler = <String>{
-  'de', 'del', 'la', 'las', 'el', 'los', 'en', 'con', 'para', 'por', 'a', 'al', 'y', 'o', 'u', 'un', 'una', 'unos',
-  'unas', 'que', 'se', 'su', 'sus', 'lo', 'le', 'mi', 'tu', 'es', 'the', 'of', 'and', 'to', 'for', 'in', 'on', 'with',
-};
-
-/// One short word for a split's pill: the first name-like word after the first
-/// (a capital, as in «Respuesta a Juna en Teams» → «Juna»), else the first word
-/// that isn't filler; no title: the tool («Claude», «Terminal»).
-String paneWord(PaneRow r) {
-  final List<String> words = r.title
-      .split(RegExp(r'\s+'))
-      .map((String w) => w.replaceAll(RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true), ''))
-      .where((String w) => w.isNotEmpty && !_filler.contains(w.toLowerCase()))
-      .toList();
-  if (words.isEmpty) return paneDetail(r).split(' · ').first;
-  for (final String w in words.skip(1)) {
-    if (w[0] != w[0].toLowerCase()) return w;
-  }
-  return words.first;
-}
-
 /// `.cv-panes`: one equal pill per pane of a split (state dot, number, tool mark,
 /// one word); the one this phone targets is brand-filled.
 class PaneChips extends StatelessWidget {
@@ -267,24 +245,39 @@ class PaneChip extends StatelessWidget {
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
         child: Container(
-          constraints: const BoxConstraints(minHeight: 28),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          constraints: const BoxConstraints(minHeight: 34),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
             color: on ? Orbita.brand : Orbita.panel2,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(11),
             border: Border.all(color: on ? Orbita.brand : Orbita.line2),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
               Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
-              const SizedBox(width: 6),
-              Text('$number',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: on ? Colors.white : Orbita.faint)),
-              const SizedBox(width: 6),
+              const SizedBox(width: 7),
+              // The number in a small square badge.
+              Container(
+                constraints: const BoxConstraints(minWidth: 17),
+                height: 17,
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: on ? Colors.white.withValues(alpha: .22) : Orbita.line,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text('$number',
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, height: 1, fontWeight: FontWeight.w700, color: on ? Colors.white : Orbita.dim)),
+              ),
+              const SizedBox(width: 7),
               if (logo != null) ...<Widget>[
-                SizedBox(width: 13, height: 13, child: FittedBox(child: logo)),
-                const SizedBox(width: 5),
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: on ? ColorFiltered(colorFilter: const ColorFilter.mode(Colors.white, BlendMode.srcIn), child: FittedBox(child: logo)) : FittedBox(child: logo),
+                ),
+                const SizedBox(width: 7),
               ],
               // One word; the whole title, agent, model and account are in the header.
               Flexible(
@@ -292,7 +285,7 @@ class PaneChip extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     softWrap: false,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.text)),
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.text)),
               ),
             ],
           ),

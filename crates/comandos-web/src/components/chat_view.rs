@@ -12,7 +12,7 @@ pub use web::{install, tab_agent, tab_detail, tab_pane};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-use super::{CatchCard, PaneRow, Verdict, acct_chip, chip_tooltip, pane_detail, pill_text, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
+use super::{CatchCard, PaneRow, Verdict, acct_chip, chip_tooltip, pane_detail, pane_word, pill_text, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
 use comandos_web_view::escape::text as esc;
 use crate::components::web_support::*;
 use comandos_web_dom::port::*;
@@ -467,7 +467,7 @@ impl Chat {
             .iter()
             .position(|r| r.pane == pane)
             .filter(|_| split)
-            .map(|i| format!("Escribe a {} · {}…", i + 1, pane_label(&rows[i])))
+            .map(|i| format!("Escribe a {} · {}…", i + 1, pane_word(&rows[i])))
             .unwrap_or_else(|| "Escribe a la sesión…".into());
         let memo = format!("{html}\u{0}{target}");
         if *self.chips.borrow() == memo {
@@ -1586,6 +1586,9 @@ pub fn ext_harness(agent: &str) -> bool {
 }
 /// The terminal header's chip in the chat dock: account, MCPs and skills; a tap opens
 /// the pane's list (Cuenta · MCPs · Skills). `summary` is `/pane-extensions … summary=1`.
+/// The header's MCP and skills marks (the app's plug and sparkles).
+const PLUG: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0V8zM12 17v5\"/></svg>";
+const SPARK: &str = "<svg class=\"fill\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M11 3l1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8L11 3zM19 14l.9 2.6 2.6.9-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9L19 14z\"/></svg>";
 pub fn acct_chip(row: &PaneRow, summary: &serde_json::Value) -> String {
     use comandos_web_view::escape::text as esc;
     let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
@@ -1600,7 +1603,7 @@ pub fn acct_chip(row: &PaneRow, summary: &serde_json::Value) -> String {
     };
     let warn = if down > 0 { format!("<i class=\"down\">⚠{down}</i>") } else { String::new() };
     format!(
-        "<button type=\"button\" class=\"cv-acct\" data-cv-ext=\"{}\" data-cv-h=\"{}\" title=\"Cuenta, MCPs y skills de este pane\"><span class=\"cv-pane-t\"><em>{top}{warn}</em><small>{sub}</small></span></button>",
+        "<button type=\"button\" class=\"cv-acct\" data-cv-ext=\"{}\" data-cv-h=\"{}\" title=\"Cuenta, MCPs y skills de este pane\"><span class=\"cv-pane-t\">{PLUG}<em>{top}{warn}</em>{SPARK}<small>{sub}</small></span></button>",
         esc(&row.pane),
         esc(&row.agent),
     )
@@ -2063,10 +2066,11 @@ mod tests {
         let mut r = row("%7", "claude", "", false);
         r.account = "main".into();
         let waiting = acct_chip(&r, &serde_json::Value::Null);
-        assert!(waiting.contains("data-cv-ext=\"%7\"") && waiting.contains("<em>MCPs</em><small>Skills</small>"), "{waiting}");
+        assert!(waiting.contains("data-cv-ext=\"%7\"") && waiting.contains("<em>MCPs</em>") && waiting.contains("</svg><small>Skills</small>"), "{waiting}");
         let s = serde_json::json!({"ok":true,"mcps":{"on":34,"total":40,"down":["a","b"]},"skills":{"on":136}});
         let html = acct_chip(&r, &s);
-        assert!(html.contains("<em>34/40 MCP<i class=\"down\">⚠2</i></em><small>136 skills</small>"), "{html}");
+        assert!(html.contains("<em>34/40 MCP<i class=\"down\">⚠2</i></em>"), "{html}");
+        assert!(html.contains("</svg><small>136 skills</small>"), "{html}");
         assert!(!ext_harness("") && ext_harness("codex"));
     }
     #[test]
