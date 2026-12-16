@@ -47,6 +47,8 @@ struct View {
     stack: gtk::Stack,
     web: webkit2gtk::WebView,
     title: gtk::Label,
+    split: gtk::Label,
+    meta: gtk::Box,
     chips: gtk::FlowBox,
     toggle: gtk::Button,
     catch_key: gtk::Button,
@@ -176,15 +178,24 @@ fn save_image(data_url: &str) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// Header: the session's name and, in a split, one chip per pane.
-fn build_head() -> (gtk::Box, gtk::Label, gtk::FlowBox) {
+/// Header, centered like the app's: the session's name, the MCP/skills pill, the
+/// whole title of the split being read, and one equal pill per pane.
+fn build_head() -> (gtk::Box, gtk::Label, gtk::Label, gtk::Box, gtk::FlowBox) {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     bar.style_context().add_class("cv-head");
-    let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 5);
     let title = gtk::Label::new(None);
     title.style_context().add_class("cv-title");
-    title.set_xalign(0.);
+    title.set_xalign(0.5);
     title.set_ellipsize(pango::EllipsizeMode::End);
+    let meta = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    meta.set_halign(gtk::Align::Center);
+    meta.set_no_show_all(true);
+    let split = gtk::Label::new(None);
+    split.style_context().add_class("cv-split");
+    split.set_xalign(0.5);
+    split.set_ellipsize(pango::EllipsizeMode::End);
+    split.set_no_show_all(true);
     // The chips wrap onto more rows instead of being cut: every one whole.
     let chips = gtk::FlowBox::new();
     chips.set_selection_mode(gtk::SelectionMode::None);
@@ -193,12 +204,15 @@ fn build_head() -> (gtk::Box, gtk::Label, gtk::FlowBox) {
     chips.set_max_children_per_line(24);
     chips.set_column_spacing(6);
     chips.set_row_spacing(6);
-    chips.set_valign(gtk::Align::Center);
+    chips.set_margin_top(3);
+    chips.set_no_show_all(true);
     chips.style_context().add_class("cv-chips");
     head.pack_start(&title, false, false, 0);
-    head.pack_start(&chips, true, true, 0);
+    head.pack_start(&meta, false, false, 0);
+    head.pack_start(&split, false, false, 0);
+    head.pack_start(&chips, false, false, 0);
     bar.pack_start(&ui::column::Column::new(&head, 780, 32), true, true, 0);
-    (bar, title, chips)
+    (bar, title, split, meta, chips)
 }
 
 impl App {
@@ -206,7 +220,7 @@ impl App {
     pub(super) fn install_chat(self: &Rc<Self>, stack: &gtk::Stack) {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.style_context().add_class("cv-root");
-        let (bar, title, chips) = build_head();
+        let (bar, title, split, meta, chips) = build_head();
         let weak = Rc::downgrade(self);
         let web = chat_page::view(move |message| {
             if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
@@ -266,7 +280,7 @@ impl App {
         self.tab_layout.actions().pack_start(&toggle, false, false, 0);
         catch_key.show();
         toggle.show();
-        *self.chat.view.borrow_mut() = Some(View { stack: stack.clone(), web, title, chips, toggle, catch_key });
+        *self.chat.view.borrow_mut() = Some(View { stack: stack.clone(), web, title, split, meta, chips, toggle, catch_key });
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(1500), move || {
             let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
@@ -544,20 +558,28 @@ impl App {
         for child in view.chips.children() {
             view.chips.remove(&child);
         }
+        for child in view.meta.children() {
+            view.meta.remove(&child);
+        }
         // The header names the session and, in a split, the whole title of the pane read.
         let session = self.chat_target();
+        let name = self.chat_title(&session);
+        view.title.set_text(&name);
+        view.title.set_tooltip_text(Some(&name));
         let whole = records
             .iter()
             .position(|(p, _, _)| *p == chosen)
             .filter(|_| records.len() > 1)
             .map(|n| {
                 let (title, account) = &extra[n];
-                let what = if title.is_empty() { chip_detail(n + 1, &records[n].1, account) } else { format!("{} · {title}", n + 1) };
-                format!("{} — {what}", self.chat_title(&session))
+                if title.is_empty() { chip_detail(n + 1, &records[n].1, account) } else { format!("{} · {title}", n + 1) }
             })
-            .unwrap_or_else(|| self.chat_title(&session));
-        view.title.set_text(&whole);
-        view.title.set_tooltip_text(Some(&whole));
+            .unwrap_or_default();
+        view.split.set_text(&whole);
+        view.split.set_tooltip_text(Some(&whole));
+        view.split.set_visible(!whole.is_empty());
+        view.chips.set_visible(records.len() > 1);
+        view.meta.set_visible(false);
         if records.is_empty() {
             return;
         }
@@ -566,14 +588,19 @@ impl App {
             let (title, account) = &extra[n];
             let detail = chip_detail(n + 1, command, account);
             let chip = gtk::Button::new();
-            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            // One word for the pane, «1 · Juna»; the whole title is in the header.
-            let head = gtk::Label::new(Some(&format!("{} · {}", n + 1, pane_word(title, command))));
+            // A number badge and one word for the pane, «1 Juna»; the whole title is
+            // in the header. Centered both ways.
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+            line.set_halign(gtk::Align::Center);
+            line.set_valign(gtk::Align::Center);
+            let num = gtk::Label::new(Some(&(n + 1).to_string()));
+            num.style_context().add_class("cv-num");
+            let head = gtk::Label::new(Some(&pane_word(title, command)));
             head.style_context().add_class("cv-chip-title");
             head.set_ellipsize(pango::EllipsizeMode::End);
-            head.set_xalign(0.5);
-            column.pack_start(&head, false, false, 0);
-            chip.add(&column);
+            line.pack_start(&num, false, false, 0);
+            line.pack_start(&head, false, false, 0);
+            chip.add(&line);
             chip.style_context().add_class("cv-chip");
             if *pane == chosen {
                 chip.style_context().add_class("on");
@@ -637,9 +664,13 @@ impl App {
                     app.chip_popover(b, &owner, &target.0, &target.1, &target.2);
                 }
             });
-            view.chips.insert(&keys, -1);
+            view.meta.pack_start(&keys, false, false, 0);
+            view.meta.show_all();
+            view.meta.set_visible(true);
         }
-        view.chips.show_all();
+        if records.len() > 1 {
+            view.chips.show_all();
+        }
     }
     fn chat_tick(self: &Rc<Self>, force: bool) {
         if !self.chat.on.get() || !self.window.is_active() && !force {

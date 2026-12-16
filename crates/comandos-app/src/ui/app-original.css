@@ -160,6 +160,16 @@ paned separator { background: @LINE@; min-width: 2px; }
 .cv-chip .cv-chip-sub { font-size: 10.5px; font-weight: 500; color: @DIM@; }
 .cv-chip .cv-chip-only { font-size: 12px; font-weight: 600; }
 .cv-chip.on .cv-chip-title, .cv-chip.on .cv-chip-sub { color: #ffffff; }
+/* Header like the app's: centered lines, a slim MCP pill, equal split pills. */
+.cv-head { padding: 12px 0 10px; }
+.cv-split { color: @TEXT@; font-size: 12.5px; font-weight: 600; }
+.cv-chips .cv-chip { min-height: 34px; padding: 0 10px; }
+.cv-chip .cv-num { background-color: @LINE2@; color: @TEXT@; border-radius: 5px; min-width: 17px; min-height: 17px; padding: 0 4px; font-size: 10.5px; font-weight: 700; }
+.cv-chip.on .cv-num { background-color: rgba(255,255,255,0.22); color: #ffffff; }
+.cv-chip .cv-chip-title { font-size: 13px; font-weight: 600; }
+.cv-chip.cv-acct { background-color: transparent; border-radius: 999px; min-height: 22px; padding: 0 10px; }
+.cv-chip.cv-acct .cv-chip-title, .cv-chip.cv-acct .cv-chip-sub { font-size: 11px; font-weight: 600; }
+.cv-chip.cv-acct .cv-chip-sub { color: @DIM@; }
 .cv-ghost { background-image: none; background-color: transparent; color: @FAINT@; border: 1px solid transparent; border-radius: 8px; padding: 2px 9px; min-height: 26px; font-size: 12px; font-weight: 600; box-shadow: none; }
 .cv-ghost:hover { color: @TEXT@; background-color: @BAR@; border-color: @LINE2@; }
 .cv-ghost.cv-primary { background-color: @BRAND@; border-color: @BRAND@; color: #ffffff; }
