@@ -21,9 +21,13 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions},
-    os::unix::fs::OpenOptionsExt,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -334,6 +338,329 @@ const INSTRUCTIONS: usize = 2000;
 const DEFAULT_LIMIT: usize = 15;
 const MAX_LIMIT: usize = 50;
 const MAX_PAGES: usize = 30;
+const DEFAULT_SPILL_BYTES: usize = 8 * 1024;
+const SPILL_PREVIEW_HEAD_CHARS: usize = 2200;
+const SPILL_PREVIEW_TAIL_CHARS: usize = 600;
+const SPILL_TTL_SECS: u64 = 24 * 3600;
+const SCHEMA_BUDGET_SINGLE: usize = 4096;
+const SCHEMA_BUDGET_MULTI: usize = 1500;
+const SEARCH_TOTAL_BUDGET: usize = 16 * 1024;
+
+static SPILL_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn spill_threshold_bytes() -> usize {
+    std::env::var("COMANDOS_HUB_SPILL_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_SPILL_BYTES)
+}
+
+fn default_spill_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("COMANDOS_HUB_SPILL_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let uid = std::env::var("UID")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|l| l.starts_with("Uid:"))
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .map(|u| u.to_owned())
+                })
+                .unwrap_or_else(|| "user".to_owned())
+        });
+    std::env::temp_dir().join(format!("comandos-mcp-spill-{uid}"))
+}
+
+fn safe_filename_part(s: &str, max_len: usize) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(max_len)
+        .collect();
+    if cleaned.is_empty() {
+        "x".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn take_head_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
+}
+
+fn take_tail_chars(s: &str, max_chars: usize) -> &str {
+    let total = s.chars().count();
+    if total <= max_chars {
+        return s;
+    }
+    match s.char_indices().nth(total - max_chars) {
+        Some((idx, _)) => &s[idx..],
+        None => s,
+    }
+}
+
+fn json_structure_summary(v: &Value) -> String {
+    match v {
+        Value::Object(map) => {
+            let mut parts = Vec::new();
+            for (k, val) in map.iter().take(12) {
+                let desc = match val {
+                    Value::Array(a) => format!("{k}[{}]", a.len()),
+                    Value::Object(o) => format!("{k}{{{}}}", o.len()),
+                    _ => k.clone(),
+                };
+                parts.push(desc);
+            }
+            let suffix = if map.len() > 12 { ", …" } else { "" };
+            format!(
+                "Estructura JSON: objeto ({} llaves): [{}{}]",
+                map.len(),
+                parts.join(", "),
+                suffix
+            )
+        }
+        Value::Array(arr) => {
+            let first_keys = arr
+                .first()
+                .and_then(|x| x.as_object())
+                .map(|o| {
+                    let ks: Vec<&str> = o.keys().take(10).map(|s| s.as_str()).collect();
+                    format!(" · llaves[0]: [{}]", ks.join(", "))
+                })
+                .unwrap_or_default();
+            format!("Estructura JSON: arreglo ({} elementos){first_keys}", arr.len())
+        }
+        _ => String::new(),
+    }
+}
+
+fn prune_old_spills(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(SPILL_TTL_SECS))
+        .unwrap_or(UNIX_EPOCH);
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file()
+            && meta.modified().is_ok_and(|m| m < cutoff)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn spill_large_result(
+    spill_dir: &Path,
+    server: &str,
+    tool: &str,
+    result: &Value,
+    threshold: usize,
+) -> Value {
+    if threshold == 0 {
+        return result.clone();
+    }
+    let content = result.get("content").and_then(|c| c.as_array());
+    let structured = result.get("structuredContent").filter(|v| !v.is_null());
+
+    let mut text_blocks: Vec<&str> = Vec::new();
+    let mut media_blocks: Vec<Value> = Vec::new();
+    let mut text_bytes: usize = 0;
+
+    if let Some(items) = content {
+        for item in items {
+            if item.get("type").and_then(|t| t.as_str()) == Some("text")
+                && let Some(t) = item.get("text").and_then(|t| t.as_str())
+            {
+                text_bytes = text_bytes.saturating_add(t.len());
+                text_blocks.push(t);
+            } else {
+                media_blocks.push(item.clone());
+            }
+        }
+    }
+    let structured_str = structured.and_then(|v| serde_json::to_string_pretty(v).ok());
+    if let Some(ref s) = structured_str {
+        text_bytes = text_bytes.saturating_add(s.len());
+    }
+    if text_bytes <= threshold {
+        return result.clone();
+    }
+
+    let payload = if text_blocks.len() == 1 && structured_str.is_none() {
+        text_blocks[0].to_owned()
+    } else if text_blocks.is_empty() && structured_str.is_some() {
+        structured_str.unwrap_or_default()
+    } else {
+        let mut obj = Map::new();
+        if !text_blocks.is_empty() {
+            obj.insert("text".into(), json!(text_blocks));
+        }
+        if let Some(sc) = structured {
+            obj.insert("structuredContent".into(), sc.clone());
+        }
+        serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_else(|_| result.to_string())
+    };
+
+    let parsed_json = serde_json::from_str::<Value>(&payload).ok();
+    let ext = if parsed_json.is_some() { "json" } else { "txt" };
+
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    if builder.create(spill_dir).is_err() {
+        return result.clone();
+    }
+    let _ = fs::set_permissions(spill_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    prune_old_spills(spill_dir);
+
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = SPILL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let fname = format!(
+        "{ts_ms}-{}-{}-{}-{seq}.{ext}",
+        safe_filename_part(server, 24),
+        safe_filename_part(tool, 32),
+        std::process::id()
+    );
+    let file_path = spill_dir.join(fname);
+    let Ok(mut file) = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file_path)
+    else {
+        return result.clone();
+    };
+    if file.write_all(payload.as_bytes()).is_err() {
+        let _ = fs::remove_file(&file_path);
+        return result.clone();
+    }
+
+    let payload_bytes = payload.len();
+    let approx_tokens = payload_bytes.div_ceil(4);
+    let head = take_head_chars(&payload, SPILL_PREVIEW_HEAD_CHARS);
+    let tail = take_tail_chars(&payload, SPILL_PREVIEW_TAIL_CHARS);
+    let omitted = payload_bytes.saturating_sub(head.len() + tail.len());
+
+    let mut preview = format!(
+        "[ComandOS hub · salida recortada: {payload_bytes} B (~{approx_tokens} tok) guardada completa en {}]",
+        file_path.display()
+    );
+    if let Some(ref jv) = parsed_json {
+        let summary = json_structure_summary(jv);
+        if !summary.is_empty() {
+            preview.push('\n');
+            preview.push_str(&summary);
+        }
+    }
+    preview.push_str("\n--- inicio ---\n");
+    preview.push_str(head);
+    if omitted > 0 {
+        preview.push_str(&format!("\n... ({omitted} bytes omitidos) ...\n"));
+        preview.push_str(tail);
+    }
+    preview.push_str(&format!(
+        "\n--- fin ---\nPara leer solo lo necesario sin inflar el contexto usa jq / rg / head / tail sobre {}.",
+        file_path.display()
+    ));
+
+    let mut out_content = vec![json!({"type": "text", "text": preview})];
+    out_content.extend(media_blocks);
+    let mut out = Map::new();
+    out.insert("content".into(), Value::Array(out_content));
+    if let Some(is_err) = result.get("isError").and_then(|v| v.as_bool()) {
+        out.insert("isError".into(), Value::Bool(is_err));
+    }
+    Value::Object(out)
+}
+
+fn strip_verbose_schema_fields(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, val) in map {
+                if matches!(k.as_str(), "examples" | "$comment" | "title") {
+                    continue;
+                }
+                if k == "description" {
+                    if let Some(s) = val.as_str() {
+                        let short = clip(s, 80);
+                        if !short.is_empty() {
+                            out.insert(k.clone(), Value::String(short));
+                        }
+                    }
+                    continue;
+                }
+                out.insert(k.clone(), strip_verbose_schema_fields(val));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(strip_verbose_schema_fields).collect()),
+        other => other.clone(),
+    }
+}
+
+fn compact_input_schema(schema: &Value, max_bytes: usize) -> Value {
+    if schema.to_string().len() <= max_bytes {
+        return schema.clone();
+    }
+    let trimmed = strip_verbose_schema_fields(schema);
+    if trimmed.to_string().len() <= max_bytes {
+        return trimmed;
+    }
+    let Some(obj) = schema.as_object() else {
+        return trimmed;
+    };
+    let mut compact = Map::new();
+    if let Some(t) = obj.get("type") {
+        compact.insert("type".into(), t.clone());
+    }
+    if let Some(req) = obj.get("required") {
+        compact.insert("required".into(), req.clone());
+    }
+    if let Some(props) = obj.get("properties").and_then(|p| p.as_object()) {
+        let mut cprops = Map::new();
+        for (k, v) in props {
+            let mut spec = Map::new();
+            if let Some(t) = v.get("type") {
+                spec.insert("type".into(), t.clone());
+            }
+            if let Some(en) = v.get("enum").and_then(|e| e.as_array()) {
+                let cut: Vec<Value> = en.iter().take(10).cloned().collect();
+                spec.insert("enum".into(), Value::Array(cut));
+            }
+            cprops.insert(k.clone(), Value::Object(spec));
+        }
+        compact.insert("properties".into(), Value::Object(cprops));
+    }
+    compact.insert(
+        "_compactado".into(),
+        json!("Esquema reducido; busca esta herramienta por nombre exacto si necesitas detalles."),
+    );
+    Value::Object(compact)
+}
 
 fn tool_definitions() -> Value {
     json!([
@@ -354,7 +681,7 @@ fn tool_definitions() -> Value {
         {
             "name": CALL,
             "title": "Usar una herramienta de ComandOS",
-            "description": "Ejecuta una herramienta de un servidor MCP de ComandOS encontrada con buscar_herramientas. Pasa el servidor, el nombre exacto de la herramienta y los argumentos que pide su inputSchema; devuelve el resultado de la herramienta tal cual.",
+            "description": "Ejecuta una herramienta de un servidor MCP de ComandOS encontrada con buscar_herramientas. Pasa el servidor, el nombre exacto de la herramienta y los argumentos que pide su inputSchema; salidas >8 KB se guardan en archivo temporal y devuelve resumen + ruta.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -970,10 +1297,10 @@ impl Hub {
                 unavailable.push(row);
             }
         }
-        let entry = |server: &str, tool: &Value, schema: bool| {
+        let entry = |server: &str, tool: &Value, schema_budget: Option<usize>| {
             let mut row = json!({"servidor":server,"herramienta":tool["name"],"descripcion":clip(tool["description"].as_str().unwrap_or(""),DESCRIPTION)});
-            if schema {
-                row["inputSchema"] = tool["inputSchema"].clone();
+            if let Some(budget) = schema_budget {
+                row["inputSchema"] = compact_input_schema(&tool["inputSchema"], budget);
             }
             row
         };
@@ -984,12 +1311,32 @@ impl Hub {
                 .map(|(n, t)| (n.clone(), t.clone()))
                 .unwrap_or_else(|| (server.clone().unwrap_or_default(), Arc::new(Vec::new())));
             let limit = limit.unwrap_or(DEFAULT_LIMIT);
-            let schema = tools.len() <= limit;
-            let mut result = json!({"servidor":name,"total":tools.len(),"herramientas":tools.iter().map(|t| entry(&name,t,schema)).collect::<Vec<_>>()});
-            if !schema {
+            let schema_budget = (tools.len() <= limit).then_some(if tools.len() == 1 {
+                SCHEMA_BUDGET_SINGLE
+            } else {
+                SCHEMA_BUDGET_MULTI
+            });
+            let mut used_bytes = 0usize;
+            let mut omitted_schemas = 0usize;
+            let mut rows = Vec::with_capacity(tools.len());
+            for t in tools.iter() {
+                let budget = schema_budget.filter(|_| used_bytes < SEARCH_TOTAL_BUDGET);
+                let row = entry(&name, t, budget);
+                if schema_budget.is_some() && budget.is_none() {
+                    omitted_schemas += 1;
+                }
+                used_bytes = used_bytes.saturating_add(row.to_string().len());
+                rows.push(row);
+            }
+            let mut result = json!({"servidor":name,"total":tools.len(),"herramientas":rows});
+            if schema_budget.is_none() {
                 result["nota"] = json!(format!(
                     "Sin inputSchema por ser {} herramientas: busca por nombre con {SEARCH} para ver el esquema.",
                     tools.len()
+                ));
+            } else if omitted_schemas > 0 {
+                result["nota"] = json!(format!(
+                    "Se omitió inputSchema en {omitted_schemas} herramienta(s) para cuidar el contexto; busca por nombre exacto con {SEARCH} para verlo."
                 ));
             }
             result
@@ -1049,15 +1396,34 @@ impl Hub {
                     .then_with(|| a.2["name"].as_str().cmp(&b.2["name"].as_str()))
             });
             let total = scored.len();
-            let hits: Vec<Value> = scored
-                .into_iter()
-                .take(limit)
-                .map(|(_, server, tool)| entry(&server, tool, true))
-                .collect();
+            let chosen: Vec<_> = scored.into_iter().take(limit).collect();
+            let per_tool_budget = if chosen.len() == 1 {
+                SCHEMA_BUDGET_SINGLE
+            } else {
+                SCHEMA_BUDGET_MULTI
+            };
+            let mut used_bytes = 0usize;
+            let mut omitted_schemas = 0usize;
+            let mut hits = Vec::with_capacity(chosen.len());
+            for (_, server, tool) in chosen {
+                let budget = if used_bytes < SEARCH_TOTAL_BUDGET {
+                    Some(per_tool_budget)
+                } else {
+                    omitted_schemas += 1;
+                    None
+                };
+                let row = entry(&server, tool, budget);
+                used_bytes = used_bytes.saturating_add(row.to_string().len());
+                hits.push(row);
+            }
             let mut result = json!({"total":total,"herramientas":hits});
             if total == 0 {
                 result["nota"] = json!(format!(
                     "Sin coincidencias. Prueba otras palabras (en inglés suelen estar los nombres) o {SEARCH} sin query para ver los servidores."
+                ));
+            } else if omitted_schemas > 0 {
+                result["nota"] = json!(format!(
+                    "Se omitió inputSchema en {omitted_schemas} resultado(s) para cuidar el contexto; busca por nombre exacto con {SEARCH} para verlo."
                 ));
             }
             result
@@ -1136,7 +1502,13 @@ impl Hub {
                     ));
                 }
                 match response.get("result").filter(|r| r.is_object()) {
-                    Some(result) => result.clone(),
+                    Some(result) => spill_large_result(
+                        &default_spill_dir(),
+                        server,
+                        tool,
+                        result,
+                        spill_threshold_bytes(),
+                    ),
                     None => tool_error(&format!("{server}/{tool}: respuesta inválida.")),
                 }
             }
@@ -1378,5 +1750,97 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn spill_leaves_small_results_verbatim_and_respects_disable() {
+        let tmp = std::env::temp_dir().join(format!("comandos-spill-small-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let small = json!({
+            "content": [{"type": "text", "text": "hola mundo"}],
+            "isError": false
+        });
+        assert_eq!(
+            spill_large_result(&tmp, "gmail", "search", &small, DEFAULT_SPILL_BYTES),
+            small
+        );
+        assert!(!tmp.exists());
+
+        let big = json!({
+            "content": [{"type": "text", "text": "a".repeat(20_000)}]
+        });
+        assert_eq!(spill_large_result(&tmp, "gmail", "search", &big, 0), big);
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn spill_saves_large_json_and_preserves_media_and_error() {
+        let tmp = std::env::temp_dir().join(format!("comandos-spill-big-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let items: Vec<Value> = (0..200)
+            .map(|i| json!({"id": i, "subject": format!("Correo número {i} con texto largo de prueba")}))
+            .collect();
+        let big_json = serde_json::to_string(&json!({"messages": items, "nextPage": "tok123"})).unwrap();
+        assert!(big_json.len() > DEFAULT_SPILL_BYTES);
+
+        let raw = json!({
+            "content": [
+                {"type": "text", "text": big_json},
+                {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}
+            ],
+            "isError": true
+        });
+        let spilled = spill_large_result(&tmp, "gmail", "list_messages", &raw, DEFAULT_SPILL_BYTES);
+        assert_eq!(spilled["isError"], true);
+        let blocks = spilled["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[1]["type"], "image");
+        let preview = blocks[0]["text"].as_str().unwrap();
+        assert!(preview.contains("salida recortada:"));
+        assert!(preview.contains("Estructura JSON: objeto"));
+        assert!(preview.contains("messages[200]"));
+        assert!(preview.len() < 4500);
+
+        // Verify full original JSON was saved to disk intact
+        let files: Vec<_> = fs::read_dir(&tmp).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1);
+        let saved_path = files[0].path();
+        assert_eq!(saved_path.extension().and_then(|e| e.to_str()), Some("json"));
+        let saved = fs::read_to_string(&saved_path).unwrap();
+        assert_eq!(saved, big_json);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn compact_schema_preserves_small_and_shrinks_huge_keeping_required() {
+        let small = json!({
+            "type": "object",
+            "properties": {"q": {"type": "string", "description": "query"}},
+            "required": ["q"]
+        });
+        assert_eq!(compact_input_schema(&small, SCHEMA_BUDGET_MULTI), small);
+
+        let mut props = Map::new();
+        for i in 0..30 {
+            props.insert(
+                format!("campo_{i}"),
+                json!({
+                    "type": "string",
+                    "description": "Descripción extremadamente larga para probar compactación ".repeat(5),
+                    "examples": ["uno", "dos", "tres"]
+                }),
+            );
+        }
+        let huge = json!({
+            "type": "object",
+            "properties": props,
+            "required": ["campo_0", "campo_1"]
+        });
+        assert!(huge.to_string().len() > 8000);
+        let compact = compact_input_schema(&huge, SCHEMA_BUDGET_MULTI);
+        assert!(compact.to_string().len() < 2000);
+        assert_eq!(compact["required"], json!(["campo_0", "campo_1"]));
+        assert_eq!(compact["properties"]["campo_0"]["type"], "string");
+        assert!(compact.get("_compactado").is_some());
     }
 }
