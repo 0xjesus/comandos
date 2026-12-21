@@ -36,7 +36,7 @@
         "contextMonitor": {
           "source": "claude_jsonl",
           "warnTokens": 120000,
-          "popupTokens": 200000,
+          "popupTokens": 175000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -96,8 +96,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "codex_rollout",
-          "warnTokens": 120000,
-          "popupTokens": 200000,
+          "warnTokens": 160000,
+          "popupTokens": 250000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -177,8 +177,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "grok_jsonl",
-          "warnTokens": 120000,
-          "popupTokens": 200000,
+          "warnTokens": 160000,
+          "popupTokens": 250000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -250,8 +250,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "opencode_sqlite",
-          "warnTokens": 120000,
-          "popupTokens": 200000,
+          "warnTokens": 160000,
+          "popupTokens": 250000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -306,8 +306,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "agy_sqlite",
-          "warnTokens": 120000,
-          "popupTokens": 200000,
+          "warnTokens": 160000,
+          "popupTokens": 250000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -363,8 +363,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "omp_jsonl",
-          "warnTokens": 120000,
-          "popupTokens": 200000,
+          "warnTokens": 160000,
+          "popupTokens": 250000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -418,8 +418,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "muse_jsonl",
-          "warnTokens": 120000,
-          "popupTokens": 200000,
+          "warnTokens": 160000,
+          "popupTokens": 250000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -473,8 +473,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "gemini_jsonl",
-          "warnTokens": 120000,
-          "popupTokens": 200000,
+          "warnTokens": 160000,
+          "popupTokens": 250000,
           "popupRequired": true
         },
         "handoffAction": {
