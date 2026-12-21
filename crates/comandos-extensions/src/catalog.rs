@@ -26,14 +26,47 @@ const REMOTE: [&str; 5] = [
     "obscura",
     "screenwright",
 ];
-/// Clientes que no saben diferir herramientas MCP: cargan todas las definiciones en cada
-/// petición. Reciben solo el hub (`cc-extensions hub`), que las busca bajo demanda.
-/// Desviación del Python (15-oct, Jesús: OpenCode pagaba ≈500k tokens por mensaje con
-/// 1.120 herramientas): `lib/extension_catalog.py` sigue exportando cada servidor a estos
-/// dos clientes; el oráculo `tests/catalog_oracle.py` ya no aplica a sus configuraciones.
-pub const HUB_KINDS: [&str; 2] = ["opencode", "agy"];
+/// Primary harnesses receive only the on-demand hub (`cc-extensions hub`) by default,
+/// avoiding loading hundreds of tool schemas on every prompt and centralizing guards.
+/// Mail-only secondary targets remain unchanged; individual providers or config paths can
+/// still opt out to direct MCP entries via `client-policies.json`.
+pub const HUB_KINDS: [&str; 7] = [
+    "opencode",
+    "agy",
+    "claude",
+    "codex",
+    "grok",
+    "omp",
+    "muse",
+];
 pub fn uses_hub(kind: &str) -> bool {
     HUB_KINDS.contains(&kind)
+}
+pub fn target_uses_hub(target: &Target, policies: Option<&Value>) -> bool {
+    if target.mail_only || !uses_hub(target.kind) {
+        return false;
+    }
+    if let Some(policies) = policies {
+        let path_key = target.path.to_string_lossy();
+        if policies["hub_opt_out"]
+            .as_array()
+            .is_some_and(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .any(|s| s == target.kind || s == path_key.as_ref())
+            })
+        {
+            return false;
+        }
+        if let Some(entry) = policies.get(path_key.as_ref())
+            && (entry.get("_hub") == Some(&json!(false))
+                || entry.get("use_hub") == Some(&json!(false))
+                || entry.get("mode").and_then(Value::as_str) == Some("direct"))
+        {
+            return false;
+        }
+    }
+    true
 }
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -49,6 +82,13 @@ pub fn accounts(home: &Path, kind: &str) -> Result<Vec<PathBuf>> {
         Ok(entries) => {
             for entry in entries {
                 let path = entry.map_err(|_| config::err(&root))?.path();
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".lock"))
+                {
+                    continue;
+                }
                 if path.is_dir() && !path.is_symlink() {
                     paths.push(path);
                 }
@@ -84,6 +124,21 @@ pub fn targets(home: &Path) -> Result<Vec<Target>> {
             key: "mcp",
             mail_only: false,
         });
+    }
+    for (kind, rel, key) in [
+        ("omp", ".omp/agent/mcp.json", "mcpServers"),
+        ("muse", ".muse/mcp.json", "mcpServers"),
+        ("muse", ".config/muse/mcp.json", "mcpServers"),
+    ] {
+        let path = home.join(rel);
+        if path.exists() {
+            out.push(Target {
+                kind,
+                path,
+                key,
+                mail_only: false,
+            });
+        }
     }
     for (kind, file, key) in [
         ("claude", ".claude.json", "mcpServers"),
@@ -317,6 +372,7 @@ pub fn reconcile(
     observed: &mut Value,
 ) -> Result<Value> {
     let snapshot = read_config(&state_dir(home).join("snapshot.json"))?;
+    let policies = read_config(&state_dir(home).join("client-policies.json"))?;
     let mut proposals = BTreeMap::new();
     for target in targets(home)? {
         let p = target.path.to_string_lossy();
@@ -329,6 +385,7 @@ pub fn reconcile(
         if previous.is_none() && snapshot.as_object().is_some_and(|o| o.is_empty()) {
             continue;
         }
+        let target_hub = target_uses_hub(&target, Some(&policies));
         let mut names = BTreeSet::new();
         if let Some(prev) = previous.and_then(Value::as_object) {
             names.extend(prev.keys().cloned());
@@ -342,7 +399,7 @@ pub fn reconcile(
             let item = current.get(&raw_name);
             // Un cliente con hub no declara cada servidor: su ausencia no desactiva nada
             // (ni tras el primer cambio a hub, ni si se cortó antes de guardar la foto).
-            if uses_hub(target.kind) && (name == HUB || item.is_none()) {
+            if target_hub && (name == HUB || item.is_none()) {
                 continue;
             }
             if item.is_some() && previous.and_then(|p| p.get(&raw_name)) == hashes.get(&raw_name) {
@@ -419,10 +476,13 @@ pub fn save_snapshot(home: &Path, catalog: &Value, expected: Option<&Value>) -> 
 const HUB: &str = crate::hub::NAME;
 /// Entrada del hub con la forma propia de cada cliente con hub.
 pub fn hub_entry(kind: &str, launcher: &str) -> Value {
-    if kind == "opencode" {
-        return json!({"type":"local","command":[launcher,"hub"],"enabled":true});
+    match kind {
+        "opencode" => json!({"type":"local","command":[launcher,"hub"],"enabled":true}),
+        "agy" => json!({"command":launcher,"args":["hub"],"disabled":false}),
+        "claude" | "omp" | "muse" => json!({"type":"stdio","command":launcher,"args":["hub"]}),
+        "codex" | "grok" => json!({"command":launcher,"args":["hub"]}),
+        _ => json!({"command":launcher,"args":["hub"]}),
     }
-    json!({"command":launcher,"args":["hub"],"disabled":false})
 }
 pub fn native_entry(kind: &str, name: &str, launcher: &str, old: &Value) -> Value {
     if kind == "opencode" {
@@ -507,7 +567,7 @@ pub fn sync_configs(
                 }
             }
         }
-        if uses_hub(target.kind) {
+        if target_uses_hub(&target, Some(&policies)) {
             if !enabled.is_empty() {
                 desired[HUB] = hub_entry(target.kind, launcher);
             }

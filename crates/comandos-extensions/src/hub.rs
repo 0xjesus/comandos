@@ -19,10 +19,12 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
+    fs::{self, OpenOptions},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncWriteExt, BufReader},
@@ -34,6 +36,289 @@ use tokio::{
 pub const NAME: &str = "comandos";
 pub const SEARCH: &str = "buscar_herramientas";
 pub const CALL: &str = "usar_herramienta";
+pub const DEFAULT_APPROVAL_TTL_SECS: u64 = 120;
+pub const DEFAULT_APPROVAL_USES: u64 = 1;
+
+pub fn guard_policy_path(home: &Path) -> PathBuf {
+    home.join(".config/comandos/extensions/guard-policy.json")
+}
+
+pub fn approvals_path(home: &Path) -> PathBuf {
+    config::state_dir(home).join("approvals.json")
+}
+
+fn default_protected_rules() -> BTreeMap<String, Vec<String>> {
+    let mut rules = BTreeMap::new();
+    let add = |map: &mut BTreeMap<String, Vec<String>>, servers: &[&str], patterns: &[&str]| {
+        let pats: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+        for server in servers {
+            map.insert((*server).to_owned(), pats.clone());
+        }
+    };
+    add(
+        &mut rules,
+        &["whatsapp"],
+        &[
+            "send_*",
+            "schedule_message",
+            "reschedule_message",
+            "edit_message",
+            "delete_message",
+        ],
+    );
+    add(&mut rules, &["telegram"], &["send_*", "edit_*", "delete_*"]);
+    add(
+        &mut rules,
+        &["gmail", "gmail-signara", "qcdr-mail", "proton-mail"],
+        &["send_*", "reply_*", "delete_*", "trash_*"],
+    );
+    add(
+        &mut rules,
+        &["bitso", "bybit"],
+        &["*place*", "*cancel*", "*close*", "*withdraw*", "*transfer*"],
+    );
+    add(
+        &mut rules,
+        &["cloudflare", "digitalocean"],
+        &["*delete*", "*destroy*", "*purge*"],
+    );
+    rules
+}
+
+/// Case-insensitive glob matcher supporting `*` (0+ chars) and `?` (1 char).
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let t: Vec<char> = text.to_ascii_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(s) = star_idx {
+            pi = s + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Read-only tools always pass freely with zero friction.
+pub fn is_read_only_tool(tool: &str) -> bool {
+    let lower = tool.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "status" | "ping" | "health" | "healthcheck" | "whoami" | "info" | "version"
+    ) {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "list_",
+        "get_",
+        "search_",
+        "read_",
+        "check_",
+        "fetch_",
+        "find_",
+        "describe_",
+        "show_",
+        "view_",
+        "inspect_",
+        "count_",
+    ];
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn load_protected_rules(home: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut rules = default_protected_rules();
+    let path = guard_policy_path(home);
+    let Ok(bytes) = fs::read(&path) else {
+        return rules;
+    };
+    let Ok(doc) = config::parse_json(&bytes) else {
+        return rules;
+    };
+    if doc.get("merge_defaults").and_then(Value::as_bool) == Some(false) {
+        rules.clear();
+    }
+    if let Some(protected) = doc.get("protected").and_then(Value::as_object) {
+        for (server, patterns) in protected {
+            if let Some(arr) = patterns.as_array() {
+                let pats: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                rules.insert(server.to_ascii_lowercase(), pats);
+            }
+        }
+    }
+    rules
+}
+
+/// Returns `true` if calling `(server, tool)` requires an active explicit approval.
+pub fn is_protected(home: &Path, server: &str, tool: &str) -> bool {
+    if is_read_only_tool(tool) {
+        return false;
+    }
+    let server_norm = crate::catalog::alias(server).to_ascii_lowercase();
+    let rules = load_protected_rules(home);
+    for (server_pat, tool_pats) in &rules {
+        if glob_match(server_pat, &server_norm)
+            && tool_pats.iter().any(|pat| glob_match(pat, tool))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+struct ApprovalsLock(fs::File);
+impl ApprovalsLock {
+    fn acquire(home: &Path) -> Result<Self> {
+        let root = config::state_dir(home);
+        config::private_dir(&root)?;
+        let lock_path = root.join("approvals.lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(&lock_path)
+            .map_err(|_| config::err(&lock_path))?;
+        file.lock().map_err(|_| config::err(&lock_path))?;
+        Ok(Self(file))
+    }
+}
+impl Drop for ApprovalsLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn read_approvals_entries(path: &Path, now: u64) -> (Vec<Value>, bool) {
+    let Ok(bytes) = fs::read(path) else {
+        return (Vec::new(), false);
+    };
+    let Ok(doc) = config::parse_json(&bytes) else {
+        return (Vec::new(), false);
+    };
+    let raw = doc["approvals"].as_array().cloned().unwrap_or_default();
+    let before = raw.len();
+    let kept: Vec<Value> = raw
+        .into_iter()
+        .filter(|entry| {
+            entry["server"].as_str().is_some_and(|s| !s.is_empty())
+                && entry["expires_at"].as_u64().is_some_and(|exp| exp > now)
+                && entry["remaining_uses"].as_u64().is_some_and(|u| u > 0)
+        })
+        .collect();
+    let pruned = kept.len() != before;
+    (kept, pruned)
+}
+
+/// Grants a time-limited, use-counted approval for protected actions on `server` (or `*`).
+pub fn approve(home: &Path, server: &str, ttl_secs: u64, uses: u64) -> Result<Value> {
+    let trimmed = server.trim();
+    if trimmed.is_empty() {
+        return Err("Missing server name".into());
+    }
+    let normalized = if trimmed == "*" {
+        "*".to_owned()
+    } else {
+        let aliased = crate::catalog::alias(trimmed).to_ascii_lowercase();
+        if !safe(&aliased) {
+            return Err(format!("Invalid server name: {trimmed}"));
+        }
+        aliased
+    };
+    if ttl_secs == 0 {
+        return Err("ttl_secs must be greater than 0".into());
+    }
+    if uses == 0 {
+        return Err("uses must be greater than 0".into());
+    }
+    let _lock = ApprovalsLock::acquire(home)?;
+    let path = approvals_path(home);
+    let now = now_epoch_secs();
+    let expires_at = now.saturating_add(ttl_secs);
+    let (mut entries, _) = read_approvals_entries(&path, now);
+    entries.push(json!({
+        "server": normalized,
+        "created_at": now,
+        "expires_at": expires_at,
+        "remaining_uses": uses,
+    }));
+    config::save_json(&path, &json!({"version": 1, "approvals": entries}))?;
+    let expires_at_utc = chrono::DateTime::from_timestamp(expires_at as i64, 0)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_else(|| expires_at.to_string());
+    Ok(json!({
+        "server": normalized,
+        "ttl_secs": ttl_secs,
+        "remaining_uses": uses,
+        "expires_at": expires_at,
+        "expires_at_utc": expires_at_utc,
+        "approvals_path": path.to_string_lossy(),
+    }))
+}
+
+/// Atomically consumes one valid, unexpired approval matching `server` (or `*`).
+pub fn consume_approval(home: &Path, server: &str) -> Result<bool> {
+    let target = crate::catalog::alias(server).to_ascii_lowercase();
+    let _lock = ApprovalsLock::acquire(home)?;
+    let path = approvals_path(home);
+    if !path.exists() {
+        return Ok(false);
+    }
+    let now = now_epoch_secs();
+    let (mut entries, pruned) = read_approvals_entries(&path, now);
+    let idx = entries
+        .iter()
+        .position(|e| {
+            e["server"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&target))
+        })
+        .or_else(|| entries.iter().position(|e| e["server"].as_str() == Some("*")));
+    if let Some(i) = idx {
+        let remaining = entries[i]["remaining_uses"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_sub(1);
+        if remaining == 0 {
+            entries.remove(i);
+        } else {
+            entries[i]["remaining_uses"] = json!(remaining);
+        }
+        config::save_json(&path, &json!({"version": 1, "approvals": entries}))?;
+        return Ok(true);
+    }
+    if pruned {
+        config::save_json(&path, &json!({"version": 1, "approvals": entries}))?;
+    }
+    Ok(false)
+}
 const TTL: f64 = 24.0 * 3600.0;
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -813,6 +1098,27 @@ impl Hub {
             }
             Err(error) => return tool_error(&format!("Catálogo no disponible: {error}")),
         }
+        if is_protected(&self.home, server, tool) {
+            let home = self.home.clone();
+            let server_name = server.to_owned();
+            let approved =
+                tokio::task::spawn_blocking(move || consume_approval(&home, &server_name))
+                    .await
+                    .unwrap_or(Ok(false));
+            match approved {
+                Ok(true) => {}
+                Ok(false) => {
+                    return tool_error(&format!(
+                        "Acción protegida bloqueada por guarda del hub: {server}/{tool} requiere aprobación explícita. Autoriza 1 uso con: cc-approve {server} 120 (o: cc-extensions approve {server} 120 1)"
+                    ));
+                }
+                Err(error) => {
+                    return tool_error(&format!(
+                        "Error verificando aprobación para {server}/{tool}: {error}. Autoriza 1 uso con: cc-approve {server} 120"
+                    ));
+                }
+            }
+        }
         let child = match self.child(server).await {
             Ok(child) => child,
             Err(error) => return tool_error(&format!("No se pudo iniciar {server}: {error}")),
@@ -1024,5 +1330,53 @@ mod tests {
             .collect();
         assert_eq!(names, [SEARCH, CALL]);
         assert!(tools.to_string().len() < 3000);
+    }
+
+    #[test]
+    fn guard_rules_protect_sends_and_destructive_ops_while_allowing_reads() {
+        let tmp = std::env::temp_dir().join(format!("comandos-guard-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        assert!(is_protected(&tmp, "whatsapp", "send_message"));
+        assert!(is_protected(&tmp, "whatsapp", "SEND_FILE"));
+        assert!(is_protected(&tmp, "whatsapp", "schedule_message"));
+        assert!(is_protected(&tmp, "whatsapp", "delete_message"));
+        assert!(!is_protected(&tmp, "whatsapp", "list_chats"));
+        assert!(!is_protected(&tmp, "whatsapp", "get_message"));
+
+        assert!(is_protected(&tmp, "telegram", "send_message"));
+        assert!(is_protected(&tmp, "telegram", "edit_message"));
+        assert!(is_protected(&tmp, "telegram", "delete_message"));
+        assert!(!is_protected(&tmp, "telegram", "list_dialogs"));
+
+        for mail in ["gmail", "gmail-signara", "qcdr-mail", "proton-mail"] {
+            assert!(is_protected(&tmp, mail, "send_email"), "{mail}");
+            assert!(is_protected(&tmp, mail, "reply_thread"), "{mail}");
+            assert!(is_protected(&tmp, mail, "trash_message"), "{mail}");
+            assert!(!is_protected(&tmp, mail, "search_emails"), "{mail}");
+            assert!(!is_protected(&tmp, mail, "read_email"), "{mail}");
+        }
+
+        for ex in ["bitso", "bybit"] {
+            assert!(is_protected(&tmp, ex, "place_order"), "{ex}");
+            assert!(is_protected(&tmp, ex, "cancel_all_orders"), "{ex}");
+            assert!(is_protected(&tmp, ex, "close_position"), "{ex}");
+            assert!(is_protected(&tmp, ex, "withdraw_funds"), "{ex}");
+            assert!(is_protected(&tmp, ex, "internal_transfer"), "{ex}");
+            assert!(!is_protected(&tmp, ex, "get_cancelled_orders"), "{ex}");
+            assert!(!is_protected(&tmp, ex, "list_closed_pnl"), "{ex}");
+            assert!(!is_protected(&tmp, ex, "status"), "{ex}");
+        }
+
+        for infra in ["cloudflare", "digitalocean"] {
+            assert!(is_protected(&tmp, infra, "delete_dns_record"), "{infra}");
+            assert!(is_protected(&tmp, infra, "destroy_droplet"), "{infra}");
+            assert!(is_protected(&tmp, infra, "purge_cache"), "{infra}");
+            assert!(!is_protected(&tmp, infra, "list_zones"), "{infra}");
+            assert!(!is_protected(&tmp, infra, "get_droplet"), "{infra}");
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

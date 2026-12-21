@@ -69,6 +69,10 @@ fn import_sync_status_and_noop() {
 #[test]
 fn native_edits_disable_and_reenable_policy() {
     let h = Home::new();
+    h.put(
+        ".local/state/comandos/extensions/client-policies.json",
+        r#"{"hub_opt_out":["claude","codex"]}"#,
+    );
     h.put(".codex/config.toml","model=\"keep\"\n# retained\n[mcp_servers.demo]\ncommand=\"echo\"\n[mcp_servers.demo.tools.write]\napproval_mode=\"approve\"\n");
     ok(&h, "import");
     ok(&h, "sync");
@@ -300,6 +304,10 @@ fn simultaneous_catalog_native_and_multiple_native_conflicts_preserve_inputs() {
 #[test]
 fn grok_disable_list_and_client_owned_permission_edits() {
     let h = Home::new();
+    h.put(
+        ".local/state/comandos/extensions/client-policies.json",
+        r#"{"hub_opt_out":["grok"]}"#,
+    );
     let c = fixture_catalog();
     sync(&h, &c);
     cat::save_snapshot(&h.0, &c, None).unwrap();
@@ -669,6 +677,10 @@ fn initial_skill_conflict_preserves_canonical_and_private_backup() {
 #[test]
 fn dotted_and_inline_toml_preserves_unknown_types_and_no_final_newline_noop() {
     let h = Home::new();
+    h.put(
+        ".local/state/comandos/extensions/client-policies.json",
+        r#"{"hub_opt_out":["codex"]}"#,
+    );
     let path = h.0.join(".codex/config.toml");
     let text = "model='keep'\r\n# retained\r\nopaque.\"a.b\"=1979-05-27\r\nopaque.triple='''line1\nline2'''\r\nmcp_servers={ demo={command='/launcher',args=['serve','demo'],startup_timeout_sec=45}, node_repl={command='native',integer=9223372036854775808} }";
     h.put(".codex/config.toml", text);
@@ -761,8 +773,8 @@ fn import_stdout_escapes_non_ascii_credential_names_like_python() {
         "{\"servers\": 2, \"credentials_imported\": [\"gmail\", \"se\\u00f1al\"]}\n"
     );
 }
-/// OpenCode y agy no difieren herramientas MCP: reciben solo el hub bajo demanda. El
-/// resto de clientes sigue recibiendo cada servidor como `serve NAME`.
+/// Primary harnesses receive only the on-demand hub (`comandos`) by default; opting out
+/// via `client-policies.json` restores direct `serve NAME` entries when needed.
 #[test]
 fn hub_clients_receive_only_the_hub_and_others_every_server() {
     let h = Home::new();
@@ -798,10 +810,7 @@ fn hub_clients_receive_only_the_hub_and_others_every_server() {
     let claude = config::read_config(&h.0.join(".claude.json")).unwrap();
     assert_eq!(
         claude["mcpServers"],
-        json!({
-            "demo":{"command":"/launcher","args":["serve","demo"],"type":"stdio"},
-            "mail":{"command":"/launcher","args":["serve","mail"],"type":"stdio"}
-        })
+        json!({"comandos":{"type":"stdio","command":"/launcher","args":["hub"]}})
     );
     for path in [".codex/config.toml", ".grok/config.toml"] {
         let data = config::read_config(&h.0.join(path)).unwrap();
@@ -811,12 +820,27 @@ fn hub_clients_receive_only_the_hub_and_others_every_server() {
             .keys()
             .cloned()
             .collect();
-        assert_eq!(names, ["demo", "mail"], "{path}");
+        assert_eq!(names, ["comandos"], "{path}");
         assert_eq!(
-            data["mcp_servers"]["demo"]["args"],
-            json!(["serve", "demo"])
+            data["mcp_servers"]["comandos"],
+            json!({"command":"/launcher","args":["hub"]}),
+            "{path}"
         );
     }
+    // Explicit opt-out via client-policies.json falls back to direct entries for that provider.
+    h.put(
+        ".local/state/comandos/extensions/client-policies.json",
+        r#"{"hub_opt_out":["claude"]}"#,
+    );
+    sync(&h, &c);
+    let claude_direct = config::read_config(&h.0.join(".claude.json")).unwrap();
+    assert_eq!(
+        claude_direct["mcpServers"],
+        json!({
+            "demo":{"command":"/launcher","args":["serve","demo"],"type":"stdio"},
+            "mail":{"command":"/launcher","args":["serve","mail"],"type":"stdio"}
+        })
+    );
     // Sin servidores habilitados no se exporta nada; `node_repl` sigue intacto.
     let none = json!({"version":1,"servers":{"off":{"command":"x","enabled":false}}});
     sync(&h, &none);
@@ -891,4 +915,205 @@ fn import_ignores_the_hub_entry_of_hub_clients() {
         c["servers"].as_object().unwrap().keys().collect::<Vec<_>>(),
         ["demo"]
     );
+}
+
+#[test]
+fn accounts_skips_lock_dirs() {
+    let h = Home::new();
+    fs::create_dir_all(h.0.join(".claude-accounts/work")).unwrap();
+    fs::create_dir_all(h.0.join(".claude-accounts/work.lock")).unwrap();
+    fs::create_dir_all(h.0.join(".claude-accounts/.archived-acct.lock")).unwrap();
+    let found = cat::accounts(&h.0, "claude").unwrap();
+    let names: Vec<_> = found
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["work"]);
+    assert!(
+        !cat::targets(&h.0)
+            .unwrap()
+            .iter()
+            .any(|t| t.path.to_string_lossy().contains(".lock"))
+    );
+}
+
+#[test]
+fn multi_provider_sync_writes_single_hub_entry_without_disabling_catalog() {
+    let h = Home::new();
+    let catalog = json!({
+        "version": 1,
+        "servers": {
+            "alpha": {"command": "echo", "args": ["a"], "enabled": true},
+            "beta": {"command": "echo", "args": ["b"], "enabled": true},
+            "gamma": {"command": "echo", "args": ["c"], "enabled": true},
+            "off": {"command": "echo", "args": ["off"], "enabled": false}
+        }
+    });
+    h.put(".config/comandos/extensions/catalog.json", &catalog.to_string());
+    // Seed pre-migration direct entries across claude, agy, codex, grok, opencode, omp.
+    h.put(
+        ".claude.json",
+        r#"{"mcpServers":{"alpha":{"type":"stdio","command":"/old","args":["serve","alpha"]},"beta":{"type":"stdio","command":"/old","args":["serve","beta"]}}}"#,
+    );
+    h.put(
+        ".gemini/config/mcp_config.json",
+        r#"{"mcpServers":{"alpha":{"command":"/old","args":["serve","alpha"],"disabled":false}}}"#,
+    );
+    h.put(
+        ".codex/config.toml",
+        "[mcp_servers.alpha]\ncommand = \"/old\"\nargs = [\"serve\", \"alpha\"]\n[mcp_servers.beta]\ncommand = \"/old\"\nargs = [\"serve\", \"beta\"]\n",
+    );
+    h.put(
+        ".grok/config.toml",
+        "[mcp_servers.alpha]\ncommand = \"/old\"\nargs = [\"serve\", \"alpha\"]\n",
+    );
+    h.put(
+        ".config/opencode/opencode.json",
+        r#"{"mcp":{"alpha":{"type":"local","command":["/old","serve","alpha"],"enabled":true}}}"#,
+    );
+    h.put(
+        ".omp/agent/mcp.json",
+        r#"{"mcpServers":{"alpha":{"type":"stdio","command":"/old","args":["serve","alpha"]}}}"#,
+    );
+    cat::save_snapshot(&h.0, &catalog, None).unwrap();
+
+    let launcher = h
+        .0
+        .join(".local/bin/cc-extensions")
+        .to_string_lossy()
+        .into_owned();
+    let first = ok(&h, "sync");
+    assert_eq!(first["configurations_changed"], 6);
+
+    // Second sync must be a no-op and preserve every enabled server in catalog.json.
+    assert_eq!(
+        ok(&h, "sync"),
+        json!({"configurations_changed": 0, "skill_links_changed": 0})
+    );
+    let saved_catalog = config::read_config(&h.0.join(".config/comandos/extensions/catalog.json")).unwrap();
+    for name in ["alpha", "beta", "gamma"] {
+        assert_eq!(
+            saved_catalog["servers"][name]["enabled"],
+            json!(true),
+            "{name} must stay enabled in catalog.json"
+        );
+    }
+    assert_eq!(saved_catalog["servers"]["off"]["enabled"], json!(false));
+
+    let claude = config::read_config(&h.0.join(".claude.json")).unwrap();
+    assert_eq!(
+        claude["mcpServers"],
+        json!({"comandos":{"type":"stdio","command":launcher,"args":["hub"]}})
+    );
+    let agy = config::read_config(&h.0.join(".gemini/config/mcp_config.json")).unwrap();
+    assert_eq!(
+        agy["mcpServers"],
+        json!({"comandos":{"command":launcher,"args":["hub"],"disabled":false}})
+    );
+    let opencode = config::read_config(&h.0.join(".config/opencode/opencode.json")).unwrap();
+    assert_eq!(
+        opencode["mcp"],
+        json!({"comandos":{"type":"local","command":[launcher,"hub"],"enabled":true}})
+    );
+    let omp = config::read_config(&h.0.join(".omp/agent/mcp.json")).unwrap();
+    assert_eq!(
+        omp["mcpServers"],
+        json!({"comandos":{"type":"stdio","command":launcher,"args":["hub"]}})
+    );
+    for path in [".codex/config.toml", ".grok/config.toml"] {
+        let raw = h.read(path);
+        assert!(raw.contains("[mcp_servers.comandos]"), "{path}:\n{raw}");
+        let parsed = config::read_config(&h.0.join(path)).unwrap();
+        assert_eq!(
+            parsed["mcp_servers"],
+            json!({"comandos":{"command":launcher,"args":["hub"]}}),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn skills_budget_warns_above_80() {
+    let h = Home::new();
+    h.put(
+        ".config/comandos/extensions/catalog.json",
+        &fixture_catalog().to_string(),
+    );
+    for i in 0..=skills::SKILL_BUDGET_MAX {
+        h.put(&format!(".agents/skills/skill-{i:03}/SKILL.md"), "# skill\n");
+    }
+    let report = skills::budget_report(&h.0).unwrap();
+    assert_eq!(report.budget_max, 80);
+    assert_eq!(report.count, 81);
+    assert!(report.over_budget);
+    assert!(report.warning.as_deref().unwrap().contains("80"));
+
+    let status_out = cli(&h.0, "status");
+    assert!(status_out.status.success());
+    let status_json: Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["skills"]["budget_max"], 80);
+    assert_eq!(status_json["skills"]["over_budget"], true);
+    assert_eq!(status_json["skills"]["count"], 81);
+    assert!(
+        String::from_utf8_lossy(&status_out.stderr).contains("WARN:"),
+        "status stderr must warn when over budget"
+    );
+
+    let sync_out = cli(&h.0, "sync");
+    assert!(sync_out.status.success());
+    let sync_json: Value = serde_json::from_slice(&sync_out.stdout).unwrap();
+    assert_eq!(sync_json["skills_budget_max"], 80);
+    assert_eq!(sync_json["skills_over_budget"], true);
+    assert!(
+        String::from_utf8_lossy(&sync_out.stderr).contains("WARN:"),
+        "sync stderr must warn when over budget"
+    );
+}
+
+#[test]
+fn doctor_all_passes_on_clean_hub_home() {
+    let h = Home::new();
+    h.put(
+        ".config/comandos/extensions/catalog.json",
+        &fixture_catalog().to_string(),
+    );
+    h.put(".agents/skills/whatsapp/SKILL.md", "# whatsapp\n");
+    h.put(".claude/hooks/whatsapp-send-guard.sh", "#!/usr/bin/env bash\nexit 0\n");
+    ok(&h, "sync");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_comandos-extensions"))
+        .arg("--home")
+        .arg(&h.0)
+        .arg("doctor")
+        .arg("--all")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "doctor failed:\n{stdout}");
+    assert!(stdout.contains("Doctor: PASS"), "{stdout}");
+    assert!(stdout.contains("hub+hook"), "{stdout}");
+    assert!(
+        stdout.contains("Live cc-extensions serve processes:"),
+        "{stdout}"
+    );
+    for provider in ["claude", "agy", "codex", "grok", "opencode"] {
+        assert!(stdout.contains(&format!("[PASS] {provider}")), "{stdout}");
+    }
+
+    // Introducing a leaked direct MCP server must cause doctor to FAIL with non-zero exit.
+    h.put(
+        ".claude.json",
+        r#"{"mcpServers":{"comandos":{"type":"stdio","command":"/launcher","args":["hub"]},"leaked":{"type":"stdio","command":"echo","args":[]}}}"#,
+    );
+    let bad = Command::new(env!("CARGO_BIN_EXE_comandos-extensions"))
+        .arg("--home")
+        .arg(&h.0)
+        .arg("doctor")
+        .arg("claude")
+        .output()
+        .unwrap();
+    let bad_stdout = String::from_utf8_lossy(&bad.stdout);
+    assert!(!bad.status.success(), "doctor should fail on leaked MCP:\n{bad_stdout}");
+    assert!(bad_stdout.contains("FAIL"), "{bad_stdout}");
+    assert!(bad_stdout.contains("leaked"), "{bad_stdout}");
 }

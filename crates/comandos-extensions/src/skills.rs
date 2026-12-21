@@ -12,6 +12,47 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
+pub const SKILL_BUDGET_MAX: usize = 80;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetReport {
+    pub count: usize,
+    pub budget_max: usize,
+    pub over_budget: bool,
+    pub warning: Option<String>,
+}
+
+pub fn is_valid_skill(path: &Path) -> bool {
+    valid(path)
+}
+
+pub fn count_in_dir(dir: &Path) -> Result<usize> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    Ok(list(dir)?.into_iter().filter(|p| valid(p)).count())
+}
+
+pub fn count_canonical(home: &Path) -> Result<usize> {
+    count_in_dir(&home.join(".agents/skills"))
+}
+
+pub fn budget_report(home: &Path) -> Result<BudgetReport> {
+    let count = count_canonical(home)?;
+    let over_budget = count > SKILL_BUDGET_MAX;
+    let warning = over_budget.then(|| {
+        format!(
+            "Skill budget exceeded: {count} skills installed (max {SKILL_BUDGET_MAX}). Consolidate or remove unused skills to keep agent context lean."
+        )
+    });
+    Ok(BudgetReport {
+        count,
+        budget_max: SKILL_BUDGET_MAX,
+        over_budget,
+        warning,
+    })
+}
+
 pub fn roots(home: &Path) -> Result<Vec<PathBuf>> {
     let mut result = [
         ".agents/skills",
