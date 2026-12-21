@@ -216,22 +216,22 @@ pub struct PaneGuardView {
 }
 
 /// Resolves 3E Guardia de Pane state for one pane:
-/// - Active `contextAlert` (`>=200k`) or `sleep_active`: starts expanded (`ExpandedVeil`),
-///   can be folded to a 28px bar (`FoldedBar`), and automatically re-expands if a new
-///   prompt fires (`prompt_seq` increases or `event_id` changes) or `sleep_active` turns on.
-/// - Active `contextWarning` (`>=120k`, `<200k`): always renders in non-blocking `FoldedBar`.
+/// - Active `contextAlert`: starts expanded (`ExpandedVeil`), can be folded to a 28px bar
+///   (`FoldedBar`), and automatically re-expands if a new prompt fires.
+/// - Active `contextWarning`: always renders in non-blocking `FoldedBar`.
+/// - `sleep_active` alone NEVER triggers a Handoff veil (benign shell `sleep` is unrelated to context).
 /// - Otherwise returns `None` and resets fold state.
 pub fn resolve_pane_guard(
     alert: Option<&ContextAlert>,
     warning: Option<&ContextAlert>,
-    sleep_active: bool,
+    _sleep_active: bool,
     fallback_tokens: u64,
     fallback_title: &str,
     state: &mut PaneGuardState,
     english: bool,
 ) -> Option<PaneGuardView> {
-    if alert.is_some() || sleep_active {
-        let is_sleep = sleep_active || alert.is_some_and(|a| a.sleep_active);
+    if alert.is_some() {
+        let is_sleep = false;
         let prompt_seq = alert.map_or(0, |a| a.prompt_seq);
         let event_id = alert.map_or("", |a| a.event_id.as_str());
         let new_prompt = (prompt_seq > 0 && prompt_seq > state.last_prompt_seq)
@@ -785,12 +785,9 @@ mod guard_3e_tests {
         assert_eq!(v.mode, GuardMode::ExpandedVeil);
         assert!(!st.folded);
 
-        // Sleep active without context alert also triggers expanded veil.
+        // Sleep active alone must NEVER trigger a Handoff veil.
         let mut st2 = PaneGuardState::default();
-        let v = resolve_pane_guard(None, None, true, 42_000, "Shell", &mut st2, false).unwrap();
-        assert_eq!(v.mode, GuardMode::ExpandedVeil);
-        assert!(v.is_sleep);
-        assert_eq!(v.badge_text, "SLEEP ACTIVO");
+        assert!(resolve_pane_guard(None, None, true, 42_000, "Shell", &mut st2, false).is_none());
 
         // Alert clears -> returns None and resets fold state.
         st.folded = true;
