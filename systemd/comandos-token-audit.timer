@@ -1,0 +1,11 @@
+[Unit]
+Description=ComandOS — run weekly token telemetry audit every Monday at 09:00
+
+[Timer]
+OnCalendar=Mon *-*-* 09:00:00
+Persistent=true
+RandomizedDelaySec=5min
+Unit=comandos-token-audit.service
+
+[Install]
+WantedBy=timers.target

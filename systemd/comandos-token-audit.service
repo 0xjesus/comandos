@@ -1,0 +1,11 @@
+[Unit]
+Description=ComandOS — weekly multi-provider token telemetry audit (0 LLM tokens)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/comandos/token-audit.env
+ExecStart=/bin/sh -ec 'OUT_DIR="${COMANDOS_RESEARCH_DIR:-$HOME/.local/state/comandos/token-audits}"; TARGET_DIR="$OUT_DIR"; if [ -d "$OUT_DIR/benchmarks" ]; then TARGET_DIR="$OUT_DIR/benchmarks"; fi; mkdir -p "$TARGET_DIR"; BIN="${COMANDOS_TOKEN_AUDIT_BIN:-$HOME/.local/bin/comandos-token-audit}"; if [ ! -x "$BIN" ]; then BIN="$HOME/.local/share/comandos/scripts/token-audit.py"; fi; STAMP="$(date +%%Y-%%m-%%d)"; exec python3 "$BIN" --days "${COMANDOS_TOKEN_AUDIT_DAYS:-14}" --json --out "$TARGET_DIR/audit-$STAMP.json"'
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=10min
