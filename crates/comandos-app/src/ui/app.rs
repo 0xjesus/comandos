@@ -139,6 +139,7 @@ pub struct App {
     posting: Cell<bool>,
     dragging: Cell<bool>,
     tmux_style: Cell<crate::term::tiles::TmuxStyle>,
+    tmux_style_pills: RefCell<Vec<(crate::term::tiles::TmuxStyle, gtk::Button)>>,
     preferences: RefCell<Value>,
     generation: Arc<AtomicU64>,
     snapshot_busy: Arc<AtomicBool>,
@@ -147,6 +148,9 @@ pub struct App {
     ipc_pending: RefCell<BTreeSet<std::path::PathBuf>>,
     ipc_reading: Cell<bool>,
     ipc_seen: RefCell<Vec<IpcRequest>>,
+    status_box: gtk::Box,
+    status_spinner: gtk::Spinner,
+    status_busy: Cell<bool>,
     status: gtk::Label,
 }
 struct AppRuntime {
@@ -232,26 +236,26 @@ impl App {
             }
         });
         self.tab_layout.actions().pack_start(&rows, false, false, 0);
-        let tmux_style_btn = ui::icons::button(
-            "layers",
+        let clean_shells_btn = ui::icons::button(
+            "terminal-clean",
             18,
             if self.english.get() {
-                "Terminal style (Linear · Studio · Editorial · Bloques · Zen)"
+                "Close shell-only tabs (no AI agent running)"
             } else {
-                "Estilo de terminal (Linear · Studio · Editorial · Bloques · Zen)"
+                "Cerrar pestañas solo de terminal (sin ninguna sesión IA corriendo)"
             },
         );
-        tmux_style_btn.set_widget_name("tmux-style");
-        tmux_style_btn.style_context().add_class("cc-key");
+        clean_shells_btn.set_widget_name("close-shell-tabs");
+        clean_shells_btn.style_context().add_class("cc-key");
         let weak = Rc::downgrade(self);
-        tmux_style_btn.connect_clicked(move |btn| {
+        clean_shells_btn.connect_clicked(move |btn| {
             if let Some(app) = weak.upgrade() {
-                app.show_tmux_style_popover(btn);
+                app.show_close_shell_tabs_popover(btn);
             }
         });
         self.tab_layout
             .actions()
-            .pack_start(&tmux_style_btn, false, false, 0);
+            .pack_start(&clean_shells_btn, false, false, 0);
         let left = ui::icons::button("panel-left", 18, "Mostrar/ocultar el panel izquierdo");
         left.style_context().add_class("tabnav");
         left.set_widget_name("left-panel-toggle");
@@ -372,70 +376,315 @@ impl App {
         });
     }
 
-    fn show_tmux_style_popover(self: &Rc<Self>, anchor: &gtk::Button) {
+    /// Builds the slim inline terminal style switcher bar inside the terminal pane
+    /// (1:1 parity with `#stylebar` in Chat Markdown mode: Linear · Studio · Editorial · Bloques · Zen).
+    fn build_tmux_stylebar(self: &Rc<Self>) -> gtk::Box {
         let en = self.english.get();
         let current = self.tmux_style.get();
-        let pop = gtk::Popover::new(Some(anchor));
-        pop.set_position(gtk::PositionType::Bottom);
-        pop.style_context().add_class("acct-pop");
-        pop.style_context().add_class("tmux-style-pop");
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        bar.style_context().add_class("tmux-stylebar");
+        bar.set_hexpand(true);
 
-        let box_v = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        box_v.set_margin_top(12);
-        box_v.set_margin_bottom(12);
-        box_v.set_margin_start(12);
-        box_v.set_margin_end(12);
-        box_v.set_size_request(310, -1);
+        let lbl = gtk::Label::new(Some(if en { "VIEW" } else { "VISTA" }));
+        lbl.style_context().add_class("tmux-style-lbl");
+        bar.pack_start(&lbl, false, false, 0);
 
-        let hdr = gtk::Label::new(Some(if en { "TERMINAL STYLE" } else { "ESTILO DE TERMINAL" }));
-        hdr.style_context().add_class("acct-title");
-        hdr.set_halign(gtk::Align::Start);
-        box_v.pack_start(&hdr, false, false, 0);
-
+        let mut pills = Vec::new();
         for style in crate::term::tiles::TmuxStyle::ALL {
-            let active = style == current;
-            let btn = gtk::Button::new();
-            btn.style_context().add_class("acct-row");
-            if active {
+            let btn = gtk::Button::with_label(style.label());
+            btn.set_relief(gtk::ReliefStyle::None);
+            btn.set_can_focus(false);
+            btn.style_context().add_class("tmux-style-pill");
+            if style == current {
                 btn.style_context().add_class("on");
             }
-            let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let name = gtk::Label::new(Some(style.label()));
-            name.set_xalign(0.0);
-            name.style_context().add_class("tmux-style-name");
-            top.pack_start(&name, true, true, 0);
-            if active {
-                let tag = gtk::Label::new(Some(if en { "ACTIVE" } else { "ACTUAL" }));
-                tag.style_context().add_class("acct-tag");
-                top.pack_end(&tag, false, false, 0);
-            }
-            let desc = gtk::Label::new(Some(style.description(en)));
-            desc.set_xalign(0.0);
-            desc.set_line_wrap(true);
-            desc.set_max_width_chars(38);
-            desc.style_context().add_class("acct-note");
-            inner.pack_start(&top, false, false, 0);
-            inner.pack_start(&desc, false, false, 0);
-            btn.add(&inner);
+            btn.set_tooltip_text(Some(style.description(en)));
             let weak = Rc::downgrade(self);
-            let pop_c = pop.clone();
             btn.connect_clicked(move |_| {
-                pop_c.popdown();
                 if let Some(app) = weak.upgrade() {
                     app.apply_tmux_style(style, true);
                 }
             });
-            box_v.pack_start(&btn, false, false, 0);
+            bar.pack_start(&btn, false, false, 0);
+            pills.push((style, btn));
         }
+        *self.tmux_style_pills.borrow_mut() = pills;
+        bar.show_all();
+        bar
+    }
 
-        pop.add(&box_v);
-        box_v.show_all();
+    fn sync_tmux_stylebar(&self, active: crate::term::tiles::TmuxStyle) {
+        for (style, btn) in self.tmux_style_pills.borrow().iter() {
+            let ctx = btn.style_context();
+            if *style == active {
+                ctx.add_class("on");
+            } else {
+                ctx.remove_class("on");
+            }
+        }
+    }
+
+    /// Popover to inspect and close all tabs that ONLY run plain shells (zero AI agents).
+    fn show_close_shell_tabs_popover(self: &Rc<Self>, anchor: &gtk::Button) {
+        let en = self.english.get();
+        let pop = gtk::Popover::new(Some(anchor));
+        pop.set_position(gtk::PositionType::Bottom);
+        pop.set_constrain_to(gtk::PopoverConstraint::Window);
+        pop.set_modal(true);
+        pop.style_context().add_class("acct-pop");
+
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        outer.set_margin_top(12);
+        outer.set_margin_bottom(12);
+        outer.set_margin_start(12);
+        outer.set_margin_end(12);
+        outer.set_size_request(330, -1);
+
+        let hdr = gtk::Label::new(Some(if en {
+            "CLOSE SHELL-ONLY TABS"
+        } else {
+            "CERRAR TERMINALES SIN IA"
+        }));
+        hdr.style_context().add_class("acct-title");
+        hdr.set_halign(gtk::Align::Start);
+        outer.pack_start(&hdr, false, false, 0);
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let load_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        load_row.style_context().add_class("cc-loading-row");
+        let spin = gtk::Spinner::new();
+        spin.set_size_request(14, 14);
+        spin.start();
+        let load_lbl = gtk::Label::new(Some(if en {
+            "Scanning tabs without AI sessions…"
+        } else {
+            "Buscando pestañas sin sesiones de IA…"
+        }));
+        load_row.pack_start(&spin, false, false, 0);
+        load_row.pack_start(&load_lbl, false, false, 0);
+        body.pack_start(&load_row, false, false, 0);
+        outer.pack_start(&body, false, false, 0);
+
+        pop.add(&outer);
+        outer.show_all();
         pop.popup();
+
+        let dash = self.dash.clone();
+        let weak = Rc::downgrade(self);
+        let body_w = body.downgrade();
+        let pop_w = pop.downgrade();
+        self.jobs.spawn(
+            move || dash.post("/api/sessions/close-shell-only", &json!({"dryRun": true}), Duration::from_secs(10)),
+            move |res| {
+                let (Some(app), Some(body), Some(pop)) =
+                    (weak.upgrade(), body_w.upgrade(), pop_w.upgrade())
+                else {
+                    return;
+                };
+                for c in body.children() {
+                    body.remove(&c);
+                }
+                let sessions: Vec<String> = match res {
+                    Ok((200..=299, val)) if val.get("ok") == Some(&Value::Bool(true)) => val
+                        .get("sessions")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    Ok((status, val)) => {
+                        let msg = val
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("HTTP {status}"));
+                        let err = gtk::Label::new(Some(&msg));
+                        err.style_context().add_class("acct-note");
+                        err.style_context().add_class("acct-err");
+                        err.set_xalign(0.0);
+                        body.pack_start(&err, false, false, 0);
+                        body.show_all();
+                        return;
+                    }
+                    Err(e) => {
+                        let err = gtk::Label::new(Some(&format!("{e:?}")));
+                        err.style_context().add_class("acct-note");
+                        err.style_context().add_class("acct-err");
+                        err.set_xalign(0.0);
+                        body.pack_start(&err, false, false, 0);
+                        body.show_all();
+                        return;
+                    }
+                };
+                if sessions.is_empty() {
+                    let empty = gtk::Label::new(Some(if en {
+                        "No shell-only tabs found. Every open tab has an active AI session or is protected."
+                    } else {
+                        "No hay pestañas solo de terminal. Todas tienen alguna IA corriendo o están protegidas."
+                    }));
+                    empty.style_context().add_class("acct-note");
+                    empty.set_xalign(0.0);
+                    empty.set_line_wrap(true);
+                    empty.set_max_width_chars(40);
+                    body.pack_start(&empty, false, false, 0);
+                    body.show_all();
+                    return;
+                }
+
+                let count = sessions.len();
+                let desc = gtk::Label::new(Some(&if en {
+                    format!("{count} tab{} with only plain shell(s) and zero AI agents:", if count == 1 { "" } else { "s" })
+                } else {
+                    format!("{count} pestaña{} solo con terminal (sin ninguna IA):", if count == 1 { "" } else { "s" })
+                }));
+                desc.style_context().add_class("acct-note");
+                desc.set_xalign(0.0);
+                desc.set_line_wrap(true);
+                desc.set_max_width_chars(40);
+                body.pack_start(&desc, false, false, 0);
+
+                let list_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                let reg_json = app.registry.borrow().to_json();
+                for s in &sessions {
+                    let friendly = reg_json
+                        .get(s)
+                        .and_then(Value::as_str)
+                        .unwrap_or(s.as_str());
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    row.style_context().add_class("cc-shell-clean-row");
+                    let lbl = gtk::Label::new(Some(friendly));
+                    lbl.set_xalign(0.0);
+                    lbl.set_ellipsize(pango::EllipsizeMode::End);
+                    row.pack_start(&lbl, true, true, 0);
+                    if friendly != s {
+                        let sub = gtk::Label::new(Some(s));
+                        sub.style_context().add_class("acct-dim");
+                        row.pack_end(&sub, false, false, 0);
+                    }
+                    list_box.pack_start(&row, false, false, 0);
+                }
+                let sw = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+                sw.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+                sw.set_propagate_natural_height(true);
+                sw.set_max_content_height(180);
+                sw.add(&list_box);
+                body.pack_start(&sw, false, false, 0);
+
+                let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                status_row.style_context().add_class("cc-loading-row");
+                let act_spin = gtk::Spinner::new();
+                act_spin.set_size_request(14, 14);
+                let act_lbl = gtk::Label::new(None);
+                status_row.pack_start(&act_spin, false, false, 0);
+                status_row.pack_start(&act_lbl, false, false, 0);
+                status_row.set_no_show_all(true);
+
+                let confirm = gtk::Button::with_label(&if en {
+                    format!("Close {count} shell-only tab{}", if count == 1 { "" } else { "s" })
+                } else {
+                    format!("Cerrar {count} pestaña{} sin IA", if count == 1 { "" } else { "s" })
+                });
+                confirm.style_context().add_class("acct-primary");
+                let weak_c = Rc::downgrade(&app);
+                let pop_c = pop.downgrade();
+                let sr_w = status_row.downgrade();
+                let sp_w = act_spin.downgrade();
+                let lb_w = act_lbl.downgrade();
+                confirm.connect_clicked(move |btn| {
+                    let Some(app) = weak_c.upgrade() else { return };
+                    btn.set_sensitive(false);
+                    if let (Some(sr), Some(sp), Some(lb)) =
+                        (sr_w.upgrade(), sp_w.upgrade(), lb_w.upgrade())
+                    {
+                        sp.start();
+                        lb.set_text(if en {
+                            "Closing shell-only tabs…"
+                        } else {
+                            "Cerrando terminales sin IA…"
+                        });
+                        sr.show_all();
+                    }
+                    app.set_busy_status(if en {
+                        "Closing shell-only tabs…"
+                    } else {
+                        "Cerrando pestañas sin IA…"
+                    });
+                    let dash = app.dash.clone();
+                    let weak_done = Rc::downgrade(&app);
+                    let pop_done = pop_c.clone();
+                    let btn_done = btn.downgrade();
+                    app.jobs.spawn(
+                        move || {
+                            dash.post(
+                                "/api/sessions/close-shell-only",
+                                &json!({"dryRun": false}),
+                                Duration::from_secs(20),
+                            )
+                        },
+                        move |res| {
+                            let Some(app) = weak_done.upgrade() else { return };
+                            if let Some(b) = btn_done.upgrade() {
+                                b.set_sensitive(true);
+                            }
+                            match res {
+                                Ok((200..=299, val)) if val.get("ok") == Some(&Value::Bool(true)) => {
+                                    let closed_n = val
+                                        .get("closedCount")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0);
+                                    app.finish_busy_status(&if en {
+                                        format!("Closed {closed_n} shell-only tab(s)")
+                                    } else {
+                                        format!("Se cerraron {closed_n} pestañas solo de terminal")
+                                    });
+                                    if let Some(p) = pop_done.upgrade() {
+                                        p.popdown();
+                                    }
+                                    app.refresh_pane_models();
+                                }
+                                Ok((status, val)) => {
+                                    let err = val
+                                        .get("error")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| format!("HTTP {status}"));
+                                    app.finish_busy_status(&format!("Error: {err}"));
+                                }
+                                Err(e) => {
+                                    app.finish_busy_status(&format!("Error: {e:?}"));
+                                }
+                            }
+                        },
+                    );
+                });
+                body.pack_start(&confirm, false, false, 0);
+                body.pack_start(&status_row, false, false, 0);
+                body.show_all();
+            },
+        );
+    }
+
+    pub(super) fn set_busy_status(&self, msg: &str) {
+        self.status_busy.set(true);
+        self.status_spinner.start();
+        self.status_spinner.show();
+        self.status.set_text(msg);
+        self.status_box.show();
+    }
+
+    pub(super) fn finish_busy_status(&self, msg: &str) {
+        self.status_busy.set(false);
+        self.status_spinner.stop();
+        self.status_spinner.hide();
+        self.status.set_text(msg);
     }
 
     fn apply_tmux_style(self: &Rc<Self>, style: crate::term::tiles::TmuxStyle, persist: bool) {
         self.tmux_style.set(style);
+        self.sync_tmux_stylebar(style);
         if let Some(obj) = self.preferences.borrow_mut().as_object_mut() {
             obj.insert("tmux_style".into(), json!(style.key()));
         }
@@ -589,34 +838,45 @@ impl App {
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let tab_layout = ui::tabstrip::TabStripLayout::new(&toolbar);
         let drag_layer = ui::drag::DragLayer::new();
-        let status = gtk::Label::new(None);
-        status.set_no_show_all(true);
+        let status_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        status_box.style_context().add_class("cc-status-toast");
+        status_box.set_no_show_all(true);
         // A notice floats over the terminals and leaves by itself: it never
         // takes a row from them (a terminal that loses a row is resized).
-        status.set_halign(gtk::Align::Center);
-        status.set_valign(gtk::Align::End);
-        status.set_margin_bottom(18);
+        status_box.set_halign(gtk::Align::Center);
+        status_box.set_valign(gtk::Align::End);
+        status_box.set_margin_bottom(18);
+        let status_spinner = gtk::Spinner::new();
+        status_spinner.set_size_request(14, 14);
+        status_spinner.set_no_show_all(true);
+        status_spinner.hide();
+        let status = gtk::Label::new(None);
         status.set_ellipsize(pango::EllipsizeMode::End);
         status.set_max_width_chars(96);
-        let style = gtk::CssProvider::new();
-        let _ = style.load_from_data(
-            b"label{background:rgba(18,21,29,0.96);color:#d3dae4;border:1px solid rgba(148,148,148,0.35);\
-border-radius:8px;padding:5px 14px;font-size:12px;}",
-        );
-        status.style_context().add_provider(&style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        status.show();
+        status_box.pack_start(&status_spinner, false, false, 0);
+        status_box.pack_start(&status, false, false, 0);
         let turn = Rc::new(Cell::new(0u64));
+        let box_w = status_box.downgrade();
+        let spin_w = status_spinner.downgrade();
         status.connect_label_notify(move |label| {
             let shown = !label.text().is_empty();
-            label.set_visible(shown);
+            if let Some(sb) = box_w.upgrade() {
+                sb.set_visible(shown);
+            }
             let mine = turn.get().wrapping_add(1);
             turn.set(mine);
             if shown {
-                let (label, turn) = (label.downgrade(), turn.clone());
+                let (label, turn, spin_w) = (label.downgrade(), turn.clone(), spin_w.clone());
                 glib::timeout_add_local_once(STATUS_SHOWN, move || {
                     if turn.get() == mine
                         && let Some(label) = label.upgrade()
                     {
-                        label.set_text("");
+                        // Keep busy toast visible while spinner is actively spinning.
+                        let busy = spin_w.upgrade().is_some_and(|s| s.is_visible());
+                        if !busy {
+                            label.set_text("");
+                        }
                     }
                 });
             }
@@ -652,6 +912,9 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
             notebook,
             webview,
             toolbar,
+            status_box,
+            status_spinner,
+            status_busy: Cell::new(false),
             status,
             workspace,
             state,
@@ -708,6 +971,7 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
             posting: Cell::new(false),
             dragging: Cell::new(false),
             tmux_style: Cell::new(load_tmux_style()),
+            tmux_style_pills: RefCell::new(Vec::new()),
             preferences: RefCell::new(json!({"tmux_style": load_tmux_style().key()})),
             generation: Arc::new(AtomicU64::new(0)),
             snapshot_busy: Arc::new(AtomicBool::new(false)),
@@ -1458,6 +1722,7 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
                     if let Some(s) = value.get("tmux_style").and_then(Value::as_str) {
                         let style = crate::term::tiles::TmuxStyle::parse(s);
                         self.tmux_style.set(style);
+                        self.sync_tmux_stylebar(style);
                         save_tmux_style(style);
                     } else if let Some(obj) = merged_prefs.as_object_mut() {
                         obj.insert("tmux_style".into(), json!(self.tmux_style.get().key()));
@@ -2136,6 +2401,8 @@ pub fn run(args: &[String], default_live: bool) -> ExitCode {
         // The tabs or the mosaic are the `term` page; the chat is its own page, so
         // whatever re-shows the notebook or the mosaic never draws tmux under the chat.
         let term_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let tmux_stylebar = app.build_tmux_stylebar();
+        term_page.pack_start(&tmux_stylebar, false, false, 0);
         term_page.pack_start(&notebook, true, true, 0);
         term_page.pack_start(app.workspace.widget(), true, true, 0);
         let pages = gtk::Stack::new();
@@ -2162,8 +2429,8 @@ pub fn run(args: &[String], default_live: bool) -> ExitCode {
         overlay.add(&terminals);
         overlay.add_overlay(app.drag_layer.widget());
         overlay.set_overlay_pass_through(app.drag_layer.widget(), true);
-        overlay.add_overlay(&app.status);
-        overlay.set_overlay_pass_through(&app.status, true);
+        overlay.add_overlay(&app.status_box);
+        overlay.set_overlay_pass_through(&app.status_box, true);
         app.t17.shelf.paned.pack1(&overlay, true, false);
         app.t18
             .reader_paned

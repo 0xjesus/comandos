@@ -41,6 +41,7 @@ impl App {
                         "tab-cycle-next" => "chevron-right",
                         "tabs-layout-rows" => "rows",
                         "left-panel-toggle" => "panel-left",
+                        "close-shell-tabs" => "terminal-clean",
                         "catch-up" => "deck",
                         "noise-toggle" if self.focus.noise_hidden.get() => "eye-off",
                         "noise-toggle" => "eye",
@@ -48,7 +49,10 @@ impl App {
                     };
                     let pixels = if name.starts_with("chevron-") {
                         20
-                    } else if matches!(name, "rows" | "panel-left" | "columns" | "eye" | "eye-off") {
+                    } else if matches!(
+                        name,
+                        "rows" | "panel-left" | "columns" | "eye" | "eye-off" | "terminal-clean"
+                    ) {
                         18
                     } else {
                         16

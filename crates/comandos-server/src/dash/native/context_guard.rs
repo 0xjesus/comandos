@@ -5,6 +5,7 @@
 //! - `POST /api/session/exit-pane` (`{ session, pane, closeTerminal }`)
 //! - `POST /api/session/context-snooze` (`{ session, pane, mode?: "this_prompt" }`)
 //! - `POST /api/session/context-prompt` (`{ session, pane }`)
+//! - `POST /api/sessions/close-shell-only` (`{ dryRun?: bool }`)
 //!
 //! Monitors live pane token counts (multi-provider via `harnessContract.contextMonitor`),
 //! exposes preventive warnings (`>= 120k`) in `GET /session-feed` (`contextWarnings`),
@@ -51,6 +52,7 @@ pub enum ContextGuardRoute {
     ExitPane,
     ContextSnooze,
     ContextPrompt,
+    CloseShellOnly,
 }
 
 pub const ROUTES: &[Entry] = &[
@@ -73,6 +75,11 @@ pub const ROUTES: &[Entry] = &[
         verb: Verb::Post,
         key: Key::Path("/api/session/context-prompt"),
         route: NativeRoute::ContextGuard(ContextGuardRoute::ContextPrompt),
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/sessions/close-shell-only"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::CloseShellOnly),
     },
 ];
 
@@ -1321,6 +1328,7 @@ pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Re
         ContextGuardRoute::ExitPane => exit_pane(native, request).await,
         ContextGuardRoute::ContextSnooze => context_snooze(native, request).await,
         ContextGuardRoute::ContextPrompt => context_prompt(native, request).await,
+        ContextGuardRoute::CloseShellOnly => close_shell_only(native, request).await,
     }
 }
 
@@ -1390,6 +1398,7 @@ async fn context_prompt(native: &Native, request: &Request) -> Answer {
 }
 
 /// Builds a fresh 0k launch command for `harness` that passes the handoff file path.
+/// Note: `agy` rejects positional prompt arguments and requires `-i` / `--prompt-interactive`.
 pub fn fresh_reopen_command(harness: &str, fresh_cmd: &str, handoff_path: &Path) -> String {
     let prompt = format!(
         "Lee el handoff en {} y continúa la tarea desde ahí (sesión limpia 0k).",
@@ -1398,12 +1407,99 @@ pub fn fresh_reopen_command(harness: &str, fresh_cmd: &str, handoff_path: &Path)
     let quoted_prompt = shlex_quote(&prompt);
     let trimmed = fresh_cmd.trim();
     match harness {
-        "claude" | "codex" | "grok" | "agy" | "omp" | "muse" => {
+        "claude" | "codex" | "grok" | "omp" | "muse" => {
             format!("{trimmed} {quoted_prompt}")
         }
+        "agy" => format!("{trimmed} --prompt-interactive {quoted_prompt}"),
         "opencode" => format!("{trimmed} --prompt {quoted_prompt}"),
         _ => trimmed.to_owned(),
     }
+}
+
+/// Extracts an AGY conversation UUID from `/proc/<pid>/cmdline` (`--conversation`, `-r`, `--resume`).
+fn extract_agy_conversation_id(cmdline: &[String]) -> Option<String> {
+    let valid = |s: &str| {
+        !s.is_empty()
+            && !s.contains(['/', '\\'])
+            && !s.contains("..")
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    for (i, arg) in cmdline.iter().enumerate() {
+        for prefix in ["--conversation=", "--resume=", "-r="] {
+            if let Some(val) = arg.strip_prefix(prefix)
+                && valid(val)
+            {
+                return Some(val.to_owned());
+            }
+        }
+        if matches!(arg.as_str(), "--conversation" | "--resume" | "-r")
+            && let Some(next) = cmdline.get(i + 1)
+            && valid(next)
+        {
+            return Some(next.clone());
+        }
+    }
+    None
+}
+
+/// Reads recent user/assistant turns from an AGY `transcript.jsonl` to enrich handoff files.
+fn summarize_agy_transcript(home: &Path, sid: &str) -> Option<String> {
+    if sid.is_empty() || sid.contains(['/', '\\']) || sid.contains("..") {
+        return None;
+    }
+    let path = home
+        .join(".gemini/antigravity-cli/brain")
+        .join(sid)
+        .join(".system_generated/logs/transcript.jsonl");
+    let raw = read_tail_string(&path, 256 * 1024)?;
+    let mut turns: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v.get("type").and_then(Value::as_str) {
+            Some("USER_INPUT") => {
+                let raw_c = v.get("content").and_then(Value::as_str).unwrap_or("");
+                let cleaned = raw_c
+                    .split("<USER_REQUEST>")
+                    .nth(1)
+                    .and_then(|s| s.split("</USER_REQUEST>").next())
+                    .unwrap_or(raw_c)
+                    .trim();
+                if !cleaned.is_empty() {
+                    let short: String = cleaned.chars().take(280).collect();
+                    turns.push(format!("- **Usuario:** {}", short.replace('\n', " ")));
+                }
+            }
+            Some("PLANNER_RESPONSE") => {
+                let txt = v
+                    .get("response")
+                    .or_else(|| v.get("text"))
+                    .or_else(|| v.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !txt.is_empty() {
+                    let short: String = txt.chars().take(320).collect();
+                    turns.push(format!("- **Agente:** {}", short.replace('\n', " ")));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = format!(
+        "\n\n## Contexto de conversación AGY\n- Conversación origen: `{sid}`\n- Transcript completo: `{}`\n- Reanudar si hace falta: `agy --conversation={sid}`\n",
+        path.display()
+    );
+    if !turns.is_empty() {
+        out.push_str("\n### Últimos turnos registrados\n");
+        let start = turns.len().saturating_sub(8);
+        for t in &turns[start..] {
+            out.push_str(t);
+            out.push('\n');
+        }
+    }
+    Some(out)
 }
 
 /// Writes `content` to `<hooks>/session-handoffs/<id>.md` with mode `0600` (`0700` dir).
@@ -1608,7 +1704,7 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
         };
 
         // Optional transcript path lookup for richer handoff (only if valid on disk).
-        let (sid, transcript_path) = if harness == "claude" && agent_pid > 0 {
+        let (sid, transcript_path, agy_extra) = if harness == "claude" && agent_pid > 0 {
             let cmdline = agent_procs::proc_cmdline(&opts.proc_root, agent_pid);
             let resume_sid = cmdline
                 .windows(2)
@@ -1617,16 +1713,25 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
                 && let Some(tp) = find_claude_transcript(&opts.home, &cwd, "", &s)
                 && let Some(tp_str) = tp.to_str()
             {
-                (s, tp_str.to_owned())
+                (s, tp_str.to_owned(), None)
             } else {
-                (String::new(), String::new())
+                (String::new(), String::new(), None)
             }
+        } else if harness == "agy" && agent_pid > 0 {
+            let cmdline = agent_procs::proc_cmdline(&opts.proc_root, agent_pid);
+            let agy_sid = extract_agy_conversation_id(&cmdline).unwrap_or_default();
+            let extra = if !agy_sid.is_empty() {
+                summarize_agy_transcript(&opts.home, &agy_sid)
+            } else {
+                None
+            };
+            (agy_sid, String::new(), extra)
         } else {
-            (String::new(), String::new())
+            (String::new(), String::new(), None)
         };
 
         // 1. Capture handoff via pane_exit::capture_handoff and save with 0600 permissions.
-        let handoff_text = pane_exit::capture_handoff(
+        let mut handoff_text = pane_exit::capture_handoff(
             &env,
             &pane_c,
             &harness,
@@ -1636,6 +1741,9 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
             &transcript_path,
         )
         .map_err(|_| "no se pudo capturar el handoff del pane".to_owned())?;
+        if let Some(extra) = agy_extra {
+            handoff_text.push_str(&extra);
+        }
         let handoff_path =
             write_handoff_file(&opts.hooks, &session_c, &pane_c, now_ms, &handoff_text)
                 .map_err(|e| format!("no se pudo guardar el archivo de handoff: {e}"))?;
@@ -1866,6 +1974,154 @@ async fn exit_pane(native: &Arc<Native>, request: &Request) -> Answer {
             "exited": exited,
             "closedPane": closed_pane,
             "closedTab": closed_tab,
+        }),
+    )
+}
+
+/// Protected sessions that `POST /api/sessions/close-shell-only` must never close.
+const PROTECTED_SHELL_CLEANUP_SESSIONS: [&str; 3] = ["local", "hub", "control"];
+
+fn is_shell_command(cmd: &str) -> bool {
+    matches!(
+        cmd.trim(),
+        "zsh" | "bash" | "sh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "nu"
+    )
+}
+
+/// `POST /api/sessions/close-shell-only` (`{ dryRun?: bool }`):
+/// Finds every non-protected tmux session whose panes are ALL plain shells with NO running
+/// AI agent process in their `/proc` tree.
+/// - `dryRun: true`: returns the list and count without closing anything.
+/// - `dryRun: false` (default): removes each tab from `app-tabs.json` and kills the tmux session.
+async fn close_shell_only(native: &Arc<Native>, request: &Request) -> Answer {
+    let dry_run = light::data(request)
+        .ok()
+        .and_then(|d| d.get("dryRun"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let opts = native.options().clone();
+    let list_out = opts
+        .tmux
+        .run(&[
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}",
+        ])
+        .await
+        .map_err(|_| Fault::Error(HandlerError::Failure))?;
+    if !list_out.ok {
+        return reply(
+            StatusCode::OK,
+            &json!({
+                "ok": true,
+                "dryRun": dry_run,
+                "count": 0,
+                "sessions": [],
+                "closedCount": 0,
+                "closed": [],
+            }),
+        );
+    }
+
+    let raw_stdout = list_out.stdout.clone();
+    let opts_scan = opts.clone();
+    let handle = Handle::current();
+    let candidates = tokio::task::spawn_blocking(move || -> Vec<(String, Vec<String>)> {
+        let env = build_lightweight_env(&opts_scan, handle);
+        let mut by_session: std::collections::BTreeMap<String, Vec<(String, i64, String)>> =
+            std::collections::BTreeMap::new();
+        for line in raw_stdout.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() < 4 {
+                continue;
+            }
+            let sess = parts[0].trim();
+            let pane = parts[1].trim();
+            let pid: i64 = parts[2].trim().parse().unwrap_or(0);
+            let cmd = parts[3].trim();
+            if sess.is_empty() || !pane.starts_with('%') {
+                continue;
+            }
+            by_session
+                .entry(sess.to_owned())
+                .or_default()
+                .push((pane.to_owned(), pid, cmd.to_owned()));
+        }
+        let mut shell_only = Vec::new();
+        for (sess, panes) in by_session {
+            if PROTECTED_SHELL_CLEANUP_SESSIONS.contains(&sess.as_str()) || panes.is_empty() {
+                continue;
+            }
+            let all_plain_shells = panes.iter().all(|(_, pid, cmd)| {
+                if !is_shell_command(cmd) {
+                    return false;
+                }
+                if *pid > 0 {
+                    // Check BOTH registered AI agents and any live non-shell child process.
+                    if locate_pane_process(&opts_scan.proc_root, *pid, &env.registry).is_some() {
+                        return false;
+                    }
+                    let fg = agent_procs::foreground_command(&opts_scan.proc_root, *pid, cmd);
+                    if !is_shell_command(&fg) {
+                        return false;
+                    }
+                }
+                true
+            });
+            if all_plain_shells {
+                let pane_ids = panes.into_iter().map(|(p, _, _)| p).collect();
+                shell_only.push((sess, pane_ids));
+            }
+        }
+        shell_only
+    })
+    .await
+    .map_err(|_| Fault::Error(HandlerError::Failure))?;
+
+    let session_names: Vec<String> = candidates.iter().map(|(s, _)| s.clone()).collect();
+    if dry_run {
+        return reply(
+            StatusCode::OK,
+            &json!({
+                "ok": true,
+                "dryRun": true,
+                "count": session_names.len(),
+                "sessions": session_names,
+            }),
+        );
+    }
+
+    let mut closed = Vec::new();
+    let mut failed = Vec::new();
+    for (sess, panes) in candidates {
+        let _ = super::tabs::tab_registry::close_app_tab(native, &sess, false).await;
+        let target = format!("={sess}");
+        let killed = opts
+            .tmux
+            .run(&["kill-session", "-t", &target])
+            .await
+            .map(|o| o.ok)
+            .unwrap_or(false);
+        for pane in &panes {
+            native.context_guard.clear_pane(&sess, pane);
+        }
+        if killed {
+            closed.push(sess);
+        } else {
+            failed.push(sess);
+        }
+    }
+
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "dryRun": false,
+            "closedCount": closed.len(),
+            "closed": closed,
+            "failed": failed,
         }),
     )
 }
@@ -2546,6 +2802,141 @@ mod tests {
         );
 
         // Clean up private tmux server BEFORE deleting tempdir (per CLAUDE.md!)
+        native.shutdown().await;
+        let _ = tmux.run(&["kill-server"]).await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fresh_reopen_command_uses_prompt_interactive_for_agy() {
+        let path = Path::new("/tmp/handoff-test.md");
+        let agy_cmd = fresh_reopen_command("agy", "agy", path);
+        assert!(
+            agy_cmd.starts_with("agy --prompt-interactive "),
+            "agy must use --prompt-interactive, got: {agy_cmd}"
+        );
+        assert!(agy_cmd.contains("/tmp/handoff-test.md"));
+
+        let claude_cmd = fresh_reopen_command("claude", "claude", path);
+        assert!(claude_cmd.starts_with("claude "));
+        assert!(!claude_cmd.contains("--prompt-interactive"));
+
+        let oc_cmd = fresh_reopen_command("opencode", "opencode", path);
+        assert!(oc_cmd.starts_with("opencode --prompt "));
+    }
+
+    #[test]
+    fn agy_conversation_id_and_transcript_summary_work() {
+        let cmdline = vec![
+            "agy".to_owned(),
+            "--conversation=f3115a2a-85fd-4033-b3b7-afaafd89e161".to_owned(),
+        ];
+        assert_eq!(
+            extract_agy_conversation_id(&cmdline).as_deref(),
+            Some("f3115a2a-85fd-4033-b3b7-afaafd89e161")
+        );
+        let cmdline2 = vec!["agy".to_owned(), "-r".to_owned(), "abc-123".to_owned()];
+        assert_eq!(
+            extract_agy_conversation_id(&cmdline2).as_deref(),
+            Some("abc-123")
+        );
+
+        let tmp = std::env::temp_dir().join(format!("comandos-agy-summary-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let logs = tmp.join(".gemini/antigravity-cli/brain/abc-123/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("transcript.jsonl"),
+            "{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>\\narregla el handoff\\n</USER_REQUEST>\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Listo, ya quedo\"}\n",
+        )
+        .unwrap();
+        let summary = summarize_agy_transcript(&tmp, "abc-123").unwrap();
+        assert!(summary.contains("agy --conversation=abc-123"));
+        assert!(summary.contains("arregla el handoff"));
+        assert!(summary.contains("Listo, ya quedo"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn close_shell_only_closes_only_plain_shell_tabs_and_preserves_protected_and_busy() {
+        let dir = std::env::temp_dir().join(format!(
+            "comandos-close-shell-only-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let hooks = dir.join(".claude/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let tmux = Tmux::private(&dir);
+
+        // 1. Protected `local` session (shell only, must NEVER be closed)
+        let _ = tmux
+            .run(&["new-session", "-d", "-s", "local", "-c", "/tmp", "sh"])
+            .await
+            .unwrap();
+        // 2. Shell-only tab `term-empty` (must be closed)
+        let _ = tmux
+            .run(&["new-session", "-d", "-s", "term-empty", "-c", "/tmp", "sh"])
+            .await
+            .unwrap();
+        // 3. Busy tab `term-busy` running a non-shell foreground command (`sleep 60`)
+        let _ = tmux
+            .run(&[
+                "new-session",
+                "-d",
+                "-s",
+                "term-busy",
+                "-c",
+                "/tmp",
+                "sleep 60",
+            ])
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        fs::write(
+            hooks.join("app-tabs.json"),
+            r#"{"local":"local","term-empty":"Empty","term-busy":"Busy"}"#,
+        )
+        .unwrap();
+
+        let state_db = hooks.join("app-state.sqlite3");
+        let mut opts = NativeOptions::for_home(&dir, state_db);
+        opts.tmux = tmux.clone();
+        opts.repo_root = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let native = Arc::new(Native::new(opts));
+
+        // Dry run must report ONLY `term-empty`
+        let dry_req = test_post("/api/sessions/close-shell-only", json!({"dryRun": true}));
+        let Ok(dry_rep) = answer(&native, ContextGuardRoute::CloseShellOnly, &dry_req).await else {
+            panic!("dryRun close-shell-only failed");
+        };
+        let crate::ReplyBody::Bytes(dry_bytes) = dry_rep.body else {
+            panic!("expected bytes");
+        };
+        let dry_body: Value = serde_json::from_slice(&dry_bytes).unwrap();
+        assert_eq!(dry_body["ok"], true);
+        assert_eq!(dry_body["count"], 1);
+        assert_eq!(dry_body["sessions"], json!(["term-empty"]));
+
+        // Real run closes ONLY `term-empty`, preserving `local` and `term-busy`
+        let run_req = test_post("/api/sessions/close-shell-only", json!({"dryRun": false}));
+        let Ok(run_rep) = answer(&native, ContextGuardRoute::CloseShellOnly, &run_req).await else {
+            panic!("close-shell-only failed");
+        };
+        let crate::ReplyBody::Bytes(run_bytes) = run_rep.body else {
+            panic!("expected bytes");
+        };
+        let run_body: Value = serde_json::from_slice(&run_bytes).unwrap();
+        assert_eq!(run_body["ok"], true);
+        assert_eq!(run_body["closedCount"], 1);
+        assert_eq!(run_body["closed"], json!(["term-empty"]));
+
+        let left = tmux.run(&["list-sessions", "-F", "#{session_name}"]).await.unwrap();
+        let names: Vec<&str> = left.stdout.lines().map(str::trim).collect();
+        assert!(names.contains(&"local"), "local must stay alive: {names:?}");
+        assert!(names.contains(&"term-busy"), "term-busy must stay alive: {names:?}");
+        assert!(!names.contains(&"term-empty"), "term-empty must be closed: {names:?}");
+
         native.shutdown().await;
         let _ = tmux.run(&["kill-server"]).await;
         let _ = fs::remove_dir_all(&dir);

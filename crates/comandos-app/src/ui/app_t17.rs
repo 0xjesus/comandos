@@ -17,6 +17,10 @@ pub(super) struct Owned {
     pub chips: RefCell<BTreeMap<String, (f64, Value)>>,
     pub chips_busy: RefCell<BTreeSet<String>>,
     pub chip_open: RefCell<Option<gtk::Popover>>,
+    /// Live in-place refresh callback for an open `chip_popover` waiting on `/pane-extensions`.
+    pub chip_refresh: RefCell<Option<(String, Box<dyn Fn(&Value)>)>>,
+    /// Set when `place_pane_pills` deferred a rebuild because a pane popover was open.
+    pub pills_dirty: Cell<bool>,
     /// Per-pane (`session|pane`) 3E foldable guard state.
     pub guard_states: RefCell<BTreeMap<String, crate::feed::PaneGuardState>>,
     pub scope: ui::snippets::Scope,
@@ -40,6 +44,8 @@ impl Default for Owned {
             chips: RefCell::new(BTreeMap::new()),
             chips_busy: RefCell::new(BTreeSet::new()),
             chip_open: RefCell::new(None),
+            chip_refresh: RefCell::new(None),
+            pills_dirty: Cell::new(false),
             guard_states: RefCell::new(BTreeMap::new()),
             scope: ui::snippets::Scope::default(),
             wizard: ui::snippets::Scope::default(),
@@ -97,6 +103,22 @@ impl App {
         }
         self.t17.wizard.advance();
     }
+    pub(super) fn has_open_pane_popover(&self) -> bool {
+        self.t17.chip_open.borrow().is_some() || self.t17.account.borrow().is_some()
+    }
+    pub(super) fn flush_dirty_pills(self: &Rc<Self>) {
+        if self.has_open_pane_popover() || !self.t17.pills_dirty.replace(false) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire))
+                && !app.has_open_pane_popover()
+            {
+                app.sync_pane_guards();
+            }
+        });
+    }
     fn close_account(&self) {
         if let Some(dialog) = self.t17.account.borrow_mut().take() {
             dialog.cancel();
@@ -148,6 +170,13 @@ impl App {
             }
         });
         dialog.add.set_sensitive(false);
+        let weak_close = Rc::downgrade(self);
+        dialog.pop.connect_closed(move |_| {
+            if let Some(app) = weak_close.upgrade() {
+                app.t17.account.borrow_mut().take();
+                app.flush_dirty_pills();
+            }
+        });
         dialog.pop.show_all();
         dialog.pop.popup();
         *self.t17.account.borrow_mut() = Some(dialog.clone());

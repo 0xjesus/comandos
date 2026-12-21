@@ -155,6 +155,8 @@ impl Dialog {
     ) -> Rc<Self> {
         let pop = gtk::Popover::new(Some(button));
         pop.set_position(gtk::PositionType::Bottom);
+        pop.set_constrain_to(gtk::PopoverConstraint::Window);
+        pop.set_modal(true);
         pop.style_context().add_class("acct-pop");
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
         outer.set_margin_start(8);
@@ -173,6 +175,19 @@ impl Dialog {
         title.style_context().add_class("acct-title");
         outer.pack_start(&title, false, false, 0);
         let rows = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let loading_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        loading_row.style_context().add_class("cc-loading-row");
+        let spin = gtk::Spinner::new();
+        spin.set_size_request(14, 14);
+        spin.start();
+        let spin_lbl = gtk::Label::new(Some(if english {
+            "Loading accounts…"
+        } else {
+            "Cargando cuentas…"
+        }));
+        loading_row.pack_start(&spin, false, false, 0);
+        loading_row.pack_start(&spin_lbl, false, false, 0);
+        rows.pack_start(&loading_row, false, false, 0);
         // The accounts scroll inside the popover: with many of them (or the taller
         // «Administrar» cards) it never grows past the window and gets pushed out
         // of place; the title, the toggle and the note stay in view.

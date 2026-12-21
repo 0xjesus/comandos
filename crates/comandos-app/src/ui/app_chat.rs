@@ -18,7 +18,7 @@ type Message = (String, String, String);
 
 #[derive(Default)]
 pub(super) struct Owned {
-    on: Cell<bool>,
+    pub(super) on: Cell<bool>,
     view: RefCell<Option<View>>,
     /// `session|pane` the list shows.
     session: RefCell<String>,
@@ -603,9 +603,11 @@ impl App {
             if on { ctx.add_class("cv-on") } else { ctx.remove_class("cv-on") }
         }
         if !on {
+            self.focus_refresh();
             self.focus_current_term();
             return;
         }
+        self.focus_refresh();
         let theme = chat_page::theme_vars(self.applied_theme.borrow().as_ref());
         self.chat_js("theme", &theme);
         self.chat_js("focus", &Value::Null);

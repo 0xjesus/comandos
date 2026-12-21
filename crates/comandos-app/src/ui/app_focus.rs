@@ -9,6 +9,8 @@ pub(super) struct Owned {
     pub enabled: Cell<bool>,
     /// Sessions already zoomed once in this run; a manual unzoom is respected.
     pub zoomed: RefCell<BTreeSet<String>>,
+    /// Full `(pane_id, command)` list per session (survives tmux zoom when `owner.panes` only has the active pane).
+    pub tab_panes: RefCell<BTreeMap<String, Vec<(String, String)>>>,
     pub fit_idle: RefCell<Option<glib::SourceId>>,
     pub busy: Cell<bool>,
     /// Claude Code's gray tool noise is hidden in every terminal.
@@ -25,6 +27,7 @@ impl Default for Owned {
             // A view you turn on: the splits stay as they are by default.
             enabled: Cell::new(false),
             zoomed: RefCell::new(BTreeSet::new()),
+            tab_panes: RefCell::new(BTreeMap::new()),
             fit_idle: RefCell::new(None),
             busy: Cell::new(false),
             // Off by default: hiding rows made the gray text jump and split scroll
@@ -136,12 +139,18 @@ impl App {
         if let (Some(theme), Some(style)) = (theme, style) {
             self.paint_theme(&theme, &style);
         }
-        let key = self.current_session();
-        if let Some(key) = key.as_deref() {
-            self.focus.zoomed.borrow_mut().remove(key);
-            if !on {
-                self.focus_unzoom(key);
+        if !on {
+            // Unzoom every tab Focus zoomed (not only the currently visible one).
+            let mut to_unzoom: Vec<String> = self.focus.zoomed.borrow().iter().cloned().collect();
+            self.focus.zoomed.borrow_mut().clear();
+            if let Some(key) = self.current_session()
+                && !to_unzoom.contains(&key)
+            {
+                to_unzoom.push(key);
             }
+            self.focus_unzoom_many(to_unzoom);
+        } else if let Some(key) = self.current_session() {
+            self.focus.zoomed.borrow_mut().remove(&key);
         }
         self.focus_refresh();
     }
@@ -170,6 +179,7 @@ impl App {
     fn focus_fit(self: &Rc<Self>) {
         let shelf = &self.focus.shelf.widget;
         let usable = self.focus.enabled.get()
+            && !self.chat.on.get()
             && !self.t18.mosaic.borrow().on
             && self.focus_term().is_some();
         let Some(term) = self.focus_term().filter(|_| usable) else {
@@ -205,23 +215,48 @@ impl App {
     /// New feed or another tab: refresh the cards and zoom a fresh tab.
     pub(super) fn focus_refresh(self: &Rc<Self>) {
         self.focus_fit();
-        if !self.focus.enabled.get() {
+        if !self.focus.enabled.get() || self.chat.on.get() {
             return;
         }
         let Some(key) = self.current_session() else {
             return;
         };
-        let active = self.t17.boxes.borrow().get(&key).and_then(|owner| {
-            owner
-                .panes
-                .borrow()
-                .iter()
-                .find(|p| p.active)
-                .map(|p| p.geometry.id.clone())
-        });
+        let (active, mut live_panes) = self
+            .t17
+            .boxes
+            .borrow()
+            .get(&key)
+            .map(|owner| {
+                let panes = owner.panes.borrow();
+                let act = panes
+                    .iter()
+                    .find(|p| p.active)
+                    .map(|p| p.geometry.id.clone());
+                let live: Vec<(String, String)> = panes
+                    .iter()
+                    .map(|p| (p.geometry.id.clone(), p.command.clone()))
+                    .collect();
+                (act, live)
+            })
+            .unwrap_or((None, Vec::new()));
+        if live_panes.len() > 1 {
+            self.focus
+                .tab_panes
+                .borrow_mut()
+                .insert(key.clone(), live_panes.clone());
+        } else if let Some(cached) = self.focus.tab_panes.borrow().get(&key)
+            && cached.len() > live_panes.len()
+        {
+            live_panes = cached.clone();
+        }
         let feed = self.feed.feed.borrow();
-        let Some(feed) = feed.as_ref() else {
-            return;
+        let fallback_feed;
+        let feed_ref = match feed.as_ref() {
+            Some(f) => f,
+            None => {
+                fallback_feed = crate::feed::Feed::default();
+                &fallback_feed
+            }
         };
         let registry = self.registry.borrow();
         let label = |session: &str| {
@@ -231,90 +266,148 @@ impl App {
                 .map(|r| r.label.clone())
                 .unwrap_or_default()
         };
-        let cards = focus::cards(feed, &key, active.as_deref(), &label, self.english.get());
-        let panes = feed
+        let cards = focus::cards_with_live(
+            feed_ref,
+            &key,
+            active.as_deref(),
+            &live_panes,
+            &label,
+            self.english.get(),
+        );
+        let feed_panes = feed_ref
             .sessions
             .get(&key)
-            .map_or(1, |e| e.pane_list.len().max(1));
+            .map_or(0, |e| e.pane_list.len());
+        let panes = feed_panes.max(live_panes.len()).max(1);
         self.focus.shelf.render(&cards, panes);
         drop(registry);
         // Busy with another tab: the next feed or tab switch tries again.
         if panes > 1 && !self.focus.busy.get() && !self.focus.zoomed.borrow().contains(&key) {
             self.focus.zoomed.borrow_mut().insert(key.clone());
-            self.focus_zoom(&key, panes, None);
+            self.focus_zoom(&key, None);
         }
     }
 
-    /// Zooms the tab's window when every pane in it is an agent we can show
-    /// as a card; a split with a shell stays as the user built it.
-    /// `select` first makes that pane the active one (keeping the zoom).
-    fn focus_zoom(self: &Rc<Self>, key: &str, agents: usize, select: Option<String>) {
+    /// Deterministically zooms the tab's active (or selected) pane when the tab has >1 panes.
+    fn focus_zoom(self: &Rc<Self>, key: &str, select: Option<String>) {
         if self.focus.busy.replace(true) || !self.writable() {
             self.focus.busy.set(false);
             return;
         }
+        let en = self.english.get();
+        self.set_busy_status(if en { "Focusing pane…" } else { "Enfocando panel…" });
         let tmux = self.tmux.clone();
         let target = format!("={key}:");
+        let key_owned = key.to_string();
         let weak = Rc::downgrade(self);
         self.jobs.spawn(
-            move || -> Result<(), String> {
-                if let Some(pane) = &select {
-                    tmux.mutate(&["select-pane", "-Z", "-t", pane])
-                        .map_err(|e| format!("{e:?}"))?;
-                }
+            move || -> Result<Vec<(String, String)>, String> {
                 let out = tmux
                     .read(&[
                         "list-panes",
                         "-t",
                         &target,
                         "-F",
-                        "#{pane_id} #{pane_active} #{window_zoomed_flag}",
+                        "#{pane_id} #{pane_active} #{window_zoomed_flag} #{pane_current_command}",
                     ])
                     .map_err(|e| format!("{e:?}"))?;
                 let rows: Vec<Vec<&str>> =
                     out.stdout.lines().map(|l| l.split_whitespace().collect()).collect();
+                let all_panes: Vec<(String, String)> = rows
+                    .iter()
+                    .filter_map(|r| {
+                        let id = r.first()?.to_string();
+                        let cmd = r.get(3).copied().unwrap_or("").to_string();
+                        Some((id, cmd))
+                    })
+                    .collect();
+                if rows.len() <= 1 {
+                    return Ok(all_panes);
+                }
                 let zoomed = rows.iter().any(|r| r.get(2) == Some(&"1"));
-                let active = rows
+                let current_active = rows
                     .iter()
                     .find(|r| r.get(1) == Some(&"1"))
-                    .and_then(|r| r.first().copied());
-                if rows.len() > 1 && rows.len() <= agents && !zoomed && let Some(active) = active {
-                    tmux.mutate(&["resize-pane", "-Z", "-t", active])
+                    .and_then(|r| r.first().copied())
+                    .unwrap_or("");
+                if let Some(pane) = &select {
+                    if zoomed && current_active != pane.as_str() {
+                        // Unzoom first so `select-pane` switches deterministically across tmux versions.
+                        tmux.mutate(&["resize-pane", "-Z", "-t", &target])
+                            .map_err(|e| format!("{e:?}"))?;
+                        tmux.mutate(&["select-pane", "-t", pane])
+                            .map_err(|e| format!("{e:?}"))?;
+                        tmux.mutate(&["resize-pane", "-Z", "-t", pane])
+                            .map_err(|e| format!("{e:?}"))?;
+                    } else if !zoomed {
+                        tmux.mutate(&["select-pane", "-t", pane])
+                            .map_err(|e| format!("{e:?}"))?;
+                        tmux.mutate(&["resize-pane", "-Z", "-t", pane])
+                            .map_err(|e| format!("{e:?}"))?;
+                    }
+                } else if !zoomed && !current_active.is_empty() {
+                    tmux.mutate(&["resize-pane", "-Z", "-t", current_active])
                         .map_err(|e| format!("{e:?}"))?;
                 }
-                Ok(())
+                Ok(all_panes)
             },
             move |result| {
                 let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
                     return;
                 };
                 app.focus.busy.set(false);
-                if let Err(error) = result {
-                    app.status.set_text(&format!("Foco: {error}"));
+                match result {
+                    Ok(all_panes) => {
+                        app.finish_busy_status("");
+                        if all_panes.len() > 1 {
+                            app.focus
+                                .tab_panes
+                                .borrow_mut()
+                                .insert(key_owned.clone(), all_panes);
+                        } else {
+                            app.focus.tab_panes.borrow_mut().remove(&key_owned);
+                        }
+                    }
+                    Err(error) => app.finish_busy_status(&format!("Foco: {error}")),
+                }
+                if let Some(owner) = app.t17.boxes.borrow().get(&key_owned) {
+                    owner.signature.borrow_mut().clear();
                 }
                 app.refresh_visible_geometry();
+                app.focus_refresh();
             },
         );
     }
 
-    fn focus_unzoom(self: &Rc<Self>, key: &str) {
-        if !self.writable() {
+    fn focus_unzoom_many(self: &Rc<Self>, keys: Vec<String>) {
+        if !self.writable() || keys.is_empty() {
             return;
         }
+        let en = self.english.get();
+        self.set_busy_status(if en { "Restoring splits…" } else { "Restaurando splits…" });
         let tmux = self.tmux.clone();
-        let target = format!("={key}:");
         let weak = Rc::downgrade(self);
         self.jobs.spawn(
             move || {
-                let zoomed = tmux
-                    .read(&["display-message", "-p", "-t", &target, "#{window_zoomed_flag}"])
-                    .is_ok_and(|o| o.stdout.trim() == "1");
-                if zoomed {
-                    let _ = tmux.mutate(&["resize-pane", "-Z", "-t", &target]);
+                for key in &keys {
+                    let target = format!("={key}:");
+                    let zoomed = tmux
+                        .read(&["display-message", "-p", "-t", &target, "#{window_zoomed_flag}"])
+                        .is_ok_and(|o| o.stdout.trim() == "1");
+                    if zoomed {
+                        let _ = tmux.mutate(&["resize-pane", "-Z", "-t", &target]);
+                    }
                 }
+                keys
             },
-            move |()| {
+            move |keys| {
                 if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
+                    app.finish_busy_status("");
+                    for key in keys {
+                        if let Some(owner) = app.t17.boxes.borrow().get(&key) {
+                            owner.signature.borrow_mut().clear();
+                        }
+                    }
                     app.refresh_visible_geometry();
                 }
             },
@@ -324,15 +417,8 @@ impl App {
     fn focus_open(self: &Rc<Self>, card: &Card) {
         match &card.pane {
             Some(pane) => {
-                let agents = self
-                    .feed
-                    .feed
-                    .borrow()
-                    .as_ref()
-                    .and_then(|f| f.sessions.get(&card.session).map(|e| e.pane_list.len()))
-                    .unwrap_or(1);
                 self.focus.zoomed.borrow_mut().insert(card.session.clone());
-                self.focus_zoom(&card.session, agents, Some(pane.clone()));
+                self.focus_zoom(&card.session, Some(pane.clone()));
                 if let Some(term) = self.terms.borrow().get(&card.session) {
                     term.widget().grab_focus();
                 }
