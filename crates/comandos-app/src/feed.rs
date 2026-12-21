@@ -88,6 +88,61 @@ pub struct PaneFeed {
     /// The account as the tabs name it («signara»); empty: not worth showing.
     pub account_label: String,
     pub reply: String,
+    /// Live `guardHealth` from `/session-feed` (when present).
+    pub guard_health: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextAlert {
+    pub session: String,
+    pub pane: String,
+    pub project: String,
+    pub harness: String,
+    pub model: String,
+    pub tokens: u64,
+    pub threshold: u64,
+    pub event_id: String,
+    pub severity: String,
+    pub prompt_seq: u64,
+    pub ignored_count: u32,
+    pub cost_multiplier: f64,
+    pub sleep_active: bool,
+}
+
+fn parse_context_alerts(value: Option<&Value>) -> Vec<ContextAlert> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let session = text(item, "session");
+            let pane = text(item, "pane");
+            if session.is_empty() || !valid_pane(&pane) {
+                return None;
+            }
+            Some(ContextAlert {
+                session,
+                pane,
+                project: text(item, "project"),
+                harness: text(item, "harness"),
+                model: text(item, "model"),
+                tokens: item.get("tokens").and_then(Value::as_u64).unwrap_or(0),
+                threshold: item.get("threshold").and_then(Value::as_u64).unwrap_or(200_000),
+                event_id: text(item, "eventId"),
+                severity: text(item, "severity"),
+                prompt_seq: item.get("promptSeq").and_then(Value::as_u64).unwrap_or(0),
+                ignored_count: item.get("ignoredCount").and_then(Value::as_u64).unwrap_or(0) as u32,
+                cost_multiplier: item
+                    .get("costMultiplier")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0),
+                sleep_active: item
+                    .get("sleepActive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        })
+        .collect()
 }
 
 fn parse_panes(value: Option<&Value>) -> Vec<PaneFeed> {
@@ -106,6 +161,7 @@ fn parse_panes(value: Option<&Value>) -> Vec<PaneFeed> {
                 account: text(p, "account"),
                 account_label: text(p, "accountLabel"),
                 reply: text(p, "reply"),
+                guard_health: p.get("guardHealth").cloned().filter(Value::is_object),
                 pane,
             })
         })
@@ -116,6 +172,172 @@ fn parse_panes(value: Option<&Value>) -> Vec<PaneFeed> {
 pub struct Feed {
     pub now: f64,
     pub sessions: BTreeMap<String, FeedEntry>,
+    pub context_alerts: Vec<ContextAlert>,
+    pub context_warnings: Vec<ContextAlert>,
+}
+
+/// Visual mode of the 3E foldable pane guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardMode {
+    FoldedBar,
+    ExpandedVeil,
+}
+
+/// Severity of the 3E pane guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardSeverity {
+    Warn,
+    Danger,
+}
+
+/// Per-pane (`session|pane`) fold/re-expand tracking for 3E.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneGuardState {
+    pub folded: bool,
+    pub last_prompt_seq: u64,
+    pub last_event_id: String,
+    pub last_sleep: bool,
+}
+
+/// Resolved presentation model for the 3E pane guard on a single pane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneGuardView {
+    pub mode: GuardMode,
+    pub severity: GuardSeverity,
+    pub is_sleep: bool,
+    pub tokens: u64,
+    pub threshold: u64,
+    pub cost_multiplier: f64,
+    pub ignored_count: u32,
+    pub project: String,
+    pub model: String,
+    pub badge_text: String,
+    pub summary_line: String,
+}
+
+/// Resolves 3E Guardia de Pane state for one pane:
+/// - Active `contextAlert` (`>=200k`) or `sleep_active`: starts expanded (`ExpandedVeil`),
+///   can be folded to a 28px bar (`FoldedBar`), and automatically re-expands if a new
+///   prompt fires (`prompt_seq` increases or `event_id` changes) or `sleep_active` turns on.
+/// - Active `contextWarning` (`>=120k`, `<200k`): always renders in non-blocking `FoldedBar`.
+/// - Otherwise returns `None` and resets fold state.
+pub fn resolve_pane_guard(
+    alert: Option<&ContextAlert>,
+    warning: Option<&ContextAlert>,
+    sleep_active: bool,
+    fallback_tokens: u64,
+    fallback_title: &str,
+    state: &mut PaneGuardState,
+    english: bool,
+) -> Option<PaneGuardView> {
+    if alert.is_some() || sleep_active {
+        let is_sleep = sleep_active || alert.is_some_and(|a| a.sleep_active);
+        let prompt_seq = alert.map_or(0, |a| a.prompt_seq);
+        let event_id = alert.map_or("", |a| a.event_id.as_str());
+        let new_prompt = (prompt_seq > 0 && prompt_seq > state.last_prompt_seq)
+            || (!event_id.is_empty() && event_id != state.last_event_id);
+        let newly_sleeping = is_sleep && !state.last_sleep;
+        if new_prompt || newly_sleeping {
+            state.folded = false;
+        }
+        if prompt_seq > state.last_prompt_seq {
+            state.last_prompt_seq = prompt_seq;
+        }
+        if !event_id.is_empty() {
+            state.last_event_id = event_id.to_owned();
+        }
+        state.last_sleep = is_sleep;
+
+        let tokens = alert.map_or(fallback_tokens, |a| a.tokens.max(fallback_tokens));
+        let threshold = alert.map_or(200_000, |a| if a.threshold > 0 { a.threshold } else { 200_000 });
+        let mult = alert
+            .map(|a| a.cost_multiplier)
+            .filter(|m| *m > 0.0)
+            .unwrap_or_else(|| ((tokens as f64 / 100_000.0).max(1.0) * 10.0).round() / 10.0);
+        let tok_k = tokens / 1_000;
+        let thr_k = threshold / 1_000;
+        let project = alert
+            .map(|a| a.project.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_title)
+            .to_owned();
+        let model = alert.map_or_else(String::new, |a| a.model.clone());
+        let badge_text = if is_sleep {
+            if english { "ACTIVE SLEEP" } else { "SLEEP ACTIVO" }.to_owned()
+        } else if english {
+            format!("LIMIT >={thr_k}K")
+        } else {
+            format!("LIMITE >={thr_k}K")
+        };
+        let summary_line = if is_sleep {
+            if english {
+                "Active sleep process detected in this terminal".to_owned()
+            } else {
+                "Proceso sleep activo detectado en esta terminal".to_owned()
+            }
+        } else if english {
+            format!("Critical context ({tok_k}k / {thr_k}k tokens · ~{mult:.1}x)")
+        } else {
+            format!("Contexto crítico ({tok_k}k / {thr_k}k tokens · ~{mult:.1}x)")
+        };
+        return Some(PaneGuardView {
+            mode: if state.folded {
+                GuardMode::FoldedBar
+            } else {
+                GuardMode::ExpandedVeil
+            },
+            severity: GuardSeverity::Danger,
+            is_sleep,
+            tokens,
+            threshold,
+            cost_multiplier: mult,
+            ignored_count: alert.map_or(0, |a| a.ignored_count),
+            project,
+            model,
+            badge_text,
+            summary_line,
+        });
+    }
+
+    state.folded = false;
+    state.last_sleep = false;
+
+    if let Some(warn) = warning {
+        let tokens = warn.tokens.max(fallback_tokens);
+        let threshold = if warn.threshold > 0 { warn.threshold } else { 200_000 };
+        let tok_k = tokens / 1_000;
+        let thr_k = threshold / 1_000;
+        let project = if warn.project.is_empty() {
+            fallback_title.to_owned()
+        } else {
+            warn.project.clone()
+        };
+        let badge_text = if english {
+            format!("HIGH {tok_k}K")
+        } else {
+            format!("ALTO {tok_k}K")
+        };
+        let summary_line = if english {
+            format!("Preventive notice ({tok_k}k / {thr_k}k · plan Handoff)")
+        } else {
+            format!("Aviso preventivo ({tok_k}k / {thr_k}k · prepara Handoff)")
+        };
+        return Some(PaneGuardView {
+            mode: GuardMode::FoldedBar,
+            severity: GuardSeverity::Warn,
+            is_sleep: false,
+            tokens,
+            threshold,
+            cost_multiplier: warn.cost_multiplier,
+            ignored_count: warn.ignored_count,
+            project,
+            model: warn.model.clone(),
+            badge_text,
+            summary_line,
+        });
+    }
+
+    None
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -186,6 +408,8 @@ pub fn parse_feed(value: &Value) -> Option<Feed> {
     let mut out = Feed {
         now: number(value, "now"),
         sessions: BTreeMap::new(),
+        context_alerts: parse_context_alerts(value.get("contextAlerts")),
+        context_warnings: parse_context_alerts(value.get("contextWarnings")),
     };
     for item in sessions {
         let session = text(item, "session");
@@ -469,4 +693,108 @@ pub fn ring_angle(seconds: f64, animate: bool) -> f64 {
 /// Collapse whitespace so one-line labels never break.
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod guard_3e_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_context_alerts_and_warnings_from_session_feed() {
+        let raw = json!({
+            "now": 1794250700.0,
+            "sessions": [
+                {
+                    "session": "demo", "label": "Demo", "state": "work",
+                    "unread": false, "ts": 1.0, "seen": 0.0, "pane": "%7",
+                    "paneList": [
+                        {"pane": "%7", "state": "work", "ts": 1.0, "agent": "claude",
+                         "guardHealth": {"status": "danger", "sleepActive": false, "tokens": 218000}}
+                    ]
+                }
+            ],
+            "contextAlerts": [
+                {
+                    "session": "demo", "pane": "%7", "project": "Demo", "harness": "claude",
+                    "model": "opus-5.5", "tokens": 218000, "threshold": 200000,
+                    "eventId": "ctx-demo-%7-p1", "severity": "high", "promptSeq": 1,
+                    "ignoredCount": 0, "costMultiplier": 2.2
+                }
+            ],
+            "contextWarnings": [
+                {
+                    "session": "other", "pane": "%9", "project": "Other", "harness": "claude",
+                    "model": "sonnet", "tokens": 148000, "threshold": 200000,
+                    "eventId": "warn-other-%9", "severity": "warn", "promptSeq": 0,
+                    "ignoredCount": 0, "costMultiplier": 1.5
+                }
+            ]
+        });
+        let feed = parse_feed(&raw).unwrap();
+        assert_eq!(feed.context_alerts.len(), 1);
+        assert_eq!(feed.context_alerts[0].tokens, 218_000);
+        assert_eq!(feed.context_alerts[0].prompt_seq, 1);
+        assert_eq!(feed.context_warnings.len(), 1);
+        assert_eq!(feed.context_warnings[0].tokens, 148_000);
+        assert!(feed.sessions["demo"].pane_list[0].guard_health.is_some());
+    }
+
+    #[test]
+    fn resolve_pane_guard_folds_reexpands_on_new_prompt_and_keeps_120k_folded() {
+        let mut st = PaneGuardState::default();
+        let warn = ContextAlert {
+            session: "demo".into(),
+            pane: "%7".into(),
+            project: "Demo".into(),
+            harness: "claude".into(),
+            model: "opus-5.5".into(),
+            tokens: 148_000,
+            threshold: 200_000,
+            event_id: "w1".into(),
+            severity: "warn".into(),
+            prompt_seq: 0,
+            ignored_count: 0,
+            cost_multiplier: 1.5,
+            sleep_active: false,
+        };
+        // >=120k warning always renders directly as folded 28px bar.
+        let v = resolve_pane_guard(None, Some(&warn), false, 0, "Demo", &mut st, false).unwrap();
+        assert_eq!(v.mode, GuardMode::FoldedBar);
+        assert_eq!(v.severity, GuardSeverity::Warn);
+
+        // >=200k alert starts expanded as pane veil.
+        let mut alert = warn.clone();
+        alert.tokens = 218_000;
+        alert.severity = "high".into();
+        alert.event_id = "ctx-1".into();
+        alert.prompt_seq = 1;
+        let v = resolve_pane_guard(Some(&alert), None, false, 0, "Demo", &mut st, false).unwrap();
+        assert_eq!(v.mode, GuardMode::ExpandedVeil);
+        assert_eq!(v.severity, GuardSeverity::Danger);
+
+        // User folds it to top bar; stays folded while prompt_seq unchanged.
+        st.folded = true;
+        let v = resolve_pane_guard(Some(&alert), None, false, 0, "Demo", &mut st, false).unwrap();
+        assert_eq!(v.mode, GuardMode::FoldedBar);
+
+        // New prompt fires while still >=200k -> automatically re-expands!
+        alert.prompt_seq = 2;
+        alert.event_id = "ctx-2".into();
+        let v = resolve_pane_guard(Some(&alert), None, false, 0, "Demo", &mut st, false).unwrap();
+        assert_eq!(v.mode, GuardMode::ExpandedVeil);
+        assert!(!st.folded);
+
+        // Sleep active without context alert also triggers expanded veil.
+        let mut st2 = PaneGuardState::default();
+        let v = resolve_pane_guard(None, None, true, 42_000, "Shell", &mut st2, false).unwrap();
+        assert_eq!(v.mode, GuardMode::ExpandedVeil);
+        assert!(v.is_sleep);
+        assert_eq!(v.badge_text, "SLEEP ACTIVO");
+
+        // Alert clears -> returns None and resets fold state.
+        st.folded = true;
+        assert!(resolve_pane_guard(None, None, false, 42_000, "Demo", &mut st, false).is_none());
+        assert!(!st.folded);
+    }
 }

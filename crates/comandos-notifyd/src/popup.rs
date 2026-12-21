@@ -171,6 +171,19 @@ pub fn show(notice: Notice) {
     with_stack(|shared| make_popup(shared, &notice, false));
 }
 
+/// Muestra el aviso salvo si `context_limit` llega mientras ComandOS Desktop
+/// tiene el foco (en ese caso 3E dentro de `comandos-app` maneja el aviso).
+pub fn show_with_focus(notice: Notice, comandos_focused: bool) {
+    if crate::actions::should_suppress_popup(&notice.kind, comandos_focused) {
+        eprintln!(
+            "comandos-notifyd: context_limit suprimido para {}:{} (ComandOS enfocado; gestionado por 3E in-pane)",
+            notice.session, notice.pane
+        );
+        return;
+    }
+    show(notice);
+}
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1189,9 +1202,9 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     win.add(&overlay);
     win.set_opacity(0.0);
     win.show_all();
+    // Cuando ComandOS no tiene el foco, `context_limit` permanece visible sin robar foco ni bloquear.
     if model.context_limit {
         win.set_keep_above(true);
-        win.present();
     }
     if !state.detail.get() {
         content.hide(); // `no_show_all` lo protege; el Revealer arranca cerrado

@@ -804,22 +804,53 @@ pub fn extract_jsonl_context_tokens(tail: &str) -> Option<u64> {
         {
             return Some(total);
         }
+        // 5. Antigravity CLI transcript line: top-level input_tokens + cache_read_tokens
+        if let Some(obj) = v.as_object()
+            && (obj.contains_key("input_tokens") || obj.contains_key("cache_read_tokens"))
+            && let Some(total) = sum_context_usage(obj)
+        {
+            return Some(total);
+        }
     }
     None
 }
 
 fn sum_context_usage(usage: &Map<String, Value>) -> Option<u64> {
     let get = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let input = get("input_tokens").max(get("prompt_tokens"));
-    let cache_create = get("cache_creation_input_tokens");
-    let cache_read = get("cache_read_input_tokens").max(get("cached_input_tokens"));
+    let input = get("input_tokens")
+        .max(get("prompt_tokens"))
+        .max(get("inputTokens"));
+    let cache_create = get("cache_creation_input_tokens").max(get("cacheCreationTokens"));
+    let cache_read = get("cache_read_input_tokens")
+        .max(get("cached_input_tokens"))
+        .max(get("cache_read_tokens"))
+        .max(get("cachedReadTokens"));
     let sum = input.saturating_add(cache_create).saturating_add(cache_read);
     if sum > 0 {
         Some(sum)
     } else {
-        let total = get("total_tokens");
+        let total = get("total_tokens").max(get("totalTokens"));
         (total > 0).then_some(total)
     }
+}
+
+/// Progressive tail scan (128 KiB -> 512 KiB -> 2 MiB) so large tool results at the
+/// tail of a transcript never hide the latest assistant usage record.
+fn read_jsonl_tokens_progressive(path: &Path) -> Option<u64> {
+    let len = fs::metadata(path).ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    for cap in [JSONL_TAIL_BYTES, 512 * 1024, 2 * 1024 * 1024] {
+        let tail = read_tail_string(path, cap)?;
+        if let Some(tokens) = extract_jsonl_context_tokens(&tail) {
+            return Some(tokens);
+        }
+        if len <= cap {
+            break;
+        }
+    }
+    None
 }
 
 fn read_tail_string(path: &Path, max_bytes: u64) -> Option<String> {
@@ -851,8 +882,7 @@ pub fn read_pane_context_tokens(
     {
         let path = Path::new(tp);
         if path.is_file() && tp.ends_with(".jsonl") {
-            let tail = read_tail_string(path, JSONL_TAIL_BYTES)?;
-            return extract_jsonl_context_tokens(&tail);
+            return read_jsonl_tokens_progressive(path);
         }
     }
     let sid = card
@@ -860,7 +890,12 @@ pub fn read_pane_context_tokens(
         .and_then(Value::as_str)
         .unwrap_or("");
     let cwd = card.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let account = card.get("account").and_then(Value::as_str).unwrap_or("");
+    let account = card
+        .get("harnessAccount")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| card.get("account").and_then(Value::as_str))
+        .unwrap_or("");
 
     match source {
         "claude_jsonl" => {
@@ -868,20 +903,31 @@ pub fn read_pane_context_tokens(
                 return None;
             }
             let path = find_claude_transcript(home, cwd, account, sid)?;
-            let tail = read_tail_string(&path, JSONL_TAIL_BYTES)?;
-            extract_jsonl_context_tokens(&tail)
+            read_jsonl_tokens_progressive(&path)
         }
         "codex_rollout" => {
             let path = find_codex_rollout(home, sid)?;
-            let tail = read_tail_string(&path, JSONL_TAIL_BYTES)?;
-            extract_jsonl_context_tokens(&tail)
+            read_jsonl_tokens_progressive(&path)
         }
+        "agy_sqlite" => {
+            if sid.is_empty() || sid.contains(['/', '\\']) || sid.contains("..") {
+                return None;
+            }
+            let transcript = home
+                .join(".gemini/antigravity-cli/brain")
+                .join(sid)
+                .join(".system_generated/logs/transcript.jsonl");
+            if transcript.is_file() {
+                return read_jsonl_tokens_progressive(&transcript);
+            }
+            None
+        }
+        "grok_jsonl" => read_grok_tokens(home, sid),
         "omp_jsonl" | "muse_jsonl" => {
             if let Some(chat_sources::Source::File(path)) =
                 chat_sources::locate(home, proc_root, card)
             {
-                let tail = read_tail_string(Path::new(&path), JSONL_TAIL_BYTES)?;
-                return extract_jsonl_context_tokens(&tail);
+                return read_jsonl_tokens_progressive(Path::new(&path));
             }
             None
         }
@@ -910,6 +956,15 @@ fn find_claude_transcript(home: &Path, cwd: &str, account: &str, sid: &str) -> O
         bases.push(home.join(".claude-accounts").join(account).join("projects"));
     }
     bases.push(home.join(".claude/projects"));
+    // Also scan any remaining ~/.claude-accounts/*/projects when card.account is empty/stale.
+    if let Ok(entries) = fs::read_dir(home.join(".claude-accounts")) {
+        for entry in entries.flatten() {
+            let p = entry.path().join("projects");
+            if p.is_dir() && !bases.contains(&p) {
+                bases.push(p);
+            }
+        }
+    }
     if !cwd.is_empty() {
         let slug = cwd.replace(['/', '.'], "-");
         for base in &bases {
@@ -963,6 +1018,57 @@ fn find_codex_rollout(home: &Path, sid: &str) -> Option<PathBuf> {
         None
     }
     walk(&root, sid, 4)
+}
+
+fn read_grok_tokens(home: &Path, sid: &str) -> Option<u64> {
+    if sid.is_empty() || sid.contains(['/', '\\']) || sid.contains("..") {
+        return None;
+    }
+    let root = home.join(".grok/sessions");
+    let entries = fs::read_dir(&root).ok()?;
+    for ws in entries.flatten() {
+        let session_dir = ws.path().join(sid);
+        if !session_dir.is_dir() {
+            continue;
+        }
+        let usage_file = session_dir.join("usage.json");
+        if usage_file.is_file()
+            && let Ok(raw) = fs::read_to_string(&usage_file)
+            && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        {
+            if let Some(arr) = v.as_array() {
+                for item in arr.iter().rev() {
+                    if let Some(obj) = item.as_object()
+                        && let Some(total) = sum_context_usage(obj)
+                    {
+                        return Some(total);
+                    }
+                }
+            } else if let Some(obj) = v.as_object() {
+                if let Some(turns) = obj.get("turns").and_then(Value::as_array) {
+                    for item in turns.iter().rev() {
+                        if let Some(tobj) = item.as_object()
+                            && let Some(total) = sum_context_usage(tobj)
+                        {
+                            return Some(total);
+                        }
+                    }
+                }
+                if let Some(total) = sum_context_usage(obj) {
+                    return Some(total);
+                }
+            }
+        }
+        for name in ["chat_history.jsonl", "updates.jsonl"] {
+            let candidate = session_dir.join(name);
+            if candidate.is_file()
+                && let Some(total) = read_jsonl_tokens_progressive(&candidate)
+            {
+                return Some(total);
+            }
+        }
+    }
+    None
 }
 
 fn read_opencode_tokens(db: &Path, session: &str) -> Option<u64> {
@@ -1842,7 +1948,65 @@ mod tests {
         let generic_tail = r#"{"payload":{"event":{"kind":"model_completed","usage":{"input_tokens":205000}}}}"#;
         assert_eq!(extract_jsonl_context_tokens(generic_tail), Some(205_000));
 
+        // Antigravity CLI transcript line (top-level input_tokens + cache_read_tokens)
+        let agy_tail = r#"{"step_index":42,"input_tokens":2125,"cache_read_tokens":148000,"output_tokens":900}"#;
+        assert_eq!(extract_jsonl_context_tokens(agy_tail), Some(150_125));
+
         assert_eq!(extract_jsonl_context_tokens("not json\n"), None);
+    }
+
+    #[test]
+    fn read_pane_context_tokens_progressive_tail_agy_and_grok() {
+        let tmp = temp_dir("ctx-tokens-multi");
+        // 1. Claude JSONL where a >150 KiB tool_result follows the last assistant usage line.
+        let claude_dir = tmp.join(".claude-accounts/jesus-signara/projects/-proj");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let claude_file = claude_dir.join("sid-large.jsonl");
+        let pad = "x".repeat(170 * 1024);
+        let content = format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":3000,\"cache_read_input_tokens\":214000}}}}}}\n{{\"type\":\"user\",\"message\":{{\"content\":\"{pad}\"}}}}\n"
+        );
+        fs::write(&claude_file, content).unwrap();
+        let mut card = Map::new();
+        card.insert("agentSessionId".into(), Value::String("sid-large".into()));
+        card.insert("cwd".into(), Value::String("/proj".into()));
+        card.insert("account".into(), Value::String("main".into())); // stale account -> fallback finds jesus-signara
+        assert_eq!(
+            read_pane_context_tokens(&tmp, &tmp, "claude", "claude_jsonl", &card),
+            Some(217_000)
+        );
+
+        // 2. AGY transcript.jsonl
+        let agy_logs = tmp.join(".gemini/antigravity-cli/brain/agy-sid-1/.system_generated/logs");
+        fs::create_dir_all(&agy_logs).unwrap();
+        fs::write(
+            agy_logs.join("transcript.jsonl"),
+            "{\"step_index\":1,\"input_tokens\":4000,\"cache_read_tokens\":88000}\n",
+        )
+        .unwrap();
+        let mut agy_card = Map::new();
+        agy_card.insert("agentSessionId".into(), Value::String("agy-sid-1".into()));
+        assert_eq!(
+            read_pane_context_tokens(&tmp, &tmp, "agy", "agy_sqlite", &agy_card),
+            Some(92_000)
+        );
+
+        // 3. Grok usage.json (skips trailing 0-token stub turn, reads latest non-zero turn)
+        let grok_dir = tmp.join(".grok/sessions/ws1/grok-sid-1");
+        fs::create_dir_all(&grok_dir).unwrap();
+        fs::write(
+            grok_dir.join("usage.json"),
+            r#"[{"turnNumber":1,"inputTokens":12000,"cachedReadTokens":54000},{"turnNumber":2,"inputTokens":0,"cachedReadTokens":0}]"#,
+        )
+        .unwrap();
+        let mut grok_card = Map::new();
+        grok_card.insert("agentSessionId".into(), Value::String("grok-sid-1".into()));
+        assert_eq!(
+            read_pane_context_tokens(&tmp, &tmp, "grok", "grok_jsonl", &grok_card),
+            Some(66_000)
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

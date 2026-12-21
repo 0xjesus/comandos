@@ -258,6 +258,7 @@ pub struct Gutter {
 pub struct FrameLayout {
     pub frames: Vec<Value>,
     pub rows: BTreeMap<String, (f64, f64, f64, f64)>,
+    pub rects: BTreeMap<String, (f64, f64, f64, f64)>,
     pub gutters: Vec<Gutter>,
 }
 impl FrameLayout {
@@ -312,6 +313,7 @@ pub fn frame_layout(
             focused && active.contains(&p.id)
         ]));
         layout.rows.insert(p.id.clone(), (x0, rail, x1 - x0, y0));
+        layout.rects.insert(p.id.clone(), (x0, y0, x1 - x0, y1 - y0));
         if grid.0 != 0 && u32::from(p.left) + u32::from(p.width) < u32::from(grid.0) {
             layout.gutters.push(Gutter {
                 orientation: "v".into(),
@@ -616,6 +618,7 @@ struct RepositionState {
     geom: CellGeom,
     panes: Vec<PaneGeometry>,
     pills: Vec<(gtk::Widget, String, &'static str, i32)>,
+    guards: Vec<(gtk::Widget, String, &'static str, i32)>,
     grips: Vec<gtk::EventBox>,
     colors: (String, String, String),
 }
@@ -629,8 +632,10 @@ pub(crate) struct PaneOverlay {
     pub layout: RefCell<FrameLayout>,
     repositioned: RefCell<Option<RepositionState>>,
     pub pills: RefCell<Vec<PaneWidget>>,
+    pub guards: RefCell<Vec<PaneWidget>>,
     pub grips: RefCell<Vec<gtk::EventBox>>,
     pub signature: RefCell<String>,
+    pub guard_signature: RefCell<String>,
     pub timer: RefCell<Option<glib::SourceId>>,
     /// Re-reads tmux geometry once the pty resize has settled.
     pub settle: RefCell<Option<glib::SourceId>>,
@@ -673,8 +678,10 @@ impl PaneOverlay {
             layout: RefCell::new(FrameLayout::default()),
             repositioned: RefCell::new(None),
             pills: RefCell::new(vec![]),
+            guards: RefCell::new(vec![]),
             grips: RefCell::new(vec![]),
             signature: RefCell::new(String::new()),
+            guard_signature: RefCell::new(String::new()),
             timer: RefCell::new(None),
             settle: RefCell::new(None),
             prefix_timer: RefCell::new(None),
@@ -759,6 +766,12 @@ impl PaneOverlay {
                 .iter()
                 .map(|p| (p.widget.clone(), p.pane.clone(), p.kind, p.width))
                 .collect(),
+            guards: self
+                .guards
+                .borrow()
+                .iter()
+                .map(|p| (p.widget.clone(), p.pane.clone(), p.kind, p.width))
+                .collect(),
             grips: self.grips.borrow().clone(),
             colors: self.colors.borrow().clone(),
         };
@@ -784,7 +797,7 @@ impl PaneOverlay {
                         .pills
                         .borrow()
                         .iter()
-                        .find(|p| p.kind == "card" && p.pane == pill.pane)
+                        .find(|p| (p.kind == "card" || p.kind == "shell") && p.pane == pill.pane)
                         .map_or(0, |p| p.width);
                     let Some(used) = fit_keys(&pill.widget, w, card_text, pill.width) else {
                         pill.widget.hide();
@@ -814,6 +827,33 @@ impl PaneOverlay {
                 }
             }
             pill.widget.show();
+        }
+        for guard in self.guards.borrow().iter() {
+            let (Some(row), Some(&(fx, fy, fw, fh))) =
+                (layout.rows.get(&guard.pane), layout.rects.get(&guard.pane))
+            else {
+                guard.widget.hide();
+                continue;
+            };
+            let (_, header_y, header_w, header_h) = card_rect(*row, geom.cell_h);
+            let body_x = (fx as i32 + 2).max(0);
+            let body_y = (header_y + header_h + HEADER_DROP).max(fy as i32 + 28);
+            let body_w = ((fw as i32).min(header_w) - 2).max(160);
+            let body_h = ((fy + fh) as i32 - body_y - 2).max(40);
+            match guard.kind {
+                "guard-strip" => {
+                    guard.widget.set_margin_start(body_x);
+                    guard.widget.set_margin_top(body_y);
+                    guard.widget.set_size_request(body_w, 28);
+                }
+                "guard-veil" => {
+                    guard.widget.set_margin_start(body_x);
+                    guard.widget.set_margin_top(body_y);
+                    guard.widget.set_size_request(body_w, body_h);
+                }
+                _ => {}
+            }
+            guard.widget.show();
         }
         for (grip, g) in self.grips.borrow().iter().zip(layout.gutters.iter()) {
             let (x, y, w, h) = grip_rect(g);

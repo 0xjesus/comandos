@@ -17,6 +17,8 @@ pub(super) struct Owned {
     pub chips: RefCell<BTreeMap<String, (f64, Value)>>,
     pub chips_busy: RefCell<BTreeSet<String>>,
     pub chip_open: RefCell<Option<gtk::Popover>>,
+    /// Per-pane (`session|pane`) 3E foldable guard state.
+    pub guard_states: RefCell<BTreeMap<String, crate::feed::PaneGuardState>>,
     pub scope: ui::snippets::Scope,
     pub wizard: ui::snippets::Scope,
     pub sources: RefCell<Vec<glib::SourceId>>,
@@ -38,6 +40,7 @@ impl Default for Owned {
             chips: RefCell::new(BTreeMap::new()),
             chips_busy: RefCell::new(BTreeSet::new()),
             chip_open: RefCell::new(None),
+            guard_states: RefCell::new(BTreeMap::new()),
             scope: ui::snippets::Scope::default(),
             wizard: ui::snippets::Scope::default(),
             sources: RefCell::new(vec![]),

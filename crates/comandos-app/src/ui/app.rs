@@ -34,6 +34,28 @@ use std::{
 type Handler = ui::app_commands::Handler;
 /// How long a notice stays over the terminals.
 const STATUS_SHOWN: Duration = Duration::from_secs(6);
+
+fn tmux_style_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::Path::new(&home).join(".local/state/comandos/tmux-style"))
+}
+
+fn load_tmux_style() -> crate::term::tiles::TmuxStyle {
+    tmux_style_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map_or(crate::term::tiles::TmuxStyle::Linear, |s| {
+            crate::term::tiles::TmuxStyle::parse(&s)
+        })
+}
+
+fn save_tmux_style(style: crate::term::tiles::TmuxStyle) {
+    if let Some(path) = tmux_style_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, style.key());
+    }
+}
 pub struct App {
     pub cfg: AppConfig,
     pub tmux: TmuxCtl,
@@ -116,6 +138,7 @@ pub struct App {
     revision: Cell<u64>,
     posting: Cell<bool>,
     dragging: Cell<bool>,
+    tmux_style: Cell<crate::term::tiles::TmuxStyle>,
     preferences: RefCell<Value>,
     generation: Arc<AtomicU64>,
     snapshot_busy: Arc<AtomicBool>,
@@ -209,6 +232,26 @@ impl App {
             }
         });
         self.tab_layout.actions().pack_start(&rows, false, false, 0);
+        let tmux_style_btn = ui::icons::button(
+            "layers",
+            18,
+            if self.english.get() {
+                "Terminal style (Linear · Studio · Editorial · Bloques · Zen)"
+            } else {
+                "Estilo de terminal (Linear · Studio · Editorial · Bloques · Zen)"
+            },
+        );
+        tmux_style_btn.set_widget_name("tmux-style");
+        tmux_style_btn.style_context().add_class("cc-key");
+        let weak = Rc::downgrade(self);
+        tmux_style_btn.connect_clicked(move |btn| {
+            if let Some(app) = weak.upgrade() {
+                app.show_tmux_style_popover(btn);
+            }
+        });
+        self.tab_layout
+            .actions()
+            .pack_start(&tmux_style_btn, false, false, 0);
         let left = ui::icons::button("panel-left", 18, "Mostrar/ocultar el panel izquierdo");
         left.style_context().add_class("tabnav");
         left.set_widget_name("left-panel-toggle");
@@ -326,6 +369,97 @@ impl App {
             } else {
                 glib::Propagation::Proceed
             }
+        });
+    }
+
+    fn show_tmux_style_popover(self: &Rc<Self>, anchor: &gtk::Button) {
+        let en = self.english.get();
+        let current = self.tmux_style.get();
+        let pop = gtk::Popover::new(Some(anchor));
+        pop.set_position(gtk::PositionType::Bottom);
+        pop.style_context().add_class("acct-pop");
+        pop.style_context().add_class("tmux-style-pop");
+
+        let box_v = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        box_v.set_margin_top(12);
+        box_v.set_margin_bottom(12);
+        box_v.set_margin_start(12);
+        box_v.set_margin_end(12);
+        box_v.set_size_request(310, -1);
+
+        let hdr = gtk::Label::new(Some(if en { "TERMINAL STYLE" } else { "ESTILO DE TERMINAL" }));
+        hdr.style_context().add_class("acct-title");
+        hdr.set_halign(gtk::Align::Start);
+        box_v.pack_start(&hdr, false, false, 0);
+
+        for style in crate::term::tiles::TmuxStyle::ALL {
+            let active = style == current;
+            let btn = gtk::Button::new();
+            btn.style_context().add_class("acct-row");
+            if active {
+                btn.style_context().add_class("on");
+            }
+            let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let name = gtk::Label::new(Some(style.label()));
+            name.set_xalign(0.0);
+            name.style_context().add_class("tmux-style-name");
+            top.pack_start(&name, true, true, 0);
+            if active {
+                let tag = gtk::Label::new(Some(if en { "ACTIVE" } else { "ACTUAL" }));
+                tag.style_context().add_class("acct-tag");
+                top.pack_end(&tag, false, false, 0);
+            }
+            let desc = gtk::Label::new(Some(style.description(en)));
+            desc.set_xalign(0.0);
+            desc.set_line_wrap(true);
+            desc.set_max_width_chars(38);
+            desc.style_context().add_class("acct-note");
+            inner.pack_start(&top, false, false, 0);
+            inner.pack_start(&desc, false, false, 0);
+            btn.add(&inner);
+            let weak = Rc::downgrade(self);
+            let pop_c = pop.clone();
+            btn.connect_clicked(move |_| {
+                pop_c.popdown();
+                if let Some(app) = weak.upgrade() {
+                    app.apply_tmux_style(style, true);
+                }
+            });
+            box_v.pack_start(&btn, false, false, 0);
+        }
+
+        pop.add(&box_v);
+        box_v.show_all();
+        pop.popup();
+    }
+
+    fn apply_tmux_style(self: &Rc<Self>, style: crate::term::tiles::TmuxStyle, persist: bool) {
+        self.tmux_style.set(style);
+        if let Some(obj) = self.preferences.borrow_mut().as_object_mut() {
+            obj.insert("tmux_style".into(), json!(style.key()));
+        }
+        for term in self.terms.borrow().values() {
+            term.set_tmux_style(style);
+        }
+        for client in self.t18.clients.borrow().values() {
+            client.term.set_tmux_style(style);
+        }
+        if persist {
+            save_tmux_style(style);
+            if self.writable() && self.cfg.dash_url().is_some() {
+                let dash = self.dash.clone();
+                let payload = json!({"tmux_style": style.key()});
+                self.jobs.spawn(
+                    move || dash.post("/prefs-set", &payload, Duration::from_secs(4)),
+                    |_| {},
+                );
+            }
+        }
+        self.status.set_text(&if self.english.get() {
+            format!("Terminal style: {}", style.label())
+        } else {
+            format!("Estilo de terminal: {}", style.label())
         });
     }
 
@@ -573,7 +707,8 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
             revision: Cell::new(0),
             posting: Cell::new(false),
             dragging: Cell::new(false),
-            preferences: RefCell::new(json!({})),
+            tmux_style: Cell::new(load_tmux_style()),
+            preferences: RefCell::new(json!({"tmux_style": load_tmux_style().key()})),
             generation: Arc::new(AtomicU64::new(0)),
             snapshot_busy: Arc::new(AtomicBool::new(false)),
             state_epoch: Arc::new(AtomicU64::new(0)),
@@ -1319,8 +1454,17 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
                                 .unwrap_or("sutil"),
                         );
                     }
+                    let mut merged_prefs = value.clone();
+                    if let Some(s) = value.get("tmux_style").and_then(Value::as_str) {
+                        let style = crate::term::tiles::TmuxStyle::parse(s);
+                        self.tmux_style.set(style);
+                        save_tmux_style(style);
+                    } else if let Some(obj) = merged_prefs.as_object_mut() {
+                        obj.insert("tmux_style".into(), json!(self.tmux_style.get().key()));
+                    }
+                    *self.preferences.borrow_mut() = merged_prefs.clone();
                     for term in self.terms.borrow().values() {
-                        term.set_preferences(&value);
+                        term.set_preferences(&merged_prefs);
                         if let Some(theme) = theme.as_ref() {
                             term.set_palette(theme_palette(theme));
                         }
@@ -1333,7 +1477,7 @@ border-radius:8px;padding:5px 14px;font-size:12px;}",
                         .map(|c| (c.kind, c.term.clone()))
                         .collect::<Vec<_>>();
                     for (kind, term) in auxiliary {
-                        let mut prefs = value.clone();
+                        let mut prefs = merged_prefs.clone();
                         if kind == "mosaic"
                             && let Some(map) = prefs.as_object_mut()
                         {

@@ -252,6 +252,7 @@ impl App {
         }
         self.feed_seen_on_poll();
         self.focus_refresh();
+        self.sync_pane_guards();
     }
 
     /// The session of the tab you are on.

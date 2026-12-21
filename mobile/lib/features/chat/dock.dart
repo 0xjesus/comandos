@@ -138,10 +138,22 @@ class DockKeys extends StatelessWidget {
   }
 }
 
-/// `.cv-panes`: one equal pill per pane of a split (state dot, number, tool mark,
-/// one word); the one this phone targets is brand-filled.
+/// Layout variant of [PaneChips]: `tabs` for `C · Pestañas` in the chat header,
+/// `pills` for the terminal dock.
+enum PaneChipsVariant { pills, tabs }
+
+/// `.cv-panes`: one tab/pill per pane of a split (state dot, number, tool mark,
+/// one word); the one this phone targets is highlighted.
 class PaneChips extends StatelessWidget {
-  const PaneChips({super.key, required this.rows, required this.pane, required this.onSelect, this.summaryOf, this.onAccount});
+  const PaneChips({
+    super.key,
+    required this.rows,
+    required this.pane,
+    required this.onSelect,
+    this.summaryOf,
+    this.onAccount,
+    this.variant = PaneChipsVariant.pills,
+  });
 
   final List<PaneRow> rows;
   final String pane;
@@ -153,13 +165,12 @@ class PaneChips extends StatelessWidget {
   /// Opens Cuenta · MCPs · Skills of a pane. Null: no account chips.
   final void Function(PaneRow row)? onAccount;
 
+  final PaneChipsVariant variant;
+
   @override
   Widget build(BuildContext context) {
     // Only in a split: a lone pane is the session itself, named in the header.
     if (rows.length < 2) return const SizedBox.shrink();
-    // Equal pills in equal columns, one short word each: as many per line as fit
-    // at 96px or more, the next ones on a second line, never a sideways scroll.
-    // The whole title of the pane being read is in the header.
     final List<Widget> chips = <Widget>[
       for (final (int i, PaneRow r) in rows.indexed)
         PaneChip(
@@ -170,9 +181,31 @@ class PaneChips extends StatelessWidget {
           agent: r.agent,
           status: r.status,
           on: r.pane == pane,
+          tabStyle: variant == PaneChipsVariant.tabs,
           onTap: () => onSelect(r.pane),
         ),
     ];
+    if (variant == PaneChipsVariant.tabs) {
+      return Container(
+        key: const ValueKey<String>('chat-split-tabs'),
+        decoration: const BoxDecoration(
+          color: Orbita.bar,
+          border: Border(bottom: BorderSide(color: Orbita.line)),
+        ),
+        padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: <Widget>[
+              for (final (int i, Widget chip) in chips.indexed) ...<Widget>[
+                if (i > 0) const SizedBox(width: 4),
+                chip,
+              ],
+            ],
+          ),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
       child: LayoutBuilder(
@@ -216,6 +249,7 @@ class PaneChip extends StatelessWidget {
     required this.status,
     required this.on,
     required this.onTap,
+    this.tabStyle = false,
   });
 
   final int number;
@@ -229,6 +263,7 @@ class PaneChip extends StatelessWidget {
   final String status;
   final bool on;
   final VoidCallback onTap;
+  final bool tabStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -239,6 +274,77 @@ class PaneChip extends StatelessWidget {
       _ => Orbita.line2,
     };
     final Widget? logo = agentMark(agent);
+    if (tabStyle) {
+      return Semantics(
+        selected: on,
+        child: GestureDetector(
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 34, maxWidth: 168),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: on ? Orbita.panel : Colors.transparent,
+                border: Border(
+                  top: BorderSide(color: on ? Orbita.line2 : Colors.transparent),
+                  left: BorderSide(color: on ? Orbita.line2 : Colors.transparent),
+                  right: BorderSide(color: on ? Orbita.line2 : Colors.transparent),
+                  bottom: BorderSide(color: on ? Orbita.brand : Colors.transparent, width: 2),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+                  const SizedBox(width: 6),
+                  Container(
+                    constraints: const BoxConstraints(minWidth: 16),
+                    height: 16,
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: on ? Orbita.brand.withValues(alpha: 0.22) : Orbita.line,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      '$number',
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 9.5,
+                        height: 1,
+                        fontWeight: FontWeight.w700,
+                        color: on ? Orbita.brand : Orbita.dim,
+                      ),
+                    ),
+                  ),
+                  if (logo != null) ...<Widget>[
+                    const SizedBox(width: 6),
+                    SizedBox(width: 13, height: 13, child: FittedBox(child: logo)),
+                  ],
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      title.isNotEmpty ? title : label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontFamily: Orbita.sans,
+                        fontSize: 12.5,
+                        fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                        color: on ? Orbita.text : Orbita.dim,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return Semantics(
       selected: on,
       child: GestureDetector(

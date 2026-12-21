@@ -188,6 +188,91 @@
   #pane-chrome .pc-keys button:hover { color:var(--term-text); }
   #pane-chrome .pc-keys button:active { transform:translateY(2px); box-shadow:none; }
   #pane-chrome .pc-keys button[data-act="acct"] b { color:var(--term-text); font-weight:700; }
+  /* Entrega 2 (2B) en Web Terminal: chip derecho fusionado (escudo SVG + tokens/sleep | cuenta + MCPs) */
+  #pane-chrome .pc-keys { gap:6px; align-items:center; }
+  #pane-chrome .pc-keys button.pc-chip-2b { pointer-events:auto; height:22px; padding:0 8px 0 6px; border-radius:999px;
+    border:1px solid var(--term-line2); background:var(--term-panel2); color:var(--term-text); box-shadow:none;
+    display:inline-flex; align-items:center; gap:5px; font:600 11px var(--sans); white-space:nowrap; }
+  #pane-chrome .pc-keys button.pc-chip-2b:hover { border-color:var(--term-brand, #8b7cf6); }
+  #pane-chrome .pc-keys button.pc-chip-2b:active { transform:none; }
+  #pane-chrome .pc-keys button.pc-chip-2b.st-ok { border-color:rgba(63,185,80,.46); }
+  #pane-chrome .pc-keys button.pc-chip-2b.st-warn { border-color:rgba(251,191,36,.52); background:rgba(251,191,36,.10); }
+  #pane-chrome .pc-keys button.pc-chip-2b.st-danger { border-color:rgba(248,81,73,.58); background:rgba(248,81,73,.14); }
+  #pane-chrome .pc-ub-seg { display:inline-flex; align-items:center; gap:3px; font:700 10.5px var(--mono);
+    padding-right:6px; margin-right:1px; border-right:1px solid var(--term-line2); }
+  #pane-chrome .pc-ub-seg.ok { color:#3fb950; }
+  #pane-chrome .pc-ub-seg.warn { color:#fbbf24; }
+  #pane-chrome .pc-ub-seg.danger { color:#f85149; }
+  #pane-chrome .pc-chip-2b small { color:var(--term-dim, #8a98ab); font:600 10.5px var(--mono); }
+  /* Selector 5 estilos Vista tmux (Linear 4E default, Studio 4A, Editorial 4B, Bloques 4C, Zen 4D) */
+  #pane-chrome .pc-style-sel, #pc-style-float { pointer-events:auto; height:22px; padding:0 7px; border-radius:999px;
+    border:1px solid var(--term-line2); background:var(--term-panel2); color:var(--term-dim, #8a98ab);
+    font:600 10.5px var(--sans); cursor:pointer; outline:none; }
+  #pane-chrome .pc-style-sel:hover, #pc-style-float:hover { border-color:var(--term-brand, #8b7cf6); color:var(--term-text); }
+  #pane-chrome .pc-style-sel option, #pc-style-float option { background:var(--term-panel); color:var(--term-text); }
+  #pc-style-float { position:absolute; top:6px; right:8px; z-index:5; opacity:.75; transition:opacity .12s; }
+  #pc-style-float:hover, #pc-style-float:focus-visible { opacity:1; }
+  /* Popover 2B Guard + Cuenta + Acciones con micro-confirm */
+  #pane-chrome .pc-acct .pc-pop-tabs { display:flex; gap:4px; background:var(--term-bg); padding:3px; border-radius:8px;
+    border:1px solid var(--term-line); margin-bottom:8px; }
+  #pane-chrome .pc-acct .pc-pop-tabs button { flex:1; height:24px; border:0; border-radius:6px; background:transparent;
+    color:var(--term-dim); font:600 11.5px var(--sans); cursor:pointer; }
+  #pane-chrome .pc-acct .pc-pop-tabs button.on { background:var(--term-panel2); color:var(--term-text); }
+  #pane-chrome .pc-acct .pc-g-rows { display:flex; flex-direction:column; gap:5px; margin-bottom:8px; }
+  #pane-chrome .pc-acct .pc-g-row { display:flex; justify-content:space-between; align-items:center; gap:8px;
+    padding:5px 8px; border-radius:7px; background:var(--term-panel2); border:1px solid var(--term-line); font-size:12px; }
+  #pane-chrome .pc-acct .pc-g-row .k { color:var(--term-dim); }
+  #pane-chrome .pc-acct .pc-g-row .v { font:600 11.5px var(--mono); color:var(--term-text); }
+  #pane-chrome .pc-acct .pc-g-row .v.ok { color:#3fb950; }
+  #pane-chrome .pc-acct .pc-g-row .v.warn { color:#fbbf24; }
+  #pane-chrome .pc-acct .pc-g-row .v.danger { color:#f85149; }
+  #pane-chrome .pc-acct .pc-g-acts { display:flex; flex-direction:column; gap:5px; padding-top:8px; border-top:1px solid var(--term-line); }
+  #pane-chrome .pc-acct .pc-g-btn { width:100%; min-height:30px; padding:0 10px; border-radius:7px;
+    border:1px solid var(--term-line2); background:var(--term-panel2); color:var(--term-text);
+    font:600 12px var(--sans); display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; }
+  #pane-chrome .pc-acct .pc-g-btn:hover { border-color:var(--term-brand, #8b7cf6); }
+  #pane-chrome .pc-acct .pc-g-btn.pri { background:var(--term-brand, #8b7cf6); border-color:var(--term-brand, #8b7cf6); color:#0a0d13; font-weight:700; }
+  #pane-chrome .pc-acct .pc-g-btn.dng { color:#ff8f8f; border-color:rgba(248,81,73,.45); background:rgba(248,81,73,.10); }
+  #pane-chrome .pc-acct .pc-g-btn.arm { background:#f85149; border-color:#f85149; color:#0a0d13; font-weight:800; justify-content:center; }
+  #pane-chrome .pc-acct .pc-g-confirm { display:flex; gap:6px; }
+  #pane-chrome .pc-acct .pc-g-confirm .pc-g-btn { flex:1; justify-content:center; }
+  #pane-chrome .pc-acct .pc-g-status { margin-top:6px; padding:6px 8px; border-radius:7px; background:var(--term-panel2);
+    border:1px solid var(--term-line2); font:600 11.5px var(--mono); color:#3fb950; }
+  #pane-chrome .pc-acct .pc-g-status.err { border-color:rgba(248,81,73,.55); background:rgba(248,81,73,.13); color:#ff9a9a; }
+  /* 5 presets visuales Vista tmux (Linear 4E, Studio 4A, Editorial 4B, Bloques 4C, Zen 4D) */
+  html[data-term-style="linear"] #term { padding:10px 12px; }
+  html[data-term-style="linear"] #pane-chrome .pc-frame { border-radius:10px; border-color:rgba(36,44,63,.9); }
+  html[data-term-style="linear"] #pane-chrome .pc-frame.on { border-color:rgba(139,124,255,.65); box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 0 22px rgba(139,124,255,.10); }
+  html[data-term-style="linear"] #pane-chrome .pc-frame:not(.on) { background:rgba(6,9,15,.22); }
+  html[data-term-style="linear"] #pane-chrome .pc-head { background:linear-gradient(180deg, color-mix(in srgb, var(--term-panel2) 88%, #fff 5%), var(--term-panel)); border-bottom:1px solid var(--term-line2); }
+
+  html[data-term-style="studio"] #term-shell { background:#06080d; }
+  html[data-term-style="studio"] #term { padding:14px 18px; }
+  html[data-term-style="studio"] #pane-chrome .pc-frame { border-radius:12px; border-color:#232b3d; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+  html[data-term-style="studio"] #pane-chrome .pc-frame.on { border-color:rgba(139,124,255,.58); box-shadow:0 0 0 1px rgba(139,124,255,.18),0 12px 30px rgba(0,0,0,.45); }
+  html[data-term-style="studio"] #pane-chrome .pc-frame:not(.on) { background:rgba(6,8,13,.30); }
+  html[data-term-style="studio"] #pane-chrome .pc-head { border-radius:11px 11px 0 0; background:#141a27; border-bottom:1px solid #20283a; padding:0 12px; }
+
+  html[data-term-style="editorial"] #term-shell, html[data-term-style="editorial"] #term, html[data-term-style="editorial"] .xterm-viewport { background:#15161b !important; }
+  html[data-term-style="editorial"] #term { padding:16px 22px; }
+  html[data-term-style="editorial"] #pane-chrome .pc-frame { border-radius:10px; border-color:#262730; }
+  html[data-term-style="editorial"] #pane-chrome .pc-frame.on { border-color:#2c2d38; box-shadow:inset 0 2px 0 0 var(--term-brand, #8b7cf6); }
+  html[data-term-style="editorial"] #pane-chrome .pc-frame:not(.on) { background:rgba(12,13,18,.28); }
+  html[data-term-style="editorial"] #pane-chrome .pc-head { background:#17181f; border-bottom:1px solid #24262f; padding:0 14px; }
+
+  html[data-term-style="bloques"] #term-shell { background:#080b10; }
+  html[data-term-style="bloques"] #term { padding:10px 12px; }
+  html[data-term-style="bloques"] #pane-chrome .pc-frame { border-radius:10px; border-color:#222939; }
+  html[data-term-style="bloques"] #pane-chrome .pc-frame.on { border-color:#3a4460; box-shadow:inset 0 0 0 1px rgba(139,124,255,.22); }
+  html[data-term-style="bloques"] #pane-chrome .pc-frame:not(.on) { background:rgba(8,11,16,.24); }
+  html[data-term-style="bloques"] #pane-chrome .pc-head { background:#121722; border-bottom:1px solid #222939; }
+
+  html[data-term-style="zen"] #term-shell, html[data-term-style="zen"] #term { background:#0c1017; }
+  html[data-term-style="zen"] #term { padding:12px 16px; }
+  html[data-term-style="zen"] #pane-chrome .pc-frame { border-radius:8px; border-color:#181e2b; }
+  html[data-term-style="zen"] #pane-chrome .pc-frame.on { border-color:#232c40; box-shadow:none; }
+  html[data-term-style="zen"] #pane-chrome .pc-frame:not(.on) { background:rgba(6,8,12,.34); }
+  html[data-term-style="zen"] #pane-chrome .pc-head { background:transparent; border-bottom:1px solid #181e2b; }
   /* Menú «Cuenta» (grill 2-oct): cada cuenta con 5 h, semana y semana por modelo. */
   #pane-chrome .pc-acct { position:absolute; z-index:6; width:300px; max-width:calc(100% - 16px); box-sizing:border-box; pointer-events:auto;
     background:var(--term-panel); border:1px solid var(--term-line2); border-radius:12px; box-shadow:0 14px 40px rgba(0,0,0,.55); padding:8px; font:13px var(--sans); color:var(--term-text); }
@@ -2031,15 +2116,77 @@
                  gemini: ['G', '#4285f4'], agy: ['AG', '#93c5fd'], acp: ['AC', '#67e8f9'] };
   const ICON = {
                  spark: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>',
-                 user: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>' };
+                 user: '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
+                 shieldOk: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>',
+                 shieldWarn: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z"/><path d="M12 9v4M12 16h.01"/></svg>',
+                 shieldDanger: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z"/><path d="m9.5 9.5 5 5M14.5 9.5l-5 5"/></svg>' };
   const ACCOUNT_CLIS = new Set(['claude', 'codex', 'grok']);
+  const TERM_STYLE_KEY = 'comandos.term.style';
+  const TERM_STYLES = [
+    ['linear', 'Linear', 1.18],
+    ['studio', 'Studio', 1.32],
+    ['editorial', 'Editorial', 1.36],
+    ['bloques', 'Bloques', 1.22],
+    ['zen', 'Zen', 1.24],
+  ];
+  function normalizeTermStyle(v) {
+    const k = String(v || '').trim().toLowerCase();
+    return TERM_STYLES.some(x => x[0] === k) ? k : 'linear';
+  }
+  let termStyle = 'linear';
+  try { termStyle = normalizeTermStyle(localStorage.getItem(TERM_STYLE_KEY)); } catch (_) {}
+  function applyTermStyle(next, persist) {
+    termStyle = normalizeTermStyle(next);
+    document.documentElement.dataset.termStyle = termStyle;
+    const entry = TERM_STYLES.find(x => x[0] === termStyle) || TERM_STYLES[0];
+    try {
+      if (term && term.options && term.options.lineHeight !== entry[2]) {
+        term.options.lineHeight = entry[2];
+      }
+    } catch (_) {}
+    if (persist) {
+      try { localStorage.setItem(TERM_STYLE_KEY, termStyle); } catch (_) {}
+    }
+    if (floatSel && floatSel.value !== termStyle) floatSel.value = termStyle;
+    try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+  }
+  function styleSelectHtml(idAttr) {
+    const opts = TERM_STYLES.map(([k, lbl]) => `<option value="${k}"${k === termStyle ? ' selected' : ''}>${lbl}</option>`).join('');
+    return `<select${idAttr ? ` id="${idAttr}"` : ' class="pc-style-sel"'} data-act="term-style" aria-label="Estilo de terminal" title="Estilo de terminal">${opts}</select>`;
+  }
+  function guardFor(pane, m) {
+    let g = m && m.guardHealth;
+    if (!g) {
+      try { g = parent.ComandosFeed && parent.ComandosFeed.guardHealth(session, pane); } catch (_) {}
+    }
+    const tokens = Number(g && g.tokens) || 0;
+    const sleepActive = !!(g && g.sleepActive);
+    const hubActive = g && typeof g.hubActive === 'boolean' ? g.hubActive : true;
+    const raw = (g && g.status) || 'ok';
+    const status = (sleepActive || raw === 'danger' || tokens >= 200000) ? 'danger'
+      : (raw === 'warn' || tokens >= 120000) ? 'warn' : 'ok';
+    const short = sleepActive ? 'sleep' : (tokens >= 1000 ? `${Math.floor(tokens / 1000)}k` : 'OK');
+    const icon = status === 'danger' ? ICON.shieldDanger : (status === 'warn' ? ICON.shieldWarn : ICON.shieldOk);
+    const tip = sleepActive ? 'Alerta Guard · proceso sleep detectado'
+      : status === 'danger' ? `Alerta Guard · contexto crítico (${Math.floor(tokens / 1000)}k / 200k)`
+      : status === 'warn' ? `Guard activo · contexto alto (${Math.floor(tokens / 1000)}k / 200k)`
+      : tokens >= 1000 ? `Guard activo · sin sleep · ${Math.floor(tokens / 1000)}k tok`
+      : 'Guard activo · sin sleep';
+    return { status, sleepActive, tokens, hubActive, short, icon, tip };
+  }
   const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   let panes = [], models = [], busy = false, gutters = [], hot = -1, dragging = false;
   // Pane activo de ESTE dispositivo (se adjunta con -f active-pane): el clic manda
   // al instante; tmux lo confirma con remoteFocus cuando hay un solo remoto.
   let localActive = null, localAt = 0, remoteFocus = null, drag = null, prefixUntil = 0;
   const frames = document.createElement('div'), grip = document.createElement('div'), acctMenu = document.createElement('div');
-  layer.replaceChildren(frames, grip, acctMenu);
+  const floatWrap = document.createElement('div');
+  floatWrap.innerHTML = styleSelectHtml('pc-style-float');
+  const floatSel = floatWrap.firstElementChild;
+  floatSel.addEventListener('change', e => { applyTermStyle(e.target.value, true); frames._html = ''; draw(); });
+  layer.replaceChildren(frames, grip, acctMenu, floatSel);
+  applyTermStyle(termStyle, false);
+  window.addEventListener('storage', e => { if (e.key === TERM_STYLE_KEY) { applyTermStyle(e.newValue, false); frames._html = ''; draw(); } });
 
   function cell() {
     try { const d = term._core._renderService.dimensions.css.cell; if (d.width > 0 && d.height > 0) return [d.width, d.height]; } catch (_) {}
@@ -2089,14 +2236,22 @@
       const hy = y0 + 1, hh = Math.max(18, rail + ch - hy);
       const [letter, color] = LOGO[m.motor] || LOGO[m.harness] || ['·', '#56627a'];
       const model = m.state === 'changing' ? '→ ' + (m.target || '…') : (m.state === 'verified' ? m.model : '…');
+      const g = guardFor(p.id, m);
+      const acctName = ACCOUNT_CLIS.has(m.harness) ? (m.hAcct && m.hAcct !== 'unknown' ? m.hAcct : '…') : '';
+      const isFocused = p.id === on;
       html += `<div class="pc-head" style="left:${x0 + 1}px;top:${hy}px;width:${x1 - x0 - 2}px;height:${hh}px">`
         + aiFor(p.id) + `<b>${esc(label())}</b><span class="pc-sep"></span>`
         + `<span class="pc-logo" style="background:${color}">${esc(letter)}</span><span class="pc-model">${esc(model)}</span>`
         + (m.effort ? `<span class="pc-eff">${esc(m.effort)}</span>` : '') + (m.state === 'verified' ? '<span class="pc-ok">✓</span>' : '')
         + `<span class="pc-keys">`
-        + (ACCOUNT_CLIS.has(m.harness) ? `<button type="button" data-act="acct" data-pane="${esc(p.id)}" data-harness="${esc(m.harness)}" title="Pasar este pane a otra cuenta sin perder la conversación">${ICON.user}<span>Cuenta:</span> <b>${esc(m.hAcct && m.hAcct !== 'unknown' ? m.hAcct : '…')}</b></button>` : '')
-        + `<button type="button" data-act="ext" data-pane="${esc(p.id)}" data-harness="${esc(m.harness)}" title="Extensiones de este pane">${ICON.spark}<span>MCPs · Skills</span></button></span></div>`;
+        + (isFocused ? styleSelectHtml('') : '')
+        + `<button type="button" class="pc-chip-2b st-${g.status}" data-act="guard-chip" data-pane="${esc(p.id)}" data-harness="${esc(m.harness)}" title="${esc(g.tip)}">`
+        + `<span class="pc-ub-seg ${g.status}">${g.icon}<span>${esc(g.short)}</span></span>`
+        + (acctName ? `${ICON.user}<b>${esc(acctName)}</b><small>· MCPs</small>` : `<small>MCPs · Skills</small>`)
+        + `</button></span></div>`;
     }
+    const hasInlineStyle = html.includes('class="pc-style-sel"');
+    floatSel.hidden = hasInlineStyle;
     // Solo se reconstruye el DOM si algo cambió (antes, en cada movimiento del mouse).
     if (html !== frames._html) { frames._html = html; frames.innerHTML = html; }
     if (hot >= gutters.length) hot = -1;
@@ -2213,36 +2368,124 @@
     if (d === '\x02') { prefixUntil = now + 1500; return; }
     if (now < prefixUntil) { prefixUntil = now + 600; localActive = null; setTimeout(refresh, 80); }
   });
+  layer.addEventListener('change', e => {
+    const sel = e.target && e.target.closest && e.target.closest('select[data-act="term-style"]');
+    if (sel) { applyTermStyle(sel.value, true); frames._html = ''; draw(); }
+  });
   layer.addEventListener('click', e => {
     const b = e.target.closest && e.target.closest('button[data-act]');
     if (!b) return;
     try {
+      if (b.dataset.act === 'guard-chip') { openUnifiedChip(b); return; }
       if (b.dataset.act === 'acct') { openAccounts(b); return; }
       if (b.dataset.act === 'ext') parent.openPaneExtensions(session, b.dataset.pane, b.dataset.harness || '');
     } catch (_) {}
   });
-  // «Cuenta» (grill 2-oct): mismo Claude Code, otra cuenta, misma conversación.
-  let acctFor = null;
-  function closeAccounts() { acctFor = null; acctMenu.replaceChildren(); }
+  // Popover 2B unificado: Guard (sleep, tokens/200k, hook/hub + Terminar sesión / Cerrar terminal) + Cuenta + MCPs
+  let acctFor = null, popTab = 'guard', popArmed = false, popArmTimer = null, popBusy = false;
+  function closeAccounts() {
+    acctFor = null; popArmed = false;
+    if (popArmTimer) { clearTimeout(popArmTimer); popArmTimer = null; }
+    acctMenu.replaceChildren();
+  }
   const pctClass = p => p >= 95 ? 'full' : p >= 85 ? 'warn' : '';
-  async function openAccounts(btn) {
-    const pane = btn.dataset.pane, harness = btn.dataset.harness || 'claude';
-    if (acctFor === pane) { closeAccounts(); return; }
-    acctFor = pane;
-    const lr = layer.getBoundingClientRect(), br = btn.getBoundingClientRect();
-    const box = document.createElement('div');
-    box.className = 'pc-acct';
-    box.style.left = Math.max(8, Math.min(lr.width - 308, br.left - lr.left)) + 'px';
-    box.style.top = (br.bottom - lr.top + 6) + 'px';
-    box.innerHTML = '<h4>CUENTA DE ESTE PANE</h4><p class="msg">Consultando cuentas…</p>';
-    acctMenu.replaceChildren(box);
+  async function runGuardAction(box, pane, action) {
+    if (popBusy) return;
+    popBusy = true;
+    const setStatus = (msg, isErr) => {
+      let st = box.querySelector('.pc-g-status');
+      if (!st) { st = document.createElement('div'); st.className = 'pc-g-status'; st.setAttribute('role', 'status'); box.appendChild(st); }
+      st.classList.toggle('err', !!isErr);
+      st.textContent = msg;
+    };
+    setStatus('Ejecutando...', false);
+    const cfg = action === 'reopen'
+      ? ['/api/session/handoff-terminate', { session, pane, reopen: true }, 'Handoff guardado y sesión reiniciada limpia']
+      : action === 'exit'
+      ? ['/api/session/exit-pane', { session, pane, closeTerminal: false }, 'Sesión terminada · terminal libre']
+      : ['/api/session/exit-pane', { session, pane, closeTerminal: true }, 'Sesión terminada y terminal cerrada'];
+    try {
+      const r = await fetch(cfg[0], { method: 'POST', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Comandos-Token': token },
+        body: JSON.stringify(cfg[1]) });
+      let data = {};
+      try { data = await r.json(); } catch (_) {}
+      if (!r.ok || data.ok === false) {
+        const detail = data.error || data.detail || data.message || `Error HTTP ${r.status}`;
+        setStatus(`HTTP ${r.status}: ${detail}`, true);
+      } else {
+        setStatus(cfg[2], false);
+        try { if (parent.ComandosFeed && parent.ComandosFeed.refresh) parent.ComandosFeed.refresh(); } catch (_) {}
+        refresh();
+      }
+    } catch (err) {
+      setStatus(`Error de red: ${err && err.message ? err.message : 'sin conexión'}`, true);
+    } finally {
+      popBusy = false;
+    }
+  }
+  function renderGuardTab(box, pane, harness, m) {
+    const g = guardFor(pane, m);
+    const k = Math.floor(g.tokens / 1000);
+    const pct = Math.min(100, Math.round((g.tokens / 200000) * 100));
+    const hasAcct = ACCOUNT_CLIS.has(harness);
+    const tabs = `<div class="pc-pop-tabs">`
+      + `<button type="button" class="${popTab === 'guard' ? 'on' : ''}" data-ptab="guard">Guard</button>`
+      + (hasAcct ? `<button type="button" class="${popTab === 'acct' ? 'on' : ''}" data-ptab="acct">Cuenta</button>` : '')
+      + `<button type="button" data-ptab="ext">MCPs · Skills</button></div>`;
+    const body = `<div class="pc-g-rows">`
+      + `<div class="pc-g-row"><span class="k">Procesos sleep</span><span class="v ${g.sleepActive ? 'danger' : 'ok'}">${g.sleepActive ? 'Detectado' : 'Ninguno'}</span></div>`
+      + `<div class="pc-g-row"><span class="k">Contexto</span><span class="v ${g.status}">${k}k / 200k (${pct}%)</span></div>`
+      + `<div class="pc-g-row"><span class="k">Hook context-guard</span><span class="v ok">Activo</span></div>`
+      + `<div class="pc-g-row"><span class="k">Hub MCP / Skills</span><span class="v ${g.hubActive ? 'ok' : 'warn'}">${g.hubActive ? 'Activo' : 'Inactivo'}</span></div>`
+      + `</div><div class="pc-g-acts">`
+      + (g.status !== 'ok' ? `<button type="button" class="pc-g-btn pri" data-gact="reopen"><span>Handoff y abrir sesión limpia</span><span style="font:700 10px var(--mono)">recomendado</span></button>` : '')
+      + `<button type="button" class="pc-g-btn" data-gact="exit"><span>Terminar sesión</span><span style="color:var(--term-dim);font:600 10.5px var(--mono)">/exit</span></button>`
+      + (popArmed
+        ? `<div class="pc-g-confirm"><button type="button" class="pc-g-btn arm" data-gact="confirm-close">¿Cerrar terminal? Confirmar</button><button type="button" class="pc-g-btn" data-gact="cancel-close">Cancelar</button></div>`
+        : `<button type="button" class="pc-g-btn dng" data-gact="arm-close"><span>Terminar sesión y cerrar terminal</span><span style="font-size:10.5px">2 clics</span></button>`)
+      + `</div>`;
+    box.innerHTML = tabs + body;
+    box.querySelectorAll('[data-ptab]').forEach(t => t.addEventListener('click', () => {
+      if (t.dataset.ptab === 'ext') { closeAccounts(); try { parent.openPaneExtensions(session, pane, harness); } catch (_) {} return; }
+      popTab = t.dataset.ptab;
+      popArmed = false;
+      if (popTab === 'acct') loadAccountsInto(box, pane, harness, tabs.replace('class="on" data-ptab="guard"', 'data-ptab="guard"').replace('data-ptab="acct"', 'class="on" data-ptab="acct"'), m);
+      else renderGuardTab(box, pane, harness, m);
+    }));
+    box.querySelectorAll('[data-gact]').forEach(btn => btn.addEventListener('click', () => {
+      const a = btn.dataset.gact;
+      if (a === 'arm-close') {
+        popArmed = true;
+        if (popArmTimer) clearTimeout(popArmTimer);
+        popArmTimer = setTimeout(() => { popArmed = false; if (acctFor === pane && popTab === 'guard') renderGuardTab(box, pane, harness, m); }, 5000);
+        renderGuardTab(box, pane, harness, m);
+      } else if (a === 'cancel-close') {
+        popArmed = false;
+        if (popArmTimer) { clearTimeout(popArmTimer); popArmTimer = null; }
+        renderGuardTab(box, pane, harness, m);
+      } else {
+        popArmed = false;
+        if (popArmTimer) { clearTimeout(popArmTimer); popArmTimer = null; }
+        runGuardAction(box, pane, a);
+      }
+    }));
+  }
+  async function loadAccountsInto(box, pane, harness, tabsHtml, m) {
+    box.innerHTML = tabsHtml + '<h4>CUENTA DE ESTE PANE</h4><p class="msg">Consultando cuentas…</p>';
+    const bindTabs = () => box.querySelectorAll('[data-ptab]').forEach(t => t.addEventListener('click', () => {
+      if (t.dataset.ptab === 'ext') { closeAccounts(); try { parent.openPaneExtensions(session, pane, harness); } catch (_) {} return; }
+      popTab = t.dataset.ptab;
+      if (popTab === 'guard') renderGuardTab(box, pane, harness, m);
+    }));
+    bindTabs();
     const current = (models.find(x => x.pane === pane) || {}).hAcct || '';
     try {
       const r = await fetch('/accounts?harness=' + encodeURIComponent(harness), { cache: 'no-store', headers: { 'X-Comandos-Token': token } });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || 'No se pudieron leer las cuentas');
-      if (acctFor !== pane) return;
-      box.innerHTML = '<h4>CUENTA DE ESTE PANE</h4>' + data.accounts.map(a => {
+      if (acctFor !== pane || popTab !== 'acct') return;
+      box.innerHTML = tabsHtml + '<h4>CUENTA DE ESTE PANE</h4>' + data.accounts.map(a => {
         const on = a.alias === current && a.selectable, can = !on;
         const bars = a.limits.map(l => `<span>${esc(l.label)}</span><span class="bar"><i class="${pctClass(l.percent)}" style="width:${l.percent}%"></i></span><span>${l.percent}%</span>`).join('');
         return `<button type="button" class="acc${on ? ' on' : ''}" data-alias="${esc(a.alias)}" ${can ? '' : 'disabled'} title="${esc(a.identity)}">`
@@ -2250,15 +2493,30 @@
           + (a.identity ? `<span>${esc(a.identity)}</span>` : '')
           + (bars ? `<span class="bars">${bars}</span>` : '') + '</button>';
       }).join('') + '<button type="button" class="acc" data-add-account>+ Añadir cuenta</button><p class="foot">Sigue la misma conversación. Si está respondiendo, se interrumpe y cambia al instante.</p>';
+      bindTabs();
       box.querySelectorAll('.acc[data-alias]:not(:disabled)').forEach(b => b.addEventListener('click', () => {
         const a=data.accounts.find(a=>a.alias===b.dataset.alias);
         if(a.selectable)switchAccount(box,pane,a.alias);else addAccount(box,harness,a.alias);
       }));
       box.querySelector('[data-add-account]').onclick=()=>addAccount(box,harness);
     } catch (error) {
-      if (acctFor === pane) box.innerHTML = `<h4>CUENTA DE ESTE PANE</h4><p class="msg err">${esc(error.message)}</p>`;
+      if (acctFor === pane) { box.innerHTML = tabsHtml + `<h4>CUENTA DE ESTE PANE</h4><p class="msg err">${esc(error.message)}</p>`; bindTabs(); }
     }
   }
+  function openUnifiedChip(btn) {
+    const pane = btn.dataset.pane, harness = btn.dataset.harness || 'claude';
+    if (acctFor === pane) { closeAccounts(); return; }
+    acctFor = pane; popTab = 'guard'; popArmed = false;
+    const lr = layer.getBoundingClientRect(), br = btn.getBoundingClientRect();
+    const box = document.createElement('div');
+    box.className = 'pc-acct';
+    box.style.left = Math.max(8, Math.min(lr.width - 308, br.right - lr.left - 300)) + 'px';
+    box.style.top = (br.bottom - lr.top + 6) + 'px';
+    acctMenu.replaceChildren(box);
+    const m = models.find(x => x.pane === pane) || { harness };
+    renderGuardTab(box, pane, harness, m);
+  }
+  async function openAccounts(btn) { openUnifiedChip(btn); }
   async function addAccount(box, harness, alias='') {
     box.querySelectorAll('button').forEach(b=>b.disabled=true);
     const note=box.querySelector('.foot, .msg');
@@ -2315,7 +2573,7 @@
       setTimeout(() => { if (acctFor === pane) closeAccounts(); }, 2200);
     } catch (error) { say(error.message, true); box.querySelectorAll('.acc[data-alias]').forEach(b => { b.disabled = b.classList.contains('on'); }); }
   }
-  document.addEventListener('mousedown', e => { if (acctFor && !acctMenu.contains(e.target) && !(e.target.closest && e.target.closest('button[data-act="acct"]'))) closeAccounts(); }, true);
+  document.addEventListener('mousedown', e => { if (acctFor && !acctMenu.contains(e.target) && !(e.target.closest && e.target.closest('button[data-act="acct"],button[data-act="guard-chip"]'))) closeAccounts(); }, true);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && acctFor) closeAccounts(); });
   async function refresh() {
     if (busy || document.hidden) return;

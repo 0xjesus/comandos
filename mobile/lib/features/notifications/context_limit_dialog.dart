@@ -6,6 +6,8 @@ import '../../core/models/session_feed.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 
+export 'pane_guard.dart';
+
 /// User choice from the incisive per-prompt `context_limit` popup.
 enum ContextLimitChoice {
   restartCleanWithHandoff,

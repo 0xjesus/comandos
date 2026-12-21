@@ -290,11 +290,7 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
 
 /// Strips legacy alert emojis (`⚠`, `🔴`, `⚡`, `✅`) so popup titles remain strictly emoji-free.
 fn strip_context_emojis(s: &str) -> String {
-    let cleaned = s
-        .replace('⚠', "")
-        .replace('🔴', "")
-        .replace('⚡', "")
-        .replace('✅', "");
+    let cleaned = s.replace(['⚠', '🔴', '⚡', '✅'], "");
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

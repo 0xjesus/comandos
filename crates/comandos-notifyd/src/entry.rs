@@ -125,7 +125,12 @@ fn handoff_action(effects: Effects) -> popup::HandoffAction {
             pane: pane.to_string(),
         };
         actions::in_background("notifyd-handoff", move || {
-            actions::handoff_terminate(&effects, &target, reopen);
+            if !actions::handoff_terminate(&effects, &target, reopen) {
+                eprintln!(
+                    "comandos-notifyd: on_handoff no pudo completarse para {}:{}",
+                    target.session, target.pane
+                );
+            }
         });
     })
 }
@@ -138,7 +143,12 @@ fn exit_pane_action(effects: Effects) -> popup::ExitPaneAction {
             pane: pane.to_string(),
         };
         actions::in_background("notifyd-exit-pane", move || {
-            actions::exit_pane(&effects, &target, close_terminal);
+            if !actions::exit_pane(&effects, &target, close_terminal) {
+                eprintln!(
+                    "comandos-notifyd: on_exit_pane no pudo completarse para {}:{}",
+                    target.session, target.pane
+                );
+            }
         });
     })
 }
@@ -151,7 +161,12 @@ fn snooze_action(effects: Effects) -> popup::SnoozeAction {
             pane: pane.to_string(),
         };
         actions::in_background("notifyd-snooze", move || {
-            actions::context_snooze(&effects, &target, delta_tokens);
+            if !actions::context_snooze(&effects, &target, delta_tokens) {
+                eprintln!(
+                    "comandos-notifyd: on_snooze no pudo completarse para {}:{}",
+                    target.session, target.pane
+                );
+            }
         });
     })
 }
@@ -276,7 +291,12 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
         .spawn(move || {
             for notice in notices {
                 source.refresh(&cache);
-                glib::idle_add_once(move || popup::show(notice));
+                let comandos_focused = if notice.kind == "context_limit" {
+                    actions::is_comandos_desktop_focused()
+                } else {
+                    false
+                };
+                glib::idle_add_once(move || popup::show_with_focus(notice, comandos_focused));
             }
             eprintln!("comandos-notifyd: el servidor HTTP terminó; se sale");
             glib::idle_add_once(gtk::main_quit);

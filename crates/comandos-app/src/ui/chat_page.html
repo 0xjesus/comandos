@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-md="lectura">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,10 +8,11 @@
 :root{
   --bg:#0A0D13;--panel:#121722;--panel2:#161C29;--line:#222A3A;--line2:#2E3852;
   --text:#EAF0FB;--dim:#9AA6BF;--faint:#5E6980;--brand:#8B7CFF;--on-brand:#080B11;
-  --waiting:#FFAE1A;--working:#7AA5FF;--ok:#2EE59D;--warn:#FFAE1A;--err:#FF7580;
+  --waiting:#FFAE1A;--working:#7AA5FF;--ok:#3FB950;--warn:#FBBF24;--err:#F85149;
   --sans:"Inter","Cantarell","Ubuntu","Noto Sans",system-ui,sans-serif;
+  --serif:"Source Serif 4","Noto Serif",Georgia,"Liberation Serif",serif;
   --mono:"JetBrains Mono","Fira Code","Ubuntu Mono","DejaVu Sans Mono",monospace;
-  --col:780px;
+  --col:730px;
   --tk-kw:var(--brand);--tk-str:var(--ok);--tk-num:var(--warn);--tk-com:var(--faint);--tk-fn:var(--working);
   --tk-ty:color-mix(in srgb,var(--working) 55%,var(--ok));--tk-add:var(--ok);--tk-del:var(--err);--tk-meta:var(--working);
 }
@@ -20,36 +21,45 @@ html,body{height:100%;margin:0}
 body{display:flex;flex-direction:column;background:var(--bg);color:var(--text);font:15.5px/1.7 var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
 button{font:inherit;color:inherit}
 ::selection{background:color-mix(in srgb,var(--brand) 40%,transparent)}
+
+/* Slim Markdown 5-style switcher bar */
+#stylebar{flex:none;display:flex;align-items:center;justify-content:center;padding:5px 24px;border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent);background:color-mix(in srgb,var(--panel) 55%,var(--bg));-webkit-user-select:none;user-select:none}
+#stylebar-in{width:100%;max-width:var(--col);display:flex;align-items:center;justify-content:space-between;gap:10px}
+#stylebar-lbl{font:600 10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+#md-pills{display:inline-flex;align-items:center;gap:3px;padding:2px;border-radius:8px;background:var(--bg);border:1px solid var(--line)}
+.md-pill{height:22px;padding:0 9px;border:1px solid transparent;border-radius:6px;background:none;color:var(--dim);font:600 11.5px var(--sans);cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+.md-pill:hover{color:var(--text);background:var(--panel2)}
+.md-pill.on{background:color-mix(in srgb,var(--brand) 22%,var(--panel));border-color:color-mix(in srgb,var(--brand) 55%,var(--line2));color:var(--text)}
+
 #feed{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scroll-behavior:auto}
 #feed::-webkit-scrollbar{width:10px}
 #feed::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--line2) 80%,transparent);border-radius:10px;border:3px solid var(--bg)}
-#col{max-width:calc(var(--col) + 64px);margin:0 auto;padding:28px 32px 28px;display:flex;flex-direction:column;gap:30px}
+#col{max-width:calc(var(--col) + 64px);margin:0 auto;padding:24px 32px 28px;display:flex;flex-direction:column;gap:26px}
 #more{align-self:center;height:32px;padding:0 16px;border:1px solid var(--line2);border-radius:999px;background:var(--panel);color:var(--dim);font-size:12.5px;font-weight:600;cursor:pointer}
 #more:hover{color:var(--text);border-color:var(--brand)}
 #more[hidden],#typing[hidden],#ask[hidden],#note[hidden]{display:none}
-#list{display:flex;flex-direction:column;gap:30px;min-width:0}
+#list{display:flex;flex-direction:column;gap:28px;min-width:0}
 #note{margin:12vh auto 0;color:var(--dim);text-align:center;max-width:42ch}
 
-/* Messages */
+/* Base message containers */
 .cv-ai,.cv-me{display:flex;flex-direction:column;gap:6px;min-width:0}
-.cv-me{align-self:flex-end;align-items:flex-end;max-width:min(78%,640px)}
-.cv-me .cv-body{background:var(--panel2);border:1px solid var(--line);border-radius:20px 20px 6px 20px;padding:10px 16px;white-space:normal}
+.cv-me{align-self:flex-end;align-items:flex-end;max-width:min(82%,640px)}
+.cv-me .cv-body{background:var(--panel2);border:1px solid var(--line);border-radius:16px 16px 6px 16px;padding:10px 16px;white-space:normal;font:15px/1.6 var(--sans)}
 .cv-me.pending .cv-body{opacity:.6;white-space:pre-wrap}
 .cv-body{display:flex;flex-direction:column;gap:12px;min-width:0;overflow-wrap:break-word;cursor:text}
 .cv-body>*,.cv-body :is(li,blockquote)>*{margin:0;min-width:0;max-width:100%}
 .cv-body p{margin:0}
 .cv-body strong{font-weight:650}
-.cv-body :not(pre)>code{font:.86em var(--mono);padding:2px 6px;border-radius:6px;background:color-mix(in srgb,var(--line2) 60%,transparent);overflow-wrap:anywhere}
-.cv-body .cv-h,.cv-body :is(h1,h2,h3,h4,h5,h6){font-weight:700;line-height:1.3;margin-top:8px}
-.cv-body h1{font-size:22px}.cv-body h2{font-size:19px}.cv-body h3{font-size:17px}.cv-body h4{font-size:16px}.cv-body h5{font-size:15px}.cv-body h6{font-size:14px;color:var(--dim)}
-.cv-body :is(ul,ol){padding-left:26px;display:flex;flex-direction:column;gap:6px}
+.cv-body :not(pre)>code{font:.82em var(--mono);padding:2px 6px;border-radius:5px;background:color-mix(in srgb,var(--brand) 13%,var(--panel2));color:color-mix(in srgb,var(--brand) 38%,var(--text));overflow-wrap:anywhere}
+.cv-body .cv-h,.cv-body :is(h1,h2,h3,h4,h5,h6){font-family:var(--sans);font-weight:700;line-height:1.3;margin-top:10px;color:var(--text)}
+.cv-body h1{font-size:26px;letter-spacing:-.02em}.cv-body h2{font-size:24px;letter-spacing:-.02em;line-height:1.25}.cv-body h3{font-size:15px;letter-spacing:-.005em}.cv-body h4{font-size:14.5px}.cv-body h5{font-size:14px}.cv-body h6{font-size:13px;color:var(--dim)}
+.cv-body :is(ul,ol){padding-left:24px;display:flex;flex-direction:column;gap:6px}
 .cv-body li{padding-left:3px}
 .cv-body li>:is(ul,ol){margin-top:6px}
 .cv-body li::marker{color:var(--dim)}
 .cv-body li:has(>input[type=checkbox]:first-child),.cv-body li:has(>p:first-child>input[type=checkbox]:first-child){list-style:none}
 .cv-body input[type=checkbox]{width:16px;height:16px;margin:0 8px 0 -22px;vertical-align:-3px;accent-color:var(--brand)}
 .cv-body a{color:var(--brand);text-underline-offset:3px;overflow-wrap:anywhere;cursor:pointer}
-.cv-body blockquote{display:flex;flex-direction:column;gap:8px;margin:0;padding:2px 0 2px 14px;border-left:3px solid var(--line2);color:var(--dim)}
 .cv-body .cv-alert{padding:12px 14px;border-radius:12px;border:1px solid var(--line);border-left:4px solid var(--working);background:color-mix(in srgb,var(--working) 8%,transparent);color:var(--text)}
 .cv-body :is(.cv-alert-warning,.cv-alert-caution){border-left-color:var(--warn);background:color-mix(in srgb,var(--warn) 9%,transparent)}
 .cv-body .cv-alert-tip{border-left-color:var(--ok);background:color-mix(in srgb,var(--ok) 8%,transparent)}
@@ -57,17 +67,31 @@ button{font:inherit;color:inherit}
 .cv-body hr{width:100%;border:0;border-top:1px solid var(--line)}
 .cv-body :is(.cv-fn,.cv-fnref){font-size:12.5px;color:var(--dim)}
 .cv-body .cv-raw{font:12.5px/1.5 var(--mono);white-space:pre-wrap;color:var(--dim)}
-.cv-body img{max-width:100%;border-radius:10px}
+.cv-body img{display:block;max-width:100%;max-height:520px;border-radius:12px;border:1px solid var(--line);margin:6px 0;background:var(--panel2)}
+
+/* Per-block Copy Bar (quotes, code, tables) */
+.cv-blk-wrap{position:relative;border-radius:10px}
+.cv-blk-bar{position:absolute;top:7px;right:8px;display:inline-flex;align-items:center;gap:3px;padding:2px;border-radius:7px;background:color-mix(in srgb,var(--bg) 92%,transparent);border:1px solid var(--line2);opacity:.78;transition:opacity .12s,border-color .12s;z-index:4;-webkit-user-select:none;user-select:none;font-family:var(--sans)}
+.cv-blk-wrap:hover .cv-blk-bar,.cv-blk-bar:focus-within{opacity:1;border-color:color-mix(in srgb,var(--brand) 55%,var(--line2))}
+.cv-cp-group{display:inline-flex;align-items:center;gap:4px;-webkit-user-select:none;user-select:none}
+.cv-cp{height:22px;padding:0 7px;border:1px solid transparent;border-radius:5px;background:none;color:var(--dim);font:600 11px var(--sans);cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.cv-cp:hover{background:var(--panel2);color:var(--text);border-color:var(--line)}
+.cv-cp.md{font-family:var(--mono);font-size:10.5px;color:color-mix(in srgb,var(--brand) 75%,var(--text))}
+.cv-cp.ok{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+.cv-cp svg{width:11px;height:11px;flex:none}
+
+/* Blockquote */
+.cv-body blockquote{display:flex;flex-direction:column;gap:8px;margin:0;padding:12px 128px 12px 18px;border-left:3px solid var(--brand);background:color-mix(in srgb,var(--brand) 7%,transparent);border-radius:0 10px 10px 0;color:color-mix(in srgb,var(--brand) 24%,var(--text));font-style:italic}
 
 /* Code */
-.cv-code{border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
-.cv-code-head{display:flex;align-items:center;justify-content:space-between;gap:8px;height:36px;padding:0 6px 0 14px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel2) 70%,var(--panel));-webkit-user-select:none;user-select:none}
-.cv-code-head::before{content:attr(data-lang);font:600 12px var(--mono);color:var(--faint)}
-.cv-code pre{margin:0;padding:13px 16px;overflow-x:auto;white-space:pre;font:13px/1.6 var(--mono);tab-size:4;color:var(--text)}
+.cv-code{border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden}
+.cv-code-head{display:flex;align-items:center;justify-content:space-between;gap:8px;height:34px;padding:0 8px 0 14px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel2) 70%,var(--panel));-webkit-user-select:none;user-select:none}
+.cv-code-head::before{content:attr(data-lang);font:600 11.5px var(--mono);color:var(--dim)}
+.cv-code-head > .cv-copy{display:none}
+.cv-code pre{margin:0;padding:12px 16px;overflow-x:auto;white-space:pre;font:13px/1.6 var(--mono);tab-size:4;color:var(--text)}
 .cv-code pre::-webkit-scrollbar{height:8px}
 .cv-code pre::-webkit-scrollbar-thumb{background:var(--line2);border-radius:8px}
 .cv-code code{font:inherit;background:none;padding:0}
-/* No language is usually prose (a message to paste): wrap it instead of scrolling. */
 .cv-code-head[data-lang="código"]+pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .tk-kw{color:var(--tk-kw);font-weight:600}.tk-str{color:var(--tk-str)}.tk-num{color:var(--tk-num)}
 .tk-com{color:var(--tk-com);font-style:italic}.tk-fn{color:var(--tk-fn)}.tk-ty{color:var(--tk-ty)}.tk-meta{color:var(--tk-meta)}
@@ -75,53 +99,108 @@ button{font:inherit;color:inherit}
 .tk-del{color:var(--tk-del);background:color-mix(in srgb,var(--err) 12%,transparent)}
 
 /* Tables */
-.cv-table{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:12px}
-.cv-table table{min-width:100%;border-collapse:collapse;font-size:14px;line-height:1.5}
-.cv-table :is(th,td){padding:9px 12px;border-bottom:1px solid var(--line);border-right:1px solid var(--line);text-align:left;vertical-align:top}
+.cv-table{overflow:hidden;max-width:100%;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--panel) 75%,var(--bg))}
+.cv-tbl-head{display:flex;align-items:center;justify-content:space-between;gap:8px;height:32px;padding:0 8px 0 12px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel2) 70%,var(--panel));font:600 11px var(--sans);color:var(--dim);-webkit-user-select:none;user-select:none}
+.cv-tbl-scroll{overflow-x:auto;max-width:100%}
+.cv-table table{min-width:100%;border-collapse:collapse;font:14px/1.5 var(--sans)}
+.cv-table :is(th,td){padding:8px 12px;border-bottom:1px solid var(--line);border-right:1px solid var(--line);text-align:left;vertical-align:top}
 .cv-table :is(th,td):last-child{border-right:0}
 .cv-table tr:last-child td{border-bottom:0}
 .cv-table th{background:var(--panel);font-weight:650}
 .cv-table .cv-c{text-align:center}.cv-table .cv-r{text-align:right}
 
-/* Actions: quiet, full on hover and on the last answer */
-.cv-acts{display:flex;gap:2px;-webkit-user-select:none;user-select:none;opacity:0;transition:opacity .12s}
+/* =====================================================================
+   5 MARKDOWN STYLES: Lectura (1D, default), Documento (1A), Terminal (1B),
+   Tarjetas (1C), Denso (1E)
+   ===================================================================== */
+
+/* 1D · Lectura (DEFAULT): editorial serif 17px, 66ch, left-bordered prompt, tools at bottom */
+html[data-md="lectura"] .cv-me{align-self:stretch;align-items:flex-start;max-width:66ch}
+html[data-md="lectura"] .cv-me .cv-body{background:transparent;border:0;border-left:2px solid var(--brand);border-radius:0;padding:2px 0 2px 14px;color:var(--dim);font-style:italic;font-size:15px}
+html[data-md="lectura"] .cv-ai .cv-body{font:17px/1.75 var(--serif);max-width:66ch;color:var(--text)}
+html[data-md="lectura"] .cv-ai .cv-body blockquote{font-size:18px}
+html[data-md="lectura"] .cv-ai .cv-body :is(table,pre,code,.cv-code-head,.cv-tbl-head,.cv-blk-bar){font-family:var(--sans)}
+html[data-md="lectura"] .cv-ai .cv-body :is(pre,code,.cv-code-head){font-family:var(--mono)}
+html[data-md="lectura"] .cv-ai .cv-acts{margin-top:8px;padding-top:8px;border-top:1px solid color-mix(in srgb,var(--line) 75%,transparent)}
+
+/* 1A · Documento: claude.ai airy sans, clean spacious hierarchy */
+html[data-md="documento"] .cv-ai .cv-body{font:15.5px/1.72 var(--sans);max-width:72ch}
+html[data-md="documento"] .cv-body h2{font-size:21px}
+html[data-md="documento"] .cv-body h3{font-size:16.5px}
+html[data-md="documento"] .cv-body blockquote{font-style:normal;font-size:15px;border-left-color:var(--line2);background:color-mix(in srgb,var(--panel) 80%,transparent);color:var(--dim)}
+
+/* 1B · Terminal: crisp monospace CLI style */
+html[data-md="terminal"] #col{max-width:860px}
+html[data-md="terminal"] .cv-me{align-self:stretch;align-items:flex-start;max-width:100%}
+html[data-md="terminal"] .cv-me .cv-body{background:color-mix(in srgb,var(--panel) 85%,var(--bg));border:1px solid var(--line);border-radius:6px;padding:7px 12px;font:13.5px/1.55 var(--mono);color:var(--text);width:100%}
+html[data-md="terminal"] .cv-me .cv-body::before{content:"> ";color:var(--brand);font-weight:700;position:absolute;margin-left:-14px;display:none}
+html[data-md="terminal"] .cv-ai .cv-body{font:13.5px/1.62 var(--mono);max-width:none}
+html[data-md="terminal"] .cv-body :is(h1,h2,h3,h4){font-family:var(--mono);font-size:14.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--brand)}
+html[data-md="terminal"] .cv-body blockquote{font-style:normal;font-size:13px;border-radius:4px;border-left-width:2px;background:color-mix(in srgb,var(--panel) 60%,transparent)}
+html[data-md="terminal"] .cv-code,html[data-md="terminal"] .cv-table{border-radius:6px}
+
+/* 1C · Tarjetas: elevated card per AI turn, numbered code lines, zebra tables */
+html[data-md="tarjetas"] .cv-ai{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 20px 12px;box-shadow:0 6px 24px rgba(0,0,0,.22)}
+html[data-md="tarjetas"] .cv-ai .cv-body{font:15px/1.66 var(--sans);max-width:none}
+html[data-md="tarjetas"] .cv-table tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--panel2) 55%,transparent)}
+html[data-md="tarjetas"] .cv-code pre code.cv-numbered{counter-reset:cvline;display:block}
+html[data-md="tarjetas"] .cv-code pre code.cv-numbered .cv-ln{display:block;padding-left:3.2em;position:relative}
+html[data-md="tarjetas"] .cv-code pre code.cv-numbered .cv-ln::before{counter-increment:cvline;content:counter(cvline);position:absolute;left:0;width:2.4em;text-align:right;color:var(--faint);-webkit-user-select:none;user-select:none}
+
+/* 1E · Denso: compact 13.5px with left author/role gutter */
+html[data-md="denso"] #col{max-width:920px;padding:14px 20px 20px;gap:14px}
+html[data-md="denso"] #list{gap:12px}
+html[data-md="denso"] .cv-ai,html[data-md="denso"] .cv-me{align-self:stretch;align-items:stretch;max-width:100%;display:grid;grid-template-columns:68px minmax(0,1fr);column-gap:12px;row-gap:4px;padding:8px 0;border-bottom:1px solid color-mix(in srgb,var(--line) 60%,transparent)}
+html[data-md="denso"] .cv-ai::before{content:"AGENTE";grid-column:1;grid-row:1 / span 3;font:700 10px/1.8 var(--mono);letter-spacing:.08em;color:var(--brand);padding-top:2px}
+html[data-md="denso"] .cv-me::before{content:"TU";grid-column:1;grid-row:1 / span 2;font:700 10px/1.8 var(--mono);letter-spacing:.08em;color:var(--dim);padding-top:2px}
+html[data-md="denso"] .cv-me .cv-body{grid-column:2;background:transparent;border:0;border-radius:0;padding:0;font:13.5px/1.5 var(--sans);color:var(--dim)}
+html[data-md="denso"] .cv-ai .cv-body{grid-column:2;font:13.5px/1.52 var(--sans);gap:7px;max-width:none}
+html[data-md="denso"] .cv-ai .tools,html[data-md="denso"] .cv-ai .cv-acts,html[data-md="denso"] .cv-me .cv-acts{grid-column:2;justify-content:flex-start;margin-left:0}
+html[data-md="denso"] .cv-body h1{font-size:17px}html[data-md="denso"] .cv-body h2{font-size:15.5px}html[data-md="denso"] .cv-body h3{font-size:14px}
+html[data-md="denso"] .cv-body blockquote{padding:6px 120px 6px 12px;font-size:13.5px}
+html[data-md="denso"] .cv-table :is(th,td){padding:5px 8px;font-size:12.5px}
+
+/* Full-message Actions bar */
+.cv-acts{display:flex;flex-wrap:wrap;align-items:center;gap:5px;-webkit-user-select:none;user-select:none;opacity:.62;transition:opacity .12s;font-family:var(--sans)}
 .cv-ai:hover .cv-acts,.cv-me:hover .cv-acts,.cv-ai.last .cv-acts,.cv-ai.editing .cv-acts,.cv-ai.edited .cv-acts{opacity:1}
 .cv-me .cv-acts{justify-content:flex-end}
-.cv-ai .cv-acts{margin-left:-8px}
-:is(.cv-act,.cv-copy){height:28px;padding:0 9px;border:1px solid transparent;border-radius:8px;background:none;color:var(--faint);font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
-:is(.cv-act,.cv-copy):hover{color:var(--text);background:var(--panel2);border-color:var(--line)}
-:is(.cv-act,.cv-copy)::before{display:inline-block}
-.cv-copy::before,.cv-act[data-cv-act=copy]::before{content:"⧉  Copiar"}
-.cv-act[data-cv-act=read]::before{content:"▶  Leer"}
-.cv-act[data-cv-act=read].reading{color:var(--brand)}
-.cv-act[data-cv-act=read].reading::before{content:"■  Callar"}
+.cv-act{height:26px;padding:0 10px;border:1px solid var(--line2);border-radius:7px;background:var(--panel);color:var(--dim);font-size:11.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.cv-act:hover{color:var(--text);background:var(--panel2);border-color:var(--brand)}
+.cv-act::before{display:inline-block}
+.cv-act[data-cv-act=copy]::before{content:"Copiar"}
+.cv-act[data-cv-act=copy-md]{font-family:var(--mono);font-size:11px;color:color-mix(in srgb,var(--brand) 78%,var(--text))}
+.cv-act[data-cv-act=copy-md]::before{content:"MD"}
+.cv-act[data-cv-act=read]::before{content:"Leer"}
+.cv-act[data-cv-act=read].reading{color:var(--brand);border-color:var(--brand)}
+.cv-act[data-cv-act=read].reading::before{content:"Callar"}
 .cv-act[data-cv-act=read].fail{color:var(--warn)}
 .cv-act[data-cv-act=read].fail::before{content:"Sin voz"}
-.cv-ai.editing .cv-act[data-cv-act=read]{display:none}
-.cv-act[data-cv-act=edit]::before{content:"✎  Editar"}
-.cv-act[data-cv-act=done]::before{content:"✓  Listo"}
-.cv-act[data-cv-act=undo]::before{content:"↺  Deshacer"}
+.cv-ai.editing .cv-act[data-cv-act=read],.cv-ai.editing .cv-act[data-cv-act=copy-md]{display:none}
+.cv-act[data-cv-act=edit]::before{content:"Editar"}
+.cv-act[data-cv-act=done]::before{content:"Listo"}
+.cv-act[data-cv-act=undo]::before{content:"Deshacer"}
 .cv-ai:not(.editing) .cv-act[data-cv-act=done],.cv-ai:not(.editing):not(.edited) .cv-act[data-cv-act=undo]{display:none}
 .cv-ai.editing .cv-act[data-cv-act=edit]{display:none}
-.cv-ai.editing .cv-act[data-cv-act=copy]{background:var(--brand);color:var(--on-brand)}
-.cv-ai.editing .cv-act[data-cv-act=copy]::before{content:"⧉  Copiar editado"}
-.cv-ai.edited:not(.editing) .cv-act[data-cv-act=undo]::before{content:"↺  Ver original"}
-:is(.cv-act,.cv-copy).ok{color:var(--ok)}
-:is(.cv-act,.cv-copy).ok::before{content:"✓  Copiado"}
+.cv-ai.editing .cv-act[data-cv-act=copy]{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+.cv-ai.editing .cv-act[data-cv-act=copy]::before{content:"Copiar editado"}
+.cv-ai.edited:not(.editing) .cv-act[data-cv-act=undo]::before{content:"Ver original"}
+.cv-act.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 50%,var(--line2));background:color-mix(in srgb,var(--ok) 12%,var(--panel))}
+.cv-act[data-cv-act=copy].ok::before{content:"Copiado"}
+.cv-act[data-cv-act=copy-md].ok::before{content:"MD copiado"}
 .cv-ai.editing .cv-body{outline:2px dashed color-mix(in srgb,var(--brand) 70%,transparent);outline-offset:8px;border-radius:4px;caret-color:var(--brand)}
 .cv-ai.editing .cv-body:focus{outline-style:solid}
-.cv-ai.edited:not(.editing)::after{content:"Editado solo aquí: Claude no ve el cambio";font-size:11.5px;font-weight:600;color:var(--faint)}
+.cv-ai.edited:not(.editing)::after{content:"Editado solo aquí: el agente no ve el cambio";font:600 11.5px var(--sans);color:var(--faint)}
 
-/* Tool calls: one quiet line, open for the list */
-.tools{align-self:flex-start;max-width:100%;min-width:0;color:var(--faint);font-size:13px}
-.tools summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);-webkit-user-select:none;user-select:none;max-width:100%}
+/* Tool calls: collapsed quietly at the bottom of the AI turn */
+.tools{align-self:flex-start;max-width:100%;min-width:0;color:var(--faint);font:12.5px var(--sans);margin-top:4px}
+.tools summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 10px;border-radius:7px;border:1px solid var(--line);background:var(--panel);-webkit-user-select:none;user-select:none;max-width:100%}
 .tools summary::-webkit-details-marker{display:none}
-.tools summary:hover{color:var(--text)}
+.tools summary:hover{color:var(--text);border-color:var(--line2)}
 .tools summary .chev{transition:transform .15s;display:inline-block}
 .tools[open] summary .chev{transform:rotate(90deg)}
-.tools summary .first{font-family:var(--mono);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:56ch}
-.tools .cv-tool{display:flex;flex-direction:column;gap:2px;margin:8px 0 0 6px;padding-left:12px;border-left:2px solid var(--line2)}
-.tools .cv-tool span{font:12px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.tools summary .first{font-family:var(--mono);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52ch}
+.tools .cv-tool{display:flex;flex-direction:column;gap:2px;margin:6px 0 0 6px;padding:6px 12px;border-left:2px solid var(--line2);background:color-mix(in srgb,var(--panel) 60%,transparent);border-radius:0 6px 6px 0}
+.tools .cv-tool span{font:12px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dim)}
 
 /* Working */
 #typing{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:13.5px}
@@ -160,7 +239,6 @@ button{font:inherit;color:inherit}
 #ask .free kbd{flex:none;display:inline-grid;place-items:center;width:24px;height:24px;border-radius:7px;border:1px solid var(--line2);font:600 12px var(--mono);color:var(--dim);background:var(--panel)}
 #ask .free input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font:inherit;padding:8px 0}
 #ask .free .send{width:auto;min-height:34px;padding:4px 14px;background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
-.cv-body img{display:block;max-width:100%;max-height:520px;border-radius:12px;border:1px solid var(--line);margin:6px 0;background:var(--panel2)}
 .cv-body .cv-img{display:inline-block;max-width:100%}
 .cv-body .cv-video{display:block;max-width:100%;max-height:480px;border-radius:12px;margin:6px 0;background:#000}
 .cv-body .cv-pdf{display:inline-flex;flex-direction:column;gap:6px;max-width:min(460px,100%);padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);vertical-align:top}
@@ -185,14 +263,14 @@ button{font:inherit;color:inherit}
 #queue button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 
 /* Composer */
-#dock{flex:none;padding:6px 32px 18px;background:var(--bg)}
-#box{max-width:var(--col);margin:0 auto;background:var(--panel);border:1px solid var(--line2);border-radius:26px;padding:10px 10px 10px 18px;display:flex;flex-direction:column;gap:6px;box-shadow:0 8px 30px rgba(0,0,0,.18);transition:border-color .12s}
+#dock{flex:none;padding:6px 32px 16px;background:var(--bg)}
+#box{max-width:var(--col);margin:0 auto;background:var(--panel);border:1px solid var(--line2);border-radius:20px;padding:10px 10px 10px 16px;display:flex;flex-direction:column;gap:6px;box-shadow:0 8px 30px rgba(0,0,0,.18);transition:border-color .12s}
 #box:focus-within{border-color:color-mix(in srgb,var(--brand) 55%,var(--line2))}
 #box.drop{border-color:var(--brand);border-style:dashed}
 #atts{display:flex;flex-wrap:wrap;gap:8px}
 #atts:empty{display:none}
 .att{display:flex;align-items:center;gap:8px;max-width:260px;height:44px;padding:0 8px 0 6px;border:1px solid var(--line2);border-radius:12px;background:var(--panel2);font-size:12.5px}
-.att img,.att .ico{flex:none;width:32px;height:32px;border-radius:8px;object-fit:cover;display:grid;place-items:center;background:var(--bg);color:var(--dim);font-size:15px}
+.att img,.att .ico{flex:none;width:32px;height:32px;border-radius:8px;object-fit:cover;display:grid;place-items:center;background:var(--bg);color:var(--dim);font:700 10px var(--mono)}
 .att span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .att button{flex:none;width:22px;height:22px;border:0;border-radius:50%;background:none;color:var(--faint);cursor:pointer}
 .att button:hover{background:var(--line);color:var(--text)}
@@ -210,7 +288,7 @@ button{font:inherit;color:inherit}
 #stop:hover{border-color:var(--err);color:var(--err)}
 #stop[hidden]{display:none}
 #keys{font-size:12px;color:var(--faint)}
-/* Dictation (chat_dictation.js): the mic, and while it listens «Revisar» and «Enviar». */
+/* Dictation (chat_dictation.js) */
 #mic svg{width:18px;height:18px}
 #row .rec,#send.dict{width:auto;height:36px;padding:0 14px;border-radius:18px;display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:700;line-height:1}
 #row .rec{border-color:var(--line2);background:var(--panel2);color:var(--text)}
@@ -241,6 +319,18 @@ button{font:inherit;color:inherit}
 </style>
 </head>
 <body>
+<div id="stylebar" role="region" aria-label="Estilo de lectura">
+  <div id="stylebar-in">
+    <span id="stylebar-lbl">Estilo</span>
+    <div id="md-pills" role="tablist" aria-label="Estilo Markdown">
+      <button type="button" class="md-pill on" data-md-pick="lectura" title="1D · Tipografía editorial serifa 17px, columna 66ch">Lectura</button>
+      <button type="button" class="md-pill" data-md-pick="documento" title="1A · Documento sans aireado">Documento</button>
+      <button type="button" class="md-pill" data-md-pick="terminal" title="1B · Monoespaciado CLI">Terminal</button>
+      <button type="button" class="md-pill" data-md-pick="tarjetas" title="1C · Tarjeta por respuesta, líneas numeradas y tablas cebra">Tarjetas</button>
+      <button type="button" class="md-pill" data-md-pick="denso" title="1E · Compacto 13.5px con margen izquierdo">Denso</button>
+    </div>
+  </div>
+</div>
 <div id="feed"><div id="col">
   <button id="more" hidden></button>
   <div id="list"></div>
@@ -272,22 +362,224 @@ button{font:inherit;color:inherit}
   const feed = $("feed"), list = $("list"), more = $("more"), note = $("note"), ask = $("ask"),
         typing = $("typing"), ta = $("ta"), send = $("send"), stop = $("stop"), atts = $("atts"), box = $("box");
   const post = (msg) => { try { window.webkit.messageHandlers.chat.postMessage(JSON.stringify(msg)); } catch (e) {} };
-  let shown = [];          // keys of the messages drawn, one per #list child
-  let deferred = null;     // an update that waits while an answer is being edited
-  let files = [];          // attachments: {path, name, thumb}
+  const MD_STYLES = ["lectura", "documento", "terminal", "tarjetas", "denso"];
+  const COPY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  const MD_KEY = "comandos.chat.mdStyle";
+
+  let shown = [];
+  let deferred = null;
+  let files = [];
   let busy = false;
-  const key = (m) => m.r + "\u0000" + m.t;
   const nearBottom = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
   const toBottom = () => { feed.scrollTop = feed.scrollHeight; };
 
-  function toolNode(m) {
+  function applyMdStyle(style, notify) {
+    const valid = MD_STYLES.includes(style) ? style : "lectura";
+    document.documentElement.dataset.md = valid;
+    try { localStorage.setItem(MD_KEY, valid); } catch (_) {}
+    document.querySelectorAll("[data-md-pick]").forEach((b) => b.classList.toggle("on", b.dataset.mdPick === valid));
+    if (notify) post({ type: "md_style", style: valid });
+  }
+  try {
+    const saved = localStorage.getItem(MD_KEY);
+    if (saved) applyMdStyle(saved, false);
+  } catch (_) {}
+  $("md-pills").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-md-pick]");
+    if (b) applyMdStyle(b.dataset.mdPick, true);
+  });
+
+  // Clean DOM -> Markdown serializer for quotes, tables, code blocks and edited answers.
+  function inlineToMd(node) {
+    if (node.nodeType === 3) return node.nodeValue || "";
+    if (node.nodeType !== 1) return "";
+    const tag = node.tagName.toLowerCase();
+    if (node.classList.contains("cv-blk-bar") || node.classList.contains("cv-code-head") || node.classList.contains("cv-tbl-head")) return "";
+    if (tag === "br") return "\n";
+    if (tag === "code") return "`" + (node.textContent || "").replace(/`/g, "\\`") + "`";
+    const inner = [...node.childNodes].map(inlineToMd).join("");
+    if (tag === "strong" || tag === "b") return "**" + inner + "**";
+    if (tag === "em" || tag === "i") return "*" + inner + "*";
+    if (tag === "del" || tag === "s") return "~~" + inner + "~~";
+    if (tag === "a") {
+      const href = node.getAttribute("href") || "";
+      return href ? "[" + (inner || href) + "](" + href + ")" : inner;
+    }
+    if (tag === "img") return "![" + (node.getAttribute("alt") || "") + "](" + (node.getAttribute("src") || "") + ")";
+    return inner;
+  }
+
+  function tableToMd(table) {
+    const rows = [...table.querySelectorAll("tr")].map((tr) =>
+      [...tr.children].map((cell) => inlineToMd(cell).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim())
+    ).filter((r) => r.length > 0);
+    if (!rows.length) return "";
+    const cols = Math.max(...rows.map((r) => r.length));
+    const pad = (r) => { const c = r.slice(); while (c.length < cols) c.push(""); return c; };
+    const head = pad(rows[0]);
+    const sep = head.map(() => "---");
+    const lines = [
+      "| " + head.join(" | ") + " |",
+      "| " + sep.join(" | ") + " |",
+      ...rows.slice(1).map((r) => "| " + pad(r).join(" | ") + " |")
+    ];
+    return lines.join("\n");
+  }
+
+  function tableToRenderedText(table) {
+    return [...table.querySelectorAll("tr")]
+      .map((tr) => [...tr.children].map((c) => c.innerText.replace(/\s+/g, " ").trim()).join("\t"))
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  function codeToMd(codeBox) {
+    const head = codeBox.querySelector(".cv-code-head");
+    const rawLang = (head && head.dataset.lang) || "";
+    const lang = rawLang && rawLang !== "código" && rawLang !== "codigo" ? rawLang : "";
+    const pre = codeBox.querySelector("pre");
+    const txt = pre ? pre.innerText.replace(/\n$/, "") : "";
+    const fence = txt.includes("```") ? "````" : "```";
+    return fence + lang + "\n" + txt + "\n" + fence;
+  }
+
+  function nodeToMarkdown(node) {
+    if (!node) return "";
+    if (node.nodeType === 3) return node.nodeValue || "";
+    if (node.nodeType !== 1) return "";
+    if (node.classList.contains("cv-blk-bar") || node.classList.contains("cv-code-head") || node.classList.contains("cv-tbl-head")) return "";
+    if (node.classList.contains("cv-blk-wrap")) {
+      const inner = node.querySelector("blockquote,.cv-code,.cv-table");
+      return inner ? nodeToMarkdown(inner) : "";
+    }
+    if (node.classList.contains("cv-code")) return codeToMd(node);
+    if (node.classList.contains("cv-table")) {
+      const tbl = node.querySelector("table");
+      return tbl ? tableToMd(tbl) : node.innerText.trim();
+    }
+    const tag = node.tagName.toLowerCase();
+    if (tag === "table") return tableToMd(node);
+    if (tag === "blockquote") {
+      const parts = [...node.childNodes].map(nodeToMarkdown).filter((s) => s.trim()).join("\n\n");
+      return parts.split("\n").map((l) => (l.length ? "> " + l : ">")).join("\n");
+    }
+    if (/^h[1-6]$/.test(tag)) return "#".repeat(+tag[1]) + " " + inlineToMd(node).trim();
+    if (tag === "p") return inlineToMd(node).trim();
+    if (tag === "hr") return "---";
+    if (tag === "ul" || tag === "ol") {
+      return [...node.children].filter((c) => c.tagName.toLowerCase() === "li").map((li, idx) => {
+        const cb = li.querySelector(":scope > input[type=checkbox], :scope > p:first-child > input[type=checkbox]");
+        const prefix = cb ? (cb.checked ? "- [x] " : "- [ ] ") : (tag === "ol" ? (idx + 1) + ". " : "- ");
+        const body = [...li.childNodes].filter((c) => !(c.nodeType === 1 && c.tagName.toLowerCase() === "input")).map(inlineToMd).join("").trim();
+        return prefix + body;
+      }).join("\n");
+    }
+    if (tag === "pre") return "```\n" + node.innerText.replace(/\n$/, "") + "\n```";
+    return [...node.childNodes].map(nodeToMarkdown).filter((s) => s.trim()).join("\n\n");
+  }
+
+  function makeCopyGroup(kind) {
+    const g = document.createElement("div");
+    g.className = "cv-cp-group";
+    const b1 = document.createElement("button");
+    b1.type = "button";
+    b1.className = "cv-cp";
+    b1.dataset.cvAct = "copy-blk";
+    b1.dataset.fmt = "rendered";
+    b1.dataset.blk = kind;
+    b1.title = "Copiar texto renderizado limpio";
+    b1.innerHTML = COPY_SVG + "<span>Copiar</span>";
+    const b2 = document.createElement("button");
+    b2.type = "button";
+    b2.className = "cv-cp md";
+    b2.dataset.cvAct = "copy-blk";
+    b2.dataset.fmt = "markdown";
+    b2.dataset.blk = kind;
+    b2.title = "Copiar en Markdown";
+    b2.textContent = "MD";
+    g.append(b1, b2);
+    return g;
+  }
+
+  function numberCodeLines(pre) {
+    const code = pre.querySelector("code");
+    if (!code || code.classList.contains("cv-numbered")) return;
+    const html = code.innerHTML.replace(/\n$/, "");
+    const lines = html.split("\n");
+    code.innerHTML = lines.map((l) => '<span class="cv-ln">' + (l || " ") + "</span>").join("\n");
+    code.classList.add("cv-numbered");
+  }
+
+  // Inject per-block Copy (Copiar + MD) into every blockquote, code block, table and AI actions bar.
+  function enhanceBlocks(el) {
+    const body = el.querySelector(".cv-body");
+    if (!body) return;
+    // Blockquotes (citas)
+    body.querySelectorAll("blockquote").forEach((bq) => {
+      if (bq.parentElement && bq.parentElement.classList.contains("cv-blk-wrap")) return;
+      if (bq.closest("blockquote") && bq.closest("blockquote") !== bq) return;
+      const wrap = document.createElement("div");
+      wrap.className = "cv-blk-wrap";
+      const bar = document.createElement("div");
+      bar.className = "cv-blk-bar";
+      bar.appendChild(makeCopyGroup("quote"));
+      bq.parentNode.insertBefore(wrap, bq);
+      wrap.append(bar, bq);
+    });
+    // Code blocks
+    body.querySelectorAll(".cv-code").forEach((codeBox) => {
+      let head = codeBox.querySelector(".cv-code-head");
+      if (!head) {
+        head = document.createElement("div");
+        head.className = "cv-code-head";
+        head.dataset.lang = "código";
+        codeBox.insertBefore(head, codeBox.firstChild);
+      }
+      if (!head.querySelector(".cv-cp-group")) {
+        head.appendChild(makeCopyGroup("code"));
+      }
+      const pre = codeBox.querySelector("pre");
+      if (pre) numberCodeLines(pre);
+    });
+    // Tables
+    body.querySelectorAll(".cv-table").forEach((tblBox) => {
+      if (tblBox.querySelector(".cv-tbl-head")) return;
+      const tbl = tblBox.querySelector("table");
+      if (!tbl) return;
+      const rows = tbl.querySelectorAll("tbody tr").length || Math.max(0, tbl.querySelectorAll("tr").length - 1);
+      const hd = document.createElement("div");
+      hd.className = "cv-tbl-head";
+      const lbl = document.createElement("span");
+      lbl.textContent = rows === 1 ? "Tabla · 1 fila" : "Tabla · " + rows + " filas";
+      hd.append(lbl, makeCopyGroup("table"));
+      const scroll = document.createElement("div");
+      scroll.className = "cv-tbl-scroll";
+      tblBox.insertBefore(hd, tbl);
+      tblBox.insertBefore(scroll, tbl);
+      scroll.appendChild(tbl);
+    });
+    // Full AI answer: add MD button right beside Copiar in .cv-acts
+    const acts = el.querySelector(":scope > .cv-acts");
+    if (acts && !acts.querySelector('[data-cv-act="copy-md"]')) {
+      const mdBtn = document.createElement("button");
+      mdBtn.type = "button";
+      mdBtn.className = "cv-act";
+      mdBtn.dataset.cvAct = "copy-md";
+      mdBtn.setAttribute("aria-label", "Copiar como Markdown");
+      mdBtn.title = "Copiar respuesta en Markdown";
+      const copyBtn = acts.querySelector('[data-cv-act="copy"]');
+      if (copyBtn && copyBtn.nextSibling) acts.insertBefore(mdBtn, copyBtn.nextSibling);
+      else acts.appendChild(mdBtn);
+    }
+  }
+
+  function toolNode(lines) {
     const d = document.createElement("details");
     d.className = "tools";
-    const lines = m.t.split("\n").filter((l) => l.trim());
     const n = lines.length;
     const s = document.createElement("summary");
     s.innerHTML = '<span class="chev">›</span><span></span><span class="first"></span>';
-    s.children[1].textContent = n === 1 ? "1 paso" : n + " pasos";
+    s.children[1].textContent = n === 1 ? "1 paso de herramienta" : n + " pasos de herramientas";
     s.children[2].textContent = lines[lines.length - 1] || "";
     d.appendChild(s);
     const body = document.createElement("div");
@@ -296,14 +588,52 @@ button{font:inherit;color:inherit}
     d.appendChild(body);
     return d;
   }
-  function node(m) {
-    if (m.r !== "a" && m.r !== "u") return toolNode(m);
+
+  // Group tool steps right before an AI answer so they sit collapsed at the bottom of the AI turn.
+  function groupMessages(msgs) {
+    const out = [];
+    let pendingTools = [];
+    for (const m of msgs) {
+      if (m.r !== "a" && m.r !== "u") {
+        const lines = (m.t || "").split("\n").filter((l) => l.trim());
+        pendingTools.push(...lines);
+        continue;
+      }
+      if (m.r === "a") {
+        out.push({ r: "a", t: m.t, h: m.h, tools: pendingTools });
+        pendingTools = [];
+      } else {
+        if (pendingTools.length) {
+          out.push({ r: "t", t: pendingTools.join("\n"), h: "", tools: pendingTools });
+          pendingTools = [];
+        }
+        out.push({ r: "u", t: m.t, h: m.h, tools: [] });
+      }
+    }
+    if (pendingTools.length) {
+      out.push({ r: "t", t: pendingTools.join("\n"), h: "", tools: pendingTools });
+    }
+    return out;
+  }
+
+  const itemKey = (g) => g.r + "\u0000" + g.t + "\u0000" + (g.tools || []).join("\n");
+
+  function renderItem(g) {
+    if (g.r !== "a" && g.r !== "u") return toolNode(g.tools);
     const t = document.createElement("template");
-    t.innerHTML = m.h;
+    t.innerHTML = g.h;
     const el = t.content.firstElementChild || document.createElement("div");
-    el.dataset.raw = m.t;
+    el.dataset.raw = g.t;
+    enhanceBlocks(el);
+    if (g.r === "a" && g.tools && g.tools.length) {
+      const tn = toolNode(g.tools);
+      const acts = el.querySelector(":scope > .cv-acts");
+      if (acts) el.insertBefore(tn, acts);
+      else el.appendChild(tn);
+    }
     return el;
   }
+
   function markLast() {
     list.querySelectorAll(".cv-ai.last").forEach((e) => e.classList.remove("last"));
     const answers = list.querySelectorAll(".cv-ai");
@@ -315,17 +645,16 @@ button{font:inherit;color:inherit}
     const pinned = s.first || nearBottom();
     const fromBottom = feed.scrollHeight - feed.scrollTop;
     if (s.reset) { list.textContent = ""; shown = []; }
-    const msgs = s.messages || [];
-    const keys = msgs.map(key);
+    const grouped = groupMessages(s.messages || []);
+    const keys = grouped.map(itemKey);
     let keep = 0;
     if (list.children.length - list.querySelectorAll(".pending").length === shown.length)
       while (keep < shown.length && keep < keys.length && shown[keep] === keys[keep]) keep++;
     list.querySelectorAll(".pending").forEach((e) => e.remove());
     while (list.children.length > keep) list.lastElementChild.remove();
-    for (const m of msgs.slice(keep)) list.appendChild(node(m));
+    for (const g of grouped.slice(keep)) list.appendChild(renderItem(g));
     shown = keys;
     markLast();
-    // Diagrams and PDF previews (chat_media.js, injected by the app).
     if (window.__cvMedia) window.__cvMedia(list);
     more.hidden = !(s.folded > 0);
     more.textContent = s.expanded ? "Ocultar mensajes anteriores" : (s.folded === 1 ? "Ver 1 mensaje anterior" : "Ver " + s.folded + " mensajes anteriores");
@@ -336,17 +665,18 @@ button{font:inherit;color:inherit}
     if (s.keepScroll) feed.scrollTop = feed.scrollHeight - fromBottom;
     else if (pinned) toBottom();
   }
+
   function setBusy(on) {
     busy = on;
     typing.hidden = !on || !ask.hidden;
     stop.hidden = !on;
   }
+
   function setAsk(a) {
     const pinned = nearBottom();
     const same = JSON.stringify(a || null) === ask.dataset.sig;
     if (same) return;
     ask.dataset.sig = JSON.stringify(a || null);
-    // Writing in «Type something»: the redraw keeps the field as it is.
     const old = ask.querySelector(".free input");
     const kept = old && document.activeElement === old && a && a.sig === ask.dataset.menu
       ? { value: old.value, at: old.selectionStart } : null;
@@ -362,7 +692,6 @@ button{font:inherit;color:inherit}
         post({ type: "answer", sig: a.sig || "", row, text: text || "", stay: !!a.multi && kind !== "submit" });
         ask.querySelectorAll("button,input").forEach((x) => (x.disabled = true));
       };
-      // What is written fills the row in the terminal a moment after the last key.
       const fill = (row, text) => {
         clearTimeout(setAsk.fill);
         setAsk.fill = setTimeout(() => post({ type: "answer", sig: a.sig || "", row, text, fill: true }), 450);
@@ -412,36 +741,114 @@ button{font:inherit;color:inherit}
     if (pinned) toBottom();
   }
 
-  // Actions on answers and code: copy, edit in place, done, undo.
-  function exportOf(body) {
-    const clone = body.cloneNode(true);
-    clone.querySelectorAll(".cv-code-head").forEach((h) => h.remove());
-    return { plain: body.innerText.trim(), html: clone.innerHTML };
+  // Clean rendered HTML + plain text extraction (strips all copy toolbars).
+  function cleanClone(root) {
+    const clone = root.cloneNode(true);
+    clone.querySelectorAll(".cv-code-head,.cv-tbl-head,.cv-blk-bar").forEach((h) => h.remove());
+    return clone;
   }
-  function flash(b) { b.classList.add("ok"); setTimeout(() => b.classList.remove("ok"), 1400); }
+  function exportOf(body) {
+    const clone = cleanClone(body);
+    return { plain: clone.innerText.trim() || body.innerText.trim(), html: clone.innerHTML };
+  }
+  function flashAct(b) {
+    b.classList.add("ok");
+    clearTimeout(b._t);
+    b._t = setTimeout(() => b.classList.remove("ok"), 1400);
+  }
+  function flashBlk(b, label) {
+    if (!b.dataset.origHtml) b.dataset.origHtml = b.innerHTML;
+    b.classList.add("ok");
+    b.textContent = label;
+    clearTimeout(b._t);
+    b._t = setTimeout(() => {
+      b.classList.remove("ok");
+      if (b.dataset.origHtml) b.innerHTML = b.dataset.origHtml;
+    }, 1400);
+  }
+
   list.addEventListener("click", (e) => {
     const link = e.target.closest("a[href]");
     if (link) { e.preventDefault(); post({ type: "open", url: link.getAttribute("href") }); return; }
     const b = e.target.closest("[data-cv-act]");
     if (!b) return;
     const act = b.dataset.cvAct;
-    if (act === "copy-code") {
-      const pre = b.closest(".cv-code").querySelector("pre");
-      post({ type: "copy", plain: pre.innerText.replace(/\n$/, "") });
-      flash(b);
+
+    if (act === "copy-blk") {
+      const fmt = b.dataset.fmt || "rendered";
+      const blk = b.dataset.blk || "";
+      if (blk === "quote") {
+        const wrap = b.closest(".cv-blk-wrap");
+        const bq = wrap && wrap.querySelector("blockquote");
+        if (!bq) return;
+        if (fmt === "markdown") {
+          post({ type: "copy", mode: "markdown", plain: nodeToMarkdown(bq) });
+          flashBlk(b, "MD copiado");
+        } else {
+          const c = cleanClone(bq);
+          post({ type: "copy", mode: "rendered", plain: bq.innerText.trim(), html: c.outerHTML });
+          flashBlk(b, "Copiado");
+        }
+        return;
+      }
+      if (blk === "code") {
+        const codeBox = b.closest(".cv-code");
+        const pre = codeBox && codeBox.querySelector("pre");
+        if (!codeBox || !pre) return;
+        if (fmt === "markdown") {
+          post({ type: "copy", mode: "markdown", plain: codeToMd(codeBox) });
+          flashBlk(b, "MD copiado");
+        } else {
+          const plain = pre.innerText.replace(/\n$/, "");
+          post({ type: "copy", mode: "rendered", plain, html: pre.outerHTML });
+          flashBlk(b, "Copiado");
+        }
+        return;
+      }
+      if (blk === "table") {
+        const tblBox = b.closest(".cv-table");
+        const tbl = tblBox && tblBox.querySelector("table");
+        if (!tbl) return;
+        if (fmt === "markdown") {
+          post({ type: "copy", mode: "markdown", plain: tableToMd(tbl) });
+          flashBlk(b, "MD copiado");
+        } else {
+          post({ type: "copy", mode: "rendered", plain: tableToRenderedText(tbl), html: tbl.outerHTML });
+          flashBlk(b, "Copiado");
+        }
+        return;
+      }
       return;
     }
+
+    if (act === "copy-code") {
+      const pre = b.closest(".cv-code").querySelector("pre");
+      post({ type: "copy", mode: "rendered", plain: pre.innerText.replace(/\n$/, ""), html: pre.outerHTML });
+      flashAct(b);
+      return;
+    }
+
     const msg = b.closest(".cv-ai,.cv-me");
-    const body = msg.querySelector(".cv-body");
-    if (act === "copy") { const x = exportOf(body); post({ type: "copy", plain: x.plain, html: x.html }); flash(b); }
-    else if (act === "read") { if (window.__cvSpeech) __cvSpeech.toggle(b, body); }
-    else if (act === "edit") {
+    const body = msg && msg.querySelector(".cv-body");
+    if (!msg || !body) return;
+    if (act === "copy") {
+      const x = exportOf(body);
+      post({ type: "copy", mode: "rendered", plain: x.plain, html: x.html });
+      flashAct(b);
+    } else if (act === "copy-md") {
+      const md = (!msg.classList.contains("edited") && msg.dataset.raw) ? msg.dataset.raw : nodeToMarkdown(body);
+      post({ type: "copy", mode: "markdown", plain: md });
+      flashAct(b);
+    } else if (act === "read") {
+      if (window.__cvSpeech) __cvSpeech.toggle(b, body);
+    } else if (act === "edit") {
       if (!msg.dataset.original) msg.dataset.original = body.innerHTML;
       msg.classList.add("editing");
       body.contentEditable = "true";
       body.focus();
-    } else if (act === "done") { finishEdit(msg, body); }
-    else if (act === "undo") {
+    } else if (act === "done") {
+      finishEdit(msg, body);
+    } else if (act === "undo") {
       body.innerHTML = msg.dataset.original || body.innerHTML;
       delete msg.dataset.original;
       msg.classList.remove("edited");
@@ -449,6 +856,7 @@ button{font:inherit;color:inherit}
       msg.classList.remove("edited");
     }
   });
+
   function finishEdit(msg, body) {
     body.contentEditable = "false";
     msg.classList.remove("editing");
@@ -460,14 +868,13 @@ button{font:inherit;color:inherit}
   // Composer
   function fit() { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, innerHeight * 0.4) + "px"; refresh(); }
   function refresh() { send.disabled = !ta.value.trim() && !files.length; }
-  function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
   function drawFiles() {
     atts.textContent = "";
     files.forEach((f, i) => {
       const el = document.createElement("div");
       el.className = "att";
       el.title = f.path;
-      el.innerHTML = (f.thumb ? '<img alt="">' : '<div class="ico">📄</div>') + "<span></span><button title=\"Quitar\">✕</button>";
+      el.innerHTML = (f.thumb ? '<img alt="">' : '<div class="ico">DOC</div>') + "<span></span><button title=\"Quitar\">×</button>";
       if (f.thumb) el.querySelector("img").src = f.thumb;
       el.querySelector("span").textContent = f.name || f.path.split("/").pop();
       el.querySelector("button").onclick = () => { files.splice(i, 1); drawFiles(); };
@@ -476,7 +883,6 @@ button{font:inherit;color:inherit}
     refresh();
   }
   function submit() {
-    // While dictating, «Enviar» belongs to the dictation (it sends once transcribed).
     if (window.__cvDictation && __cvDictation.state() !== "idle") return;
     const text = ta.value.trim();
     if (!text && !files.length) return;
@@ -500,7 +906,6 @@ button{font:inherit;color:inherit}
   stop.onclick = () => post({ type: "key", key: "Escape" });
   $("qprev").onclick = () => post({ type: "step", delta: -1 });
   $("qnext").onclick = () => post({ type: "step", delta: 1 });
-  // q: null (off) or {at, sub, first, last}.
   function setQueue(q) {
     $("queue").hidden = !q;
     if (!q) return;
@@ -543,7 +948,6 @@ button{font:inherit;color:inherit}
     }
   });
   document.addEventListener("keydown", (e) => {
-    // Typing anywhere goes to the message box.
     if (document.activeElement !== ta && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1
         && !(document.activeElement && document.activeElement.isContentEditable)) ta.focus();
   });
@@ -553,6 +957,7 @@ button{font:inherit;color:inherit}
     ask: setAsk,
     busy: setBusy,
     queue: setQueue,
+    mdStyle(style) { applyMdStyle(style, false); },
     theme(vars) { for (const [k, v] of Object.entries(vars)) if (v) document.documentElement.style.setProperty("--" + k, v); },
     files(list) {
       for (const f of list) if (f && f.path && !files.some((x) => x.path === f.path)) files.push(f);
@@ -564,8 +969,6 @@ button{font:inherit;color:inherit}
     dictated(a) { if (window.__cvDictation && __cvDictation.dictated) __cvDictation.dictated(a); },
     focus() { ta.focus(); },
   };
-  // Dictation (chat_dictation.js, injected after this page) puts its mic left of
-  // «Enviar» and its strip over the box.
   window.__cvDictationHost = { box: ta, send, anchor: box, submit, changed: fit, micClass: "round", micId: "mic" };
   fit();
   post({ type: "ready" });

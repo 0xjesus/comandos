@@ -22,9 +22,10 @@ use std::time::{Duration, Instant};
 
 /// `ALLOWED_KEYS`: lo único que se teclea con `send_key`.
 pub const ALLOWED_KEYS: [&str; 5] = ["Enter", "Escape", "1", "2", "3"];
-/// Plazo de `tmux()` (5 s) y de `wmctrl -a` (2 s).
+/// Plazo de `tmux()` (5 s), `wmctrl -a` (2 s) y `xprop` (350 ms).
 pub const TMUX_TIMEOUT: Duration = Duration::from_secs(5);
 pub const WMCTRL_TIMEOUT: Duration = Duration::from_secs(2);
+pub const XPROP_TIMEOUT: Duration = Duration::from_millis(350);
 /// `choose`: el `Enter` de confirmación sale 250 ms después del dígito.
 pub const CHOOSE_DELAY: Duration = Duration::from_millis(250);
 /// Paso del sondeo de un proceso hijo.
@@ -306,6 +307,10 @@ pub fn open_session(fx: &Effects, target: &Target) {
 /// `POST /api/session/handoff-terminate` (`reopen: true|false`).
 pub fn handoff_terminate(fx: &Effects, target: &Target, reopen: bool) -> bool {
     if !valid_session(&target.session) || !valid_pane(&target.pane) {
+        eprintln!(
+            "comandos-notifyd: handoff_terminate rechazado: destino invalido session={:?} pane={:?}",
+            target.session, target.pane
+        );
         return false;
     }
     let payload = serde_json::json!({
@@ -313,12 +318,23 @@ pub fn handoff_terminate(fx: &Effects, target: &Target, reopen: bool) -> bool {
         "pane": target.pane,
         "reopen": reopen,
     });
-    fx.dash("/api/session/handoff-terminate", &payload)
+    let ok = fx.dash("/api/session/handoff-terminate", &payload);
+    if !ok {
+        eprintln!(
+            "comandos-notifyd: handoff_terminate fallo via HTTP para {}:{} (reopen={reopen})",
+            target.session, target.pane
+        );
+    }
+    ok
 }
 
 /// `POST /api/session/context-snooze` (`mode: "this_prompt"`, ignora SOLO este prompt).
 pub fn context_snooze(fx: &Effects, target: &Target, _delta_tokens: u64) -> bool {
     if !valid_session(&target.session) || !valid_pane(&target.pane) {
+        eprintln!(
+            "comandos-notifyd: context_snooze rechazado: destino invalido session={:?} pane={:?}",
+            target.session, target.pane
+        );
         return false;
     }
     let payload = serde_json::json!({
@@ -326,12 +342,23 @@ pub fn context_snooze(fx: &Effects, target: &Target, _delta_tokens: u64) -> bool
         "pane": target.pane,
         "mode": "this_prompt",
     });
-    fx.dash("/api/session/context-snooze", &payload)
+    let ok = fx.dash("/api/session/context-snooze", &payload);
+    if !ok {
+        eprintln!(
+            "comandos-notifyd: context_snooze fallo via HTTP para {}:{}",
+            target.session, target.pane
+        );
+    }
+    ok
 }
 
 /// `POST /api/session/exit-pane` (`closeTerminal: true|false`).
 pub fn exit_pane(fx: &Effects, target: &Target, close_terminal: bool) -> bool {
     if !valid_session(&target.session) || !valid_pane(&target.pane) {
+        eprintln!(
+            "comandos-notifyd: exit_pane rechazado: destino invalido session={:?} pane={:?}",
+            target.session, target.pane
+        );
         return false;
     }
     let payload = serde_json::json!({
@@ -339,7 +366,76 @@ pub fn exit_pane(fx: &Effects, target: &Target, close_terminal: bool) -> bool {
         "pane": target.pane,
         "closeTerminal": close_terminal,
     });
-    fx.dash("/api/session/exit-pane", &payload)
+    let ok = fx.dash("/api/session/exit-pane", &payload);
+    if !ok {
+        eprintln!(
+            "comandos-notifyd: exit_pane fallo via HTTP para {}:{} (closeTerminal={close_terminal})",
+            target.session, target.pane
+        );
+    }
+    ok
+}
+
+/// Extrae el ID hexadecimal de ventana de `xprop -root _NET_ACTIVE_WINDOW`.
+pub fn parse_active_window_id(xprop_root_stdout: &str) -> Option<String> {
+    let raw = xprop_root_stdout.split('#').nth(1)?;
+    let token = raw
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .find(|s| !s.is_empty())?;
+    let hex = token.strip_prefix("0x").or_else(|| token.strip_prefix("0X"))?;
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if u64::from_str_radix(hex, 16).ok()? == 0 {
+        return None;
+    }
+    Some(format!("0x{}", hex.to_ascii_lowercase()))
+}
+
+/// Comprueba si la salida de `xprop -id <win> WM_CLASS _NET_WM_NAME` pertenece a ComandOS Desktop.
+pub fn is_comandos_window_props(xprop_win_stdout: &str) -> bool {
+    for line in xprop_win_stdout.lines() {
+        if line.starts_with("WM_CLASS") {
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("comandos") || lower.contains("cc-app") {
+                return true;
+            }
+        }
+        if line.starts_with("_NET_WM_NAME") || line.starts_with("WM_NAME") {
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("\"comandos") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Suprime popups flotantes `context_limit` cuando ComandOS Desktop está enfocado
+/// (en ese caso `3E · Guardia de Pane` dentro de `comandos-app` maneja el aviso sin tapar nada).
+pub fn should_suppress_popup(kind: &str, comandos_focused: bool) -> bool {
+    kind == "context_limit" && comandos_focused
+}
+
+/// Consulta X11 (`xprop`, plazo corto 350 ms) fuera del hilo de GTK para saber si la
+/// ventana activa pertenece a ComandOS Desktop.
+pub fn is_comandos_desktop_focused() -> bool {
+    if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
+        return false;
+    }
+    let mut root_cmd = Command::new("xprop");
+    root_cmd.args(["-root", "_NET_ACTIVE_WINDOW"]);
+    let root = run_captured(root_cmd, XPROP_TIMEOUT);
+    if !root.ok {
+        return false;
+    }
+    let Some(win_id) = parse_active_window_id(&root.stdout) else {
+        return false;
+    };
+    let mut win_cmd = Command::new("xprop");
+    win_cmd.args(["-id", &win_id, "WM_CLASS", "_NET_WM_NAME"]);
+    let props = run_captured(win_cmd, XPROP_TIMEOUT);
+    props.ok && is_comandos_window_props(&props.stdout)
 }
 
 /// Ejecuta una acción fuera del hilo de GTK (el Python bloqueaba el bucle).
@@ -400,5 +496,33 @@ mod tests {
         assert!(seen[3].contains("\"closeTerminal\": false"));
         assert!(seen[4].starts_with("POST /api/session/exit-pane "));
         assert!(seen[4].contains("\"closeTerminal\": true"));
+    }
+
+    #[test]
+    fn x11_focus_parser_and_context_limit_suppression_work() {
+        assert_eq!(
+            parse_active_window_id("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4200007\n").as_deref(),
+            Some("0x4200007")
+        );
+        assert_eq!(
+            parse_active_window_id("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n"),
+            None
+        );
+        assert_eq!(parse_active_window_id("no such property"), None);
+
+        assert!(is_comandos_window_props(
+            "WM_CLASS(STRING) = \"comandos-app\", \"Comandos-app\"\n_NET_WM_NAME(UTF8_STRING) = \"ComandOS\"\n"
+        ));
+        assert!(is_comandos_window_props(
+            "WM_CLASS(STRING) = \"cc-app\", \"Cc-app\"\n"
+        ));
+        assert!(!is_comandos_window_props(
+            "WM_CLASS(STRING) = \"google-chrome\", \"Google-chrome\"\n_NET_WM_NAME(UTF8_STRING) = \"Docs\"\n"
+        ));
+
+        assert!(should_suppress_popup("context_limit", true));
+        assert!(!should_suppress_popup("context_limit", false));
+        assert!(!should_suppress_popup("waiting", true));
+        assert!(!should_suppress_popup("done", true));
     }
 }

@@ -538,7 +538,8 @@ void main() {
       expect(find.textContaining('Conversaciones:'), findsOneWidget);
       expect(find.text('primera pregunta'), findsNothing, reason: 'folded behind the pill');
       expect(find.text('Copiar'), findsWidgets);
-      expect(find.text('✎ Editar'), findsOneWidget);
+      expect(find.text('MD'), findsWidgets);
+      expect(find.text('Editar'), findsOneWidget);
 
       // Pane pills (a split: one word each), the header naming the pane read, and
       // the composer naming its target.
@@ -564,11 +565,11 @@ void main() {
       await leave(tester);
     });
 
-    testWidgets('✎ Editar edits only here: Listo keeps it, Ver original restores', (WidgetTester tester) async {
+    testWidgets('Editar edits only here: Listo keeps it, Ver original restores', (WidgetTester tester) async {
       await pumpView(tester);
-      await tester.ensureVisible(find.text('✎ Editar'));
+      await tester.ensureVisible(find.text('Editar'));
       await tester.pump();
-      await tester.tap(find.text('✎ Editar'));
+      await tester.tap(find.text('Editar'));
       await tester.pump();
       expect(find.text('Copiar editado'), findsOneWidget);
       expect(find.text('Listo'), findsOneWidget);
@@ -754,6 +755,35 @@ void main() {
       });
       await settle(tester);
       expect(<Object?>[for (final (String, Map<String, Object?>) c in calls) if (c.$1 == '/key') c.$2['key']], <Object?>['2', 'Enter']);
+      await leave(tester);
+    });
+
+    testWidgets('C · Pestañas split tabs + 5-style Markdown switcher + 2B unified guard chip in header',
+        (WidgetTester tester) async {
+      await pumpView(tester, account: 'signara');
+      // C · Pestañas top split tab bar renders when multiple splits exist
+      expect(find.byKey(const ValueKey<String>('chat-split-tabs')), findsOneWidget);
+      // 2B unified guard + account/MCP chip (no duplicate floating pill)
+      expect(find.byKey(const ValueKey<String>('unified-guard-chip')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('guard-pill-ok')), findsOneWidget);
+      // 5-style Markdown switcher chip defaults to Lectura
+      expect(find.byKey(const ValueKey<String>('chat-style-switcher')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('ai-card-lectura')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('chat-style-switcher')));
+      await tester.pumpAndSettle();
+      for (final String opt in <String>['Lectura', 'Documento', 'Terminal', 'Tarjetas', 'Denso']) {
+        expect(find.text(opt), findsWidgets);
+      }
+      await tester.tap(find.byKey(const ValueKey<String>('chat-style-opt-terminal')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('ai-card-terminal')), findsOneWidget);
+      // Restore default Lectura
+      await tester.tap(find.byKey(const ValueKey<String>('chat-style-switcher')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('chat-style-opt-lectura')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('ai-card-lectura')), findsOneWidget);
       await leave(tester);
     });
   });

@@ -29,6 +29,7 @@ pub(super) struct Owned {
     token: RefCell<String>,
     busy: Cell<bool>,
     chips: RefCell<String>,
+    guard_sig: RefCell<String>,
     /// The transcript as last received; older turns stay folded until asked for.
     messages: RefCell<Vec<Message>>,
     expanded: Cell<bool>,
@@ -46,10 +47,14 @@ pub(super) struct Owned {
 struct View {
     stack: gtk::Stack,
     web: webkit2gtk::WebView,
+    overlay: gtk::Overlay,
+    guard_strip: gtk::Box,
+    guard_veil: RefCell<Option<gtk::Widget>>,
+    tabs_scroll: gtk::ScrolledWindow,
+    tabs: gtk::Box,
     title: gtk::Label,
-    split: gtk::Label,
-    meta: gtk::Box,
-    chips: gtk::FlowBox,
+    model_box: gtk::Box,
+    right_chip: gtk::Box,
     toggle: gtk::Button,
     catch_key: gtk::Button,
 }
@@ -85,6 +90,7 @@ fn pane_label(n: usize, command: &str) -> String {
 }
 
 /// Words that never name a split on their own.
+#[cfg(test)]
 const FILLER: &[&str] = &[
     "de", "del", "la", "las", "el", "los", "en", "con", "para", "por", "a", "al", "y", "o", "u", "un", "una", "unos", "unas", "que", "se", "su", "sus",
     "lo", "le", "mi", "tu", "es", "the", "of", "and", "to", "for", "in", "on", "with",
@@ -93,6 +99,7 @@ const FILLER: &[&str] = &[
 /// One short word for a split's chip: the first name-like word after the first
 /// (a capital, as in «Respuesta a Juna en Teams» → «Juna»), else the first word
 /// that isn't filler; no title: what runs there. Same rule as the web and the app.
+#[cfg(test)]
 fn pane_word(title: &str, command: &str) -> String {
     let words: Vec<&str> = title
         .split_whitespace()
@@ -109,6 +116,74 @@ fn pane_word(title: &str, command: &str) -> String {
 fn chip_detail(n: usize, command: &str, account: &str) -> String {
     let label = pane_label(n, command);
     if account.is_empty() { label } else { format!("{label} · {account}") }
+}
+
+/// Tool mark badge glyph and color for a split tab (emoji-free).
+fn tool_mark(command: &str) -> (&'static str, &'static str) {
+    match command {
+        "claude" => ("A", "#d97757"),
+        "codex" => ("O", "#10a37f"),
+        "grok" => ("G", "#fb923c"),
+        "opencode" => ("OC", "#f0abfc"),
+        "gemini" => ("G", "#4285f4"),
+        "agy" => ("AG", "#93c5fd"),
+        "omp" => ("π", "#c4b5fd"),
+        "muse" => ("M", "#4f8cff"),
+        "acp" => ("AC", "#67e8f9"),
+        c if ui::overlays::is_shell(c) => ("T", "#384154"),
+        _ => ("?", "#56627a"),
+    }
+}
+
+/// Validates and normalizes the chat Markdown style key (`lectura` default).
+fn valid_md_style(raw: &str) -> &'static str {
+    match raw.trim() {
+        "documento" => "documento",
+        "terminal" => "terminal",
+        "tarjetas" => "tarjetas",
+        "denso" => "denso",
+        _ => "lectura",
+    }
+}
+
+fn md_style_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::Path::new(&home).join(".local/state/comandos/chat-md-style"))
+}
+
+fn load_md_style() -> &'static str {
+    md_style_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map_or("lectura", |s| valid_md_style(&s))
+}
+
+fn save_md_style(raw: &str) {
+    let style = valid_md_style(raw);
+    if let Some(path) = md_style_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, style);
+    }
+}
+
+/// Extracts `(plain, optional_html)` from a JS `copy` message.
+/// - `mode: "markdown"` -> strictly plain raw Markdown (`html: None`).
+/// - `mode: "rendered"` (default) -> clean plain text + `Some(html)` when non-empty.
+fn clipboard_payload(message: &Value) -> Option<(String, Option<String>)> {
+    let plain = message["plain"].as_str().unwrap_or("");
+    if plain.is_empty() {
+        return None;
+    }
+    let mode = message["mode"].as_str().unwrap_or("rendered");
+    if mode == "markdown" {
+        return Some((plain.to_owned(), None));
+    }
+    let html = message["html"]
+        .as_str()
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned);
+    Some((plain.to_owned(), html))
 }
 
 /// Text and HTML on the clipboard (HTML pastes with formatting in docs and mail).
@@ -184,41 +259,49 @@ fn chat_mark() -> Option<std::path::PathBuf> {
     Some(std::path::Path::new(&home).join(".local/state/comandos/chat-view"))
 }
 
-/// Header, centered like the app's: the session's name, the MCP/skills pill, the
-/// whole title of the split being read, and one equal pill per pane.
-fn build_head() -> (gtk::Box, gtk::Label, gtk::Label, gtk::Box, gtk::FlowBox) {
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    bar.style_context().add_class("cv-head");
-    let head = gtk::Box::new(gtk::Orientation::Vertical, 5);
+/// Header `C · Pestañas`: top row of split tabs (active tab merged into the panel)
+/// + slim sub-bar below with session name + model/effort on the left and unified 2B chip on the right.
+fn build_head() -> (gtk::Box, gtk::ScrolledWindow, gtk::Box, gtk::Label, gtk::Box, gtk::Box) {
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    head.style_context().add_class("cv-head");
+
+    // Row 1: Split tabs strip
+    let tabs_scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    tabs_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+    tabs_scroll.set_shadow_type(gtk::ShadowType::None);
+    tabs_scroll.style_context().add_class("cv-tabs-scroll");
+    tabs_scroll.set_no_show_all(true);
+    let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    tabs.style_context().add_class("cv-tabs");
+    tabs_scroll.add(&tabs);
+    head.pack_start(&tabs_scroll, false, false, 0);
+
+    // Row 2: Slim sub-bar (session + model/effort on left, unified 2B chip on right)
+    let sub = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    sub.style_context().add_class("cv-sub");
+    let left = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    left.set_valign(gtk::Align::Center);
     let title = gtk::Label::new(None);
     title.style_context().add_class("cv-title");
-    title.set_xalign(0.5);
+    title.set_xalign(0.0);
     title.set_ellipsize(pango::EllipsizeMode::End);
-    let meta = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    meta.set_halign(gtk::Align::Center);
-    meta.set_no_show_all(true);
-    let split = gtk::Label::new(None);
-    split.style_context().add_class("cv-split");
-    split.set_xalign(0.5);
-    split.set_ellipsize(pango::EllipsizeMode::End);
-    split.set_no_show_all(true);
-    // The chips wrap onto more rows instead of being cut: every one whole.
-    let chips = gtk::FlowBox::new();
-    chips.set_selection_mode(gtk::SelectionMode::None);
-    // Every chip the same width, so the panes read as equals.
-    chips.set_homogeneous(true);
-    chips.set_max_children_per_line(24);
-    chips.set_column_spacing(6);
-    chips.set_row_spacing(6);
-    chips.set_margin_top(3);
-    chips.set_no_show_all(true);
-    chips.style_context().add_class("cv-chips");
-    head.pack_start(&title, false, false, 0);
-    head.pack_start(&meta, false, false, 0);
-    head.pack_start(&split, false, false, 0);
-    head.pack_start(&chips, false, false, 0);
-    bar.pack_start(&ui::column::Column::new(&head, 780, 32), true, true, 0);
-    (bar, title, split, meta, chips)
+    title.set_max_width_chars(24);
+    left.pack_start(&title, false, false, 0);
+
+    let model_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    model_box.set_valign(gtk::Align::Center);
+    model_box.set_no_show_all(true);
+    left.pack_start(&model_box, false, false, 0);
+
+    let right_chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    right_chip.set_valign(gtk::Align::Center);
+    right_chip.set_no_show_all(true);
+
+    sub.pack_start(&left, true, true, 0);
+    sub.pack_end(&right_chip, false, false, 0);
+    head.pack_start(&sub, false, false, 0);
+
+    (head, tabs_scroll, tabs, title, model_box, right_chip)
 }
 
 impl App {
@@ -226,7 +309,9 @@ impl App {
     pub(super) fn install_chat(self: &Rc<Self>, stack: &gtk::Stack) {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.style_context().add_class("cv-root");
-        let (bar, title, split, meta, chips) = build_head();
+        let (bar, tabs_scroll, tabs, title, model_box, right_chip) = build_head();
+        let guard_strip = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        guard_strip.set_no_show_all(true);
         let weak = Rc::downgrade(self);
         let web = chat_page::view(move |message| {
             if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
@@ -254,8 +339,13 @@ impl App {
             app.terminal_menu(&key, &button, app_t16::MenuAt::Chat(pane));
             true
         });
+        let overlay = gtk::Overlay::new();
+        overlay.add(&web);
+        overlay.set_hexpand(true);
+        overlay.set_vexpand(true);
         root.pack_start(&bar, false, false, 0);
-        root.pack_start(&web, true, true, 0);
+        root.pack_start(&guard_strip, false, false, 0);
+        root.pack_start(&overlay, true, true, 0);
         root.show_all();
         stack.add_named(&root, "chat");
         let toggle = ui::icons::button("chat", 18, "Ver como chat");
@@ -286,7 +376,20 @@ impl App {
         self.tab_layout.actions().pack_start(&toggle, false, false, 0);
         catch_key.show();
         toggle.show();
-        *self.chat.view.borrow_mut() = Some(View { stack: stack.clone(), web, title, split, meta, chips, toggle, catch_key });
+        *self.chat.view.borrow_mut() = Some(View {
+            stack: stack.clone(),
+            web,
+            overlay,
+            guard_strip,
+            guard_veil: RefCell::new(None),
+            tabs_scroll,
+            tabs,
+            title,
+            model_box,
+            right_chip,
+            toggle,
+            catch_key,
+        });
         // A relaunch comes back in the view the person left (chat or terminal).
         if chat_mark().is_some_and(|p| p.exists()) {
             let weak = Rc::downgrade(self);
@@ -329,11 +432,17 @@ impl App {
                 self.chat.ready.set(true);
                 let theme = chat_page::theme_vars(self.applied_theme.borrow().as_ref());
                 self.chat_js("theme", &theme);
+                self.chat_js("mdStyle", &json!(load_md_style()));
                 let queued: Vec<String> = self.chat.queue.borrow_mut().drain(..).collect();
                 if let Some(view) = &*self.chat.view.borrow() {
                     for script in queued {
                         view.web.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
                     }
+                }
+            }
+            "md_style" => {
+                if let Some(style) = message["style"].as_str() {
+                    save_md_style(style);
                 }
             }
             "send" => {
@@ -376,7 +485,11 @@ impl App {
                 self.chat.expanded.set(!self.chat.expanded.get());
                 self.chat_draw(false, true);
             }
-            "copy" => copy_to_clipboard(message["plain"].as_str().unwrap_or(""), message["html"].as_str()),
+            "copy" => {
+                if let Some((plain, html)) = clipboard_payload(message) {
+                    copy_to_clipboard(&plain, html.as_deref());
+                }
+            }
             "open" => open_url(message["url"].as_str().unwrap_or("")),
             "attach" => self.chat_attach(),
             // Dictation: the server transcribes the page's recording with Whisper.
@@ -513,7 +626,8 @@ impl App {
             .and_then(|key| key.split(':').next().map(str::to_owned))
             .unwrap_or_default()
     }
-    /// Pane chips when the session is split: one per pane, the chat's pane marked.
+    /// Header `C · Pestañas`: top row of split tabs + slim sub-bar with session, model/effort,
+    /// and unified 2B right chip. Also syncs the chat view's 3E pane guard.
     fn chat_chips(self: &Rc<Self>) {
         let Some(key) = self.current_session() else { return };
         let records: Vec<(String, String, bool)> = {
@@ -525,198 +639,405 @@ impl App {
         };
         let chosen = {
             let answered = self.chat.answered.borrow().clone();
-            if answered.is_empty() { records.iter().find(|r| r.2).map(|r| r.0.clone()).unwrap_or_default() } else { answered }
+            if answered.is_empty() {
+                records.iter().find(|r| r.2).map(|r| r.0.clone()).unwrap_or_default()
+            } else {
+                answered
+            }
         };
-        // Title and account of each pane, from the server's live rows.
-        let extra: Vec<(String, String)> = {
+        let session = key.split(':').next().unwrap_or(&key).to_owned();
+        // Title, account, and status class of each pane from live rows + feed.
+        let extra: Vec<(String, String, &'static str)> = {
             let items = self.pane_items.borrow();
+            let feed = self.feed.feed.borrow();
+            let feed_panes = feed.as_ref().and_then(|f| f.sessions.get(&session)).map(|e| &e.pane_list);
             records
                 .iter()
                 .map(|(pane, _, _)| {
                     let it = items.get(pane);
                     let text = |k: &str| it.and_then(|v| v.get(k)).and_then(Value::as_str).unwrap_or("").to_owned();
                     let account = text("account");
-                    (text("agentTitle"), if account == "unknown" { String::new() } else { account })
+                    let dot_cls = feed_panes
+                        .and_then(|pl| pl.iter().find(|p| p.pane == *pane))
+                        .map(|p| match p.state {
+                            crate::feed::FeedState::Work => "work",
+                            crate::feed::FeedState::Ask | crate::feed::FeedState::Limit => "wait",
+                            crate::feed::FeedState::Idle if !p.reply.is_empty() => "done",
+                            crate::feed::FeedState::Idle => "idle",
+                        })
+                        .unwrap_or_else(|| match text("status").as_str() {
+                            "working" | "running" => "work",
+                            "waiting" | "ask" => "wait",
+                            "done" | "ready" => "done",
+                            _ => "idle",
+                        });
+                    (text("agentTitle"), if account == "unknown" { String::new() } else { account }, dot_cls)
                 })
                 .collect()
         };
-        // The terminal's account chip for each pane: harness and account from the tab
-        // models, the MCP/skills summary from the same cache the pane header uses.
-        let session = key.split(':').next().unwrap_or(&key).to_owned();
         let owner = self.t17.boxes.borrow().get(&key).cloned();
-        let ext: Vec<Option<(String, String, Option<Value>, String)>> = {
+        let ext: Vec<Option<(String, String, String, Option<Value>, String, String, String, Option<Value>)>> = {
             let models = self.t17.models.borrow();
-            let panes = models.get(&session).and_then(|v| v.get("panes")).and_then(Value::as_array).cloned().unwrap_or_default();
+            let panes = models
+                .get(&session)
+                .and_then(|v| v.get("panes"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             records
                 .iter()
                 .map(|(pane, _, _)| {
-                    let row = panes.iter().find(|p| p.get("pane").and_then(Value::as_str) == Some(pane.as_str()))?;
-                    let field = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+                    let guard = self.pane_guard_health(&session, pane);
+                    let row = panes.iter().find(|p| p.get("pane").and_then(Value::as_str) == Some(pane.as_str()));
+                    let field = |k: &str| {
+                        row.and_then(|r| r.get(k))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
                     let harness = field("harness");
-                    if !app_t17_panes::CHIP_HARNESSES.contains(&harness.as_str()) {
-                        return None;
-                    }
+                    let motor = {
+                        let m = field("motor");
+                        if m.is_empty() { harness.clone() } else { m }
+                    };
                     let account = field("hAcct");
-                    if let Some(owner) = &owner {
+                    if app_t17_panes::CHIP_HARNESSES.contains(&harness.as_str())
+                        && let Some(owner) = &owner
+                    {
                         self.want_chip(owner, pane, &harness, &account, app_t17_panes::CHIP_FRESH_SECONDS);
                     }
                     let summary = owner.as_ref().and_then(|o| {
-                        self.t17.chips.borrow().get(&app_t17_panes::chip_key(&o.session, pane)).map(|(_, v)| v.clone()).filter(|v| v["ok"] == true)
+                        self.t17
+                            .chips
+                            .borrow()
+                            .get(&app_t17_panes::chip_key(&o.session, pane))
+                            .map(|(_, v)| v.clone())
+                            .filter(|v| v["ok"] == true)
                     });
-                    let model = [field("model"), field("effort")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
-                    Some((harness, account, summary, model))
+                    let model = field("model");
+                    let effort = field("effort");
+                    let state = field("state");
+                    Some((harness, motor, account, summary, model, effort, state, guard))
                 })
                 .collect()
         };
         let digest: Vec<String> = ext
             .iter()
-            .map(|e| e.as_ref().map(|(h, a, s, m)| format!("{h}/{a}/{m}/{}", s.as_ref().map(|v| format!("{}{}{}", v["mcps"]["on"], v["mcps"]["total"], v["skills"]["on"])).unwrap_or_default())).unwrap_or_default())
+            .map(|e| {
+                e.as_ref()
+                    .map(|(h, mo, a, s, m, ef, st, g)| {
+                        format!(
+                            "{h}/{mo}/{a}/{m}/{ef}/{st}/{}/{}",
+                            s.as_ref()
+                                .map(|v| format!("{}{}{}", v["mcps"]["on"], v["mcps"]["total"], v["skills"]["on"]))
+                                .unwrap_or_default(),
+                            g.as_ref().map(Value::to_string).unwrap_or_default()
+                        )
+                    })
+                    .unwrap_or_default()
+            })
             .collect();
         let signature = format!("{chosen}|{records:?}|{extra:?}|{digest:?}");
-        // An open account list keeps its chip: a rebuild would take its anchor away.
+        // An open popover keeps its chip anchor.
         if *self.chat.chips.borrow() == signature || self.t17.chip_open.borrow().is_some() {
+            self.chat_sync_guard();
             return;
         }
         self.chat.chips.replace(signature);
+        {
         let Some(view) = &*self.chat.view.borrow() else { return };
-        for child in view.chips.children() {
-            view.chips.remove(&child);
+        for child in view.tabs.children() {
+            view.tabs.remove(&child);
         }
-        for child in view.meta.children() {
-            view.meta.remove(&child);
+        for child in view.model_box.children() {
+            view.model_box.remove(&child);
         }
-        // The header names the session and, in a split, the whole title of the pane read.
-        let session = self.chat_target();
-        let name = self.chat_title(&session);
+        for child in view.right_chip.children() {
+            view.right_chip.remove(&child);
+        }
+
+        let target_session = self.chat_target();
+        let name = self.chat_title(&target_session);
         view.title.set_text(&name);
         view.title.set_tooltip_text(Some(&name));
-        let whole = records
-            .iter()
-            .position(|(p, _, _)| *p == chosen)
-            .filter(|_| records.len() > 1)
-            .map(|n| {
-                let (title, account) = &extra[n];
-                if title.is_empty() { chip_detail(n + 1, &records[n].1, account) } else { format!("{} · {title}", n + 1) }
-            })
-            .unwrap_or_default();
-        view.split.set_text(&whole);
-        view.split.set_tooltip_text(Some(&whole));
-        view.split.set_visible(!whole.is_empty());
-        view.chips.set_visible(records.len() > 1);
-        view.meta.set_visible(false);
-        if records.is_empty() {
-            return;
-        }
-        // Pane chips only in a split: a lone pane is the session itself.
-        for (n, (pane, command, _)) in records.iter().enumerate().filter(|_| records.len() > 1) {
-            let (title, account) = &extra[n];
+        view.tabs_scroll.set_visible(!records.is_empty());
+        view.model_box.set_visible(false);
+        view.right_chip.set_visible(false);
+
+        let fg = self
+            .applied_theme
+            .borrow()
+            .as_ref()
+            .and_then(|t| t.values.get("fg").or_else(|| t.values.get("text")))
+            .and_then(Value::as_str)
+            .unwrap_or("#ECECEC")
+            .to_owned();
+
+        // Row 1: One tab per split (status dot + tool mark badge + full split title).
+        for (n, (pane, command, _)) in records.iter().enumerate() {
+            let (agent_title, account, dot_cls) = extra
+                .get(n)
+                .map(|(t, a, d)| (t.as_str(), a.as_str(), *d))
+                .unwrap_or(("", "", "idle"));
+            let motor_hint = ext
+                .get(n)
+                .and_then(|e| e.as_ref())
+                .map(|(_, mo, ..)| mo.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(command.as_str());
             let detail = chip_detail(n + 1, command, account);
-            let chip = gtk::Button::new();
-            // A number badge and one word for the pane, «1 Juna»; the whole title is
-            // in the header. Centered both ways.
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-            line.set_halign(gtk::Align::Center);
-            line.set_valign(gtk::Align::Center);
-            let num = gtk::Label::new(Some(&(n + 1).to_string()));
-            num.style_context().add_class("cv-num");
-            let head = gtk::Label::new(Some(&pane_word(title, command)));
-            head.style_context().add_class("cv-chip-title");
-            head.set_ellipsize(pango::EllipsizeMode::End);
-            line.pack_start(&num, false, false, 0);
-            line.pack_start(&head, false, false, 0);
-            chip.add(&line);
-            chip.style_context().add_class("cv-chip");
+            let tab_title = if agent_title.is_empty() {
+                detail.clone()
+            } else {
+                agent_title.to_owned()
+            };
+
+            let tab = gtk::Button::new();
+            tab.style_context().add_class("cv-tab");
             if *pane == chosen {
-                chip.style_context().add_class("on");
+                tab.style_context().add_class("on");
             }
-            chip.set_can_focus(false);
-            let hint = if is_agent(command) { "Ver la conversación de este pane" } else { "Este pane no tiene un agente" };
-            let tip = if title.is_empty() { format!("{detail}\n{hint}") } else { format!("{title}\n{detail}\n{hint}") };
-            chip.set_tooltip_text(Some(&tip));
-            let (weak, pane) = (Rc::downgrade(self), pane.clone());
-            chip.connect_clicked(move |_| {
+            tab.set_relief(gtk::ReliefStyle::None);
+            tab.set_can_focus(false);
+
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+            row.set_valign(gtk::Align::Center);
+
+            // Status dot
+            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            dot.set_size_request(8, 8);
+            dot.set_valign(gtk::Align::Center);
+            dot.style_context().add_class("cv-dot");
+            dot.style_context().add_class(dot_cls);
+            row.pack_start(&dot, false, false, 0);
+
+            // Tool mark badge
+            let (glyph_txt, badge_color) = tool_mark(motor_hint);
+            let badge = gtk::EventBox::new();
+            badge.style_context().add_class("pp-logo");
+            badge.set_valign(gtk::Align::Center);
+            let prov = gtk::CssProvider::new();
+            if prov
+                .load_from_data(format!(".pp-logo{{background-color:{badge_color};}}").as_bytes())
+                .is_ok()
+            {
+                badge
+                    .style_context()
+                    .add_provider(&prov, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            }
+            let glyph = gtk::Label::new(Some(glyph_txt));
+            glyph.style_context().add_class("pp-logo-glyph");
+            glyph.set_halign(gtk::Align::Center);
+            glyph.set_valign(gtk::Align::Center);
+            badge.add(&glyph);
+            row.pack_start(&badge, false, false, 0);
+
+            // Full split title
+            let lbl = gtk::Label::new(Some(&tab_title));
+            lbl.style_context().add_class("cv-tab-title");
+            lbl.set_ellipsize(pango::EllipsizeMode::End);
+            lbl.set_max_width_chars(34);
+            lbl.set_xalign(0.0);
+            row.pack_start(&lbl, false, false, 0);
+
+            tab.add(&row);
+            let hint = if is_agent(command) {
+                "Ver la conversación de este split"
+            } else {
+                "Este split es una terminal sin agente"
+            };
+            let tip = if agent_title.is_empty() {
+                format!("{detail}\n{hint}")
+            } else {
+                format!("{agent_title}\n{detail}\n{hint}")
+            };
+            tab.set_tooltip_text(Some(&tip));
+            let (weak, pane_id) = (Rc::downgrade(self), pane.clone());
+            tab.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
-                    app.chat.pane.replace(pane.clone());
+                    app.chat.pane.replace(pane_id.clone());
                     app.chat_tick(true);
                 }
             });
-            view.chips.insert(&chip, -1);
+            view.tabs.pack_start(&tab, false, false, 0);
         }
-        // One MCP/skills chip, for the pane being read, after the pane chips; a click
-        // opens the terminal header's list (Cuenta · MCPs · Skills).
+        view.tabs.show_all();
+
+        // Row 2: Slim sub-bar left (model + effort + check) & right (unified 2B chip).
         let at = records.iter().position(|(p, _, _)| *p == chosen);
         if let (Some(n), Some(owner)) = (at, &owner)
-            && let Some((harness, account, summary, model)) = &ext[n]
+            && let Some((harness, motor, account, summary, model, effort, state, guard)) =
+                ext.get(n).and_then(|e| e.as_ref())
         {
-            // The app's line: model · person mark + account · the MCP/skills pill.
             if !model.is_empty() {
-                let m = gtk::Label::new(Some(model));
-                m.style_context().add_class("cv-meta");
-                view.meta.pack_start(&m, false, false, 0);
+                let sep = gtk::Separator::new(gtk::Orientation::Vertical);
+                sep.set_valign(gtk::Align::Center);
+                sep.set_size_request(1, 13);
+                view.model_box.pack_start(&sep, false, false, 0);
+
+                let (glyph_txt, badge_color) = tool_mark(if motor.is_empty() { harness } else { motor });
+                let badge = gtk::EventBox::new();
+                badge.style_context().add_class("pp-logo");
+                badge.set_valign(gtk::Align::Center);
+                let prov = gtk::CssProvider::new();
+                if prov
+                    .load_from_data(format!(".pp-logo{{background-color:{badge_color};}}").as_bytes())
+                    .is_ok()
+                {
+                    badge
+                        .style_context()
+                        .add_provider(&prov, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+                }
+                let glyph = gtk::Label::new(Some(glyph_txt));
+                glyph.style_context().add_class("pp-logo-glyph");
+                badge.add(&glyph);
+                view.model_box.pack_start(&badge, false, false, 0);
+
+                let esc = glib::markup_escape_text;
+                let m_lbl = gtk::Label::new(None);
+                m_lbl.style_context().add_class("cv-meta");
+                m_lbl.set_markup(&if effort.is_empty() {
+                    format!(
+                        "<span foreground=\"{fg}\" weight=\"bold\">{}</span>",
+                        esc(model)
+                    )
+                } else {
+                    format!(
+                        "<span foreground=\"{fg}\" weight=\"bold\">{}</span> <span foreground=\"#8A8F98\">{}</span>",
+                        esc(model),
+                        esc(effort)
+                    )
+                });
+                view.model_box.pack_start(&m_lbl, false, false, 0);
+
+                let (st_color, sym) = match state.as_str() {
+                    "verified" => ("#3fb950", "✓"),
+                    "changing" => ("#fbbf24", "⟳"),
+                    _ => ("#9CA3AF", "◌"),
+                };
+                let chk = gtk::Label::new(None);
+                chk.set_markup(&format!("<span foreground=\"{st_color}\" weight=\"bold\">{sym}</span>"));
+                view.model_box.pack_start(&chk, false, false, 0);
+                for child in view.model_box.children() {
+                    child.show_all();
+                }
+                view.model_box.set_visible(true);
             }
-            if let Some(a) = Some(account.as_str()).filter(|a| !a.is_empty() && *a != "unknown") {
-                let who = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-                who.set_margin_start(4);
-                let icon = gtk::Image::from_icon_name(Some("avatar-default-symbolic"), gtk::IconSize::Menu);
-                icon.set_pixel_size(11);
-                icon.style_context().add_class("cv-meta");
-                let l = gtk::Label::new(Some(a));
-                l.style_context().add_class("cv-meta");
-                who.pack_start(&icon, false, false, 0);
-                who.pack_start(&l, false, false, 0);
-                view.meta.pack_start(&who, false, false, 0);
-            }
-            let alias = Some(account.as_str()).filter(|a| !a.is_empty() && *a != "unknown" && matches!(harness.as_str(), "claude" | "codex" | "grok"));
-            let count = |v: &Value| v.as_u64().unwrap_or(0);
-            let (top, sub, down) = match summary {
-                Some(d) => (
-                    format!("{}/{} MCP", count(&d["mcps"]["on"]), count(&d["mcps"]["total"])),
-                    format!("{} skills", count(&d["skills"]["on"])),
-                    d["mcps"]["down"].as_array().map_or(0, Vec::len),
-                ),
-                None => ("MCPs".into(), "Skills".into(), 0),
-            };
-            let keys = gtk::Button::new();
-            let head = gtk::Label::new(None);
-            let esc = |t: &str| glib::markup_escape_text(t).to_string();
-            head.set_markup(&if down > 0 {
-                format!("⌁ {}  <span foreground=\"#F25F5C\" weight=\"bold\">⚠{down}</span>", esc(&top))
-            } else {
-                format!("⌁ {}", esc(&top))
+
+            let alias = Some(account.as_str()).filter(|a| {
+                !a.is_empty()
+                    && *a != "unknown"
+                    && matches!(harness.as_str(), "claude" | "codex" | "grok")
             });
-            head.style_context().add_class("cv-chip-title");
-            head.set_xalign(0.0);
-            let sub = gtk::Label::new(Some(&format!("✦ {sub}")));
-            sub.style_context().add_class("cv-chip-sub");
-            sub.set_xalign(0.0);
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            line.set_halign(gtk::Align::Center);
-            line.pack_start(&head, false, false, 0);
-            line.pack_start(&sub, false, false, 0);
-            keys.add(&line);
-            keys.style_context().add_class("cv-chip");
-            keys.style_context().add_class("cv-acct");
-            keys.set_can_focus(false);
-            keys.set_tooltip_text(Some("Cuenta, MCPs y skills de este pane"));
+            let chip = app_t17_panes::chip_button(
+                alias,
+                summary.as_ref(),
+                guard.as_ref(),
+                self.english.get(),
+                &fg,
+            );
+            chip.set_valign(gtk::Align::Center);
             let weak = Rc::downgrade(self);
             let owner_w = Rc::downgrade(owner);
-            let target = (records[n].0.clone(), harness.clone(), alias.unwrap_or_default().to_owned());
-            keys.connect_clicked(move |b| {
+            let pane_id = records.get(n).map(|r| r.0.clone()).unwrap_or_default();
+            let target = (pane_id, harness.clone(), alias.unwrap_or_default().to_owned());
+            chip.connect_clicked(move |b| {
                 if let (Some(app), Some(owner)) = (weak.upgrade(), owner_w.upgrade()) {
-                    app.chip_popover(b, &owner, &target.0, &target.1, &target.2);
+                    let g = app.pane_guard_health(&owner.session, &target.0);
+                    app.chip_popover(b, &owner, &target.0, &target.1, &target.2, g.as_ref());
                 }
             });
-            keys.set_margin_start(4);
-            view.meta.pack_start(&keys, false, false, 0);
-            // show_all() does nothing on a no_show_all widget: show its children.
-            for child in view.meta.children() {
+            view.right_chip.pack_start(&chip, false, false, 0);
+            for child in view.right_chip.children() {
                 child.show_all();
             }
-            view.meta.set_visible(true);
+            view.right_chip.set_visible(true);
         }
-        if records.len() > 1 {
-            for child in view.chips.children() {
-                child.show_all();
+        }
+        self.chat_sync_guard();
+    }
+
+    /// Syncs the 3E foldable pane guard inside the Chat view for the active chat pane.
+    pub(super) fn chat_sync_guard(self: &Rc<Self>) {
+        let session = self.chat_target();
+        let pane = {
+            let answered = self.chat.answered.borrow().clone();
+            if answered.starts_with('%') {
+                answered
+            } else {
+                let p = self.chat.pane.borrow().clone();
+                if p.starts_with('%') {
+                    p
+                } else {
+                    self.current_session()
+                        .and_then(|k| {
+                            self.t17
+                                .boxes
+                                .borrow()
+                                .get(&k)
+                                .and_then(|o| o.panes.borrow().iter().find(|p| p.active).map(|p| p.geometry.id.clone()))
+                        })
+                        .unwrap_or_default()
+                }
+            }
+        };
+        let fallback_title = self.chat_title(&session);
+        let guard_view = if !session.is_empty() && pane.starts_with('%') {
+            self.pane_guard_view(&session, &pane, &fallback_title)
+        } else {
+            None
+        };
+        let sig = guard_view
+            .as_ref()
+            .map(|v| {
+                format!(
+                    "{session}|{pane}|{:?}|{:?}|{}|{}|{}",
+                    v.mode,
+                    v.severity,
+                    v.is_sleep,
+                    v.tokens / 1_000,
+                    v.ignored_count
+                )
+            })
+            .unwrap_or_default();
+        if *self.chat.guard_sig.borrow() == sig {
+            return;
+        }
+        *self.chat.guard_sig.borrow_mut() = sig;
+
+        let (strip_slot, overlay, prev_veil) = {
+            let Some(view) = &*self.chat.view.borrow() else { return };
+            (
+                view.guard_strip.clone(),
+                view.overlay.clone(),
+                view.guard_veil.borrow_mut().take(),
+            )
+        };
+        for child in strip_slot.children() {
+            strip_slot.remove(&child);
+        }
+        if let Some(old_veil) = prev_veil {
+            overlay.remove(&old_veil);
+        }
+        strip_slot.set_visible(false);
+
+        let Some(v) = guard_view else { return };
+        match v.mode {
+            crate::feed::GuardMode::FoldedBar => {
+                let strip = self.build_guard_strip(&session, &pane, &v);
+                strip_slot.pack_start(&strip, false, false, 0);
+                strip.show_all();
+                strip_slot.set_visible(true);
+            }
+            crate::feed::GuardMode::ExpandedVeil => {
+                let veil = self.build_guard_veil(&session, &pane, &v);
+                veil.set_halign(gtk::Align::Fill);
+                veil.set_valign(gtk::Align::Fill);
+                overlay.add_overlay(&veil);
+                veil.show_all();
+                if let Some(view) = &*self.chat.view.borrow() {
+                    *view.guard_veil.borrow_mut() = Some(veil.upcast());
+                }
             }
         }
     }
@@ -995,5 +1316,42 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(save_image("data:text/plain;base64,aG9sYQ==").is_none());
         assert!(save_image("hola").is_none());
+    }
+
+    #[test]
+    fn clipboard_payload_honors_markdown_and_rendered_modes() {
+        let md = clipboard_payload(&json!({
+            "type": "copy",
+            "mode": "markdown",
+            "plain": "> Cita en **Markdown**",
+            "html": "<blockquote><p>Cita</p></blockquote>"
+        }))
+        .unwrap();
+        assert_eq!(md.0, "> Cita en **Markdown**");
+        assert!(md.1.is_none(), "markdown mode must strip HTML");
+
+        let rendered = clipboard_payload(&json!({
+            "type": "copy",
+            "mode": "rendered",
+            "plain": "Cita limpia",
+            "html": "<blockquote><p>Cita limpia</p></blockquote>"
+        }))
+        .unwrap();
+        assert_eq!(rendered.0, "Cita limpia");
+        assert_eq!(
+            rendered.1.as_deref(),
+            Some("<blockquote><p>Cita limpia</p></blockquote>")
+        );
+
+        assert!(clipboard_payload(&json!({"type": "copy", "mode": "markdown", "plain": ""})).is_none());
+    }
+
+    #[test]
+    fn md_style_defaults_to_lectura_and_accepts_all_five_presets() {
+        assert_eq!(valid_md_style(""), "lectura");
+        assert_eq!(valid_md_style("unknown"), "lectura");
+        for style in ["lectura", "documento", "terminal", "tarjetas", "denso"] {
+            assert_eq!(valid_md_style(style), style);
+        }
     }
 }

@@ -18,7 +18,6 @@ import '../car/car_mode.dart';
 import '../chat/pane_rows.dart';
 import '../chat/session_view.dart';
 import '../new_session/new_session.dart';
-import '../notifications/context_limit_dialog.dart';
 import '../projects/project_icons.dart';
 import '../sessions/sections.dart';
 import '../sessions/sessions_controller.dart';
@@ -65,8 +64,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
   Timer? _advance;
   bool _covered = false;
   String? _seenFor;
-  final Set<String> _handledContextAlerts = <String>{};
-  bool _contextDialogOpen = false;
 
   bool get _visible => _appVisible.value && !_covered;
 
@@ -117,7 +114,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
   void didPopNext() {
     _covered = false;
     _syncVisible();
-    _checkContextLimitAlerts();
   }
 
   void _syncVisible() {
@@ -141,55 +137,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
 
   void _onFeed() {
     _syncSeen(force: false);
-    _checkContextLimitAlerts();
-  }
-
-  void _checkContextLimitAlerts() {
-    if (!mounted || !_visible || _contextDialogOpen) return;
-    final List<ContextLimitAlert> alerts = _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[];
-    ContextLimitAlert? next;
-    for (final ContextLimitAlert a in alerts) {
-      if (!_handledContextAlerts.contains(a.key)) {
-        next = a;
-        break;
-      }
-    }
-    if (next == null) return;
-    _handledContextAlerts.add(next.key);
-    _contextDialogOpen = true;
-    unawaited(_presentContextLimitAlert(next));
-  }
-
-  Future<void> _presentContextLimitAlert(ContextLimitAlert alert) async {
-    try {
-      final ContextLimitChoice? choice = await showContextLimitDialog(context, alert: alert);
-      if (choice == null || !mounted) return;
-      final api = sl.get<Connection>().api;
-      if (api == null) return;
-      switch (choice) {
-        case ContextLimitChoice.restartCleanWithHandoff:
-          await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: true);
-          if (mounted) showWebToast(context, 'Handoff guardado y sesión reiniciada limpia');
-        case ContextLimitChoice.terminateWithHandoff:
-          await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: false);
-          if (mounted) showWebToast(context, 'Handoff guardado y agente terminado');
-        case ContextLimitChoice.exitAndCloseTerminal:
-          await api.exitPane(session: alert.session, pane: alert.pane, closeTerminal: true);
-          if (mounted) showWebToast(context, 'Sesión terminada y terminal cerrada');
-          _tabs.poke();
-        case ContextLimitChoice.ignoreThisPrompt:
-          await api.contextSnooze(session: alert.session, pane: alert.pane, mode: 'this_prompt');
-          if (mounted) showWebToast(context, 'Ignorado solo este prompt · volverá en el siguiente');
-      }
-      _feed.poke();
-    } catch (_) {
-      if (mounted) showWebToast(context, 'No se pudo completar la acción de handoff', error: true);
-    } finally {
-      _contextDialogOpen = false;
-      if (mounted) {
-        scheduleMicrotask(_checkContextLimitAlerts);
-      }
-    }
   }
 
   /// The session on screen is «seen» (`POST /session-seen`, like the web's
@@ -438,6 +385,12 @@ class _AppShellState extends State<AppShell> with RouteAware {
           agent: e == null ? '' : splitAgent(e, savedPanes[session] ?? _shell.pane),
           account: e == null ? '' : splitAccount(e, savedPanes[session] ?? _shell.pane),
           guardHealth: e == null ? const GuardHealth() : splitGuardHealth(e, savedPanes[session] ?? _shell.pane),
+          contextAlerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
+          contextWarnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
+          onGuardActionDone: () {
+            _feed.poke();
+            _tabs.poke();
+          },
           subtitle: queue
               ? <String>['Al día ${_catchUp.position}', ?split].join(' · ')
               : (model.isEmpty ? null : model),
@@ -484,212 +437,8 @@ class _StatusStrip extends StatelessWidget {
             return BannerStrip(text: e.userMessage, color: Orbita.waiting, onTap: feed.refresh);
           },
         ),
-        _ContextWarningBanner(feed: feed),
         OutboxIndicator(outbox: sl.get<Outbox>(), onOpen: onOpen),
       ],
-    );
-  }
-}
-
-/// Persistent preventive banner shown at the top of the shell whenever any
-/// session has `>= 120k` tokens (amber) or `>= 200k` tokens (red, including
-/// after ignoring 1 prompt), with a 1-tap «Handoff ya» action.
-class _ContextWarningBanner extends StatefulWidget {
-  const _ContextWarningBanner({required this.feed});
-
-  final SessionsController feed;
-
-  @override
-  State<_ContextWarningBanner> createState() => _ContextWarningBannerState();
-}
-
-class _ContextWarningBannerState extends State<_ContextWarningBanner> {
-  bool _busy = false;
-  String? _confirmCloseKey;
-  Timer? _confirmResetTimer;
-
-  @override
-  void dispose() {
-    _confirmResetTimer?.cancel();
-    super.dispose();
-  }
-
-  void _disarmConfirm() {
-    _confirmResetTimer?.cancel();
-    _confirmResetTimer = null;
-    if (_confirmCloseKey != null) {
-      setState(() => _confirmCloseKey = null);
-    }
-  }
-
-  Future<void> _runHandoff(ContextLimitAlert warning) async {
-    if (_busy) return;
-    _disarmConfirm();
-    final api = sl.get<Connection>().api;
-    if (api == null) return;
-    setState(() => _busy = true);
-    try {
-      await api.handoffTerminate(session: warning.session, pane: warning.pane, reopen: true);
-      if (mounted) {
-        showWebToast(context, 'Handoff guardado y sesión reiniciada limpia');
-        widget.feed.poke();
-      }
-    } catch (_) {
-      if (mounted) showWebToast(context, 'No se pudo completar el handoff', error: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _runExitPane(ContextLimitAlert warning, {required bool closeTerminal}) async {
-    if (_busy) return;
-    _disarmConfirm();
-    final api = sl.get<Connection>().api;
-    if (api == null) return;
-    setState(() => _busy = true);
-    try {
-      await api.exitPane(session: warning.session, pane: warning.pane, closeTerminal: closeTerminal);
-      if (mounted) {
-        showWebToast(
-          context,
-          closeTerminal ? 'Sesión terminada y terminal cerrada' : 'Sesión terminada · terminal libre',
-        );
-        widget.feed.poke();
-      }
-    } catch (_) {
-      if (mounted) {
-        showWebToast(
-          context,
-          closeTerminal ? 'No se pudo cerrar la terminal' : 'No se pudo terminar la sesión',
-          error: true,
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  void _onTapCloseTerminal(ContextLimitAlert warning) {
-    final String key = '${warning.session}|${warning.pane}';
-    if (_confirmCloseKey == key) {
-      unawaited(_runExitPane(warning, closeTerminal: true));
-      return;
-    }
-    setState(() => _confirmCloseKey = key);
-    _confirmResetTimer?.cancel();
-    _confirmResetTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted) setState(() => _confirmCloseKey = null);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.feed,
-      builder: (BuildContext context, Widget? _) {
-        final List<ContextLimitAlert> warnings =
-            widget.feed.feed?.contextWarnings ?? const <ContextLimitAlert>[];
-        if (warnings.isEmpty) return const SizedBox.shrink();
-        final ContextLimitAlert top = warnings.first;
-        final bool urgent = top.isHighOrCritical;
-        final Color accent = urgent ? Orbita.err : Orbita.waiting;
-        final int tokK = top.tokens ~/ 1000;
-        final double mult = top.effectiveMultiplier;
-        final String extra = warnings.length > 1 ? ' (+${warnings.length - 1})' : '';
-        final String msg = urgent
-            ? '${top.project} · ${tokK}k tok (~${mult.toStringAsFixed(1)}×)$extra · volverá en tu próximo prompt'
-            : '${top.project} · ${tokK}k tok (~${mult.toStringAsFixed(1)}×)$extra · haz Handoff antes de 200k';
-        final bool armed = _confirmCloseKey == '${top.session}|${top.pane}';
-        return Container(
-          key: const ValueKey<String>('ctx-warning-banner'),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: accent.withValues(alpha: 0.14),
-            border: Border(bottom: BorderSide(color: accent, width: 1.5)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                msg,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: Orbita.mono,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: accent,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: <Widget>[
-                  WebButton(
-                    key: const ValueKey<String>('ctx-warning-handoff'),
-                    radius: 7,
-                    lip: 1,
-                    minHeight: 30,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    face: accent,
-                    ink: Orbita.bg,
-                    onTap: _busy ? null : () => unawaited(_runHandoff(top)),
-                    child: Text(
-                      _busy ? '…' : 'Handoff ya',
-                      style: const TextStyle(
-                        fontFamily: Orbita.mono,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                        color: Orbita.bg,
-                      ),
-                    ),
-                  ),
-                  WebButton(
-                    key: const ValueKey<String>('ctx-warning-exit'),
-                    radius: 7,
-                    lip: 1,
-                    minHeight: 30,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    face: Orbita.panel,
-                    ink: Orbita.text,
-                    onTap: _busy ? null : () => unawaited(_runExitPane(top, closeTerminal: false)),
-                    child: const Text(
-                      'Terminar sesión',
-                      style: TextStyle(
-                        fontFamily: Orbita.mono,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: Orbita.text,
-                      ),
-                    ),
-                  ),
-                  WebButton(
-                    key: const ValueKey<String>('ctx-warning-exit-close'),
-                    radius: 7,
-                    lip: 1,
-                    minHeight: 30,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    face: armed ? Orbita.err : Orbita.panel,
-                    ink: armed ? Orbita.bg : Orbita.err,
-                    onTap: _busy ? null : () => _onTapCloseTerminal(top),
-                    child: Text(
-                      armed ? '¿Cerrar terminal? Confirmar' : 'Terminar sesión y cerrar terminal',
-                      style: TextStyle(
-                        fontFamily: Orbita.mono,
-                        fontSize: 10.5,
-                        fontWeight: armed ? FontWeight.w800 : FontWeight.w700,
-                        color: armed ? Orbita.bg : Orbita.err,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

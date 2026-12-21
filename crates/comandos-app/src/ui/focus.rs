@@ -376,6 +376,7 @@ mod tests {
             account: "main".into(),
             account_label: String::new(),
             reply: reply.into(),
+            guard_health: None,
         }
     }
     fn entry(session: &str, state: FeedState, unread: bool, panes: Vec<PaneFeed>) -> FeedEntry {

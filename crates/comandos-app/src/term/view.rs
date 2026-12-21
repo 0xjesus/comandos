@@ -72,6 +72,7 @@ struct Model {
     font_scale: f64,
     opacity: f64,
     padding: f64,
+    tmux_style: super::tiles::TmuxStyle,
     preferences: Value,
     settle: Settle,
     respawn_at: Option<u64>,
@@ -237,6 +238,7 @@ struct FrameLook {
     area: (i32, i32),
     geom: CellGeom,
     opacity: f64,
+    tmux_style: super::tiles::TmuxStyle,
     palette: Palette,
     tiles: Vec<super::tiles::Tile>,
     maps: Vec<(super::noise::Region, Vec<Option<u16>>)>,
@@ -528,6 +530,12 @@ impl TermView {
                 font_scale: 1.,
                 opacity: 1.,
                 padding: 10.,
+                tmux_style: super::tiles::TmuxStyle::parse(
+                    preferences
+                        .get("tmux_style")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                ),
                 preferences,
                 settle: Settle::new(SETTLE_QUIET_MS, SETTLE_CAP_MS, 0),
                 respawn_at: None,
@@ -915,7 +923,24 @@ impl TermView {
         }
     }
     pub fn set_preferences(&self, prefs: &Value) {
-        self.inner.model.borrow_mut().preferences = prefs.clone();
+        {
+            let mut m = self.inner.model.borrow_mut();
+            m.preferences = prefs.clone();
+            if let Some(style) = prefs.get("tmux_style").and_then(Value::as_str) {
+                m.tmux_style = super::tiles::TmuxStyle::parse(style);
+            }
+        }
+        self.inner.configure_font();
+        self.inner.allocate();
+    }
+    pub fn set_tmux_style(&self, style: super::tiles::TmuxStyle) {
+        {
+            let mut m = self.inner.model.borrow_mut();
+            m.tmux_style = style;
+            if let Some(obj) = m.preferences.as_object_mut() {
+                obj.insert("tmux_style".into(), serde_json::json!(style.key()));
+            }
+        }
         self.inner.configure_font();
         self.inner.allocate();
     }
@@ -957,19 +982,20 @@ impl Inner {
         let layout = self.area.create_pango_layout(Some("M"));
         layout.set_font_description(Some(&font));
         let (width, height) = layout.pixel_size();
-        let line_scale = 1.2; // cc-app TERM_LINE_SCALE, not a preference.
+        let style_spec = m.tmux_style.spec();
+        let line_scale = style_spec.line_scale;
         m.font = font;
         self.painter.borrow_mut().take();
         m.geom.cell_w = f64::from(width.max(1));
         m.geom.cell_h = (f64::from(height.max(1)) * line_scale).ceil();
         m.geom.font_size = size * 96. / 72.;
         m.geom.dpr = f64::from(self.area.scale_factor().max(1));
-        m.padding = m
+        let base_padding = m
             .preferences
             .get("terminal_padding")
             .and_then(Value::as_f64)
-            .unwrap_or(8.)
-            .clamp(0., 40.);
+            .unwrap_or(8.);
+        m.padding = (base_padding + style_spec.padding_bonus).clamp(0., 40.);
         m.base_x = m.padding + 2.;
         m.geom.origin_x = m.base_x;
         // A classic attach starts with tmux's border line, and the pane's
@@ -989,6 +1015,8 @@ impl Inner {
         m.cursor_shape = match m.preferences.get("cursor_shape").and_then(Value::as_str) {
             Some("ibeam") => CursorShape::Beam,
             Some("underline") => CursorShape::Underline,
+            Some("block") => CursorShape::Block,
+            _ if style_spec.prefer_beam_cursor => CursorShape::Beam,
             _ => CursorShape::Block,
         };
         self.redraw();
@@ -3770,7 +3798,7 @@ impl Inner {
     }
     /// The solid tile behind the loaded pane: its header row and its text,
     /// with the same margins a tile found on a tmux picture gets.
-    fn native_tile(m: &Model, width: f64) -> Option<((f64, f64, f64, f64), [u8; 3])> {
+    fn native_tile(m: &Model, width: f64) -> Option<((f64, f64, f64, f64), [u8; 3], bool, (u16, u16))> {
         let p = m.loaded.filter(|_| m.control.is_some())?;
         let (cell_w, cell_h, ox, oy) = (m.geom.cell_w, m.geom.cell_h, m.geom.origin_x, m.geom.origin_y);
         let (x0, x1) = (ox, ox + f64::from(p.width) * cell_w);
@@ -3780,14 +3808,15 @@ impl Inner {
         let top = if p.top <= 1 { y0 - 2. } else { y0 + 3. };
         let bot = if p.top + p.height >= m.window_cells.1 { y1 + 2. } else { y1 - 3. };
         let (l, r, top) = (l.max(2.), r.min(width - 2.), top.max(2.));
+        let active = m.slots.is_empty() || m.key_pane == Some(p.id);
         let rgb = Self::tile_rgb(m, p.id);
-        Some(((l, top, (r - l).max(0.), (bot - top).max(0.)), rgb))
+        Some(((l, top, (r - l).max(0.), (bot - top).max(0.)), rgb, active, (p.width, p.height)))
     }
     /// The pane with the keys is a shade lighter than the others.
     fn tile_rgb(m: &Model, pane: u32) -> [u8; 3] {
         let (fg, bg) = (m.engine.palette().fg, m.engine.palette().bg);
         let active = m.slots.is_empty() || m.key_pane == Some(pane);
-        mix(bg, fg, if active { 0.07 } else { 0.035 })
+        m.tmux_style.tile_rgb(bg, fg, active)
     }
     /// Paints a window of several panes: each one with its own engine, inside
     /// its own rectangle, and thin lines where tmux keeps a column between two.
@@ -4122,6 +4151,7 @@ impl Inner {
             area: (self.area.allocated_width(), self.area.allocated_height()),
             geom: m.geom,
             opacity: m.opacity,
+            tmux_style: m.tmux_style,
             palette: m.engine.palette().clone(),
             tiles,
             maps,
@@ -4178,7 +4208,8 @@ impl Inner {
             (x0, oy + f64::from(r.top) * cell_h, x1 - x0, f64::from(r.height) * cell_h)
         };
         // Losas: one tile per tmux pane, found on this very frame.
-        let tile_rects: Vec<((f64, f64, f64, f64), [u8; 3])> = {
+        let style_spec = look.tmux_style.spec();
+        let tile_rects: Vec<((f64, f64, f64, f64), [u8; 3], bool, (u16, u16))> = {
             let (cols, rows) = m.engine.size();
             let bottom = rows.saturating_sub(m.status_rows);
             let (fg, bg) = (m.engine.palette().fg, m.engine.palette().bg);
@@ -4194,24 +4225,112 @@ impl Inner {
                     let top = if t.top == 0 { y0 - 2. } else { y0 + 3. };
                     let bot = if t.top.saturating_add(t.height) >= bottom { y1 + 2. } else { y1 - 3. };
                     let (l, r) = (l.max(2.), r.min(width - 2.));
-                    let rgb = mix(bg, fg, if t.active { 0.07 } else { 0.035 });
-                    ((l, top.max(2.), (r - l).max(0.), (bot - top.max(2.)).max(0.)), rgb)
+                    let rgb = look.tmux_style.tile_rgb(bg, fg, t.active);
+                    (
+                        (l, top.max(2.), (r - l).max(0.), (bot - top.max(2.)).max(0.)),
+                        rgb,
+                        t.active,
+                        (t.width, t.height),
+                    )
                 })
                 .collect()
         };
         // A pane the app draws itself has no border cells to find: its
         // tile comes from where tmux says the pane is.
         let mut tile_rects = tile_rects;
-        if let Some((rect, rgb)) = Self::native_tile(m, width) {
-            tile_rects.push((rect, rgb));
+        if let Some(native) = Self::native_tile(m, width) {
+            tile_rects.push(native);
         }
         // Tiles are solid: letters never show the window behind, and empty
-        // rows look the same as rows with text (no stripes that move with
-        // the output). The window's transparency stays in the gaps.
-        for ((x, y, w, h), rgb) in &tile_rects {
-            rounded_rect(context, *x, *y, *w, *h, 7.);
-            color(context, *rgb);
+        // rows look the same as rows with text. Style presets add crisp borders,
+        // subtle focus glow, editorial top accent, or discreet bottom strip.
+        let brand = super::tiles::ACTIVE[0];
+        let fg_rgb = m.engine.palette().fg;
+        for &((x, y, w, h), rgb, active, (tc, tr)) in &tile_rects {
+            if w <= 2. || h <= 2. {
+                continue;
+            }
+            if active && style_spec.focus_glow_alpha > 0.0 {
+                rounded_rect(context, x - 1., y - 1., w + 2., h + 2., style_spec.corner_radius + 1.);
+                context.set_source_rgba(
+                    f64::from(brand[0]) / 255.,
+                    f64::from(brand[1]) / 255.,
+                    f64::from(brand[2]) / 255.,
+                    style_spec.focus_glow_alpha,
+                );
+                context.set_line_width(3.0);
+                let _ = context.stroke();
+            }
+            rounded_rect(context, x, y, w, h, style_spec.corner_radius);
+            color(context, rgb);
             let _ = context.fill();
+            if style_spec.top_accent_px > 0.0 && active {
+                let _ = context.save();
+                rounded_rect(context, x, y, w, h, style_spec.corner_radius);
+                context.clip();
+                context.set_source_rgba(
+                    f64::from(brand[0]) / 255.,
+                    f64::from(brand[1]) / 255.,
+                    f64::from(brand[2]) / 255.,
+                    0.85,
+                );
+                context.rectangle(x, y, w, style_spec.top_accent_px);
+                let _ = context.fill();
+                let _ = context.restore();
+            }
+            if style_spec.bottom_strip && h > 42. {
+                let strip_h = 18.0;
+                let _ = context.save();
+                rounded_rect(context, x, y, w, h, style_spec.corner_radius);
+                context.clip();
+                let strip_rgb = mix(rgb, m.engine.palette().bg, 0.35);
+                color(context, strip_rgb);
+                context.rectangle(x, y + h - strip_h, w, strip_h);
+                let _ = context.fill();
+                context.set_source_rgba(
+                    f64::from(fg_rgb[0]) / 255.,
+                    f64::from(fg_rgb[1]) / 255.,
+                    f64::from(fg_rgb[2]) / 255.,
+                    0.12,
+                );
+                context.rectangle(x, y + h - strip_h, w, 1.0);
+                let _ = context.fill();
+                context.select_font_face("Ubuntu Sans Mono", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+                context.set_font_size(10.0);
+                context.set_source_rgba(
+                    f64::from(fg_rgb[0]) / 255.,
+                    f64::from(fg_rgb[1]) / 255.,
+                    f64::from(fg_rgb[2]) / 255.,
+                    if active { 0.52 } else { 0.32 },
+                );
+                let status = format!(
+                    "{tc}x{tr} · {}",
+                    if active { "activo" } else { "inactivo" }
+                );
+                context.move_to(x + 10., y + h - 5.);
+                let _ = context.show_text(&status);
+                let _ = context.restore();
+            }
+            if style_spec.border_width > 0.0 {
+                rounded_rect(context, x + 0.5, y + 0.5, (w - 1.).max(0.), (h - 1.).max(0.), style_spec.corner_radius);
+                if active {
+                    context.set_source_rgba(
+                        f64::from(brand[0]) / 255.,
+                        f64::from(brand[1]) / 255.,
+                        f64::from(brand[2]) / 255.,
+                        style_spec.border_alpha_active,
+                    );
+                } else {
+                    context.set_source_rgba(
+                        f64::from(fg_rgb[0]) / 255.,
+                        f64::from(fg_rgb[1]) / 255.,
+                        f64::from(fg_rgb[2]) / 255.,
+                        style_spec.border_alpha_inactive,
+                    );
+                }
+                context.set_line_width(style_spec.border_width);
+                let _ = context.stroke();
+            }
         }
         let hide_borders = !look.tiles.is_empty();
         // Without tiles, rows moved by the noise filter need their own solid
@@ -4242,7 +4361,7 @@ impl Inner {
                 if hide_borders && is_border_op(op) {
                     continue;
                 }
-                paint_op(context, text_painter, &m.geom, op);
+                paint_styled_op(context, text_painter, &m.geom, op, look.tmux_style, fg_rgb);
             }
         }
         let _ = context.restore();
@@ -4264,7 +4383,7 @@ impl Inner {
                 }
                 context.translate(0., (f64::from(shown) - grid as f64) * cell_h);
                 for op in row_ops {
-                    paint_op(context, text_painter, &m.geom, op);
+                    paint_styled_op(context, text_painter, &m.geom, op, look.tmux_style, fg_rgb);
                 }
                 let _ = context.restore();
             }
@@ -4505,8 +4624,8 @@ impl Inner {
             );
             let under = tile_rects
                 .iter()
-                .find(|((tx, ty, tw, th), _)| x >= *tx && x < tx + tw && y >= *ty && y < ty + th)
-                .map_or(m.engine.palette().bg, |(_, rgb)| *rgb);
+                .find(|((tx, ty, tw, th), _, _, _)| x >= *tx && x < tx + tw && y >= *ty && y < ty + th)
+                .map_or(m.engine.palette().bg, |(_, rgb, _, _)| *rgb);
             let ops = m.frame.row_ops(usize::from(row));
             // Reversed, the cell's background is the colour its text has.
             let cell_y = oy + f64::from(row) * cell_h;
@@ -4892,6 +5011,55 @@ impl TextPainter {
             let _ = context.show_glyphs(&self.glyphs);
         }
         Some(true)
+    }
+}
+
+fn paint_styled_op(
+    context: &cairo::Context,
+    text_painter: &mut TextPainter,
+    g: &CellGeom,
+    op: &PaintOp,
+    style: super::tiles::TmuxStyle,
+    fg_rgb: [u8; 3],
+) {
+    if style.spec().soften_ansi <= 0.0 {
+        paint_op(context, text_painter, g, op);
+        return;
+    }
+    match op {
+        PaintOp::Text { col, x, y, cells, text, rgb, bold, italic } => {
+            let adjusted = PaintOp::Text {
+                col: *col,
+                x: *x,
+                y: *y,
+                cells: *cells,
+                text: text.clone(),
+                rgb: style.adjust_fg(*rgb, fg_rgb),
+                bold: *bold,
+                italic: *italic,
+            };
+            paint_op(context, text_painter, g, &adjusted);
+        }
+        PaintOp::Glyph { x, y, ops, rgb } => {
+            let adjusted = PaintOp::Glyph {
+                x: *x,
+                y: *y,
+                ops: ops.clone(),
+                rgb: style.adjust_fg(*rgb, fg_rgb),
+            };
+            paint_op(context, text_painter, g, &adjusted);
+        }
+        PaintOp::Line { x, y, w, rgb, kind } => {
+            let adjusted = PaintOp::Line {
+                x: *x,
+                y: *y,
+                w: *w,
+                rgb: style.adjust_fg(*rgb, fg_rgb),
+                kind: *kind,
+            };
+            paint_op(context, text_painter, g, &adjusted);
+        }
+        PaintOp::Rect { .. } => paint_op(context, text_painter, g, op),
     }
 }
 
