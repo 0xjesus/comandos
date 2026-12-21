@@ -53,6 +53,7 @@ pub enum ContextGuardRoute {
     ContextSnooze,
     ContextPrompt,
     CloseShellOnly,
+    CleanupStaleAi,
 }
 
 pub const ROUTES: &[Entry] = &[
@@ -81,7 +82,33 @@ pub const ROUTES: &[Entry] = &[
         key: Key::Path("/api/sessions/close-shell-only"),
         route: NativeRoute::ContextGuard(ContextGuardRoute::CloseShellOnly),
     },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/sessions/cleanup-stale-ai"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::CleanupStaleAi),
+    },
 ];
+
+/// Claude prompt cache TTL is 5 minutes; sessions >= 110k idle >= 5m pay full cache_write on resume.
+const COLD_CACHE_MIN_TOKENS: u64 = 110_000;
+const COLD_CACHE_IDLE_SECS: u64 = 300;
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn file_mtime_secs(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
 
 /// Minimum interval between on-poll context checks.
 const POLL_MIN_INTERVAL: Duration = Duration::from_secs(5);
@@ -202,6 +229,7 @@ struct PaneRecord {
     tokens: u64,
     warn_threshold: u64,
     popup_threshold: u64,
+    last_activity_secs: u64,
     prompt_seq: u64,
     ignored_prompt_seq: u64,
     alerted_prompt_seq: u64,
@@ -210,6 +238,15 @@ struct PaneRecord {
 }
 
 impl PaneRecord {
+    fn is_cold_cache(&self, now_secs: u64) -> (bool, u64) {
+        let idle_secs = now_secs.saturating_sub(self.last_activity_secs);
+        let idle_minutes = idle_secs / 60;
+        let cold = self.harness == "claude"
+            && self.tokens >= COLD_CACHE_MIN_TOKENS
+            && self.last_activity_secs > 0
+            && idle_secs >= COLD_CACHE_IDLE_SECS;
+        (cold, idle_minutes)
+    }
     fn build_alert(&self, seq: u64) -> ContextLimitAlert {
         let severity = compute_severity(self.tokens, self.popup_threshold, self.ignored_count);
         let event_id = format!("ctx-{}-{}-p{seq}", self.session, self.pane);
@@ -266,6 +303,7 @@ impl ContextGuardState {
             tokens: 0,
             warn_threshold: DEFAULT_WARN_TOKENS,
             popup_threshold: DEFAULT_POPUP_TOKENS,
+            last_activity_secs: 0,
             prompt_seq: 1,
             ignored_prompt_seq: 0,
             alerted_prompt_seq: 0,
@@ -360,6 +398,32 @@ impl ContextGuardState {
         warn_threshold: u64,
         popup_threshold: u64,
     ) -> Option<ContextLimitAlert> {
+        self.observe_pane_with_activity(
+            session,
+            pane,
+            project,
+            harness,
+            model,
+            tokens,
+            warn_threshold,
+            popup_threshold,
+            now_epoch_secs(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_pane_with_activity(
+        &self,
+        session: &str,
+        pane: &str,
+        project: &str,
+        harness: &str,
+        model: &str,
+        tokens: u64,
+        warn_threshold: u64,
+        popup_threshold: u64,
+        last_activity_secs: u64,
+    ) -> Option<ContextLimitAlert> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let key = (session.to_owned(), pane.to_owned());
         let clean_project = if project.is_empty() {
@@ -376,6 +440,7 @@ impl ContextGuardState {
             tokens: 0,
             warn_threshold,
             popup_threshold,
+            last_activity_secs,
             prompt_seq: 0,
             ignored_prompt_seq: 0,
             alerted_prompt_seq: 0,
@@ -393,6 +458,9 @@ impl ContextGuardState {
         rec.warn_threshold = warn_threshold;
         rec.popup_threshold = popup_threshold;
         rec.tokens = tokens;
+        if last_activity_secs > 0 {
+            rec.last_activity_secs = last_activity_secs;
+        }
 
         if tokens < popup_threshold {
             rec.active_alert = None;
@@ -501,6 +569,52 @@ impl ContextGuardState {
             .map(|(k, r)| (k.clone(), (r.tokens, r.warn_threshold, r.popup_threshold)))
             .collect()
     }
+
+    /// Rich snapshot including passive Claude cold-cache state:
+    /// `(tokens, warn_threshold, popup_threshold, cold_cache, idle_minutes)`.
+    pub fn health_snapshot(&self, now_secs: u64) -> HashMap<(String, String), (u64, u64, u64, bool, u64)> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .panes
+            .iter()
+            .map(|(k, r)| {
+                let (cold, idle_min) = r.is_cold_cache(now_secs);
+                (k.clone(), (r.tokens, r.warn_threshold, r.popup_threshold, cold, idle_min))
+            })
+            .collect()
+    }
+
+    /// Lists stale expensive AI panes (`tokens >= min_tokens` AND `idle >= min_idle_secs`).
+    pub fn stale_candidates(&self, min_tokens: u64, min_idle_secs: u64, now_secs: u64) -> Vec<Value> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<(u64, Value)> = inner
+            .panes
+            .values()
+            .filter(|r| {
+                r.tokens >= min_tokens
+                    && r.last_activity_secs > 0
+                    && now_secs.saturating_sub(r.last_activity_secs) >= min_idle_secs
+            })
+            .map(|r| {
+                let (cold, idle_min) = r.is_cold_cache(now_secs);
+                (
+                    r.tokens,
+                    json!({
+                        "session": r.session,
+                        "pane": r.pane,
+                        "project": r.project,
+                        "harness": r.harness,
+                        "model": r.model,
+                        "tokens": r.tokens,
+                        "idleMinutes": idle_min,
+                        "coldCache": cold,
+                    }),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        out.into_iter().map(|(_, v)| v).collect()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -516,6 +630,8 @@ pub struct GuardHealth {
     pub sleep_active: bool,
     pub tokens: u64,
     pub hub_active: bool,
+    pub cold_cache: bool,
+    pub idle_minutes: u64,
     pub label: String,
 }
 
@@ -537,9 +653,29 @@ impl GuardHealth {
         sleep_active: bool,
         hub_active: bool,
     ) -> Self {
+        Self::compute_with_cache(
+            tokens,
+            warn_threshold,
+            popup_threshold,
+            sleep_active,
+            hub_active,
+            false,
+            0,
+        )
+    }
+
+    pub fn compute_with_cache(
+        tokens: u64,
+        warn_threshold: u64,
+        popup_threshold: u64,
+        sleep_active: bool,
+        hub_active: bool,
+        cold_cache: bool,
+        idle_minutes: u64,
+    ) -> Self {
         let status = if sleep_active || tokens >= popup_threshold {
             "danger"
-        } else if tokens >= warn_threshold {
+        } else if tokens >= warn_threshold || cold_cache {
             "warn"
         } else {
             "ok"
@@ -548,7 +684,9 @@ impl GuardHealth {
             "sleep".to_owned()
         } else if tokens >= 1_000 {
             let k = tokens / 1_000;
-            if status == "ok" {
+            if cold_cache {
+                format!("{k}k · frío {idle_minutes}m")
+            } else if status == "ok" {
                 format!("OK {k}k")
             } else {
                 format!("{k}k")
@@ -561,6 +699,8 @@ impl GuardHealth {
             sleep_active,
             tokens,
             hub_active,
+            cold_cache,
+            idle_minutes,
             label,
         }
     }
@@ -571,6 +711,8 @@ impl GuardHealth {
             "sleepActive": self.sleep_active,
             "tokens": self.tokens,
             "hubActive": self.hub_active,
+            "coldCache": self.cold_cache,
+            "idleMinutes": self.idle_minutes,
             "label": self.label,
         })
     }
@@ -873,23 +1015,91 @@ fn read_tail_string(path: &Path, max_bytes: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Reads the live context token count for a pane from its transcript / session store.
-pub fn read_pane_context_tokens(
+/// Reads Gemini CLI session JSON (`~/.gemini/tmp/*/chats/session-*.json`) and returns
+/// the latest turn's `tokens.input` (or `tokens.total`) plus file mtime.
+fn read_gemini_session_tokens(home: &Path, sid: &str, direct_path: Option<&Path>) -> Option<(u64, u64)> {
+    let parse_file = |path: &Path| -> Option<(u64, u64)> {
+        let meta = fs::metadata(path).ok()?;
+        if meta.len() > 16 * 1024 * 1024 {
+            return None;
+        }
+        let mtime = file_mtime_secs(path).unwrap_or_else(now_epoch_secs);
+        let raw = fs::read_to_string(path).ok()?;
+        if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            return extract_jsonl_context_tokens(&raw).map(|t| (t, mtime));
+        }
+        let doc: Value = serde_json::from_str(&raw).ok()?;
+        let msgs = doc.get("messages")?.as_array()?;
+        for msg in msgs.iter().rev() {
+            if let Some(toks) = msg.get("tokens").and_then(Value::as_object) {
+                let input = toks.get("input").and_then(Value::as_u64).unwrap_or(0);
+                if input > 0 {
+                    return Some((input, mtime));
+                }
+                let total = toks.get("total").and_then(Value::as_u64).unwrap_or(0);
+                if total > 0 {
+                    return Some((total, mtime));
+                }
+            }
+        }
+        None
+    };
+
+    if let Some(p) = direct_path
+        && p.is_file()
+    {
+        return parse_file(p);
+    }
+    let tmp_root = home.join(".gemini/tmp");
+    let entries = fs::read_dir(&tmp_root).ok()?;
+    let mut best: Option<(u64, PathBuf)> = None;
+    for proj in entries.flatten() {
+        let chats = proj.path().join("chats");
+        let Ok(files) = fs::read_dir(&chats) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let p = f.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.starts_with("session-") || !name.ends_with(".json") {
+                continue;
+            }
+            if !sid.is_empty() && !name.contains(sid) {
+                continue;
+            }
+            let mtime = file_mtime_secs(&p).unwrap_or(0);
+            if best.as_ref().is_none_or(|(b, _)| mtime > *b) {
+                best = Some((mtime, p));
+            }
+        }
+    }
+    best.and_then(|(_, p)| parse_file(&p))
+}
+
+/// Reads live context token count AND last-activity epoch seconds (`mtime`) for a pane.
+pub fn read_pane_context_tokens_and_mtime(
     home: &Path,
     proc_root: &Path,
     harness: &str,
     source: &str,
     card: &Map<String, Value>,
-) -> Option<u64> {
-    // Direct transcriptPath on card (or resolved by source)
+) -> Option<(u64, u64)> {
     if let Some(tp) = card
         .get("transcriptPath")
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty())
     {
         let path = Path::new(tp);
-        if path.is_file() && tp.ends_with(".jsonl") {
-            return read_jsonl_tokens_progressive(path);
+        if path.is_file() {
+            if tp.ends_with(".jsonl") {
+                let t = read_jsonl_tokens_progressive(path)?;
+                return Some((t, file_mtime_secs(path).unwrap_or_else(now_epoch_secs)));
+            }
+            if source == "gemini_jsonl" && tp.ends_with(".json") {
+                return read_gemini_session_tokens(home, "", Some(path));
+            }
         }
     }
     let sid = card
@@ -910,11 +1120,13 @@ pub fn read_pane_context_tokens(
                 return None;
             }
             let path = find_claude_transcript(home, cwd, account, sid)?;
-            read_jsonl_tokens_progressive(&path)
+            let t = read_jsonl_tokens_progressive(&path)?;
+            Some((t, file_mtime_secs(&path).unwrap_or_else(now_epoch_secs)))
         }
         "codex_rollout" => {
             let path = find_codex_rollout(home, sid)?;
-            read_jsonl_tokens_progressive(&path)
+            let t = read_jsonl_tokens_progressive(&path)?;
+            Some((t, file_mtime_secs(&path).unwrap_or_else(now_epoch_secs)))
         }
         "agy_sqlite" => {
             if sid.is_empty() || sid.contains(['/', '\\']) || sid.contains("..") {
@@ -925,16 +1137,20 @@ pub fn read_pane_context_tokens(
                 .join(sid)
                 .join(".system_generated/logs/transcript.jsonl");
             if transcript.is_file() {
-                return read_jsonl_tokens_progressive(&transcript);
+                let t = read_jsonl_tokens_progressive(&transcript)?;
+                return Some((t, file_mtime_secs(&transcript).unwrap_or_else(now_epoch_secs)));
             }
             None
         }
-        "grok_jsonl" => read_grok_tokens(home, sid),
+        "gemini_jsonl" => read_gemini_session_tokens(home, sid, None),
+        "grok_jsonl" => read_grok_tokens(home, sid).map(|t| (t, now_epoch_secs())),
         "omp_jsonl" | "muse_jsonl" => {
             if let Some(chat_sources::Source::File(path)) =
                 chat_sources::locate(home, proc_root, card)
             {
-                return read_jsonl_tokens_progressive(Path::new(&path));
+                let p = Path::new(&path);
+                let t = read_jsonl_tokens_progressive(p)?;
+                return Some((t, file_mtime_secs(p).unwrap_or_else(now_epoch_secs)));
             }
             None
         }
@@ -942,7 +1158,9 @@ pub fn read_pane_context_tokens(
             if let Some(chat_sources::Source::OpenCode { db, session }) =
                 chat_sources::locate(home, proc_root, card)
             {
-                return read_opencode_tokens(Path::new(&db), &session);
+                let p = Path::new(&db);
+                let t = read_opencode_tokens(p, &session)?;
+                return Some((t, file_mtime_secs(p).unwrap_or_else(now_epoch_secs)));
             }
             None
         }
@@ -951,6 +1169,17 @@ pub fn read_pane_context_tokens(
             None
         }
     }
+}
+
+/// Reads the live context token count for a pane from its transcript / session store.
+pub fn read_pane_context_tokens(
+    home: &Path,
+    proc_root: &Path,
+    harness: &str,
+    source: &str,
+    card: &Map<String, Value>,
+) -> Option<u64> {
+    read_pane_context_tokens_and_mtime(home, proc_root, harness, source, card).map(|(t, _)| t)
 }
 
 fn find_claude_transcript(home: &Path, cwd: &str, account: &str, sid: &str) -> Option<PathBuf> {
@@ -1225,7 +1454,7 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
     }
     native.context_guard.prune(&live);
 
-    let measured: Vec<(String, String, String, String, String, u64, u64, u64)> =
+    let measured: Vec<(String, String, String, String, String, u64, u64, u64, u64)> =
         tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
             for (
@@ -1241,13 +1470,14 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
             ) in candidates
             {
                 // Allow a direct numeric `contextTokens` field on card if already computed.
-                let tokens = card
+                let reading = card
                     .get("contextTokens")
                     .and_then(Value::as_u64)
+                    .map(|t| (t, now_epoch_secs()))
                     .or_else(|| {
-                        read_pane_context_tokens(&home, &proc_root, &harness, &source, &card)
+                        read_pane_context_tokens_and_mtime(&home, &proc_root, &harness, &source, &card)
                     });
-                if let Some(tokens) = tokens {
+                if let Some((tokens, mtime_secs)) = reading {
                     out.push((
                         session,
                         pane,
@@ -1257,6 +1487,7 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
                         tokens,
                         warn_tokens,
                         popup_tokens,
+                        mtime_secs,
                     ));
                 }
             }
@@ -1265,8 +1496,10 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
         .await
         .unwrap_or_default();
 
-    for (session, pane, project, harness, model, tokens, warn_tokens, popup_tokens) in measured {
-        if let Some(alert) = native.context_guard.observe_pane_with_warn(
+    for (session, pane, project, harness, model, tokens, warn_tokens, popup_tokens, mtime_secs) in
+        measured
+    {
+        if let Some(alert) = native.context_guard.observe_pane_with_activity(
             &session,
             &pane,
             &project,
@@ -1275,6 +1508,7 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
             tokens,
             warn_tokens,
             popup_tokens,
+            mtime_secs,
         ) && blocking_popups_enabled()
         {
             emit_context_limit_alert(native, &alert).await;
@@ -1341,6 +1575,7 @@ pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Re
         ContextGuardRoute::ContextSnooze => context_snooze(native, request).await,
         ContextGuardRoute::ContextPrompt => context_prompt(native, request).await,
         ContextGuardRoute::CloseShellOnly => close_shell_only(native, request).await,
+        ContextGuardRoute::CleanupStaleAi => cleanup_stale_ai(native, request).await,
     }
 }
 
@@ -2852,6 +3087,162 @@ async fn close_shell_only(native: &Arc<Native>, request: &Request) -> Answer {
     )
 }
 
+/// `POST /api/sessions/cleanup-stale-ai` (`{ minTokens?: 200000, minIdleMinutes?: 60, dryRun?: true }`):
+/// Finds idle expensive AI panes (excluding protected `local`/`hub`/`control` and busy workers).
+/// When `dryRun: false`, saves an Anchored Handoff v2 (`0600` + `.meta.json`) and cleanly exits each pane.
+async fn cleanup_stale_ai(native: &Arc<Native>, request: &Request) -> Answer {
+    let data = light::data(request)?;
+    let min_tokens = data
+        .get("minTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(200_000);
+    let min_idle_minutes = data
+        .get("minIdleMinutes")
+        .and_then(Value::as_u64)
+        .unwrap_or(60);
+    let dry_run = data
+        .get("dryRun")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let now_secs = now_epoch_secs();
+
+    let raw_candidates =
+        native
+            .context_guard
+            .stale_candidates(min_tokens, min_idle_minutes.saturating_mul(60), now_secs);
+    let candidates: Vec<Value> = raw_candidates
+        .into_iter()
+        .filter(|c| {
+            let sess = c.get("session").and_then(Value::as_str).unwrap_or("");
+            !sess.is_empty() && !matches!(sess, "local" | "hub" | "control")
+        })
+        .collect();
+
+    if dry_run {
+        return reply(
+            StatusCode::OK,
+            &json!({
+                "ok": true,
+                "dryRun": true,
+                "minTokens": min_tokens,
+                "minIdleMinutes": min_idle_minutes,
+                "count": candidates.len(),
+                "candidates": candidates,
+            }),
+        );
+    }
+
+    let mut closed = Vec::new();
+    let mut handoff_ids = Vec::new();
+    let mut skipped = Vec::new();
+    let opts = native.options().clone();
+    let handle = Handle::current();
+
+    for cand in candidates {
+        let session = cand
+            .get("session")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let pane = cand
+            .get("pane")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if !py::is_session(&session) || py::is_pane(&pane) != Some(true) {
+            skipped.push(json!({"session": session, "pane": pane, "reason": "destino inválido"}));
+            continue;
+        }
+        let info_out = opts
+            .tmux
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                &pane,
+                "#{session_name}\t#{pane_id}\t#{pane_current_path}\t#{pane_pid}",
+            ])
+            .await;
+        let Ok(info_out) = info_out else {
+            skipped.push(json!({"session": session, "pane": pane, "reason": "tmux sin respuesta"}));
+            continue;
+        };
+        let parts: Vec<&str> = info_out.stdout.trim().split('\t').collect();
+        if !info_out.ok || parts.len() < 4 || parts[0] != session || parts[1] != pane {
+            skipped.push(json!({"session": session, "pane": pane, "reason": "pane movido o cerrado"}));
+            continue;
+        }
+        let cwd = parts[2].to_owned();
+        let pane_pid: i64 = parts[3].parse().unwrap_or(0);
+        let now_ms = (opts.clock)();
+        let opts_c = opts.clone();
+        let handle_c = handle.clone();
+        let sess_c = session.clone();
+        let pane_c = pane.clone();
+
+        let step = tokio::task::spawn_blocking(move || -> Result<(String, bool), String> {
+            let env = build_lightweight_env(&opts_c, handle_c);
+            let Some((agent_pid, harness, started)) =
+                (pane_pid > 0).then(|| locate_pane_process(&opts_c.proc_root, pane_pid, &env.registry)).flatten()
+            else {
+                return Err("sin proceso IA activo".into());
+            };
+            let busy = find_active_busy_children(&opts_c.proc_root, agent_pid);
+            if !busy.is_empty() {
+                return Err(format!("tareas activas: {}", busy.join(", ")));
+            }
+            let raw_capture =
+                pane_exit::capture_handoff(&env, &pane_c, &harness, &harness, &cwd, "", "")
+                    .map_err(|_| "no se pudo capturar handoff".to_owned())?;
+            let stub_path = write_handoff_file(&opts_c.hooks, &sess_c, &pane_c, now_ms, "")
+                .map_err(|e| format!("error guardando handoff: {e}"))?;
+            let hid = stub_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("handoff")
+                .to_owned();
+            let doc = build_anchored_handoff_v2(&hid, &harness, &cwd, None, "", &raw_capture, None, "");
+            fs::write(&stub_path, doc.as_bytes()).map_err(|e| e.to_string())?;
+            let _ = fs::set_permissions(&stub_path, fs::Permissions::from_mode(0o600));
+            write_handoff_meta(&stub_path, &hid, &harness, &sess_c, &pane_c, &cwd, "", "", now_ms);
+            let exited = pane_exit::exit_current(&env, &pane_c, agent_pid, &harness, Some(&started))
+                .unwrap_or(false);
+            Ok((hid, exited))
+        })
+        .await;
+
+        match step {
+            Ok(Ok((hid, true))) => {
+                native.context_guard.clear_pane(&session, &pane);
+                handoff_ids.push(hid);
+                closed.push(json!({"session": session, "pane": pane}));
+            }
+            Ok(Ok((hid, false))) => {
+                handoff_ids.push(hid);
+                skipped.push(json!({"session": session, "pane": pane, "reason": "handoff guardado pero el agente no cerró"}));
+            }
+            Ok(Err(reason)) => {
+                skipped.push(json!({"session": session, "pane": pane, "reason": reason}));
+            }
+            Err(_) => {
+                skipped.push(json!({"session": session, "pane": pane, "reason": "error interno"}));
+            }
+        }
+    }
+
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "dryRun": false,
+            "closedCount": closed.len(),
+            "closed": closed,
+            "handoffIds": handoff_ids,
+            "skipped": skipped,
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3150,7 +3541,7 @@ mod tests {
         let active = native.context_guard.active_alerts_json();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0]["tokens"], 215_000);
-        assert_eq!(active[0]["threshold"], 200_000);
+        assert_eq!(active[0]["threshold"], 175_000);
         assert_eq!(active[0]["eventId"], "ctx-demo-app-%42-p1");
         assert_eq!(active[0]["severity"], "high");
         assert_eq!(active[0]["promptSeq"], 1);
@@ -3789,6 +4180,97 @@ mod tests {
 
         native.shutdown().await;
         let _ = tmux.run(&["kill-server"]).await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gemini_session_json_extracts_input_tokens() {
+        let tmp = std::env::temp_dir().join(format!("comandos-gemini-tok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let chats = tmp.join(".gemini/tmp/projhash/chats");
+        fs::create_dir_all(&chats).unwrap();
+        let file = chats.join("session-2026-12-21T10-00-abcd1234.json");
+        fs::write(
+            &file,
+            json!({
+                "sessionId": "abcd1234",
+                "messages": [
+                    {"type": "user", "content": "hola"},
+                    {"type": "gemini", "tokens": {"input": 172500, "output": 210, "cached": 140000, "total": 172710}}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut card = Map::new();
+        card.insert("agentSessionId".into(), json!("abcd1234"));
+        let res = read_pane_context_tokens_and_mtime(&tmp, Path::new("/proc"), "gemini", "gemini_jsonl", &card);
+        assert_eq!(res.map(|(t, _)| t), Some(172_500));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn guard_health_marks_claude_cold_cache_after_5_min() {
+        let state = ContextGuardState::default();
+        let now = 1_800_000_000u64;
+        let _ = state.observe_pane_with_activity(
+            "app", "%1", "App", "claude", "opus", 145_000, 120_000, 175_000, now - 720,
+        );
+        let _ = state.observe_pane_with_activity(
+            "app", "%2", "App", "agy", "neon", 145_000, 160_000, 250_000, now - 720,
+        );
+        let snap = state.health_snapshot(now);
+        let (t1, _, _, cold1, idle1) = snap[&("app".into(), "%1".into())];
+        assert_eq!(t1, 145_000);
+        assert!(cold1);
+        assert_eq!(idle1, 12);
+        let (_, _, _, cold2, _) = snap[&("app".into(), "%2".into())];
+        assert!(!cold2);
+
+        let gh = GuardHealth::compute_with_cache(145_000, 120_000, 175_000, false, true, true, 12);
+        assert_eq!(gh.label, "145k · frío 12m");
+        assert_eq!(gh.to_json()["coldCache"], true);
+        assert_eq!(gh.to_json()["idleMinutes"], 12);
+    }
+
+    #[tokio::test]
+    async fn cleanup_stale_ai_dry_run_filters_by_tokens_idle_and_protects_local() {
+        let dir = std::env::temp_dir().join(format!("comandos-stale-ai-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let hooks = dir.join(".claude/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let opts = NativeOptions::for_home(&dir, hooks.join("app-state.sqlite3"));
+        let native = Arc::new(Native::new(opts));
+        let now = now_epoch_secs();
+        let _ = native.context_guard.observe_pane_with_activity(
+            "local", "%1", "local", "claude", "opus", 260_000, 120_000, 175_000, now - 7200,
+        );
+        let _ = native.context_guard.observe_pane_with_activity(
+            "demo-old", "%2", "DemoOld", "claude", "opus", 240_000, 120_000, 175_000, now - 5400,
+        );
+        let _ = native.context_guard.observe_pane_with_activity(
+            "demo-fresh", "%3", "DemoFresh", "claude", "opus", 240_000, 120_000, 175_000, now - 300,
+        );
+
+        let req = test_post(
+            "/api/sessions/cleanup-stale-ai",
+            json!({"minTokens": 200000, "minIdleMinutes": 60, "dryRun": true}),
+        );
+        let Ok(rep) = answer(&native, ContextGuardRoute::CleanupStaleAi, &req).await else {
+            panic!("cleanup-stale-ai failed");
+        };
+        assert_eq!(rep.status, StatusCode::OK);
+        let crate::ReplyBody::Bytes(bytes) = rep.body else {
+            panic!("expected bytes");
+        };
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["dryRun"], true);
+        assert_eq!(body["count"], 1);
+        assert_eq!(body["candidates"][0]["session"], "demo-old");
+        assert_eq!(body["candidates"][0]["coldCache"], true);
+
+        native.shutdown().await;
         let _ = fs::remove_dir_all(&dir);
     }
 }

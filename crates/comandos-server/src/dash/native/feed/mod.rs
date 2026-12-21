@@ -642,9 +642,9 @@ async fn feed(native: &Native) -> Answer {
         .unwrap_or_default();
     let now = (native.options().clock_seconds)();
     super::context_guard::poll_if_due(native).await;
-    let tokens_map = native.context_guard.tokens_snapshot();
+    let health_map = native.context_guard.health_snapshot(now.max(0.0) as u64);
     let mut body = feed_json(now, &drafts, &seen);
-    if !tokens_map.is_empty()
+    if !health_map.is_empty()
         && let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut)
     {
         for sess_val in sessions.iter_mut() {
@@ -672,13 +672,17 @@ async fn feed(native: &Native) -> Answer {
                         .and_then(|g| g.get("sleepActive"))
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    if let Some(&(tokens, warn_t, popup_t)) = tokens_map.get(&(sname.clone(), pid)) {
-                        let updated = super::context_guard::GuardHealth::compute_with_thresholds(
+                    if let Some(&(tokens, warn_t, popup_t, cold_cache, idle_min)) =
+                        health_map.get(&(sname.clone(), pid))
+                    {
+                        let updated = super::context_guard::GuardHealth::compute_with_cache(
                             tokens,
                             warn_t,
                             popup_t,
                             sleep_active,
                             true,
+                            cold_cache,
+                            idle_min,
                         )
                         .to_json();
                         pobj.insert("guardHealth".into(), updated);

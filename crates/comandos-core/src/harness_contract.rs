@@ -258,7 +258,7 @@ mod tests {
             serde_json::from_str(PROVIDERS_JSON).expect("config/providers.json must be valid JSON");
         let validated = validate_providers_contracts(&registry)
             .unwrap_or_else(|errs| panic!("harnessContract schema gate failed:\n{}", errs.join("\n")));
-        for required in ["claude", "agy", "codex", "grok", "opencode", "omp", "muse"] {
+        for required in ["claude", "agy", "codex", "grok", "opencode", "omp", "muse", "gemini"] {
             assert!(
                 validated.iter().any(|h| h == required),
                 "expected harness '{required}' to be validated; got {validated:?}"
@@ -266,8 +266,13 @@ mod tests {
             let cm = context_monitor_for(&registry, required)
                 .unwrap_or_else(|| panic!("missing contextMonitor for {required}"));
             assert!(cm.popup_required);
-            assert_eq!(cm.warn_tokens, 120_000);
-            assert_eq!(cm.popup_tokens, 200_000);
+            if required == "claude" {
+                assert_eq!(cm.warn_tokens, 120_000);
+                assert_eq!(cm.popup_tokens, 175_000);
+            } else {
+                assert_eq!(cm.warn_tokens, 160_000);
+                assert_eq!(cm.popup_tokens, 250_000);
+            }
         }
         assert_eq!(
             registry["harnesses"]["claude"]["harnessContract"]["sendGuard"],
