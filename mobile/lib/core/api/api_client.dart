@@ -263,12 +263,21 @@ class ComandosApi {
     required String session,
     required String pane,
     required bool reopen,
+    bool force = false,
+    String? goal,
   }) async {
+    final Map<String, Object?> body = <String, Object?>{
+      'session': session,
+      'pane': pane,
+      'reopen': reopen,
+      if (force) 'force': true,
+      if (goal != null && goal.trim().isNotEmpty) 'goal': goal.trim(),
+    };
     final ApiResponse r = await requestOk(
       'POST',
       '/api/session/handoff-terminate',
-      body: <String, Object?>{'session': session, 'pane': pane, 'reopen': reopen},
-      timeout: ApiTimeouts.send,
+      body: body,
+      timeout: const Duration(seconds: 45),
     );
     return r.map;
   }

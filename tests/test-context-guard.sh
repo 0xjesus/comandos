@@ -83,7 +83,15 @@ out=$(jq -nc --arg t "$T_BIGTAIL" '{hook_event_name:"PostToolUse",tool_name:"Rea
 echo "$out" | jq -e '.hookSpecificOutput.additionalContext | contains("145k")' >/dev/null \
   || { echo "FAIL: 512 KiB tail should see usage before 100 KiB result, got: $out"; exit 1; }
 
-# 10. Latency check on a 3 MiB transcript (5 invocations average)
+# 10. PreCompact hook writes meta.json and returns handoff_id reminder
+T_PC_DIR="$TMP/handoffs"
+out=$(jq -nc --arg t "$T_HIGH" '{hook_event_name:"PreCompact",transcript_path:$t}' | CC_HANDOFF_DIR="$T_PC_DIR" bash "$HOOK")
+echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PreCompact" and (.hookSpecificOutput.additionalContext | contains("consultar_sesion_anterior"))' >/dev/null \
+  || { echo "FAIL: PreCompact should emit consultar_sesion_anterior reminder, got: $out"; exit 1; }
+ls "$T_PC_DIR"/precompact-*.meta.json >/dev/null 2>&1 \
+  || { echo "FAIL: PreCompact did not write meta.json in $T_PC_DIR"; exit 1; }
+
+# 11. Latency check on a 3 MiB transcript (5 invocations average)
 T_LARGE="$TMP/large.jsonl"
 python3 -c '
 with open("'"$T_LARGE"'", "w") as f:

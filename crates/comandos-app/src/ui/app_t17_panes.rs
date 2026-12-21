@@ -1938,7 +1938,7 @@ impl App {
         feedback.set_no_show_all(true);
 
         let exit_box = gtk::Box::new(gtk::Orientation::Vertical, 5);
-        if !harness.is_empty() && spec.css_class != "guard-ok" {
+        if !harness.is_empty() {
             let handoff_btn = gtk::Button::with_label(if en {
                 "Generate handoff & open clean session"
             } else {
@@ -2196,14 +2196,11 @@ impl App {
             owner.widget.remove(&g.widget);
         }
         for (pane_id, view) in resolved {
+            // Non-blocking by default: always render the slim bar instead of a blocking veil.
             let (kind, widget): (&'static str, gtk::Widget) = match view.mode {
-                crate::feed::GuardMode::FoldedBar => (
+                crate::feed::GuardMode::FoldedBar | crate::feed::GuardMode::ExpandedVeil => (
                     "guard-strip",
                     self.build_guard_strip(&owner.session, &pane_id, &view).upcast(),
-                ),
-                crate::feed::GuardMode::ExpandedVeil => (
-                    "guard-veil",
-                    self.build_guard_veil(&owner.session, &pane_id, &view).upcast(),
                 ),
             };
             widget.set_halign(gtk::Align::Start);
@@ -2570,7 +2567,7 @@ impl App {
                 dash.post(
                     "/api/session/handoff-terminate",
                     &json!({"session": sess, "pane": pn, "reopen": reopen}),
-                    Duration::from_secs(20),
+                    Duration::from_secs(45),
                 )
             },
             move |result| {

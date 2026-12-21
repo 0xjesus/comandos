@@ -19,15 +19,19 @@ max_screenshots="${CC_CONTEXT_MAX_SCREENSHOTS:-3}"
 debounce_calls="${CC_CONTEXT_DEBOUNCE_CALLS:-10}"
 tail_bytes="${CC_CONTEXT_TAIL_BYTES:-524288}"
 
-# Single fast jq pass to extract hook fields.
-IFS=$'\t' read -r ev tool cmd transcript < <(
-  printf '%s' "$payload" | jq -r '[
-    (.hook_event_name // ""),
-    (.tool_name // ""),
+# Single fast jq pass to extract 4 hook fields safely (newlines never collapse empty fields).
+mapfile -t _fields < <(
+  printf '%s' "$payload" | jq -r '
+    (.hook_event_name // "" | tostring | gsub("[\r\n]"; " ")),
+    (.tool_name // "" | tostring | gsub("[\r\n]"; " ")),
     ((.tool_input.command // "") | if type == "string" then gsub("[\t\r\n]"; " ") else "" end),
-    (.transcript_path // "")
-  ] | @tsv' 2>/dev/null
+    (.transcript_path // "" | tostring | gsub("[\r\n]"; " "))
+  ' 2>/dev/null
 ) || exit 0
+ev="${_fields[0]:-}"
+tool="${_fields[1]:-}"
+cmd="${_fields[2]:-}"
+transcript="${_fields[3]:-}"
 
 emit_context() {
   local event_name="$1"
@@ -46,6 +50,18 @@ if [ "$ev" = "UserPromptSubmit" ]; then
         -d "$(jq -nc --arg s "$sess" --arg p "$TMUX_PANE" '{session:$s,pane:$p}')" >/dev/null 2>&1 &)
     fi
   fi
+  exit 0
+fi
+
+if [ "$ev" = "PreCompact" ] && [ -n "$transcript" ] && [ -r "$transcript" ]; then
+  hdir="${CC_HANDOFF_DIR:-${HOME}/.claude/hooks/session-handoffs}"
+  mkdir -p "$hdir" 2>/dev/null && chmod 700 "$hdir" 2>/dev/null || true
+  hid="precompact-$(date +%s)-$$"
+  meta_file="${hdir}/${hid}.meta.json"
+  (umask 077 && jq -nc --arg id "$hid" --arg tp "$transcript" \
+    '{version:1,handoffId:$id,harness:"claude",transcriptPath:$tp,source:"PreCompact"}' > "$meta_file" 2>/dev/null) || true
+  emit_context "PreCompact" \
+    "[ComandOS context-guard] Checkpoint PreCompact guardado (${hid}). Tras compactar, NO leas el JSONL crudo; si necesitas un detalle exacto previo usa usar_herramienta(servidor=\"comandos\", herramienta=\"consultar_sesion_anterior\", argumentos={handoff_id:\"${hid}\", pregunta:\"...\"})"
   exit 0
 fi
 

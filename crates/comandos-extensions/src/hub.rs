@@ -40,6 +40,7 @@ use tokio::{
 pub const NAME: &str = "comandos";
 pub const SEARCH: &str = "buscar_herramientas";
 pub const CALL: &str = "usar_herramienta";
+pub const QUERY_HANDOFF_TOOL: &str = "consultar_sesion_anterior";
 pub const DEFAULT_APPROVAL_TTL_SECS: u64 = 120;
 pub const DEFAULT_APPROVAL_USES: u64 = 1;
 
@@ -345,6 +346,393 @@ const SPILL_TTL_SECS: u64 = 24 * 3600;
 const SCHEMA_BUDGET_SINGLE: usize = 4096;
 const SCHEMA_BUDGET_MULTI: usize = 1500;
 const SEARCH_TOTAL_BUDGET: usize = 16 * 1024;
+const HANDOFF_QUERY_MAX_BYTES: usize = 4800;
+const HANDOFF_TRANSCRIPT_TAIL_BYTES: usize = 8 * 1024 * 1024;
+
+fn builtin_tools() -> Vec<Value> {
+    vec![json!({
+        "name": QUERY_HANDOFF_TOOL,
+        "title": "Consultar sesión anterior (handoff)",
+        "description": "Busca y extrae citas verificadas (<=1.2k tokens) del transcript de una sesión anterior a partir de su handoff_id sin cargar el JSONL completo al contexto. Incluye revisiones posteriores para evitar datos obsoletos.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "handoff_id": {"type": "string", "description": "ID del handoff (sin extensión .md)."},
+                "pregunta": {"type": "string", "description": "Pregunta o palabras clave a buscar en la sesión anterior."},
+                "max_turnos": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Máximo de turnos coincidentes (6 por omisión)."}
+            },
+            "required": ["handoff_id", "pregunta"]
+        }
+    })]
+}
+
+#[derive(Clone)]
+struct TranscriptTurn {
+    idx: usize,
+    role: &'static str,
+    text: String,
+}
+
+fn sanitize_handoff_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches(".md");
+    if trimmed.is_empty()
+        || trimmed.len() > 160
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn read_tail_utf8(path: &Path, max_bytes: usize) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let skip_first_partial = len > max_bytes as u64;
+    if skip_first_partial {
+        f.seek(SeekFrom::End(-(max_bytes as i64)))?;
+    }
+    let mut buf = Vec::new();
+    f.take(max_bytes as u64).read_to_end(&mut buf)?;
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if skip_first_partial
+        && let Some(pos) = text.find('\n')
+    {
+        text.drain(..=pos);
+    }
+    Ok(text)
+}
+
+fn extract_backtick_path_from_md(md: &str) -> Option<String> {
+    for line in md.lines() {
+        let trimmed = line.trim();
+        for prefix in ["Archivo:", "- Transcript completo:", "Transcript completo:"] {
+            if let Some(rest) = trimmed.strip_prefix(prefix)
+                && let Some(start) = rest.find('`')
+                && let Some(end) = rest[start + 1..].find('`')
+            {
+                let candidate = rest[start + 1..start + 1 + end].trim();
+                if !candidate.is_empty() {
+                    return Some(candidate.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_transcript_turns(raw: &str) -> Vec<TranscriptTurn> {
+    let mut turns = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "USER_INPUT" => {
+                let raw_c = v.get("content").and_then(Value::as_str).unwrap_or("");
+                let cleaned = raw_c
+                    .split("<USER_REQUEST>")
+                    .nth(1)
+                    .and_then(|s| s.split("</USER_REQUEST>").next())
+                    .unwrap_or(raw_c)
+                    .trim();
+                if !cleaned.is_empty() {
+                    turns.push(TranscriptTurn {
+                        idx: turns.len() + 1,
+                        role: "usuario",
+                        text: clip(cleaned, 600),
+                    });
+                }
+            }
+            "PLANNER_RESPONSE" => {
+                let mut parts = Vec::new();
+                if let Some(txt) = v
+                    .get("content")
+                    .or_else(|| v.get("response"))
+                    .or_else(|| v.get("text"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    parts.push(clip(txt, 520));
+                }
+                if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
+                    let names: Vec<&str> = calls
+                        .iter()
+                        .filter_map(|c| c.get("name").and_then(Value::as_str))
+                        .take(6)
+                        .collect();
+                    if !names.is_empty() {
+                        parts.push(format!("[intento tool: {}]", names.join(", ")));
+                    }
+                }
+                if !parts.is_empty() {
+                    turns.push(TranscriptTurn {
+                        idx: turns.len() + 1,
+                        role: "agente",
+                        text: parts.join(" "),
+                    });
+                }
+            }
+            "user" | "assistant" => {
+                let role = if kind == "user" { "usuario" } else { "agente" };
+                let content = v
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .or_else(|| v.get("content"));
+                let mut parts = Vec::new();
+                match content {
+                    Some(Value::String(s)) if !s.trim().is_empty() => {
+                        parts.push(clip(s, 520));
+                    }
+                    Some(Value::Array(blocks)) => {
+                        for blk in blocks {
+                            match blk.get("type").and_then(Value::as_str) {
+                                Some("text") => {
+                                    if let Some(t) = blk.get("text").and_then(Value::as_str)
+                                        && !t.trim().is_empty()
+                                    {
+                                        parts.push(clip(t, 450));
+                                    }
+                                }
+                                Some("tool_use") => {
+                                    let name =
+                                        blk.get("name").and_then(Value::as_str).unwrap_or("tool");
+                                    let inp = blk
+                                        .get("input")
+                                        .map(|i| clip(&i.to_string(), 140))
+                                        .unwrap_or_default();
+                                    parts.push(format!("[intento tool {name}: {inp}]"));
+                                }
+                                Some("tool_result") => {
+                                    let is_err = blk
+                                        .get("is_error")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    let tag = if is_err {
+                                        "error tool"
+                                    } else {
+                                        "resultado tool"
+                                    };
+                                    let body = match blk.get("content") {
+                                        Some(Value::String(s)) => clip(s, 260),
+                                        Some(other) => clip(&other.to_string(), 260),
+                                        None => String::new(),
+                                    };
+                                    if !body.is_empty() {
+                                        parts.push(format!("[{tag}: {body}]"));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if !parts.is_empty() {
+                    turns.push(TranscriptTurn {
+                        idx: turns.len() + 1,
+                        role,
+                        text: clip(&parts.join(" | "), 600),
+                    });
+                }
+            }
+            "response_item" => {
+                if let Some(payload) = v.get("payload") {
+                    let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                    if ptype == "message" {
+                        let role = match payload.get("role").and_then(Value::as_str) {
+                            Some("user") => "usuario",
+                            _ => "agente",
+                        };
+                        if let Some(items) = payload.get("content").and_then(Value::as_array) {
+                            let joined: Vec<String> = items
+                                .iter()
+                                .filter_map(|i| i.get("text").and_then(Value::as_str))
+                                .map(|s| clip(s, 450))
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if !joined.is_empty() {
+                                turns.push(TranscriptTurn {
+                                    idx: turns.len() + 1,
+                                    role,
+                                    text: clip(&joined.join(" "), 600),
+                                });
+                            }
+                        }
+                    } else if ptype == "function_call_output"
+                        && let Some(out) = payload.get("output").and_then(Value::as_str)
+                    {
+                        turns.push(TranscriptTurn {
+                            idx: turns.len() + 1,
+                            role: "herramienta",
+                            text: format!("[resultado tool: {}]", clip(out, 320)),
+                        });
+                    }
+                }
+            }
+            _ => {
+                if let Some(r) = v.get("role").and_then(Value::as_str)
+                    && matches!(r, "user" | "assistant")
+                    && let Some(c) = v.get("content").and_then(Value::as_str)
+                    && !c.trim().is_empty()
+                {
+                    turns.push(TranscriptTurn {
+                        idx: turns.len() + 1,
+                        role: if r == "user" { "usuario" } else { "agente" },
+                        text: clip(c, 560),
+                    });
+                }
+            }
+        }
+    }
+    turns
+}
+
+fn query_previous_session(home: &Path, args: &Value) -> Value {
+    let Some(handoff_id) = args
+        .get("handoff_id")
+        .and_then(Value::as_str)
+        .and_then(sanitize_handoff_id)
+    else {
+        return tool_error("handoff_id inválido o vacío (usa solo el ID del handoff sin rutas).");
+    };
+    let pregunta = args
+        .get("pregunta")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if pregunta.is_empty() {
+        return tool_error("Falta 'pregunta' con las palabras clave o duda a consultar.");
+    }
+    let max_turnos = args
+        .get("max_turnos")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 10))
+        .unwrap_or(6);
+
+    let handoffs_dir = home.join(".claude/hooks/session-handoffs");
+    let meta_path = handoffs_dir.join(format!("{handoff_id}.meta.json"));
+    let md_path = handoffs_dir.join(format!("{handoff_id}.md"));
+
+    let mut harness = String::from("desconocido");
+    let mut transcript_str = String::new();
+    if let Ok(raw_meta) = fs::read_to_string(&meta_path)
+        && let Ok(meta) = serde_json::from_str::<Value>(&raw_meta)
+    {
+        if let Some(h) = meta.get("harness").and_then(Value::as_str) {
+            harness = h.to_owned();
+        }
+        if let Some(tp) = meta.get("transcriptPath").and_then(Value::as_str) {
+            transcript_str = tp.to_owned();
+        }
+    }
+    if transcript_str.is_empty()
+        && let Ok(md) = fs::read_to_string(&md_path)
+        && let Some(tp) = extract_backtick_path_from_md(&md)
+    {
+        transcript_str = tp;
+    }
+    if transcript_str.is_empty() {
+        return tool_error(&format!(
+            "No se encontró transcript asociado a handoff_id '{handoff_id}'."
+        ));
+    }
+
+    let Ok(home_canon) = fs::canonicalize(home) else {
+        return tool_error("No se pudo verificar el directorio home.");
+    };
+    let Ok(tp_canon) = fs::canonicalize(&transcript_str) else {
+        return tool_error(&format!(
+            "El archivo de transcript no existe en disco para handoff_id '{handoff_id}'."
+        ));
+    };
+    if !tp_canon.starts_with(&home_canon) {
+        return tool_error("Ruta de transcript rechazada: fuera del directorio del usuario.");
+    }
+
+    let raw = match read_tail_utf8(&tp_canon, HANDOFF_TRANSCRIPT_TAIL_BYTES) {
+        Ok(s) => s,
+        Err(e) => return tool_error(&format!("No se pudo leer el transcript: {e}")),
+    };
+    let turns = parse_transcript_turns(&raw);
+    if turns.is_empty() {
+        return tool_error("El transcript no contiene turnos legibles.");
+    }
+
+    let q_words = words(pregunta);
+    let q_fold = fold(pregunta);
+    let total_turns = turns.len();
+    let mut scored: Vec<(i64, usize)> = Vec::new();
+    for (pos, t) in turns.iter().enumerate() {
+        let tf = fold(&t.text);
+        let tw = words(&t.text);
+        let mut score: i64 = 0;
+        let mut matched_terms = 0i64;
+        for qw in &q_words {
+            if tw.contains(qw) {
+                score += 10;
+                matched_terms += 1;
+            } else if qw.len() > 2 && tf.contains(qw.as_str()) {
+                score += 5;
+                matched_terms += 1;
+            }
+        }
+        if !q_fold.is_empty() && tf.contains(&q_fold) {
+            score += 25;
+            matched_terms += 1;
+        }
+        if matched_terms > 0 {
+            let recency_bonus = ((pos as i64) * 8) / (total_turns.max(1) as i64);
+            scored.push((matched_terms * 100 + score + recency_bonus, pos));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut chosen_positions: Vec<usize> = Vec::new();
+    for &(_, pos) in scored.iter().take(max_turnos) {
+        if !chosen_positions.contains(&pos) {
+            chosen_positions.push(pos);
+        }
+    }
+    if let Some(&(_, best_pos)) = scored.first() {
+        for next in (best_pos + 1)..=(best_pos + 2).min(total_turns - 1) {
+            if !chosen_positions.contains(&next) {
+                chosen_positions.push(next);
+            }
+        }
+    }
+    for tail_pos in total_turns.saturating_sub(2)..total_turns {
+        if !chosen_positions.contains(&tail_pos) {
+            chosen_positions.push(tail_pos);
+        }
+    }
+    chosen_positions.sort_unstable();
+
+    let mut out = format!(
+        "Consulta sobre sesión anterior (handoff_id: {handoff_id} · harness: {harness} · turnos totales: {total_turns} · coincidencias: {})\n\
+         Nota: [intento tool] indica llamada emitida, [resultado/error tool] indica desenlace real; revisa turnos posteriores por si hubo corrección.\n\n",
+        scored.len()
+    );
+    for pos in chosen_positions {
+        let t = &turns[pos];
+        let entry = format!("[T{} · {}] {}\n", t.idx, t.role, clip(&t.text, 500));
+        if out.len() + entry.len() > HANDOFF_QUERY_MAX_BYTES {
+            out.push_str("… (recortado al presupuesto de 4.8 KB; haz una pregunta más específica si falta algo).\n");
+            break;
+        }
+        out.push_str(&entry);
+    }
+    json!({"content": [{"type": "text", "text": out}]})
+}
 
 static SPILL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1239,10 +1627,11 @@ impl Hub {
             Err(error) => return tool_error(&format!("Catálogo no disponible: {error}")),
         };
         if let Some(server) = &server
+            && server != NAME
             && !servers.contains_key(server)
         {
             return tool_error(&format!(
-                "Servidor desconocido o desactivado: {server}. Disponibles: {}",
+                "Servidor desconocido o desactivado: {server}. Disponibles: {NAME}, {}",
                 servers.keys().cloned().collect::<Vec<_>>().join(", ")
             ));
         }
@@ -1268,6 +1657,11 @@ impl Hub {
                     row
                 })
                 .collect();
+            list.push(json!({
+                "servidor": NAME,
+                "herramientas": builtin_tools().len(),
+                "descripcion": "Herramientas internas de ComandOS (consultar sesión anterior tras handoff sin cargar el transcript completo)."
+            }));
             list.sort_by(|a, b| a["servidor"].as_str().cmp(&b["servidor"].as_str()));
             return text_result(
                 &json!({"servidores":list,"siguiente_paso":format!("Llama a {SEARCH} con una query o con servidor para ver sus herramientas.")}),
@@ -1280,6 +1674,9 @@ impl Hub {
         self.ensure(&targets).await;
         let mut unavailable = Vec::new();
         let mut listings = Vec::new();
+        if server.is_none() || server.as_deref() == Some(NAME) {
+            listings.push((NAME.to_owned(), Arc::new(builtin_tools())));
+        }
         {
             let index = lock(&self.index);
             for (name, _) in &targets {
@@ -1455,6 +1852,17 @@ impl Hub {
             },
             Some(_) => return tool_error("argumentos debe ser un objeto JSON."),
         };
+        if server == NAME {
+            if tool == QUERY_HANDOFF_TOOL {
+                let home = self.home.clone();
+                return tokio::task::spawn_blocking(move || query_previous_session(&home, &arguments))
+                    .await
+                    .unwrap_or_else(|_| tool_error("Error consultando la sesión anterior."));
+            }
+            return tool_error(&format!(
+                "Herramienta interna desconocida en {NAME}: {tool}. Disponible: {QUERY_HANDOFF_TOOL}."
+            ));
+        }
         match self.servers() {
             Ok(servers) if servers.contains_key(server) => {}
             Ok(_) => {
@@ -1842,5 +2250,103 @@ mod tests {
         assert_eq!(compact["required"], json!(["campo_0", "campo_1"]));
         assert_eq!(compact["properties"]["campo_0"]["type"], "string");
         assert!(compact.get("_compactado").is_some());
+    }
+
+    #[test]
+    fn query_previous_session_returns_matches_revisions_and_caps_size() {
+        let tmp = std::env::temp_dir().join(format!("comandos-qprev-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let hdir = tmp.join(".claude/hooks/session-handoffs");
+        fs::create_dir_all(&hdir).unwrap();
+        let tp = tmp.join("session.jsonl");
+        let mut lines = String::new();
+        lines.push_str(&format!(
+            "{}\n",
+            json!({"type":"user","message":{"content":"Vamos a arreglar el timeout de Redis"}})
+        ));
+        lines.push_str(&format!(
+            "{}\n",
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Probamos timeout de 5s en Redis"},{"type":"tool_use","name":"Edit","input":{"path":"redis.rs"}}]}})
+        ));
+        lines.push_str(&format!(
+            "{}\n",
+            json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"timeout sigue fallando con 5s"}]}})
+        ));
+        lines.push_str(&format!(
+            "{}\n",
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Decisión final: subimos timeout de Redis a 30s y agregamos backoff exponencial"}]}})
+        ));
+        for i in 0..80 {
+            lines.push_str(&format!(
+                "{}\n",
+                json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("Relleno de turno {i} {}", "z".repeat(300))}]}})
+            ));
+        }
+        fs::write(&tp, lines).unwrap();
+        fs::write(
+            hdir.join("h-demo.meta.json"),
+            json!({"harness":"claude","transcriptPath":tp.to_str().unwrap()}).to_string(),
+        )
+        .unwrap();
+
+        let res = query_previous_session(
+            &tmp,
+            &json!({"handoff_id":"h-demo","pregunta":"timeout Redis decisión"}),
+        );
+        assert!(res.get("isError").is_none());
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("30s"));
+        assert!(text.contains("backoff exponencial"));
+        assert!(text.len() <= HANDOFF_QUERY_MAX_BYTES + 200);
+
+        // Reject path traversal
+        let bad = query_previous_session(
+            &tmp,
+            &json!({"handoff_id":"../etc/passwd","pregunta":"root"}),
+        );
+        assert_eq!(bad["isError"], true);
+
+        // Reject transcript outside home
+        fs::write(
+            hdir.join("h-escape.meta.json"),
+            json!({"harness":"claude","transcriptPath":"/etc/hosts"}).to_string(),
+        )
+        .unwrap();
+        let esc = query_previous_session(
+            &tmp,
+            &json!({"handoff_id":"h-escape","pregunta":"localhost"}),
+        );
+        assert_eq!(esc["isError"], true);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn query_previous_session_parses_agy_transcript() {
+        let tmp = std::env::temp_dir().join(format!("comandos-qprev-agy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let hdir = tmp.join(".claude/hooks/session-handoffs");
+        fs::create_dir_all(&hdir).unwrap();
+        let tp = tmp.join("transcript.jsonl");
+        let lines = format!(
+            "{}\n{}\n",
+            json!({"type":"USER_INPUT","content":"<USER_REQUEST>Arregla el APK 2.4.49</USER_REQUEST>"}),
+            json!({"type":"PLANNER_RESPONSE","content":"APK 2.4.49+67 subido a R2 y verificado HTTP 206","tool_calls":[{"name":"run_command"}]})
+        );
+        fs::write(&tp, lines).unwrap();
+        fs::write(
+            hdir.join("agy-1.meta.json"),
+            json!({"harness":"agy","transcriptPath":tp.to_str().unwrap()}).to_string(),
+        )
+        .unwrap();
+        let res = query_previous_session(
+            &tmp,
+            &json!({"handoff_id":"agy-1","pregunta":"APK R2 206"}),
+        );
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("2.4.49+67"));
+        assert!(text.contains("HTTP 206"));
+        assert!(text.contains("[intento tool: run_command]"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

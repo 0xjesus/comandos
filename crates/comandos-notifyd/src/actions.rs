@@ -9,7 +9,7 @@
 //! tmux: en producción `tmux <args>` sin socket, como el Python (mismo argv
 //! byte a byte). Con `--tmux-socket <ruta>` (solo pruebas) todo va con
 //! `tmux -S <ruta> <args>`: nunca el servidor del usuario.
-use crate::dash::{DashClient, POST_TIMEOUT};
+use crate::dash::{DashClient, HANDOFF_TIMEOUT, POST_TIMEOUT};
 use crate::markup::py_strip;
 use crate::stack::valid_pane;
 use serde_json::{Map, Value};
@@ -207,10 +207,14 @@ impl Effects {
     /// `dash(path, payload)`: `true` si el tablero respondió sin error. El
     /// cuerpo es el `json.dumps(payload)` del Python, byte a byte.
     fn dash(&self, path: &str, payload: &Value) -> bool {
+        self.dash_with_timeout(path, payload, POST_TIMEOUT)
+    }
+
+    fn dash_with_timeout(&self, path: &str, payload: &Value, timeout: Duration) -> bool {
         let Ok(body) = comandos_core::json::response_dumps(payload) else {
             return false;
         };
-        self.dash.post_body(path, &body, POST_TIMEOUT)
+        self.dash.post_body(path, &body, timeout)
     }
 
     /// `_pane_alive(pane)`: tmux 3.2a devuelve `rc=0` con destinos muertos,
@@ -318,7 +322,7 @@ pub fn handoff_terminate(fx: &Effects, target: &Target, reopen: bool) -> bool {
         "pane": target.pane,
         "reopen": reopen,
     });
-    let ok = fx.dash("/api/session/handoff-terminate", &payload);
+    let ok = fx.dash_with_timeout("/api/session/handoff-terminate", &payload, HANDOFF_TIMEOUT);
     if !ok {
         eprintln!(
             "comandos-notifyd: handoff_terminate fallo via HTTP para {}:{} (reopen={reopen})",
