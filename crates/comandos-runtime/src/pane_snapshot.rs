@@ -225,15 +225,26 @@ fn rollout_id(target: &[u8]) -> Option<String> {
     (!gap.contains(&b'\n')).then(|| id.to_owned())
 }
 
-/// `/antigravity-cli/(?:conversations/(\w+)\.db|presence/(\w+)\.lock)$` → sid.
-fn antigravity_sid(target: &[u8]) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AntigravityKind {
+    Conversation,
+    Presence,
+}
+
+/// `/antigravity-cli/(?:conversations/(\w+)\.db|presence/(\w+)\.lock)$` → (sid, kind).
+fn antigravity_target(target: &[u8]) -> Option<(String, AntigravityKind)> {
     let core = target.strip_suffix(b"\n").unwrap_or(target);
-    let (body, folder) = if let Some(body) = core.strip_suffix(b".db") {
-        (body, &b"/antigravity-cli/conversations/"[..])
+    let (body, folder, kind) = if let Some(body) = core.strip_suffix(b".db") {
+        (
+            body,
+            &b"/antigravity-cli/conversations/"[..],
+            AntigravityKind::Conversation,
+        )
     } else {
         (
             core.strip_suffix(b".lock")?,
             &b"/antigravity-cli/presence/"[..],
+            AntigravityKind::Presence,
         )
     };
     let cut = body.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
@@ -246,7 +257,14 @@ fn antigravity_sid(target: &[u8]) -> Option<String> {
     {
         return None;
     }
-    std::str::from_utf8(sid).ok().map(str::to_owned)
+    std::str::from_utf8(sid)
+        .ok()
+        .map(|s| (s.to_owned(), kind))
+}
+
+#[cfg(test)]
+fn antigravity_sid(target: &[u8]) -> Option<String> {
+    antigravity_target(target).map(|(sid, _)| sid)
 }
 
 /// Primera línea del rollout como la lee `fd.open().readline(262144)`.
@@ -758,10 +776,13 @@ impl PaneInspector {
             return Ok(result);
         }
         // agy: conversaciones o candados abiertos de `antigravity-cli`.
+        // Cuando hay subagentes abiertos, el proceso mantiene 1 `presence/<root>.lock`
+        // único junto a múltiples `conversations/<sid>.db`.
+        let mut presence_sids: Vec<(String, Vec<u8>)> = Vec::new();
         let mut candidates: Vec<(String, Vec<u8>)> = Vec::new();
         for (_, target) in self.open_targets(pid, dir) {
             let target = target.as_os_str().as_bytes();
-            let Some(sid) = antigravity_sid(target) else {
+            let Some((sid, kind)) = antigravity_target(target) else {
                 continue;
             };
             let marker: &[u8] = b"/antigravity-cli/";
@@ -774,20 +795,42 @@ impl PaneInspector {
             path.extend_from_slice(b"/antigravity-cli/conversations/");
             path.extend_from_slice(sid.as_bytes());
             path.extend_from_slice(b".db");
+            if kind == AntigravityKind::Presence {
+                match presence_sids.iter_mut().find(|(s, _)| *s == sid) {
+                    Some((_, old)) => *old = path.clone(),
+                    None => presence_sids.push((sid.clone(), path.clone())),
+                }
+            }
             match candidates.iter_mut().find(|(s, _)| *s == sid) {
                 Some((_, old)) => *old = path,
                 None => candidates.push((sid, path)),
             }
         }
-        let sid = match candidates.as_slice() {
-            [(only, _)] => Value::from(only.clone()),
-            [] if truthy(&meta_sid) => meta_sid.clone(),
-            [] => explicit,
-            _ => Value::from(""),
+        let meta_usable = truthy(&meta_sid)
+            && (candidates.is_empty()
+                || candidates
+                    .iter()
+                    .any(|(s, _)| meta_sid.as_str() == Some(s.as_str()))
+                || self
+                    .home
+                    .join(".gemini/antigravity-cli/conversations")
+                    .join(format!("{}.db", str_of(&meta_sid)))
+                    .exists());
+        let sid = if let [(only, _)] = presence_sids.as_slice() {
+            Value::from(only.clone())
+        } else if let [(only, _)] = candidates.as_slice() {
+            Value::from(only.clone())
+        } else if meta_usable {
+            meta_sid.clone()
+        } else if truthy(&explicit) {
+            explicit
+        } else {
+            Value::from("")
         };
         if truthy(&sid) {
-            let path = match candidates
+            let path = match presence_sids
                 .iter()
+                .chain(candidates.iter())
                 .find(|(s, _)| sid.as_str() == Some(s.as_str()))
             {
                 Some((_, path)) => String::from_utf8(path.clone()).map_err(|_| Unsure)?,
@@ -944,5 +987,72 @@ mod tests {
             Some("ab_c")
         );
         assert!(antigravity_sid(b"/h/antigravity-cli/conversations/a.b.db").is_none());
+    }
+
+    #[test]
+    fn agy_with_open_subagent_dbs_resolves_root_via_presence_lock() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "comandos-agy-presence-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = root.join("home");
+        let proc = root.join("proc");
+        let proc_dir = proc.join("501");
+        fs::create_dir_all(proc_dir.join("fd")).unwrap();
+        fs::create_dir_all(home.join(".gemini/antigravity-cli/presence")).unwrap();
+        fs::create_dir_all(home.join(".gemini/antigravity-cli/conversations")).unwrap();
+        fs::write(
+            proc_dir.join("stat"),
+            "501 (agy) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4242 0",
+        )
+        .unwrap();
+        fs::write(proc_dir.join("cmdline"), "agy\0").unwrap();
+        fs::write(proc_dir.join("environ"), "").unwrap();
+
+        let root_sid = "root-conv-1111";
+        let base = home.join(".gemini/antigravity-cli");
+        symlink(
+            base.join(format!("presence/{root_sid}.lock")),
+            proc_dir.join("fd/3"),
+        )
+        .unwrap();
+        symlink(
+            base.join(format!("conversations/{root_sid}.db")),
+            proc_dir.join("fd/4"),
+        )
+        .unwrap();
+        symlink(
+            base.join("conversations/sub-agent-2222.db"),
+            proc_dir.join("fd/5"),
+        )
+        .unwrap();
+        symlink(
+            base.join("conversations/sub-agent-3333.db"),
+            proc_dir.join("fd/6"),
+        )
+        .unwrap();
+
+        let inspector = PaneInspector::new(&home, &proc).unwrap();
+        let got = inspector
+            .inspect(&PaneRef {
+                id: "%50",
+                pid: 501,
+                command: "agy",
+            })
+            .unwrap();
+        assert_eq!(got.get("resume_id").and_then(Value::as_str), Some(root_sid));
+        let expected_path = pathlib_str(&base.join(format!("conversations/{root_sid}.db"))).unwrap();
+        assert_eq!(
+            got.get("transcriptPath").and_then(Value::as_str),
+            Some(expected_path.as_str())
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

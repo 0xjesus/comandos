@@ -16,12 +16,23 @@
   let now = null; // {button, source, from}
   let ctx = null;
 
-  // The answer as text to say: no code, tables, diagrams or buttons.
+  // The answer as text to say: no code, tables, diagrams or buttons; if stripping
+  // tables leaves nothing, fall back to reading the table text cleanly.
   function textOf(body) {
-    const clone = body.cloneNode(true);
-    clone.querySelectorAll(".cv-code,pre,table,.cv-table,svg,img,button,.cv-acts,.cv-pdf,.mermaid").forEach((n) => n.remove());
-    clone.querySelectorAll("p,li,h1,h2,h3,h4,h5,h6,blockquote,br,div").forEach((n) => n.append(" \n"));
-    return (clone.textContent || "").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+    const extract = (stripTables) => {
+      const clone = body.cloneNode(true);
+      const skip = stripTables
+        ? ".cv-code,pre,table,.cv-table,svg,img,button,.cv-acts,.cv-pdf,.mermaid"
+        : ".cv-code,pre,svg,img,button,.cv-acts,.cv-pdf,.mermaid";
+      clone.querySelectorAll(skip).forEach((n) => n.remove());
+      if (!stripTables) {
+        clone.querySelectorAll("th,td").forEach((n) => n.append(", "));
+        clone.querySelectorAll("tr").forEach((n) => n.append(".\n"));
+      }
+      clone.querySelectorAll("p,li,h1,h2,h3,h4,h5,h6,blockquote,br,div").forEach((n) => n.append(" \n"));
+      return (clone.textContent || "").replace(/[ \t]+/g, " ").replace(/,\s*\./g, ".").replace(/\s*\n\s*/g, "\n").trim();
+    };
+    return extract(true) || extract(false);
   }
   // Pieces of at most MAX characters, cut at the end of a sentence or a line.
   function chunks(text) {
