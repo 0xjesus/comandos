@@ -63,10 +63,19 @@ mkdir -p "$BIN" "$HOOKS/dash" "$HOOKS/state" \
 
 # Binarios (symlink: los updates del repo se reflejan solos)
 for f in "$REPO"/bin/*; do ln -sf "$f" "$BIN/$(basename "$f")"; done
-chmod +x "$REPO"/bin/* "$REPO"/hooks/cc-notify.sh "$REPO"/hooks/cc-status.sh "$REPO"/hooks/cc-usage-tool.sh "$REPO"/adapters/grok-hooks.py
+chmod +x "$REPO"/bin/* "$REPO"/hooks/cc-notify.sh "$REPO"/hooks/cc-status.sh "$REPO"/hooks/cc-usage-tool.sh "$REPO"/hooks/cc-context-guard.sh "$REPO"/adapters/grok-hooks.py
 
 # Hooks + dashboard
-for f in cc-notify.sh cc-status.sh cc-usage-tool.sh; do ln -sf "$REPO/hooks/$f" "$HOOKS/$f"; done
+for f in cc-notify.sh cc-status.sh cc-usage-tool.sh cc-context-guard.sh; do ln -sf "$REPO/hooks/$f" "$HOOKS/$f"; done
+# Plantillas de subagentes económicos (haiku/sonnet, nunca Opus)
+mkdir -p "$HOME/.claude/agents"
+for f in "$REPO"/config/agents/*.md; do
+  [ -f "$f" ] || continue
+  target="$HOME/.claude/agents/$(basename "$f")"
+  if [ ! -e "$target" ] || [ -L "$target" ]; then
+    ln -sf "$f" "$target"
+  fi
+done
 ln -sf "$REPO/adapters/grok-hooks.py" "$BIN/grok-hooks.py"
 for f in index.html sw.js manifest.webmanifest icon-192.png icon-512.png term.html session-config.js session-controls.js workspace.js workspace-layout.js workspace-dock.js quick-terminal.js command-sidebar.js chain-builder.js device-drafts.js work-marks.js pomodoro.js ui-sounds.js notifications.js workspace.css analytics.js analytics-render.js analytics.css extensions.html extensions.js extensions.css buttons.css; do
   ln -sf "$REPO/dash/$f" "$HOOKS/dash/$f"
@@ -92,7 +101,7 @@ fi
 
 # Hooks de Claude Code en ~/.claude/settings.json (los demás agentes van
 # vía cc-agents setup). Corre antes del setup falible de UI/servicios.
-cc_register_claude_hooks "$HOOKS/cc-notify.sh" "$HOOKS/cc-usage-tool.sh"
+cc_register_claude_hooks "$HOOKS/cc-notify.sh" "$HOOKS/cc-usage-tool.sh" "$HOOKS/cc-context-guard.sh"
 
 # Gateway Claude/Codex/Grok fijado por ComandOS. Se recompila solo si
 # falta o el source vendorizado es más nuevo; no cambia el enabled-state.

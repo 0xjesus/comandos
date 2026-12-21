@@ -501,11 +501,11 @@ void main() {
       expect(h.transport.calls.where((String c) => c.startsWith('legacy:')), hasLength(1));
     });
 
-    test('text over 20000 chars is refused, never truncated', () async {
+    test('text over Outbox.maxChars is refused, never truncated', () async {
       final Harness h = Harness();
       await h.start();
       await expectLater(
-        h.outbox.enqueue(session: 'A', text: 'x' * 20001),
+        h.outbox.enqueue(session: 'A', text: 'x' * (Outbox.maxChars + 1)),
         throwsA(isA<OutboxRejection>()),
       );
       expect(h.outbox.items, isEmpty);

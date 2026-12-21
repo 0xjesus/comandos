@@ -21,6 +21,10 @@ pub enum Text {
     ArrowTip,
     ProjectTip,
     CloseTip,
+    ContextLimitTag,
+    RestartCleanHandoff,
+    TerminateHandoff,
+    Snooze50k,
 }
 
 /// `tr(clave)` (y los literales `"…" if UI_LANG == "es" else "…"`).
@@ -41,6 +45,13 @@ pub fn tr(text: Text, lang: Lang) -> &'static str {
         Text::ArrowTip => ("Expandir / colapsar", "Expand / collapse"),
         Text::ProjectTip => ("Abrir la sesion", "Open the session"),
         Text::CloseTip => ("Cerrar (Esc)", "Close (Esc)"),
+        Text::ContextLimitTag => ("sesión cara (≥200k)", "expensive session (≥200k)"),
+        Text::RestartCleanHandoff => (
+            "Reiniciar limpia con Handoff",
+            "Restart clean with Handoff",
+        ),
+        Text::TerminateHandoff => ("Solo terminar con Handoff", "Terminate only with Handoff"),
+        Text::Snooze50k => ("Posponer +50k", "Snooze +50k"),
     };
     match lang {
         Lang::Es => es,
@@ -85,6 +96,7 @@ pub struct PopupModel {
     pub pane: String,
     pub kind: String,
     pub waiting: bool,
+    pub context_limit: bool,
     /// Icono de Lucide y su color; color `None` = viñeta `•` (como el Python).
     pub icon: &'static str,
     pub icon_color: Option<String>,
@@ -107,7 +119,10 @@ pub struct PopupModel {
     pub see_less_label: &'static str,
     pub open_label: &'static str,
     pub close_tip: &'static str,
-    /// Los «listo» se cierran solos a los 10 s; los «te espera», no.
+    pub restart_handoff_label: &'static str,
+    pub terminate_handoff_label: &'static str,
+    pub snooze_50k_label: &'static str,
+    /// Los «listo» se cierran solos a los 10 s; los «te espera» y «sesión cara», no.
     pub auto_close: bool,
 }
 
@@ -144,6 +159,7 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         String::new()
     };
     let waiting = notice.kind == "waiting";
+    let context_limit = notice.kind == "context_limit";
     let (icon, icon_color) = kind_icon(&notice.kind, tokens);
     let text = or(&full, &notice.body);
     let first_line = py_splitlines(text)
@@ -163,10 +179,13 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         pane,
         kind: notice.kind.clone(),
         waiting,
+        context_limit,
         icon,
         icon_color,
         kind_tip: tr(
-            if waiting {
+            if context_limit {
+                Text::ContextLimitTag
+            } else if waiting {
                 Text::WaitingTag
             } else {
                 Text::DoneTag
@@ -186,6 +205,38 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         see_less_label: tr(Text::SeeLess, lang),
         open_label: tr(Text::Open, lang),
         close_tip: tr(Text::CloseTip, lang),
-        auto_close: !waiting,
+        restart_handoff_label: tr(Text::RestartCleanHandoff, lang),
+        terminate_handoff_label: tr(Text::TerminateHandoff, lang),
+        snooze_50k_label: tr(Text::Snooze50k, lang),
+        auto_close: !waiting && !context_limit,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::tokens;
+    use serde_json::json;
+
+    #[test]
+    fn context_limit_popup_model_is_sticky_with_three_handoff_buttons() {
+        let notice = Notice::from_payload(&json!({
+            "title": "Sesión cara (≥200k)",
+            "body": "Proyecto lleva 210k tokens. Reinicia limpia con Handoff.",
+            "session": "demo",
+            "kind": "context_limit",
+            "project": "Demo",
+            "pane": "%12",
+        }))
+        .unwrap();
+        let tk = tokens(&json!({}), &json!("noche")).unwrap();
+        let m = popup_model(&notice, Lang::Es, &tk);
+        assert!(m.context_limit);
+        assert!(!m.auto_close, "context_limit popup must be sticky");
+        assert_eq!(m.icon, "bell");
+        assert_eq!(m.restart_handoff_label, "Reiniciar limpia con Handoff");
+        assert_eq!(m.terminate_handoff_label, "Solo terminar con Handoff");
+        assert_eq!(m.snooze_50k_label, "Posponer +50k");
+        assert_eq!(m.key, "demo|%12");
     }
 }

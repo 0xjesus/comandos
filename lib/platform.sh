@@ -135,6 +135,7 @@ apt_install_confirmed() {
 cc_register_claude_hooks() {
   local cmd="$1"
   local tool_cmd="${2:-$(dirname "$cmd")/cc-usage-tool.sh}"
+  local guard_cmd="${3:-$(dirname "$cmd")/cc-context-guard.sh}"
   local settings="${CC_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
   command -v jq >/dev/null 2>&1 || {
     echo "  (sin jq: registra los hooks de Claude Code a mano en $settings)" >&2
@@ -150,9 +151,9 @@ cc_register_claude_hooks() {
   tmp=$(mktemp)
   # "timeout" (segundos): un hook colgado nunca frena al agente. cc-notify.sh
   # regresa en milisegundos (lo lento va desacoplado); la telemetria de tools
-  # corre en cada llamada. Solo toca entradas PROPIAS y respeta uno manual.
-  if jq --arg cmd "$cmd" --arg tool_cmd "$tool_cmd" \
-      --argjson notify_timeout 15 --argjson tool_timeout 5 '
+  # y cc-context-guard.sh corren en cada llamada. Solo toca entradas PROPIAS.
+  if jq --arg cmd "$cmd" --arg tool_cmd "$tool_cmd" --arg guard_cmd "$guard_cmd" \
+      --argjson notify_timeout 15 --argjson tool_timeout 5 --argjson guard_timeout 3 '
       def norm: sub("^~"; env.HOME);
       def ensure($ev; $command; $timeout):
         .hooks[$ev] = ((.hooks[$ev] // []) as $arr
@@ -169,7 +170,8 @@ cc_register_claude_hooks() {
       .hooks //= {}
       | ensure("UserPromptSubmit"; $cmd; $notify_timeout) | ensure("Stop"; $cmd; $notify_timeout)
       | ensure("Notification"; $cmd; $notify_timeout)     | ensure("SessionEnd"; $cmd; $notify_timeout)
-      | ensure("PreToolUse"; $tool_cmd; $tool_timeout) | ensure("PostToolUse"; $tool_cmd; $tool_timeout)
+      | ensure("PreToolUse"; $tool_cmd; $tool_timeout)    | ensure("PostToolUse"; $tool_cmd; $tool_timeout)
+      | ensure("PreToolUse"; $guard_cmd; $guard_timeout)  | ensure("PostToolUse"; $guard_cmd; $guard_timeout)
       | remove("PostToolUseFailure"; $tool_cmd)
     ' "$settings" > "$tmp" 2>/dev/null; then
     mv "$tmp" "$settings"

@@ -617,7 +617,13 @@ async fn feed(native: &Native) -> Answer {
         .await
         .unwrap_or_default();
     let now = (native.options().clock_seconds)();
-    reply(StatusCode::OK, &feed_json(now, &drafts, &seen))
+    super::context_guard::poll_if_due(native).await;
+    let mut body = feed_json(now, &drafts, &seen);
+    let context_alerts = native.context_guard.active_alerts_json();
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("contextAlerts".into(), Value::Array(context_alerts));
+    }
+    reply(StatusCode::OK, &body)
 }
 
 async fn seen(native: &Native, request: &Request) -> Answer {

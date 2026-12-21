@@ -16,6 +16,7 @@ pub const KINDS: &[&str] = &[
     "news_edition",
     "announcement",
     "usage_alert",
+    "context_limit",
 ];
 const IDENTS: &[&str] = &[
     "sourceEventId",

@@ -1,5 +1,6 @@
 //! Portable ComandOS domain rules. No I/O, clocks, environment or subprocesses.
 pub mod event;
+pub mod harness_contract;
 pub mod hook;
 pub mod turn;
 

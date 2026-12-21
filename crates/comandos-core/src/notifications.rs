@@ -49,7 +49,7 @@ pub fn classify(event: &Value) -> Value {
         "turn_completed" | "turn_cancelled" => "done",
         "focus_completed" => "focus",
         "news_edition" | "announcement" => "news",
-        "usage_alert" => "usage",
+        "usage_alert" | "context_limit" => "usage",
         _ => "info",
     };
     let cue = match category {
@@ -60,7 +60,7 @@ pub fn classify(event: &Value) -> Value {
         "usage" => "warning",
         _ => "attention",
     };
-    json!({"category":category,"needsHuman":matches!(kind,"permission_requested"|"input_requested"),"cue":cue,"notice":!matches!(kind,"prompt_accepted"|"turn_started")})
+    json!({"category":category,"needsHuman":matches!(kind,"permission_requested"|"input_requested"|"context_limit"),"cue":cue,"notice":!matches!(kind,"prompt_accepted"|"turn_started")})
 }
 fn integer(value: &Value) -> i64 {
     value
@@ -131,7 +131,8 @@ pub fn route_event(
     } else {
         now_ms
     };
-    let push = matches!(category, "attention" | "error" | "focus" | "done")
+    let push = (matches!(category, "attention" | "error" | "focus" | "done")
+        || event["kind"] == "context_limit")
         && i128::from(now_ms) - last >= i128::from(PUSH_AFTER_MS)
         && i128::from(at) >= last;
     route["float"] = json!({"show":route["notice"]==true&&category!="info","ms":prefs.get("floatMs").cloned().unwrap_or(json!(6000))});

@@ -303,6 +303,32 @@ pub fn open_session(fx: &Effects, target: &Target) {
     run_captured(wmctrl, WMCTRL_TIMEOUT);
 }
 
+/// `POST /api/session/handoff-terminate` (`reopen: true|false`).
+pub fn handoff_terminate(fx: &Effects, target: &Target, reopen: bool) -> bool {
+    if !valid_session(&target.session) || !valid_pane(&target.pane) {
+        return false;
+    }
+    let payload = serde_json::json!({
+        "session": target.session,
+        "pane": target.pane,
+        "reopen": reopen,
+    });
+    fx.dash("/api/session/handoff-terminate", &payload)
+}
+
+/// `POST /api/session/context-snooze` (`deltaTokens`, por omisión +50,000).
+pub fn context_snooze(fx: &Effects, target: &Target, delta_tokens: u64) -> bool {
+    if !valid_session(&target.session) || !valid_pane(&target.pane) {
+        return false;
+    }
+    let payload = serde_json::json!({
+        "session": target.session,
+        "pane": target.pane,
+        "deltaTokens": delta_tokens,
+    });
+    fx.dash("/api/session/context-snooze", &payload)
+}
+
 /// Ejecuta una acción fuera del hilo de GTK (el Python bloqueaba el bucle).
 pub fn in_background(name: &str, action: impl FnOnce() + Send + 'static) {
     if let Err(err) = std::thread::Builder::new()
@@ -310,5 +336,50 @@ pub fn in_background(name: &str, action: impl FnOnce() + Send + 'static) {
         .spawn(action)
     {
         eprintln!("comandos-notifyd: no se pudo lanzar {name}: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn context_limit_actions_post_expected_endpoints_and_payloads() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                seen.push(req);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
+            }
+            seen
+        });
+        let fx = Effects {
+            dash: DashClient::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+            tmux: TmuxRunner::system(),
+            wmctrl: "wmctrl".into(),
+        };
+        let target = Target {
+            session: "demo".into(),
+            pane: "%7".into(),
+        };
+        assert!(handoff_terminate(&fx, &target, true));
+        assert!(handoff_terminate(&fx, &target, false));
+        assert!(context_snooze(&fx, &target, 50_000));
+
+        let seen = server.join().unwrap();
+        assert!(seen[0].starts_with("POST /api/session/handoff-terminate "));
+        assert!(seen[0].contains("\"reopen\": true"));
+        assert!(seen[1].starts_with("POST /api/session/handoff-terminate "));
+        assert!(seen[1].contains("\"reopen\": false"));
+        assert!(seen[2].starts_with("POST /api/session/context-snooze "));
+        assert!(seen[2].contains("\"deltaTokens\": 50000"));
     }
 }

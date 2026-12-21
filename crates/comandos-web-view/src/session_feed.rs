@@ -101,10 +101,30 @@ impl Entry {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContextAlert {
+    pub session: String,
+    pub pane: String,
+    pub project: String,
+    pub harness: String,
+    pub model: String,
+    pub tokens: u64,
+    pub threshold: u64,
+    pub event_id: String,
+}
+
+impl ContextAlert {
+    /// Unique alert key so dismissed/acted alerts are not re-opened for the same threshold.
+    pub fn key(&self) -> String {
+        format!("{}|{}|{}", self.session, self.pane, self.threshold)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feed {
     pub now: f64,
     pub sessions: Vec<Entry>,
+    pub context_alerts: Vec<ContextAlert>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -180,9 +200,38 @@ pub fn parse(v: &Value) -> Option<Feed> {
             })
         })
         .collect();
+    let context_alerts = v
+        .get("contextAlerts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let session = s(a, "session");
+            let pane = s(a, "pane");
+            if session.is_empty() || pane.is_empty() {
+                return None;
+            }
+            let project = s(a, "project");
+            Some(ContextAlert {
+                project: if project.trim().is_empty() {
+                    session.clone()
+                } else {
+                    project
+                },
+                session,
+                pane,
+                harness: s(a, "harness"),
+                model: s(a, "model"),
+                tokens: a.get("tokens").and_then(Value::as_u64).unwrap_or(0),
+                threshold: a.get("threshold").and_then(Value::as_u64).unwrap_or(200_000),
+                event_id: s(a, "eventId"),
+            })
+        })
+        .collect();
     Some(Feed {
         now: n(v, "now"),
         sessions,
+        context_alerts,
     })
 }
 
@@ -782,6 +831,80 @@ pub fn feed_html(feed: &Feed, v: &View) -> String {
     )
 }
 
+/// Renders the sticky «Sesión cara (≥200k)» modal/banner for Web UI and Desktop WebView.
+pub fn context_limit_modal_html(alert: &ContextAlert, en: bool) -> String {
+    let threshold_k = alert.threshold / 1_000;
+    let tokens_k = alert.tokens / 1_000;
+    let title = if en {
+        format!("Expensive session (≥{threshold_k}k)")
+    } else {
+        format!("Sesión cara (≥{threshold_k}k)")
+    };
+    let model_suffix = if alert.model.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", esc(&alert.model))
+    };
+    let body = if en {
+        format!(
+            "{} is at {}k tokens{} ({} {}). Restart clean with Handoff to save quota.",
+            esc(&alert.project),
+            tokens_k,
+            model_suffix,
+            esc(&alert.session),
+            esc(&alert.pane),
+        )
+    } else {
+        format!(
+            "{} lleva {}k tokens{} ({} {}). Reinicia limpia con Handoff para ahorrar cuota.",
+            esc(&alert.project),
+            tokens_k,
+            model_suffix,
+            esc(&alert.session),
+            esc(&alert.pane),
+        )
+    };
+    let btn_reopen = if en {
+        "Restart clean with Handoff"
+    } else {
+        "Reiniciar limpia con Handoff"
+    };
+    let btn_terminate = if en {
+        "Terminate only with Handoff"
+    } else {
+        "Solo terminar con Handoff"
+    };
+    let btn_snooze = if en {
+        "Snooze +50k"
+    } else {
+        "Posponer +50k"
+    };
+    format!(
+        "<div class=\"cc-ctx-card\" role=\"alertdialog\" aria-modal=\"true\" aria-label=\"{title}\" \
+         style=\"background:var(--panel2,#161C29);border:1px solid var(--waiting,#FFAE1A);border-radius:14px;\
+         box-shadow:0 16px 48px rgba(0,0,0,.6);max-width:440px;width:calc(100vw - 32px);padding:20px 22px;\
+         color:var(--text,#EAF0FB);font-family:var(--sans,sans-serif)\">\
+         <div style=\"display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px\">\
+           <strong style=\"color:var(--waiting,#FFAE1A);font-size:14px;letter-spacing:.2px\">{title}</strong>\
+           <button type=\"button\" data-ctx-action=\"dismiss\" aria-label=\"Cerrar\" \
+            style=\"background:none;border:none;color:var(--dim,#9AA6BF);font-size:18px;cursor:pointer;line-height:1\">×</button>\
+         </div>\
+         <p style=\"margin:0 0 16px;font-size:13px;line-height:1.5;color:var(--text,#EAF0FB)\">{body}</p>\
+         <div style=\"display:flex;flex-direction:column;gap:8px\">\
+           <button type=\"button\" data-ctx-action=\"reopen\" \
+            style=\"background:var(--brand,#8B7CFF);color:var(--bg,#0A0D13);border:1px solid var(--brand,#8B7CFF);\
+            border-radius:9px;padding:9px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_reopen}</button>\
+           <button type=\"button\" data-ctx-action=\"terminate\" \
+            style=\"background:transparent;color:var(--text,#EAF0FB);border:1px solid var(--line2,#2E3852);\
+            border-radius:9px;padding:8px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_terminate}</button>\
+           <button type=\"button\" data-ctx-action=\"snooze\" \
+            style=\"background:transparent;color:var(--dim,#9AA6BF);border:none;\
+            border-radius:9px;padding:7px 14px;font-weight:600;font-size:12px;cursor:pointer\">{btn_snooze}</button>\
+         </div>\
+        </div>"
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -1163,6 +1286,36 @@ mod tests {
         assert_eq!(foot, "clicabrir");
         let q: String = lola.select(&sel(".fs-q")).next().unwrap().text().collect();
         assert_eq!(q, "One correction");
+    }
+
+    #[test]
+    fn context_limit_alert_parses_and_renders_three_actions() {
+        let f = parse(&json!({
+            "now": 10.0,
+            "sessions": [],
+            "contextAlerts": [{
+                "session": "demo",
+                "pane": "%9",
+                "project": "Demo",
+                "harness": "claude",
+                "model": "claude-opus-5-5",
+                "tokens": 212000,
+                "threshold": 200000,
+                "eventId": "context_limit:1:abcd"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(f.context_alerts.len(), 1);
+        let a = &f.context_alerts[0];
+        assert_eq!(a.key(), "demo|%9|200000");
+        let html = context_limit_modal_html(a, false);
+        assert!(html.contains("Sesión cara (≥200k)"));
+        assert!(html.contains("Reiniciar limpia con Handoff"));
+        assert!(html.contains("Solo terminar con Handoff"));
+        assert!(html.contains("Posponer +50k"));
+        assert!(html.contains("data-ctx-action=\"reopen\""));
+        assert!(html.contains("data-ctx-action=\"terminate\""));
+        assert!(html.contains("data-ctx-action=\"snooze\""));
     }
 
     /// Static page to eyeball the real CSS (no browser needed to produce it):

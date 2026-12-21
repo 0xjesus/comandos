@@ -18,6 +18,7 @@ import '../car/car_mode.dart';
 import '../chat/pane_rows.dart';
 import '../chat/session_view.dart';
 import '../new_session/new_session.dart';
+import '../notifications/context_limit_dialog.dart';
 import '../projects/project_icons.dart';
 import '../sessions/sections.dart';
 import '../sessions/sessions_controller.dart';
@@ -64,6 +65,8 @@ class _AppShellState extends State<AppShell> with RouteAware {
   Timer? _advance;
   bool _covered = false;
   String? _seenFor;
+  final Set<String> _handledContextAlerts = <String>{};
+  bool _contextDialogOpen = false;
 
   bool get _visible => _appVisible.value && !_covered;
 
@@ -135,7 +138,51 @@ class _AppShellState extends State<AppShell> with RouteAware {
     _syncSeen(force: true);
   }
 
-  void _onFeed() => _syncSeen(force: false);
+  void _onFeed() {
+    _syncSeen(force: false);
+    _checkContextLimitAlerts();
+  }
+
+  void _checkContextLimitAlerts() {
+    if (!mounted || !_visible || _contextDialogOpen) return;
+    final List<ContextLimitAlert> alerts = _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[];
+    ContextLimitAlert? next;
+    for (final ContextLimitAlert a in alerts) {
+      if (!_handledContextAlerts.contains(a.key)) {
+        next = a;
+        break;
+      }
+    }
+    if (next == null) return;
+    _handledContextAlerts.add(next.key);
+    _contextDialogOpen = true;
+    unawaited(_presentContextLimitAlert(next));
+  }
+
+  Future<void> _presentContextLimitAlert(ContextLimitAlert alert) async {
+    try {
+      final ContextLimitChoice? choice = await showContextLimitDialog(context, alert: alert);
+      if (choice == null || !mounted) return;
+      final api = sl.get<Connection>().api;
+      if (api == null) return;
+      switch (choice) {
+        case ContextLimitChoice.restartCleanWithHandoff:
+          await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: true);
+          if (mounted) showWebToast(context, 'Handoff guardado y sesión reiniciada limpia');
+        case ContextLimitChoice.terminateWithHandoff:
+          await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: false);
+          if (mounted) showWebToast(context, 'Handoff guardado y agente terminado');
+        case ContextLimitChoice.snooze50k:
+          await api.contextSnooze(session: alert.session, pane: alert.pane, deltaTokens: 50000);
+          if (mounted) showWebToast(context, 'Aviso pospuesto +50k tokens');
+      }
+      _feed.poke();
+    } catch (_) {
+      if (mounted) showWebToast(context, 'No se pudo completar la acción de handoff', error: true);
+    } finally {
+      _contextDialogOpen = false;
+    }
+  }
 
   /// The session on screen is «seen» (`POST /session-seen`, like the web's
   /// `viewed()` / `seen_visible()`), and notifications skip it.

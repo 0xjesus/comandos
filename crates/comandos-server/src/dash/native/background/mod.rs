@@ -110,6 +110,9 @@ pub fn start(native: &Arc<Native>) -> BackgroundRunner {
         && models::start(native, Arc::clone(&stop));
     let limits =
         background.limits_snapshot && native.enabled() && limits::start(native, Arc::clone(&stop));
+    if native.enabled() {
+        let _ = super::context_guard::start_monitor(native, Arc::clone(&stop));
+    }
     BackgroundRunner {
         stop,
         pomodoro,

@@ -56,6 +56,9 @@ struct Feed {
     started: bool,
     key_listener: Option<JsValue>,
     frames: Vec<JsValue>,
+    ctx_dismissed: Vec<String>,
+    ctx_shown_key: String,
+    ctx_busy: bool,
 }
 
 thread_local! {
@@ -297,6 +300,7 @@ fn paint() {
     paint_feed();
     paint_tab();
     refresh_peek();
+    paint_context_limit();
 }
 
 /// K5 classes and mark of one top-bar tile; `make_tab` calls it after each render too.
@@ -1074,4 +1078,160 @@ fn post_seen(session: &str, only_if_new: bool) {
         let _ = request("POST", "/session-seen", body).await;
     });
     paint();
+}
+
+const CTX_MODAL_ID: &str = "cc-context-limit-modal";
+
+fn hide_context_limit_modal() {
+    let existing = id(CTX_MODAL_ID);
+    if truthy(&existing) {
+        let _ = call(&existing, "remove", &[]);
+    }
+    with(|s| {
+        s.ctx_shown_key.clear();
+    });
+}
+
+fn show_toast(es: &str, en: &str, is_err: bool) {
+    let msg = if english() { en } else { es };
+    if global("toast").is_function() {
+        let _ = invoke(&global("toast"), &[utf16_value(msg), is_err.into()]);
+    }
+}
+
+fn paint_context_limit() {
+    let alert = with(|s| {
+        s.data.as_ref().and_then(|d| {
+            d.context_alerts
+                .iter()
+                .find(|a| !s.ctx_dismissed.contains(&a.key()))
+                .cloned()
+        })
+    });
+    let Some(alert) = alert else {
+        hide_context_limit_modal();
+        return;
+    };
+    let key = alert.key();
+    let already_shown = with(|s| s.ctx_shown_key == key);
+    if already_shown && truthy(&id(CTX_MODAL_ID)) {
+        return;
+    }
+    let body = get(&doc(), "body");
+    if !truthy(&body) {
+        return;
+    }
+    let modal = {
+        let existing = id(CTX_MODAL_ID);
+        if truthy(&existing) {
+            existing
+        } else {
+            let Ok(el) = call(&doc(), "createElement", &["div".into()]) else {
+                return;
+            };
+            let _ = set(&el, "id", &CTX_MODAL_ID.into());
+            let _ = set(
+                &el,
+                "style",
+                &"position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px".into(),
+            );
+            let _ = call(&body, "appendChild", std::slice::from_ref(&el));
+            el
+        }
+    };
+    let _ = set(
+        &modal,
+        "innerHTML",
+        &utf16_value(&view::context_limit_modal_html(&alert, english())),
+    );
+    with(|s| {
+        s.ctx_shown_key = key.clone();
+    });
+
+    for (selector, action) in [
+        ("[data-ctx-action='reopen']", "reopen"),
+        ("[data-ctx-action='terminate']", "terminate"),
+        ("[data-ctx-action='snooze']", "snooze"),
+        ("[data-ctx-action='dismiss']", "dismiss"),
+    ] {
+        let btn = query(&modal, selector);
+        if !truthy(&btn) {
+            continue;
+        }
+        let alert = alert.clone();
+        let key = key.clone();
+        listen(
+            &btn,
+            "click",
+            function(move |_| {
+                if action == "dismiss" {
+                    with(|s| {
+                        if !s.ctx_dismissed.contains(&key) {
+                            s.ctx_dismissed.push(key.clone());
+                        }
+                    });
+                    hide_context_limit_modal();
+                    return Ok(JsValue::UNDEFINED);
+                }
+                let busy = with(|s| {
+                    if s.ctx_busy {
+                        true
+                    } else {
+                        s.ctx_busy = true;
+                        false
+                    }
+                });
+                if busy {
+                    return Ok(JsValue::UNDEFINED);
+                }
+                let alert = alert.clone();
+                let key = key.clone();
+                spawn_local(async move {
+                    let (path, payload, ok_es, ok_en) = match action {
+                        "reopen" => (
+                            "/api/session/handoff-terminate",
+                            json!({"session": alert.session, "pane": alert.pane, "reopen": true}),
+                            "Handoff guardado y sesión reiniciada limpia",
+                            "Handoff saved and fresh session started",
+                        ),
+                        "terminate" => (
+                            "/api/session/handoff-terminate",
+                            json!({"session": alert.session, "pane": alert.pane, "reopen": false}),
+                            "Handoff guardado y agente terminado",
+                            "Handoff saved and agent terminated",
+                        ),
+                        _ => (
+                            "/api/session/context-snooze",
+                            json!({"session": alert.session, "pane": alert.pane, "deltaTokens": 50000}),
+                            "Aviso pospuesto +50k tokens",
+                            "Alert snoozed +50k tokens",
+                        ),
+                    };
+                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
+                    let resp = request("POST", path, body).await;
+                    let ok = resp
+                        .as_ref()
+                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
+                    with(|s| {
+                        s.ctx_busy = false;
+                        if ok && !s.ctx_dismissed.contains(&key) {
+                            s.ctx_dismissed.push(key);
+                        }
+                    });
+                    if ok {
+                        hide_context_limit_modal();
+                        show_toast(ok_es, ok_en, false);
+                        let _ = tick();
+                    } else {
+                        show_toast(
+                            "No se pudo completar la acción de handoff",
+                            "Could not complete handoff action",
+                            true,
+                        );
+                    }
+                });
+                Ok(JsValue::UNDEFINED)
+            }),
+        );
+    }
 }
