@@ -55,11 +55,47 @@ out=$(jq -nc --arg t "$T_SHOTS" '{hook_event_name:"PostToolUse",tool_name:"Read"
 echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse" and (.hookSpecificOutput.additionalContext | contains("4 capturas"))' >/dev/null \
   || { echo "FAIL: expected >3 screenshots warning, got: $out"; exit 1; }
 
-# 8. Latency check (10 invocations average)
+# 8. Debounce check: 2nd call at same 135k tier is silent; escalation to 215k warns immediately; reminder after N calls
+export CC_CONTEXT_STATE_DIR="$TMP/cg-state"
+T_DEB="$TMP/debounce.jsonl"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":120000}}}\n' > "$T_DEB"
+out1=$(CC_CONTEXT_DEBOUNCE_CALLS=3 jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=3 bash "$HOOK")
+echo "$out1" | jq -e '.hookSpecificOutput.additionalContext | contains("135k")' >/dev/null \
+  || { echo "FAIL: first crossing should warn, got: $out1"; exit 1; }
+out2=$(jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=3 bash "$HOOK")
+[ -z "$out2" ] || { echo "FAIL: 2nd consecutive call at same tier should be debounced (silent), got: $out2"; exit 1; }
+out3=$(jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=3 bash "$HOOK")
+[ -z "$out3" ] || { echo "FAIL: 3rd call (2nd since warn) should still be debounced, got: $out3"; exit 1; }
+out4=$(jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=3 bash "$HOOK")
+echo "$out4" | jq -e '.hookSpecificOutput.additionalContext | contains("135k")' >/dev/null \
+  || { echo "FAIL: 3rd call since warn should remind, got: $out4"; exit 1; }
+# Escalate to 215k -> must warn immediately despite debounce
+printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":200000}}}\n' >> "$T_DEB"
+out5=$(jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=10 bash "$HOOK")
+echo "$out5" | jq -e '.hookSpecificOutput.additionalContext | contains("ALERTA FUERTE")' >/dev/null \
+  || { echo "FAIL: escalation to 215k should bypass debounce, got: $out5"; exit 1; }
+
+# 9. Tail >64 KiB check: usage record followed by 100 KiB tool result is still detected (512 KiB tail)
+T_BIGTAIL="$TMP/bigtail.jsonl"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":130000}}}\n' > "$T_BIGTAIL"
+python3 -c 'print("{\"type\":\"user\",\"content\":\"" + ("x" * 100000) + "\"}")' >> "$T_BIGTAIL"
+out=$(jq -nc --arg t "$T_BIGTAIL" '{hook_event_name:"PostToolUse",tool_name:"Read",transcript_path:$t}' | bash "$HOOK")
+echo "$out" | jq -e '.hookSpecificOutput.additionalContext | contains("145k")' >/dev/null \
+  || { echo "FAIL: 512 KiB tail should see usage before 100 KiB result, got: $out"; exit 1; }
+
+# 10. Latency check on a 3 MiB transcript (5 invocations average)
+T_LARGE="$TMP/large.jsonl"
+python3 -c '
+with open("'"$T_LARGE"'", "w") as f:
+    line = "{\"type\":\"user\",\"content\":\"" + ("a" * 1000) + "\"}\n"
+    for _ in range(3000):
+        f.write(line)
+    f.write("{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":15000,\"cache_read_input_tokens\":200000}}}\n")
+'
 start_ns=$(date +%s%N)
 for _ in 1 2 3 4 5; do
-  jq -nc --arg t "$T_HIGH" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | bash "$HOOK" >/dev/null
+  jq -nc --arg t "$T_LARGE" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | bash "$HOOK" >/dev/null
 done
 end_ns=$(date +%s%N)
 avg_ms=$(( (end_ns - start_ns) / 5000000 ))
-echo "test-context-guard: OK (avg ${avg_ms}ms per PostToolUse invocation)"
+echo "test-context-guard: OK (avg ${avg_ms}ms per PostToolUse invocation on 3 MiB JSONL)"
