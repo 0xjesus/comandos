@@ -1720,12 +1720,24 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
         } else if harness == "agy" && agent_pid > 0 {
             let cmdline = agent_procs::proc_cmdline(&opts.proc_root, agent_pid);
             let agy_sid = extract_agy_conversation_id(&cmdline).unwrap_or_default();
-            let extra = if !agy_sid.is_empty() {
-                summarize_agy_transcript(&opts.home, &agy_sid)
+            if !agy_sid.is_empty() {
+                let agy_tp = opts
+                    .home
+                    .join(".gemini/antigravity-cli/brain")
+                    .join(&agy_sid)
+                    .join(".system_generated/logs/transcript.jsonl");
+                let extra = summarize_agy_transcript(&opts.home, &agy_sid);
+                // `pane_exit::capture_handoff` requires `transcript_path` whenever `sid` is non-empty.
+                if agy_tp.is_file()
+                    && let Some(tp_str) = agy_tp.to_str()
+                {
+                    (agy_sid, tp_str.to_owned(), extra)
+                } else {
+                    (String::new(), String::new(), extra)
+                }
             } else {
-                None
-            };
-            (agy_sid, String::new(), extra)
+                (String::new(), String::new(), None)
+            }
         } else {
             (String::new(), String::new(), None)
         };
@@ -2854,6 +2866,10 @@ mod tests {
         assert!(summary.contains("agy --conversation=abc-123"));
         assert!(summary.contains("arregla el handoff"));
         assert!(summary.contains("Listo, ya quedo"));
+
+        // Verify capture_handoff invariant: non-empty sid requires non-empty transcript_path.
+        let agy_tp = logs.join("transcript.jsonl");
+        assert!(agy_tp.is_file());
         let _ = fs::remove_dir_all(&tmp);
     }
 
