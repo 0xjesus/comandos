@@ -268,7 +268,7 @@ impl App {
             }
         }
     }
-    fn refresh_pane_models(self: &Rc<Self>) {
+    pub(super) fn refresh_pane_models(self: &Rc<Self>) {
         self.refresh_visible_geometry();
         if self.t17.models_busy.replace(true) {
             return;
@@ -655,6 +655,12 @@ impl App {
             self.place_pane_guards(owner, &title);
             return;
         }
+        // Never destroy pill anchor widgets while a pane popover (chip or account) is open:
+        // removing the anchor causes GTK3 to close the popover immediately.
+        if self.has_open_pane_popover() {
+            self.t17.pills_dirty.set(true);
+            return;
+        }
         *owner.signature.borrow_mut() = signature;
         // Take the list first: removing a widget re-enters `reposition`,
         // which borrows `pills` again (panic on account switch, 13-oct).
@@ -725,7 +731,6 @@ impl App {
                 if let (Some(app), Some(owner)) = (weak.upgrade(), d.upgrade())
                     && app.pane_current(&owner)
                 {
-                    owner.term.widget().grab_focus();
                     let g = app.pane_guard_health(&owner.session, &target.0);
                     app.chip_popover(b, &owner, &target.0, &target.1, &target.2, g.as_ref());
                 }
@@ -814,7 +819,6 @@ impl App {
                 if let (Some(app), Some(owner)) = (weak.upgrade(), d.upgrade())
                     && app.pane_current(&owner)
                 {
-                    owner.term.widget().grab_focus();
                     let g = app.pane_guard_health(&owner.session, &pane_id);
                     app.chip_popover(b, &owner, &pane_id, "", "", g.as_ref());
                 }
@@ -1645,14 +1649,22 @@ impl App {
                     .borrow()
                     .get(&key)
                     .is_none_or(|(_, old)| chip_digest(old) != chip_digest(&data));
-                app.t17.chips.borrow_mut().insert(key, (now_seconds(), data));
-                // A rebuild would take the open list's anchor away; the next pass picks it up.
-                if changed
-                    && app.t17.chip_open.borrow().is_none()
-                    && let Some(owner) = d.upgrade()
-                    && app.pane_visible(&owner)
+                app.t17.chips.borrow_mut().insert(key.clone(), (now_seconds(), data.clone()));
+                // If the chip popover is currently open for this pane, populate it live in-place!
+                let live_cb = app.t17.chip_refresh.borrow();
+                if let Some((open_key, refresh)) = live_cb.as_ref()
+                    && *open_key == key
                 {
-                    app.place_pane_pills(&owner);
+                    refresh(&data);
+                }
+                drop(live_cb);
+                // A rebuild would take the open list's anchor away; flush_dirty_pills runs on close.
+                if changed && let Some(owner) = d.upgrade() && app.pane_visible(&owner) {
+                    if app.has_open_pane_popover() {
+                        app.t17.pills_dirty.set(true);
+                    } else {
+                        app.place_pane_pills(&owner);
+                    }
                 }
             },
         );
@@ -1686,6 +1698,8 @@ impl App {
             .filter(|v| v["ok"] == true);
         let pop = gtk::Popover::new(Some(chip));
         pop.set_position(gtk::PositionType::Bottom);
+        pop.set_constrain_to(gtk::PopoverConstraint::Window);
+        pop.set_modal(true);
         pop.style_context().add_class("acct-pop");
         pop.style_context().add_class("chip-pop");
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -1736,24 +1750,7 @@ impl App {
             r.pack_end(&side, false, false, 0);
             r
         };
-        let uses = |n: u64| match (n, en) {
-            (0, _) => String::new(),
-            (1, true) => "1 use".into(),
-            (1, false) => "1 uso".into(),
-            (n, true) => format!("{n} uses"),
-            (n, false) => format!("{n} usos"),
-        };
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
-        // The whole breakdown, scrolling past ~16 rows instead of cutting the list.
-        let scrolled = |child: &gtk::Box| {
-            let sw = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-            sw.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-            sw.set_propagate_natural_height(true);
-            sw.set_max_content_height(320);
-            sw.add(child);
-            sw
-        };
-        let size = |t: u64| if t >= 1000 { format!("{:.1}k", t as f64 / 1000.0) } else { t.to_string() };
         let session = owner.session.clone();
 
         // Tab 1: Guard
@@ -1889,119 +1886,43 @@ impl App {
         }
         stack.add_titled(&acct, "acct", if en { "Account" } else { "Cuenta" });
 
-        // Tab 3: MCPs
+        // Tab 3: MCPs & Tab 4: Skills (populated immediately if cached, or with live Spinner + in-place refresh)
         let mcps = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let skills = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let down = data.as_ref().map_or(0, |d| list(&d["mcps"]["down"]).len());
-        match &data {
-            None => {
-                mcps.pack_start(
-                    &note(if harness.is_empty() {
-                        if en { "No AI agent in this terminal." } else { "Sin agente IA en esta terminal." }
-                    } else if en {
-                        "Reading…"
-                    } else {
-                        "Leyendo…"
-                    }),
-                    false,
-                    false,
-                    0,
-                );
-            }
-            Some(d) => {
-                let up = list(&d["mcps"]["up"]);
-                mcps.pack_start(
-                    &title(&if en {
-                        format!("{} OF {} CONNECTED", d["mcps"]["on"], d["mcps"]["total"])
-                    } else {
-                        format!("{} DE {} CONECTADOS", d["mcps"]["on"], d["mcps"]["total"])
-                    }),
-                    false,
-                    false,
-                    0,
-                );
-                let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                for m in list(&d["mcps"]["down"]) {
-                    let why = m["why"].as_str().unwrap_or_default();
-                    rows.pack_start(&row("#F25F5C", m["name"].as_str().unwrap_or_default(), why, true), false, false, 0);
-                }
-                for m in &up {
-                    let calls = uses(m["calls"].as_u64().unwrap_or(0));
-                    rows.pack_start(&row("#4ADE80", m["name"].as_str().unwrap_or_default(), &calls, false), false, false, 0);
-                }
-                mcps.pack_start(&scrolled(&rows), false, false, 0);
-                if down > 0 {
-                    mcps.pack_start(
-                        &note(if en { "To reconnect: /mcp in the pane." } else { "Para reconectarlos: /mcp en el pane." }),
-                        false,
-                        false,
-                        0,
-                    );
-                }
-            }
-        }
+        populate_chip_extensions(&mcps, &skills, data.as_ref(), harness, en);
         let mcp_title = if down > 0 { format!("MCPs ({down})") } else { "MCPs".into() };
         stack.add_titled(&mcps, "mcp", &mcp_title);
-
-        // Tab 4: Skills
-        let skills = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        match &data {
-            None => {
-                skills.pack_start(
-                    &note(if harness.is_empty() {
-                        if en { "No AI agent in this terminal." } else { "Sin agente IA en esta terminal." }
-                    } else if en {
-                        "Reading…"
-                    } else {
-                        "Leyendo…"
-                    }),
-                    false,
-                    false,
-                    0,
-                );
-            }
-            Some(d) => {
-                let k = d["skills"]["tokens"].as_u64().unwrap_or(0) / 1000;
-                skills.pack_start(
-                    &title(&if en {
-                        format!("{} ACTIVE · ~{k}K TOKENS", d["skills"]["on"])
-                    } else {
-                        format!("{} ACTIVAS · ~{k}K TOKENS", d["skills"]["on"])
-                    }),
-                    false,
-                    false,
-                    0,
-                );
-                let used = list(&d["skills"]["used"]);
-                if used.is_empty() {
-                    skills.pack_start(
-                        &note(if en { "None used in this conversation yet." } else { "Ninguna usada en esta conversación todavía." }),
-                        false,
-                        false,
-                        0,
-                    );
-                }
-                for s in &used {
-                    let calls = uses(s["calls"].as_u64().unwrap_or(0));
-                    skills.pack_start(&row("#3FC1C9", s["name"].as_str().unwrap_or_default(), &calls, false), false, false, 0);
-                }
-                skills.pack_start(&title(if en { "ALL · BY SIZE" } else { "TODAS · POR TAMAÑO" }), false, false, 0);
-                let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                for s in list(&d["skills"]["list"]) {
-                    let tokens = size(s["tokens"].as_u64().unwrap_or(0));
-                    rows.pack_start(&row("#5B6678", s["name"].as_str().unwrap_or_default(), &tokens, false), false, false, 0);
-                }
-                skills.pack_start(&scrolled(&rows), false, false, 0);
-                if d["complete"] == false {
-                    skills.pack_start(
-                        &note(if en { "Partial history: some may be missing." } else { "Historial parcial: puede faltar alguna." }),
-                        false,
-                        false,
-                        0,
-                    );
-                }
-            }
-        }
         stack.add_titled(&skills, "sk", "Skills");
+
+        if !harness.is_empty() {
+            let open_key = chip_key(&owner.session, pane);
+            let mcps_w = mcps.downgrade();
+            let skills_w = skills.downgrade();
+            let stack_w = stack.downgrade();
+            let h_owned = harness.to_owned();
+            *self.t17.chip_refresh.borrow_mut() = Some((
+                open_key,
+                Box::new(move |fresh: &Value| {
+                    let (Some(m), Some(s)) = (mcps_w.upgrade(), skills_w.upgrade()) else {
+                        return;
+                    };
+                    let ok_val = (fresh["ok"] == true).then_some(fresh);
+                    populate_chip_extensions(&m, &s, ok_val, &h_owned, en);
+                    if let Some(st) = stack_w.upgrade() {
+                        let down_n = ok_val
+                            .and_then(|d| d["mcps"]["down"].as_array())
+                            .map_or(0, Vec::len);
+                        let lbl = if down_n > 0 {
+                            format!("MCPs ({down_n})")
+                        } else {
+                            "MCPs".into()
+                        };
+                        st.set_child_title(&m, Some(&lbl));
+                    }
+                }),
+            ));
+        }
 
         // Session exit & handoff actions with visible inline status feedback.
         let exit_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
@@ -2130,6 +2051,8 @@ impl App {
         pop.connect_closed(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.t17.chip_open.borrow_mut().take();
+                app.t17.chip_refresh.borrow_mut().take();
+                app.flush_dirty_pills();
             }
         });
         *self.t17.chip_open.borrow_mut() = Some(pop.clone());
@@ -2628,15 +2551,16 @@ impl App {
     ) {
         let en = self.english.get();
         let running_msg = if en { "Running handoff…" } else { "Ejecutando handoff…" };
-        self.status.set_text(running_msg);
+        self.set_busy_status(running_msg);
         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
             lbl.style_context().remove_class("err");
             lbl.set_text(running_msg);
             lbl.show();
         }
-        if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
-            btn.set_sensitive(false);
-        }
+        let prev_btn_lbl = button
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+            .and_then(|btn| set_button_loading(&btn, running_msg));
         let dash = self.dash.clone();
         let sess = session.split(':').next().unwrap_or(session).to_string();
         let pn = pane.to_string();
@@ -2654,7 +2578,7 @@ impl App {
                     return;
                 };
                 if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
-                    btn.set_sensitive(true);
+                    restore_button_loading(&btn, prev_btn_lbl.as_deref());
                 }
                 match guard_action_outcome(
                     result,
@@ -2672,7 +2596,7 @@ impl App {
                     if en { "Handoff failed" } else { "Error al ejecutar handoff" },
                 ) {
                     Ok(ok_msg) => {
-                        app.status.set_text(&ok_msg);
+                        app.finish_busy_status(&ok_msg);
                         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
                             lbl.style_context().remove_class("err");
                             lbl.set_text(&ok_msg);
@@ -2684,7 +2608,7 @@ impl App {
                         app.refresh_pane_models();
                     }
                     Err(err_msg) => {
-                        app.status.set_text(&err_msg);
+                        app.finish_busy_status(&err_msg);
                         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
                             lbl.style_context().add_class("err");
                             lbl.set_text(&err_msg);
@@ -2713,15 +2637,16 @@ impl App {
         } else {
             "Terminando sesión…"
         };
-        self.status.set_text(running_msg);
+        self.set_busy_status(running_msg);
         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
             lbl.style_context().remove_class("err");
             lbl.set_text(running_msg);
             lbl.show();
         }
-        if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
-            btn.set_sensitive(false);
-        }
+        let prev_btn_lbl = button
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+            .and_then(|btn| set_button_loading(&btn, running_msg));
         let dash = self.dash.clone();
         let sess = session.split(':').next().unwrap_or(session).to_string();
         let pn = pane.to_string();
@@ -2739,7 +2664,7 @@ impl App {
                     return;
                 };
                 if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
-                    btn.set_sensitive(true);
+                    restore_button_loading(&btn, prev_btn_lbl.as_deref());
                 }
                 let ok_text = if close_terminal {
                     if en {
@@ -2759,7 +2684,7 @@ impl App {
                 };
                 match guard_action_outcome(result, ok_text, fail_prefix) {
                     Ok(ok_msg) => {
-                        app.status.set_text(&ok_msg);
+                        app.finish_busy_status(&ok_msg);
                         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
                             lbl.style_context().remove_class("err");
                             lbl.set_text(&ok_msg);
@@ -2771,7 +2696,7 @@ impl App {
                         app.refresh_pane_models();
                     }
                     Err(err_msg) => {
-                        app.status.set_text(&err_msg);
+                        app.finish_busy_status(&err_msg);
                         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
                             lbl.style_context().add_class("err");
                             lbl.set_text(&err_msg);
@@ -2782,6 +2707,233 @@ impl App {
             },
         );
     }
+}
+
+/// Replaces a text button's content with a spinning `gtk::Spinner` + label while an action runs.
+fn set_button_loading(btn: &gtk::Button, busy_text: &str) -> Option<String> {
+    let prev = btn.label().map(|s| s.to_string());
+    btn.set_sensitive(false);
+    if let Some(child) = btn.child() {
+        btn.remove(&child);
+    }
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.set_halign(gtk::Align::Center);
+    row.set_valign(gtk::Align::Center);
+    let spin = gtk::Spinner::new();
+    spin.set_size_request(13, 13);
+    spin.start();
+    let lbl = gtk::Label::new(Some(busy_text));
+    row.pack_start(&spin, false, false, 0);
+    row.pack_start(&lbl, false, false, 0);
+    btn.add(&row);
+    row.show_all();
+    prev
+}
+
+fn restore_button_loading(btn: &gtk::Button, prev_label: Option<&str>) {
+    if let Some(child) = btn.child() {
+        btn.remove(&child);
+    }
+    if let Some(lbl) = prev_label {
+        btn.set_label(lbl);
+    }
+    btn.set_sensitive(true);
+}
+
+fn populate_chip_extensions(
+    mcps: &gtk::Box,
+    skills: &gtk::Box,
+    data: Option<&Value>,
+    harness: &str,
+    en: bool,
+) {
+    for c in mcps.children() {
+        mcps.remove(&c);
+    }
+    for c in skills.children() {
+        skills.remove(&c);
+    }
+    let title = |t: &str| {
+        let l = gtk::Label::new(Some(t));
+        l.style_context().add_class("acct-title");
+        l.set_halign(gtk::Align::Start);
+        l
+    };
+    let note = |t: &str| {
+        let l = gtk::Label::new(Some(t));
+        l.style_context().add_class("acct-note");
+        l.set_xalign(0.0);
+        l.set_line_wrap(true);
+        l.set_max_width_chars(42);
+        l
+    };
+    let loading_row = |t: &str| {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        b.style_context().add_class("cc-loading-row");
+        let sp = gtk::Spinner::new();
+        sp.set_size_request(14, 14);
+        sp.start();
+        let l = gtk::Label::new(Some(t));
+        b.pack_start(&sp, false, false, 0);
+        b.pack_start(&l, false, false, 0);
+        b
+    };
+    let row = |color: &str, name: &str, right: &str, bad: bool| {
+        let r = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        r.style_context().add_class("chip-row");
+        let dot = gtk::Label::new(None);
+        dot.set_markup(&format!("<span foreground=\"{color}\">●</span>"));
+        r.pack_start(&dot, false, false, 0);
+        let n = gtk::Label::new(Some(name));
+        n.style_context().add_class("chip-name");
+        n.set_xalign(0.0);
+        n.set_ellipsize(pango::EllipsizeMode::End);
+        r.pack_start(&n, true, true, 0);
+        let side = gtk::Label::new(Some(right));
+        side.style_context().add_class(if bad { "chip-bad" } else { "acct-dim" });
+        r.pack_end(&side, false, false, 0);
+        r
+    };
+    let uses = |n: u64| match (n, en) {
+        (0, _) => String::new(),
+        (1, true) => "1 use".into(),
+        (1, false) => "1 uso".into(),
+        (n, true) => format!("{n} uses"),
+        (n, false) => format!("{n} usos"),
+    };
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let scrolled = |child: &gtk::Box| {
+        let sw = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        sw.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        sw.set_propagate_natural_height(true);
+        sw.set_max_content_height(320);
+        sw.add(child);
+        sw
+    };
+    let size = |t: u64| {
+        if t >= 1000 {
+            format!("{:.1}k", t as f64 / 1000.0)
+        } else {
+            t.to_string()
+        }
+    };
+
+    match data {
+        None if harness.is_empty() => {
+            let msg = if en {
+                "No AI agent in this terminal."
+            } else {
+                "Sin agente IA en esta terminal."
+            };
+            mcps.pack_start(&note(msg), false, false, 0);
+            skills.pack_start(&note(msg), false, false, 0);
+        }
+        None => {
+            mcps.pack_start(
+                &loading_row(if en { "Loading MCP servers…" } else { "Cargando MCPs…" }),
+                false,
+                false,
+                0,
+            );
+            skills.pack_start(
+                &loading_row(if en { "Loading skills…" } else { "Cargando skills…" }),
+                false,
+                false,
+                0,
+            );
+        }
+        Some(d) => {
+            let up = list(&d["mcps"]["up"]);
+            let down_list = list(&d["mcps"]["down"]);
+            mcps.pack_start(
+                &title(&if en {
+                    format!("{} OF {} CONNECTED", d["mcps"]["on"], d["mcps"]["total"])
+                } else {
+                    format!("{} DE {} CONECTADOS", d["mcps"]["on"], d["mcps"]["total"])
+                }),
+                false,
+                false,
+                0,
+            );
+            let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            for m in &down_list {
+                let why = m["why"].as_str().unwrap_or_default();
+                rows.pack_start(&row("#F25F5C", m["name"].as_str().unwrap_or_default(), why, true), false, false, 0);
+            }
+            for m in &up {
+                let calls = uses(m["calls"].as_u64().unwrap_or(0));
+                rows.pack_start(&row("#4ADE80", m["name"].as_str().unwrap_or_default(), &calls, false), false, false, 0);
+            }
+            mcps.pack_start(&scrolled(&rows), false, false, 0);
+            if !down_list.is_empty() {
+                mcps.pack_start(
+                    &note(if en {
+                        "To reconnect: /mcp in the pane."
+                    } else {
+                        "Para reconectarlos: /mcp en el pane."
+                    }),
+                    false,
+                    false,
+                    0,
+                );
+            }
+
+            let k = d["skills"]["tokens"].as_u64().unwrap_or(0) / 1000;
+            skills.pack_start(
+                &title(&if en {
+                    format!("{} ACTIVE · ~{k}K TOKENS", d["skills"]["on"])
+                } else {
+                    format!("{} ACTIVAS · ~{k}K TOKENS", d["skills"]["on"])
+                }),
+                false,
+                false,
+                0,
+            );
+            let used = list(&d["skills"]["used"]);
+            if used.is_empty() {
+                skills.pack_start(
+                    &note(if en {
+                        "None used in this conversation yet."
+                    } else {
+                        "Ninguna usada en esta conversación todavía."
+                    }),
+                    false,
+                    false,
+                    0,
+                );
+            }
+            for s in &used {
+                let calls = uses(s["calls"].as_u64().unwrap_or(0));
+                skills.pack_start(&row("#3FC1C9", s["name"].as_str().unwrap_or_default(), &calls, false), false, false, 0);
+            }
+            skills.pack_start(
+                &title(if en { "ALL · BY SIZE" } else { "TODAS · POR TAMAÑO" }),
+                false,
+                false,
+                0,
+            );
+            let sk_rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            for s in list(&d["skills"]["list"]) {
+                let tokens = size(s["tokens"].as_u64().unwrap_or(0));
+                sk_rows.pack_start(&row("#5B6678", s["name"].as_str().unwrap_or_default(), &tokens, false), false, false, 0);
+            }
+            skills.pack_start(&scrolled(&sk_rows), false, false, 0);
+            if d["complete"] == false {
+                skills.pack_start(
+                    &note(if en {
+                        "Partial history: some may be missing."
+                    } else {
+                        "Historial parcial: puede faltar alguna."
+                    }),
+                    false,
+                    false,
+                    0,
+                );
+            }
+        }
+    }
+    mcps.show_all();
+    skills.show_all();
 }
 
 /// Converts an HTTP action result into explicit user-visible success or error text (never silent).

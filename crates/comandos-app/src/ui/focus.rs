@@ -102,17 +102,22 @@ fn meta(parts: &[&str]) -> String {
 }
 
 /// The cards for the shelf. `active` is the pane the terminal shows; `label`
-/// names another session the way its tab does.
-pub fn cards(
+/// names another session the way its tab does. `live_panes` (`(pane_id, command)`)
+/// fills in panes not yet present in `feed.sessions[current].pane_list` (e.g. shells
+/// or newly opened agents) so Focus mode never hides real splits.
+pub fn cards_with_live(
     feed: &Feed,
     current: &str,
     active: Option<&str>,
+    live_panes: &[(String, String)],
     label: &dyn Fn(&str) -> String,
     english: bool,
 ) -> Vec<Card> {
     let mut out = Vec::new();
+    let mut seen_panes = std::collections::BTreeSet::new();
     if let Some(entry) = feed.sessions.get(current) {
         for (index, pane) in entry.pane_list.iter().enumerate() {
+            seen_panes.insert(pane.pane.clone());
             if Some(pane.pane.as_str()) == active {
                 continue;
             }
@@ -131,6 +136,29 @@ pub fn cards(
                 meta: meta(&[&pane.model, &pane.account, &crate::feed::time_ago(feed.now, pane.ts, english)]),
             });
         }
+    }
+    for (idx, (pane_id, cmd)) in live_panes.iter().enumerate() {
+        if seen_panes.contains(pane_id) || Some(pane_id.as_str()) == active {
+            continue;
+        }
+        let kind = if cmd.is_empty() || super::overlays::is_shell(cmd) {
+            if english { "Terminal" } else { "Terminal" }.to_owned()
+        } else {
+            agent_name(cmd)
+        };
+        out.push(Card {
+            section: Section::ThisTab,
+            session: current.to_string(),
+            pane: Some(pane_id.clone()),
+            title: format!("{kind} {} {}", if english { "pane" } else { "panel" }, idx + 1),
+            state: FeedState::Idle,
+            text: if super::overlays::is_shell(cmd) {
+                if english { "Shell terminal" } else { "Terminal libre" }.into()
+            } else {
+                String::new()
+            },
+            meta: pane_id.clone(),
+        });
     }
     let mut waiting: Vec<_> = feed
         .sessions
@@ -162,6 +190,18 @@ pub fn cards(
         });
     }
     out
+}
+
+/// The cards for the shelf. `active` is the pane the terminal shows; `label`
+/// names another session the way its tab does.
+pub fn cards(
+    feed: &Feed,
+    current: &str,
+    active: Option<&str>,
+    label: &dyn Fn(&str) -> String,
+    english: bool,
+) -> Vec<Card> {
+    cards_with_live(feed, current, active, &[], label, english)
 }
 
 /// What a click on a card asks the app to do.
@@ -229,7 +269,7 @@ impl FocusShelf {
             } else {
                 format!("{panes} panel{}", if panes == 1 { "" } else { "es" })
             },
-            false,
+            panes > 1,
         ));
         if this_tab == 0 {
             let empty = gtk::Label::new(Some(if english {

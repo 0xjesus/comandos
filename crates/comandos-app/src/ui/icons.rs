@@ -31,6 +31,7 @@ pub fn image(name: &str, pixels: i32, color: &str) -> gtk::Image {
         "omp" => include_str!("../../../../dash/icons/omp.svg"),
         "muse" => include_str!("../../../../dash/icons/muse.svg"),
         "user" => include_str!("../../../../dash/icons/user.svg"),
+        "terminal-clean" => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2\" y=\"4\" width=\"20\" height=\"16\" rx=\"3\"/><path d=\"m6 9 3 3-3 3\"/><path d=\"m14.5 9.5 4 4\"/><path d=\"m18.5 9.5-4 4\"/></svg>",
 
         _ => return gtk::Image::from_icon_name(Some(name), gtk::IconSize::SmallToolbar),
     };

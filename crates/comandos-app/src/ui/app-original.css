@@ -184,6 +184,22 @@ paned separator { background: @LINE@; min-width: 2px; }
 .cv-chip.cv-acct .cv-chip-title, .cv-chip.cv-acct .cv-chip-sub { font-size: 11px; font-weight: 600; }
 .cv-chip.cv-acct .cv-chip-sub { color: @DIM@; }
 .tmux-style-pop .tmux-style-name { color: @TEXT@; font-size: 13px; font-weight: 700; }
+/* Barra inline de estilo de terminal tmux (en el pane, igual que #stylebar en modo Markdown) */
+.tmux-stylebar { background-color: @BAR@; border-bottom: 1px solid @LINE@; padding: 3px 12px; min-height: 26px; }
+.tmux-style-lbl { color: @FAINT@; font-family: 'Ubuntu Sans Mono', monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; margin-right: 4px; }
+button.tmux-style-pill { background: transparent; background-image: none; border: 1px solid transparent; border-radius: 999px; color: @DIM@; padding: 1px 10px; min-height: 20px; font-family: 'Inter', sans-serif; font-size: 11px; font-weight: 600; box-shadow: none; text-shadow: none; }
+button.tmux-style-pill:hover { color: @TEXT@; background-color: alpha(@LINE2@, 0.35); border-color: @LINE@; }
+button.tmux-style-pill.on { background-color: alpha(@BRAND@, 0.18); border-color: alpha(@BRAND@, 0.55); color: @TEXT@; }
+/* Estados de carga con spinner nativo */
+.cc-loading-row { padding: 8px 6px; color: @DIM@; }
+.cc-loading-row label { color: @DIM@; font-family: 'Ubuntu Sans Mono', monospace; font-size: 11.5px; }
+.cc-status-toast { background: rgba(18,21,29,0.96); color: #d3dae4; border: 1px solid rgba(148,148,148,0.35); border-radius: 9px; padding: 5px 14px; box-shadow: 0 10px 28px rgba(0,0,0,0.45); }
+.cc-status-toast label { color: #d3dae4; font-size: 12px; background: transparent; }
+.cc-status-toast spinner { color: @BRAND@; }
+popover.acct-pop { box-shadow: 0 14px 36px rgba(0,0,0,0.58); }
+popover.acct-pop spinner { color: @BRAND@; }
+.cc-shell-clean-row { padding: 4px 8px; border-radius: 7px; background-color: mix(@BAR@, @LINE@, 0.22); }
+.cc-shell-clean-row label { color: @TEXT@; font-family: 'Ubuntu Sans Mono', monospace; font-size: 11.5px; }
 .cv-ghost { background-image: none; background-color: transparent; color: @FAINT@; border: 1px solid transparent; border-radius: 8px; padding: 2px 9px; min-height: 26px; font-size: 12px; font-weight: 600; box-shadow: none; }
 .cv-ghost:hover { color: @TEXT@; background-color: @BAR@; border-color: @LINE2@; }
 .cv-ghost.cv-primary { background-color: @BRAND@; border-color: @BRAND@; color: #ffffff; }
