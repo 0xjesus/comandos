@@ -893,11 +893,16 @@ pub fn guard_popover_html(
     } else {
         String::new()
     };
-    let handoff_btn = if st != "ok" {
+    let handoff_btn = if !harness.is_empty() && !pane.is_empty() {
         let lbl = if en { "Handoff & open clean session" } else { "Handoff y abrir sesión limpia" };
-        let sub = if en { "recommended" } else { "recomendado" };
+        let sub = if st != "ok" {
+            if en { "recommended" } else { "recomendado" }
+        } else {
+            "0k"
+        };
+        let cls = if st != "ok" { "cv-pbtn pri" } else { "cv-pbtn" };
         format!(
-            "<button type=\"button\" class=\"cv-pbtn pri\" data-gp-action=\"reopen\" data-session=\"{}\" data-pane=\"{}\"><span>{lbl}</span><span class=\"cv-pbtn-sub\">{sub}</span></button>",
+            "<button type=\"button\" class=\"{cls}\" data-gp-action=\"reopen\" data-session=\"{}\" data-pane=\"{}\"><span>{lbl}</span><span class=\"cv-pbtn-sub\">{sub}</span></button>",
             esc(session),
             esc(pane),
         )

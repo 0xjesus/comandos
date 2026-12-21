@@ -707,8 +707,17 @@ async fn feed(native: &Native) -> Answer {
             }
         }
     }
-    let context_alerts = native.context_guard.active_alerts_json();
-    let context_warnings = native.context_guard.active_warnings_json();
+    let (context_alerts, context_warnings) = if super::context_guard::blocking_popups_enabled() {
+        (
+            native.context_guard.active_alerts_json(),
+            native.context_guard.active_warnings_json(),
+        )
+    } else {
+        // Blocking modals disabled: keep high-token panes as passive warnings (no modal/veil).
+        let mut warnings = native.context_guard.active_warnings_json();
+        warnings.extend(native.context_guard.active_alerts_json());
+        (Vec::new(), warnings)
+    };
     if let Some(obj) = body.as_object_mut() {
         obj.insert("contextAlerts".into(), Value::Array(context_alerts));
         obj.insert("contextWarnings".into(), Value::Array(context_warnings));

@@ -231,12 +231,9 @@ class _PaneGuardOverlayState extends State<PaneGuardOverlay> {
     final String k = _paneKey(info);
     final ({bool folded, String eventKey, int promptEpoch})? saved = _foldState[k];
     if (saved == null) {
-      // >=200k or sleep starts expanded (veil); >=120k starts folded (slim top bar).
-      return !info.urgent;
-    }
-    if (info.urgent && (saved.eventKey != info.eventKey || saved.promptEpoch != widget.promptEpoch)) {
-      // Next prompt / new eventId while still >=200k or sleep -> re-expand!
-      return false;
+      // Non-blocking by default: never cover the screen with a modal veil automatically;
+      // user can still expand manually or trigger Handoff from the slim top bar.
+      return true;
     }
     return saved.folded;
   }

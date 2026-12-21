@@ -2439,7 +2439,7 @@
       + `<div class="pc-g-row"><span class="k">Hook context-guard</span><span class="v ok">Activo</span></div>`
       + `<div class="pc-g-row"><span class="k">Hub MCP / Skills</span><span class="v ${g.hubActive ? 'ok' : 'warn'}">${g.hubActive ? 'Activo' : 'Inactivo'}</span></div>`
       + `</div><div class="pc-g-acts">`
-      + (g.status !== 'ok' ? `<button type="button" class="pc-g-btn pri" data-gact="reopen"><span>Handoff y abrir sesión limpia</span><span style="font:700 10px var(--mono)">recomendado</span></button>` : '')
+      + (harness ? `<button type="button" class="pc-g-btn${g.status !== 'ok' ? ' pri' : ''}" data-gact="reopen"><span>Handoff y abrir sesión limpia</span><span style="font:700 10px var(--mono)">${g.status !== 'ok' ? 'recomendado' : '0k'}</span></button>` : '')
       + `<button type="button" class="pc-g-btn" data-gact="exit"><span>Terminar sesión</span><span style="color:var(--term-dim);font:600 10.5px var(--mono)">/exit</span></button>`
       + (popArmed
         ? `<div class="pc-g-confirm"><button type="button" class="pc-g-btn arm" data-gact="confirm-close">¿Cerrar terminal? Confirmar</button><button type="button" class="pc-g-btn" data-gact="cancel-close">Cancelar</button></div>`

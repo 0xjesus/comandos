@@ -426,14 +426,18 @@ pub fn capture_handoff(
         let out = text_mode(run(&argv, 5).ok()?)?;
         Some(strip(&out).to_owned())
     };
-    let (branch, st, diff) = match (
-        git(&["rev-parse", "--abbrev-ref", "HEAD"]),
-        git(&["status", "--short"]),
-        git(&["diff", "--stat"]),
-    ) {
-        (Some(b), Some(s), Some(d)) => (b, s, d),
-        _ => (String::new(), String::new(), String::new()),
+    let cap_lines = |s: String, max: usize| -> String {
+        let lines: Vec<&str> = s.lines().collect();
+        if lines.len() <= max {
+            s
+        } else {
+            let extra = lines.len() - max;
+            format!("{}\n... (+{extra} líneas omitidas)", lines[..max].join("\n"))
+        }
     };
+    let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+    let st = cap_lines(git(&["status", "--short"]).unwrap_or_default(), 25);
+    let diff = cap_lines(git(&["diff", "--stat"]).unwrap_or_default(), 25);
     let raw = (env.tmux)(&["capture-pane", "-p", "-t", pane, "-S", "-90"])
         .map_err(Fail::Py)?
         .stdout;
@@ -449,15 +453,18 @@ pub fn capture_handoff(
             "for agents",
             "shift+tab to cycle",
             "esc to interrupt",
+            "? for shortcuts",
+            "context left",
+            "ctrl+c to",
         ]
         .iter()
-        .any(|m| s.contains(m))
+        .any(|m| s.to_ascii_lowercase().contains(m))
         {
             continue;
         }
         keep.push(s);
     }
-    let tail = keep[keep.len().saturating_sub(45)..].join("\n");
+    let tail = keep[keep.len().saturating_sub(20)..].join("\n");
     let mut transcript = String::new();
     if !sid.is_empty() {
         // Sin ruta, el Python buscaría con `_transcript_path(sid)` en

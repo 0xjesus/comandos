@@ -9,9 +9,10 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Plazo de `dash_get` (1,5 s) y del POST al tablero (5 s).
+/// Plazo de `dash_get` (1,5 s), POST rápido (5 s) y handoff (45 s).
 pub const GET_TIMEOUT: Duration = Duration::from_millis(1500);
 pub const POST_TIMEOUT: Duration = Duration::from_secs(5);
+pub const HANDOFF_TIMEOUT: Duration = Duration::from_secs(45);
 /// Vida de la caché del tema y de `notif_pos`.
 pub const THEME_TTL: Duration = Duration::from_secs(30);
 pub const NOTIF_POS_TTL: Duration = Duration::from_secs(5);

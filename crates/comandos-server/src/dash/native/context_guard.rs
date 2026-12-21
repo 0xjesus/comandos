@@ -36,13 +36,13 @@ use comandos_runtime::{
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::runtime::Handle;
 
@@ -1153,17 +1153,28 @@ pub async fn emit_context_limit_alert(native: &Native, alert: &ContextLimitAlert
     }
 }
 
+/// Whether intrusive blocking `context_limit` modals / `cc-notifyd` "Ignorar" popups
+/// are enabled. Off by default (passive chips/bars remain active); opt-in via
+/// `COMANDOS_CONTEXT_POPUPS=1`.
+pub fn blocking_popups_enabled() -> bool {
+    std::env::var("COMANDOS_CONTEXT_POPUPS")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 /// Handles a newly submitted user prompt for `(session, pane)` (from Web/APK `/send`,
 /// `/session/message`, or terminal hook `POST /api/session/context-prompt`).
-/// Re-emits a fresh `context_limit` alert immediately if the pane is `>= 200k`.
+/// Re-emits a fresh `context_limit` alert immediately if blocking popups are enabled and `>= 200k`.
 pub async fn on_user_prompt_event(
     native: &Native,
     session: &str,
     pane: &str,
 ) -> Vec<ContextLimitAlert> {
     let alerts = native.context_guard.on_user_prompt(session, pane);
-    for alert in &alerts {
-        emit_context_limit_alert(native, alert).await;
+    if blocking_popups_enabled() {
+        for alert in &alerts {
+            emit_context_limit_alert(native, alert).await;
+        }
     }
     alerts
 }
@@ -1264,7 +1275,8 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
             tokens,
             warn_tokens,
             popup_tokens,
-        ) {
+        ) && blocking_popups_enabled()
+        {
             emit_context_limit_alert(native, &alert).await;
         }
     }
@@ -1401,18 +1413,529 @@ async fn context_prompt(native: &Native, request: &Request) -> Answer {
 /// Note: `agy` rejects positional prompt arguments and requires `-i` / `--prompt-interactive`.
 pub fn fresh_reopen_command(harness: &str, fresh_cmd: &str, handoff_path: &Path) -> String {
     let prompt = format!(
-        "Lee el handoff en {} y continúa la tarea desde ahí (sesión limpia 0k).",
+        "Lee el handoff en {} y continúa la tarea desde ahí (sesión limpia 0k). NO leas el transcript completo; usa consultar_sesion_anterior si necesitas un dato puntual.",
         handoff_path.display()
     );
     let quoted_prompt = shlex_quote(&prompt);
     let trimmed = fresh_cmd.trim();
     match harness {
-        "claude" | "codex" | "grok" | "omp" | "muse" => {
+        "claude" | "codex" | "grok" | "omp" | "muse" | "acp" => {
             format!("{trimmed} {quoted_prompt}")
         }
         "agy" => format!("{trimmed} --prompt-interactive {quoted_prompt}"),
+        "gemini" => format!("{trimmed} -i {quoted_prompt}"),
         "opencode" => format!("{trimmed} --prompt {quoted_prompt}"),
         _ => trimmed.to_owned(),
+    }
+}
+
+const HANDOFF_MAX_BYTES: usize = 6000;
+const HANDOFF_MAX_FILES: usize = 100;
+const HANDOFF_TTL_SECS: u64 = 30 * 24 * 3600;
+
+static HANDOFF_INFLIGHT: LazyLock<Mutex<HashSet<(String, String)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct HandoffInflightGuard {
+    key: (String, String),
+}
+
+impl HandoffInflightGuard {
+    fn acquire(session: &str, pane: &str) -> Option<Self> {
+        let key = (session.to_owned(), pane.to_owned());
+        let mut set = HANDOFF_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if !set.insert(key.clone()) {
+            return None;
+        }
+        Some(Self { key })
+    }
+}
+
+impl Drop for HandoffInflightGuard {
+    fn drop(&mut self) {
+        let mut set = HANDOFF_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        set.remove(&self.key);
+    }
+}
+
+/// Safe environment variable names preserved across handoff reopen (accounts/config only).
+const PRESERVED_ENV_VARS: [&str; 6] = [
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GROK_HOME",
+    "ANTHROPIC_BASE_URL",
+    "OPENCODE_CONFIG_DIR",
+    "GEMINI_CONFIG_DIR",
+];
+
+/// Reads whitelisted safe environment variables from `/proc/<pid>/environ`.
+fn read_preserved_env(proc_root: &Path, pid: i64) -> Vec<(String, String)> {
+    if pid <= 0 {
+        return Vec::new();
+    }
+    let Ok(bytes) = fs::read(proc_root.join(pid.to_string()).join("environ")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in bytes.split(|&b| b == 0) {
+        let Ok(s) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((k, v)) = s.split_once('=') else {
+            continue;
+        };
+        if !v.is_empty() && PRESERVED_ENV_VARS.contains(&k) {
+            out.push((k.to_owned(), v.to_owned()));
+        }
+    }
+    out
+}
+
+/// Extracts safe model/effort/permission CLI flags from `/proc/<pid>/cmdline`.
+fn extract_preserved_flags(cmdline: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 1usize; // skip argv[0]
+    while i < cmdline.len() {
+        let arg = &cmdline[i];
+        if matches!(
+            arg.as_str(),
+            "--dangerously-skip-permissions" | "--auto-mode" | "--full-auto" | "--yolo"
+        ) {
+            out.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        if matches!(arg.as_str(), "--model" | "--effort" | "--permission-mode") {
+            if let Some(val) = cmdline.get(i + 1)
+                && !val.is_empty()
+                && !val.starts_with('-')
+            {
+                out.push(arg.clone());
+                out.push(val.clone());
+                i += 2;
+                continue;
+            }
+        }
+        if ["--model=", "--effort=", "--permission-mode="]
+            .iter()
+            .any(|p| arg.starts_with(p))
+        {
+            out.push(arg.clone());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Combines preserved account env vars + safe flags + `fresh_reopen_command`.
+pub fn build_reopen_command_with_identity(
+    harness: &str,
+    fresh_cmd: &str,
+    handoff_path: &Path,
+    env_vars: &[(String, String)],
+    flags: &[String],
+) -> String {
+    let mut base = fresh_cmd.trim().to_owned();
+    for flag in flags {
+        if !base.contains(flag.as_str()) {
+            base.push(' ');
+            base.push_str(&shlex_quote(flag));
+        }
+    }
+    let cmd = fresh_reopen_command(harness, &base, handoff_path);
+    if env_vars.is_empty() {
+        return cmd;
+    }
+    let mut prefix = String::new();
+    for (k, v) in env_vars {
+        prefix.push_str(k);
+        prefix.push('=');
+        prefix.push_str(&shlex_quote(v));
+        prefix.push(' ');
+    }
+    format!("{prefix}{cmd}")
+}
+
+/// Detects active long-running worker/build descendant processes under `agent_pid`
+/// so handoff warns (`409 busy`) instead of blindly killing an in-flight build/upload.
+fn find_active_busy_children(proc_root: &Path, agent_pid: i64) -> Vec<String> {
+    if agent_pid <= 0 {
+        return Vec::new();
+    }
+    const BUSY_BINS: [&str; 22] = [
+        "cargo", "rustc", "gradle", "gradlew", "flutter", "dart", "npm", "pnpm", "yarn", "bun",
+        "pytest", "playwright", "rclone", "docker", "make", "cmake", "gcc", "g++", "clang",
+        "ffmpeg", "blender", "git",
+    ];
+    let mut busy = Vec::new();
+    let Ok(entries) = fs::read_dir(proc_root) else {
+        return busy;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i64>().ok()) else {
+            continue;
+        };
+        if pid <= 0 || pid == agent_pid {
+            continue;
+        }
+        // Check if pid is a descendant of agent_pid (up to 6 hops)
+        let mut cur = pid;
+        let mut is_descendant = false;
+        for _ in 0..6 {
+            let ppid = agent_procs::parent_pid(proc_root, cur);
+            if ppid == agent_pid {
+                is_descendant = true;
+                break;
+            }
+            if ppid <= 1 || ppid == cur {
+                break;
+            }
+            cur = ppid;
+        }
+        if !is_descendant {
+            continue;
+        }
+        let cmdline = agent_procs::proc_cmdline(proc_root, pid);
+        let prog = cmdline
+            .first()
+            .and_then(|s| Path::new(s).file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if BUSY_BINS.contains(&prog) {
+            let label = cmdline.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
+            busy.push(label);
+            if busy.len() >= 5 {
+                break;
+            }
+        }
+    }
+    busy
+}
+
+/// Inspects `/proc/<pid>/fd` to find a live AGY conversation UUID (`presence/<sid>.lock` or `conversations/<sid>.db`)
+/// or live Claude `.jsonl` path — crucial for fresh and 2nd-generation handoff sessions without `--resume`/`--conversation`.
+fn discover_sid_from_proc_fds(proc_root: &Path, pid: i64, harness: &str) -> (String, String) {
+    if pid <= 0 {
+        return (String::new(), String::new());
+    }
+    let fd_dir = proc_root.join(pid.to_string()).join("fd");
+    let Ok(entries) = fs::read_dir(&fd_dir) else {
+        return (String::new(), String::new());
+    };
+    for entry in entries.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        let Some(s) = target.to_str() else {
+            continue;
+        };
+        if harness == "agy" {
+            for (marker, suffix) in [
+                ("/.gemini/antigravity-cli/presence/", ".lock"),
+                ("/.gemini/antigravity-cli/conversations/", ".db"),
+            ] {
+                if let Some(rest) = s.split(marker).nth(1)
+                    && let Some(id) = rest.strip_suffix(suffix)
+                    && !id.is_empty()
+                    && !id.contains(['/', '\\'])
+                {
+                    return (id.to_owned(), String::new());
+                }
+            }
+        } else if harness == "claude"
+            && (s.contains("/.claude/projects/") || s.contains("/.claude-accounts/"))
+            && s.ends_with(".jsonl")
+            && Path::new(s).is_file()
+        {
+            let sid = Path::new(s)
+                .file_stem()
+                .and_then(|f| f.to_str())
+                .unwrap_or("")
+                .to_owned();
+            return (sid, s.to_owned());
+        }
+    }
+    (String::new(), String::new())
+}
+
+/// Extracts deduplicated modified file paths + clean recent turns from any provider JSONL transcript.
+fn extract_anchored_digest(transcript_path: &Path) -> (Option<String>, Vec<String>, Vec<String>) {
+    let Some(raw) = read_tail_string(transcript_path, 256 * 1024) else {
+        return (None, Vec::new(), Vec::new());
+    };
+    let mut first_goal: Option<String> = None;
+    let mut touched_files: Vec<String> = Vec::new();
+    let mut turns: Vec<String> = Vec::new();
+
+    let mut push_file = |p: &str| {
+        let p = p.trim();
+        if !p.is_empty() && !touched_files.iter().any(|x| x == p) && touched_files.len() < 15 {
+            touched_files.push(p.to_owned());
+        }
+    };
+
+    for line in raw.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v.get("type").and_then(Value::as_str) {
+            Some("USER_INPUT") => {
+                let raw_c = v.get("content").and_then(Value::as_str).unwrap_or("");
+                let cleaned = raw_c
+                    .split("<USER_REQUEST>")
+                    .nth(1)
+                    .and_then(|s| s.split("</USER_REQUEST>").next())
+                    .unwrap_or(raw_c)
+                    .trim();
+                if !cleaned.is_empty() {
+                    let short: String = cleaned.chars().take(240).collect();
+                    let flat = short.replace('\n', " ");
+                    if first_goal.is_none() {
+                        first_goal = Some(flat.clone());
+                    }
+                    turns.push(format!("- **Usuario:** {flat}"));
+                }
+            }
+            Some("PLANNER_RESPONSE") => {
+                if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
+                    for c in calls {
+                        let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+                        if matches!(name, "edit_file" | "write_file" | "Edit" | "Write")
+                            && let Some(p) = c
+                                .get("args")
+                                .and_then(|a| a.get("Path").or_else(|| a.get("path")).or_else(|| a.get("file_path")))
+                                .and_then(Value::as_str)
+                        {
+                            push_file(p.trim_matches('"'));
+                        }
+                    }
+                }
+                let txt = v
+                    .get("response")
+                    .or_else(|| v.get("text"))
+                    .or_else(|| v.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !txt.is_empty() {
+                    let short: String = txt.chars().take(260).collect();
+                    turns.push(format!("- **Agente:** {}", short.replace('\n', " ")));
+                }
+            }
+            Some("user") => {
+                let content = v.get("message").and_then(|m| m.get("content"));
+                if let Some(Value::String(s)) = content {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        let short: String = t.chars().take(240).collect();
+                        let flat = short.replace('\n', " ");
+                        if first_goal.is_none() {
+                            first_goal = Some(flat.clone());
+                        }
+                        turns.push(format!("- **Usuario:** {flat}"));
+                    }
+                }
+            }
+            Some("assistant") => {
+                if let Some(Value::Array(blocks)) = v.get("message").and_then(|m| m.get("content")) {
+                    for blk in blocks {
+                        match blk.get("type").and_then(Value::as_str) {
+                            Some("tool_use") => {
+                                let name = blk.get("name").and_then(Value::as_str).unwrap_or("");
+                                if matches!(name, "Edit" | "Write" | "MultiEdit" | "edit_file" | "write_file")
+                                    && let Some(p) = blk
+                                        .get("input")
+                                        .and_then(|i| i.get("file_path").or_else(|| i.get("path")))
+                                        .and_then(Value::as_str)
+                                {
+                                    push_file(p);
+                                }
+                            }
+                            Some("text") => {
+                                if let Some(t) = blk.get("text").and_then(Value::as_str).map(str::trim)
+                                    && !t.is_empty()
+                                {
+                                    let short: String = t.chars().take(260).collect();
+                                    turns.push(format!("- **Agente:** {}", short.replace('\n', " ")));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Some("response_item") => {
+                if let Some(payload) = v.get("payload")
+                    && payload.get("type").and_then(Value::as_str) == Some("message")
+                {
+                    let role = payload.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                    if let Some(items) = payload.get("content").and_then(Value::as_array) {
+                        let txt: String = items
+                            .iter()
+                            .filter_map(|i| i.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let t = txt.trim();
+                        if !t.is_empty() {
+                            let short: String = t.chars().take(240).collect();
+                            let flat = short.replace('\n', " ");
+                            if role == "user" && first_goal.is_none() {
+                                first_goal = Some(flat.clone());
+                            }
+                            let lbl = if role == "user" { "Usuario" } else { "Agente" };
+                            turns.push(format!("- **{lbl}:** {flat}"));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let recent_start = turns.len().saturating_sub(8);
+    (first_goal, touched_files, turns[recent_start..].to_vec())
+}
+
+/// Builds a compact, anchored Handoff v2 document strictly capped at `<= 6,000` bytes
+/// so the fresh session never bloats to 200k reconstructing context.
+fn build_anchored_handoff_v2(
+    handoff_id: &str,
+    harness: &str,
+    cwd: &str,
+    goal: Option<&str>,
+    git_block: &str,
+    terminal_tail: &str,
+    transcript_path: Option<&Path>,
+    sid: &str,
+) -> String {
+    let (inferred_goal, touched_files, recent_turns) = transcript_path
+        .map(extract_anchored_digest)
+        .unwrap_or((None, Vec::new(), Vec::new()));
+
+    let active_goal = goal
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(inferred_goal)
+        .unwrap_or_else(|| "Continuar la tarea activa de la sesión anterior.".to_owned());
+
+    let mut doc = format!(
+        "# Handoff de ComandOS (v2) — {harness} (sesión limpia 0k)\n\n\
+         - **Directorio:** `{cwd}`\n\
+         - **Handoff ID:** `{handoff_id}`\n"
+    );
+    if !sid.is_empty() {
+        doc.push_str(&format!("- **Sesión origen:** `{sid}`\n"));
+    }
+    doc.push_str(&format!("\n## 1. Objetivo activo\n{active_goal}\n"));
+
+    if !touched_files.is_empty() {
+        doc.push_str("\n## 2. Archivos tocados en la sesión\n");
+        for f in &touched_files {
+            doc.push_str(&format!("- `{f}`\n"));
+        }
+    }
+
+    if !git_block.trim().is_empty() {
+        doc.push_str("\n## 3. Estado git\n```\n");
+        doc.push_str(git_block.trim());
+        doc.push_str("\n```\n");
+    }
+
+    if !recent_turns.is_empty() {
+        doc.push_str("\n## 4. Últimos turnos clave\n");
+        for t in &recent_turns {
+            doc.push_str(t);
+            doc.push('\n');
+        }
+    }
+
+    if !terminal_tail.trim().is_empty() {
+        doc.push_str("\n## 5. Última salida visible\n```\n");
+        doc.push_str(terminal_tail.trim());
+        doc.push_str("\n```\n");
+    }
+
+    let footer = format!(
+        "\n## 6. Regla anti-200k (cómo consultar detalles previos)\n\
+         - **NO leas el transcript `.jsonl` completo en tu hilo principal.**\n\
+         - Si necesitas una decisión exacta, error o comando previo de la sesión anterior, llama al hub MCP:\n\
+           `usar_herramienta(servidor=\"comandos\", herramienta=\"consultar_sesion_anterior\", argumentos={{\"handoff_id\":\"{handoff_id}\",\"pregunta\":\"...\"}})`\n\
+         - Cuando termines de leer este archivo, puedes borrarlo.\n"
+    );
+
+    if doc.len() + footer.len() > HANDOFF_MAX_BYTES {
+        let budget = HANDOFF_MAX_BYTES.saturating_sub(footer.len() + 48);
+        let mut cut = budget.min(doc.len());
+        while cut > 0 && !doc.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        doc.truncate(cut);
+        doc.push_str("\n… (recortado al presupuesto de 6 KB)\n");
+    }
+    doc.push_str(&footer);
+    doc
+}
+
+/// Rotates old handoff `.md` / `.meta.json` files (retaining newest `HANDOFF_MAX_FILES` within `HANDOFF_TTL_SECS`).
+fn prune_old_handoffs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(HANDOFF_TTL_SECS))
+        .unwrap_or(UNIX_EPOCH);
+    let mut mds: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("md")
+            && let Ok(meta) = entry.metadata()
+        {
+            let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+            mds.push((mtime, path));
+        }
+    }
+    mds.sort_by(|a, b| b.0.cmp(&a.0));
+    for (idx, (mtime, path)) in mds.into_iter().enumerate() {
+        if idx >= HANDOFF_MAX_FILES || mtime < cutoff {
+            let _ = fs::remove_file(&path);
+            let meta_sidecar = path.with_extension("meta.json");
+            let _ = fs::remove_file(&meta_sidecar);
+        }
+    }
+}
+
+fn write_handoff_meta(
+    handoff_md_path: &Path,
+    handoff_id: &str,
+    harness: &str,
+    session: &str,
+    pane: &str,
+    cwd: &str,
+    sid: &str,
+    transcript_path: &str,
+    now_ms: i64,
+) {
+    let meta_path = handoff_md_path.with_extension("meta.json");
+    let meta = json!({
+        "version": 1,
+        "handoffId": handoff_id,
+        "harness": harness,
+        "session": session,
+        "pane": pane,
+        "cwd": cwd,
+        "sid": sid,
+        "transcriptPath": transcript_path,
+        "createdAtMs": now_ms,
+    });
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&meta_path)
+    {
+        let _ = file.write_all(meta.to_string().as_bytes());
+        let _ = fs::set_permissions(&meta_path, fs::Permissions::from_mode(0o600));
     }
 }
 
@@ -1538,6 +2061,7 @@ pub fn write_handoff_file(
     file.write_all(content.as_bytes())?;
     file.sync_all()?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    prune_old_handoffs(&dir);
     Ok(path)
 }
 
@@ -1651,12 +2175,34 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
         .get("reopen")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let force = data
+        .get("force")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let goal = data
+        .get("goal")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     if !py::is_session(&session) || py::is_pane(&pane) != Some(true) {
         return reply(
             StatusCode::BAD_REQUEST,
             &json!({"ok": false, "error": "sesión y pane exactos requeridos"}),
         );
     }
+    if PROTECTED_EXIT_SESSIONS.contains(&session.as_str()) {
+        return reply(
+            StatusCode::FORBIDDEN,
+            &json!({"ok": false, "error": format!("sesión interna protegida: {session}")}),
+        );
+    }
+    let Some(_inflight_guard) = HandoffInflightGuard::acquire(&session, &pane) else {
+        return reply(
+            StatusCode::CONFLICT,
+            &json!({"ok": false, "error": "ya hay un handoff en curso en este panel"}),
+        );
+    };
 
     // Verify pane belongs to session and fetch cwd + pane_pid.
     let opts = native.options().clone();
@@ -1691,7 +2237,37 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
     let session_c = session.clone();
     let pane_c = pane.clone();
 
-    let result = tokio::task::spawn_blocking(move || -> Result<(PathBuf, bool, bool), String> {
+    // Pull cached card for this pane (gives agentSessionId, transcriptPath, account even for 2nd+ handoffs).
+    let cached_card: Option<Map<String, Value>> = native
+        .states_cached()
+        .await
+        .ok()
+        .and_then(|states| {
+            states.items.iter().find_map(|item| {
+                let obj = item.as_object()?;
+                if obj.get("session").and_then(Value::as_str) == Some(session.as_str())
+                    && obj.get("pane").and_then(Value::as_str) == Some(pane.as_str())
+                {
+                    Some(obj.clone())
+                } else {
+                    None
+                }
+            })
+        });
+
+    enum HandoffOutcome {
+        Done {
+            handoff_id: String,
+            handoff_path: PathBuf,
+            closed: bool,
+            reopened: bool,
+        },
+        Busy {
+            children: Vec<String>,
+        },
+    }
+
+    let result = tokio::task::spawn_blocking(move || -> Result<HandoffOutcome, String> {
         let env = build_lightweight_env(&opts, handle);
         let found = if pane_pid > 0 {
             locate_pane_process(&opts.proc_root, pane_pid, &env.registry)
@@ -1703,62 +2279,159 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
             None => (0, "claude".to_owned(), String::new()),
         };
 
-        // Optional transcript path lookup for richer handoff (only if valid on disk).
-        let (sid, transcript_path, agy_extra) = if harness == "claude" && agent_pid > 0 {
-            let cmdline = agent_procs::proc_cmdline(&opts.proc_root, agent_pid);
-            let resume_sid = cmdline
-                .windows(2)
-                .find_map(|w| matches!(w[0].as_str(), "--resume" | "-r").then(|| w[1].clone()));
-            if let Some(s) = resume_sid
-                && let Some(tp) = find_claude_transcript(&opts.home, &cwd, "", &s)
-                && let Some(tp_str) = tp.to_str()
-            {
-                (s, tp_str.to_owned(), None)
-            } else {
-                (String::new(), String::new(), None)
+        // 0. Guard against killing in-flight builds/uploads unless force=true.
+        if !force && agent_pid > 0 {
+            let active_children = find_active_busy_children(&opts.proc_root, agent_pid);
+            if !active_children.is_empty() {
+                return Ok(HandoffOutcome::Busy {
+                    children: active_children,
+                });
             }
-        } else if harness == "agy" && agent_pid > 0 {
-            let cmdline = agent_procs::proc_cmdline(&opts.proc_root, agent_pid);
-            let agy_sid = extract_agy_conversation_id(&cmdline).unwrap_or_default();
-            if !agy_sid.is_empty() {
-                let agy_tp = opts
-                    .home
-                    .join(".gemini/antigravity-cli/brain")
-                    .join(&agy_sid)
-                    .join(".system_generated/logs/transcript.jsonl");
-                let extra = summarize_agy_transcript(&opts.home, &agy_sid);
-                // `pane_exit::capture_handoff` requires `transcript_path` whenever `sid` is non-empty.
-                if agy_tp.is_file()
-                    && let Some(tp_str) = agy_tp.to_str()
-                {
-                    (agy_sid, tp_str.to_owned(), extra)
-                } else {
-                    (String::new(), String::new(), extra)
-                }
-            } else {
-                (String::new(), String::new(), None)
-            }
-        } else {
-            (String::new(), String::new(), None)
-        };
+        }
 
-        // 1. Capture handoff via pane_exit::capture_handoff and save with 0600 permissions.
-        let mut handoff_text = pane_exit::capture_handoff(
-            &env,
+        // Preserve account env vars + model/effort/permission flags BEFORE terminating the old process.
+        let cmdline = if agent_pid > 0 {
+            agent_procs::proc_cmdline(&opts.proc_root, agent_pid)
+        } else {
+            Vec::new()
+        };
+        let preserved_env = read_preserved_env(&opts.proc_root, agent_pid);
+        let preserved_flags = extract_preserved_flags(&cmdline);
+
+        // Cascaded SID + transcript resolution (states_cached -> /proc/<pid>/fd -> /proc/<pid>/cmdline).
+        let mut sid = cached_card
+            .as_ref()
+            .and_then(|c| c.get("agentSessionId").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_owned();
+        let mut transcript_path = cached_card
+            .as_ref()
+            .and_then(|c| c.get("transcriptPath").and_then(Value::as_str))
+            .filter(|p| !p.is_empty() && Path::new(p).is_file())
+            .unwrap_or("")
+            .to_owned();
+        let account = cached_card
+            .as_ref()
+            .and_then(|c| {
+                c.get("harnessAccount")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| c.get("account").and_then(Value::as_str))
+            })
+            .unwrap_or("");
+
+        if (sid.is_empty() || transcript_path.is_empty()) && agent_pid > 0 {
+            let (fd_sid, fd_tp) = discover_sid_from_proc_fds(&opts.proc_root, agent_pid, &harness);
+            if sid.is_empty() && !fd_sid.is_empty() {
+                sid = fd_sid;
+            }
+            if transcript_path.is_empty() && !fd_tp.is_empty() {
+                transcript_path = fd_tp;
+            }
+        }
+        if sid.is_empty() && !cmdline.is_empty() {
+            if harness == "claude" {
+                if let Some(s) = cmdline
+                    .windows(2)
+                    .find_map(|w| matches!(w[0].as_str(), "--resume" | "-r").then(|| w[1].clone()))
+                {
+                    sid = s;
+                }
+            } else if harness == "agy" {
+                sid = extract_agy_conversation_id(&cmdline).unwrap_or_default();
+            }
+        }
+        if transcript_path.is_empty() {
+            match harness.as_str() {
+                "claude" if !sid.is_empty() => {
+                    if let Some(tp) = find_claude_transcript(&opts.home, &cwd, account, &sid)
+                        && let Some(s) = tp.to_str()
+                    {
+                        transcript_path = s.to_owned();
+                    }
+                }
+                "agy" if !sid.is_empty() => {
+                    let tp = opts
+                        .home
+                        .join(".gemini/antigravity-cli/brain")
+                        .join(&sid)
+                        .join(".system_generated/logs/transcript.jsonl");
+                    if tp.is_file()
+                        && let Some(s) = tp.to_str()
+                    {
+                        transcript_path = s.to_owned();
+                    }
+                }
+                "codex" if !sid.is_empty() => {
+                    if let Some(tp) = find_codex_rollout(&opts.home, &sid)
+                        && let Some(s) = tp.to_str()
+                    {
+                        transcript_path = s.to_owned();
+                    }
+                }
+                _ => {
+                    if let Some(ref card) = cached_card
+                        && let Some(chat_sources::Source::File(p)) =
+                            chat_sources::locate(&opts.home, &opts.proc_root, card)
+                        && Path::new(&p).is_file()
+                    {
+                        transcript_path = p;
+                    }
+                }
+            }
+        }
+
+        // Capture git + clean terminal tail via pane_exit::capture_handoff (with empty sid so it never fails Unsure).
+        let raw_capture = pane_exit::capture_handoff(&env, &pane_c, &harness, &harness, &cwd, "", "")
+            .map_err(|_| "no se pudo capturar el handoff del pane".to_owned())?;
+
+        // Extract git block & visible terminal tail from raw_capture for Handoff v2 template.
+        let extract_fenced = |marker: &str| -> String {
+            raw_capture
+                .split(marker)
+                .nth(1)
+                .and_then(|rest| rest.split("```\n").nth(1))
+                .and_then(|body| body.split("\n```").next())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let git_block = extract_fenced("## Estado git");
+        let term_tail = extract_fenced("## Últimos pasos visibles");
+
+        // Reserve filename / handoff_id first, then render Anchored Handoff v2 referencing that exact handoff_id.
+        let stub_path = write_handoff_file(&opts.hooks, &session_c, &pane_c, now_ms, "")
+            .map_err(|e| format!("no se pudo crear el archivo de handoff: {e}"))?;
+        let handoff_id = stub_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("handoff")
+            .to_owned();
+
+        let tp_opt = (!transcript_path.is_empty()).then(|| Path::new(transcript_path.as_str()));
+        let handoff_text = build_anchored_handoff_v2(
+            &handoff_id,
+            &harness,
+            &cwd,
+            goal.as_deref(),
+            &git_block,
+            &term_tail,
+            tp_opt,
+            &sid,
+        );
+        fs::write(&stub_path, handoff_text.as_bytes())
+            .map_err(|e| format!("no se pudo escribir el archivo de handoff: {e}"))?;
+        let _ = fs::set_permissions(&stub_path, fs::Permissions::from_mode(0o600));
+        write_handoff_meta(
+            &stub_path,
+            &handoff_id,
+            &harness,
+            &session_c,
             &pane_c,
-            &harness,
-            &harness,
             &cwd,
             &sid,
             &transcript_path,
-        )
-        .map_err(|_| "no se pudo capturar el handoff del pane".to_owned())?;
-        if let Some(extra) = agy_extra {
-            handoff_text.push_str(&extra);
-        }
-        let handoff_path =
-            write_handoff_file(&opts.hooks, &session_c, &pane_c, now_ms, &handoff_text)
-                .map_err(|e| format!("no se pudo guardar el archivo de handoff: {e}"))?;
+            now_ms,
+        );
 
         // 2. Cleanly terminate the agent process (SIGTERM verified on exact PID + start time).
         let closed = if agent_pid > 0 {
@@ -1770,20 +2443,19 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
                 pane_exit::exit_current(&env, &pane_c, agent_pid, &harness, Some(&started))
                     .unwrap_or(false)
             } else {
-                // Non-interactive / unknown child process: direct verified SIGTERM.
                 pane_exit::stop_owned_startup(&env, agent_pid, &started).unwrap_or(false)
             }
         } else {
             true
         };
 
-        // 3. Optionally reopen fresh 0k session with handoff loaded.
+        // 3. Optionally reopen fresh 0k session preserving account, model, effort & permissions.
         let mut reopened = false;
         if reopen && closed {
             let _ = pane_exit::restore_shell_tty(&env, &pane_c);
             let target_harness = if matches!(
                 harness.as_str(),
-                "claude" | "codex" | "grok" | "opencode" | "agy" | "omp" | "muse" | "gemini"
+                "claude" | "codex" | "grok" | "opencode" | "agy" | "omp" | "muse" | "gemini" | "acp"
             ) {
                 harness.as_str()
             } else {
@@ -1791,28 +2463,70 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
             };
             let fresh_base = sessions::agent_fresh(&opts, target_harness)
                 .unwrap_or_else(|_| target_harness.to_owned());
-            let launch_cmd = fresh_reopen_command(target_harness, &fresh_base, &handoff_path);
+            let launch_cmd = build_reopen_command_with_identity(
+                target_harness,
+                &fresh_base,
+                &stub_path,
+                &preserved_env,
+                &preserved_flags,
+            );
             if pane_exit::send_configuration_command(&env, &pane_c, &launch_cmd).is_ok() {
                 reopened = true;
             }
         }
-        Ok((handoff_path, closed, reopened))
+        Ok(HandoffOutcome::Done {
+            handoff_id,
+            handoff_path: stub_path,
+            closed,
+            reopened,
+        })
     })
     .await
     .map_err(|_| Fault::Error(HandlerError::Failure))?;
 
     match result {
-        Ok((handoff_path, closed, reopened)) => {
-            native.context_guard.clear_pane(&session, &pane);
-            reply(
-                StatusCode::OK,
-                &json!({
-                    "ok": true,
-                    "handoffPath": handoff_path.display().to_string(),
-                    "closed": closed,
-                    "reopened": reopened,
-                }),
-            )
+        Ok(HandoffOutcome::Busy { children }) => reply(
+            StatusCode::CONFLICT,
+            &json!({
+                "ok": false,
+                "busy": true,
+                "activeChildren": children,
+                "error": format!(
+                    "Hay tareas activas en curso ({}). Espera a que terminen o reintenta con force: true.",
+                    children.join(", ")
+                ),
+            }),
+        ),
+        Ok(HandoffOutcome::Done {
+            handoff_id,
+            handoff_path,
+            closed,
+            reopened,
+        }) => {
+            let overall_ok = closed && (!reopen || reopened);
+            if closed {
+                native.context_guard.clear_pane(&session, &pane);
+            }
+            let status = if overall_ok {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            let mut body = json!({
+                "ok": overall_ok,
+                "handoffId": handoff_id,
+                "handoffPath": handoff_path.display().to_string(),
+                "closed": closed,
+                "reopened": reopened,
+            });
+            if !overall_ok {
+                body["error"] = json!(if !closed {
+                    "Handoff guardado, pero el agente no cerró a tiempo."
+                } else {
+                    "Handoff guardado y agente cerrado, pero no se pudo relanzar la sesión limpia."
+                });
+            }
+            reply(status, &body)
         }
         Err(message) => reply(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2401,7 +3115,28 @@ mod tests {
 
         evaluate_cards(&native, &cards, &registry).await;
 
-        // 1. cc-notifyd received kind="context_limit" with rich metadata
+        // 0. By default (blocking popups muted), evaluate_cards records the alert state
+        //    without firing intrusive cc-notifyd "Ignorar" popups.
+        assert_eq!(spy.take().len(), 0);
+
+        // 1. Direct/opt-in emit_context_limit_alert delivers rich metadata to cc-notifyd + app-state
+        let alert = ContextLimitAlert {
+            session: "demo-app".into(),
+            pane: "%42".into(),
+            project: "DemoApp".into(),
+            harness: "claude".into(),
+            model: "claude-opus-5-5".into(),
+            tokens: 215_000,
+            threshold: 200_000,
+            cost_multiplier: compute_cost_multiplier(215_000),
+            severity: "high".into(),
+            prompt_seq: 1,
+            ignored_count: 0,
+            ignore_cooldown_secs: IGNORE_COOLDOWN_SECS,
+            retriggers_next_prompt: true,
+            event_id: "ctx-demo-app-%42-p1".into(),
+        };
+        emit_context_limit_alert(&native, &alert).await;
         let posts = spy.take();
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0]["kind"], "context_limit");
@@ -2464,13 +3199,13 @@ mod tests {
             Err(_) => panic!("context-prompt failed"),
         };
         assert_eq!(prompt_reply.status, StatusCode::OK);
+        // State advances to p2, while cc-notifyd stays muted when blocking popups are off.
         let posts2 = spy.take();
-        assert_eq!(posts2.len(), 2);
-        assert_eq!(posts2[1]["eventId"], "ctx-demo-app-%42-p2");
-        assert_eq!(posts2[1]["ignoredCount"], 1);
+        assert_eq!(posts2.len(), 1);
         let active2 = native.context_guard.active_alerts_json();
         assert_eq!(active2.len(), 1);
         assert_eq!(active2[0]["eventId"], "ctx-demo-app-%42-p2");
+        assert_eq!(active2[0]["ignoredCount"], 1);
 
         native.shutdown().await;
         let _ = fs::remove_dir_all(&dir);
@@ -2835,6 +3570,105 @@ mod tests {
 
         let oc_cmd = fresh_reopen_command("opencode", "opencode", path);
         assert!(oc_cmd.starts_with("opencode --prompt "));
+
+        let gem_cmd = fresh_reopen_command("gemini", "gemini", path);
+        assert!(gem_cmd.starts_with("gemini -i "));
+        assert!(gem_cmd.contains("/tmp/handoff-test.md"));
+
+        let acp_cmd = fresh_reopen_command("acp", "acp", path);
+        assert!(acp_cmd.contains("/tmp/handoff-test.md"));
+    }
+
+    #[test]
+    fn reopen_identity_preserves_account_env_and_safe_flags() {
+        let cmdline = vec![
+            "claude".into(),
+            "--model".into(),
+            "claude-opus-5-5".into(),
+            "--effort".into(),
+            "high".into(),
+            "--dangerously-skip-permissions".into(),
+            "--resume".into(),
+            "old-sid-must-not-carry".into(),
+        ];
+        let flags = extract_preserved_flags(&cmdline);
+        assert!(flags.contains(&"--model".to_owned()));
+        assert!(flags.contains(&"claude-opus-5-5".to_owned()));
+        assert!(flags.contains(&"--effort".to_owned()));
+        assert!(flags.contains(&"high".to_owned()));
+        assert!(flags.contains(&"--dangerously-skip-permissions".to_owned()));
+        assert!(!flags.iter().any(|f| f.contains("old-sid") || f == "--resume"));
+
+        let env_vars = vec![(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            "/home/u/.claude-accounts/alt".to_owned(),
+        )];
+        let launched = build_reopen_command_with_identity(
+            "claude",
+            "claude",
+            Path::new("/tmp/h.md"),
+            &env_vars,
+            &flags,
+        );
+        assert!(launched.starts_with("CLAUDE_CONFIG_DIR="));
+        assert!(launched.contains("--model"));
+        assert!(launched.contains("claude-opus-5-5"));
+        assert!(launched.contains("--dangerously-skip-permissions"));
+        assert!(launched.contains("/tmp/h.md"));
+    }
+
+    #[test]
+    fn anchored_handoff_v2_extracts_files_turns_and_enforces_6kb_cap() {
+        let tmp = std::env::temp_dir().join(format!("comandos-hv2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let tp = tmp.join("t.jsonl");
+        let lines = format!(
+            "{}\n{}\n{}\n",
+            json!({"type":"user","message":{"content":"Arregla el bug de billing en stripe.rs"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"src/stripe.rs"}},{"type":"text","text":"Corregido el webhook y agregados tests"}]}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Relleno ".repeat(1200)}]}})
+        );
+        fs::write(&tp, lines).unwrap();
+        let doc = build_anchored_handoff_v2(
+            "demo-p1-1234",
+            "claude",
+            "/repo/demo",
+            Some("Terminar deploy de stripe.rs"),
+            "M src/stripe.rs",
+            "cargo test ok",
+            Some(&tp),
+            "sid-123",
+        );
+        assert!(doc.len() <= HANDOFF_MAX_BYTES + 80, "len={}", doc.len());
+        assert!(doc.contains("## 1. Objetivo activo\nTerminar deploy de stripe.rs"));
+        assert!(doc.contains("`src/stripe.rs`"));
+        assert!(doc.contains("consultar_sesion_anterior"));
+        assert!(doc.contains("demo-p1-1234"));
+        assert!(!doc.contains("Revisa archivos y git si necesitas"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn handoff_terminate_blocks_protected_sessions() {
+        let dir = std::env::temp_dir().join(format!("comandos-hprot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let hooks = dir.join(".claude/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let opts = NativeOptions::for_home(&dir, hooks.join("app-state.sqlite3"));
+        let native = Arc::new(Native::new(opts));
+        for prot in ["hub", "control"] {
+            let req = test_post(
+                "/api/session/handoff-terminate",
+                json!({"session": prot, "pane": "%1", "reopen": true}),
+            );
+            let Ok(rep) = answer(&native, ContextGuardRoute::HandoffTerminate, &req).await else {
+                panic!("expected reply for {prot}");
+            };
+            assert_eq!(rep.status, StatusCode::FORBIDDEN);
+        }
+        native.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
