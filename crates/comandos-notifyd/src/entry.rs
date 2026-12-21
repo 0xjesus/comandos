@@ -130,6 +130,19 @@ fn handoff_action(effects: Effects) -> popup::HandoffAction {
     })
 }
 
+fn exit_pane_action(effects: Effects) -> popup::ExitPaneAction {
+    Box::new(move |session: &str, pane: &str, close_terminal: bool| {
+        let effects = effects.clone();
+        let target = Target {
+            session: session.to_string(),
+            pane: pane.to_string(),
+        };
+        actions::in_background("notifyd-exit-pane", move || {
+            actions::exit_pane(&effects, &target, close_terminal);
+        });
+    })
+}
+
 fn snooze_action(effects: Effects) -> popup::SnoozeAction {
     Box::new(move |session: &str, pane: &str, delta_tokens: u64| {
         let effects = effects.clone();
@@ -248,6 +261,7 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
             prefs_source: source.clone(),
             on_open: open_action(fx.clone()),
             on_handoff: handoff_action(fx.clone()),
+            on_exit_pane: exit_pane_action(fx.clone()),
             on_snooze: snooze_action(fx),
         },
         load_anchor(&pos_file),

@@ -62,6 +62,10 @@ struct Feed {
     ctx_cooldown_timer: Option<JsValue>,
     ctx_banner_html: String,
     ctx_banner_busy: bool,
+    ctx_banner_confirm_armed: bool,
+    ctx_banner_confirm_timer: Option<JsValue>,
+    ctx_modal_confirm_armed: bool,
+    ctx_modal_confirm_timer: Option<JsValue>,
 }
 
 thread_local! {
@@ -1095,12 +1099,14 @@ const CTX_BANNER_ID: &str = "cc-context-warning-banner";
 
 fn hide_context_limit_modal() {
     cancel_timer(|s| &mut s.ctx_cooldown_timer);
+    cancel_timer(|s| &mut s.ctx_modal_confirm_timer);
     let existing = id(CTX_MODAL_ID);
     if truthy(&existing) {
         let _ = call(&existing, "remove", &[]);
     }
     with(|s| {
         s.ctx_shown_key.clear();
+        s.ctx_modal_confirm_armed = false;
     });
 }
 
@@ -1152,17 +1158,23 @@ fn paint_context_warning_banner() {
             .unwrap_or_default()
     });
     if html.is_empty() {
+        cancel_timer(|s| &mut s.ctx_banner_confirm_timer);
         let existing = id(CTX_BANNER_ID);
         if truthy(&existing) {
             let _ = call(&existing, "remove", &[]);
         }
-        with(|s| s.ctx_banner_html.clear());
+        with(|s| {
+            s.ctx_banner_html.clear();
+            s.ctx_banner_confirm_armed = false;
+        });
         return;
     }
     let unchanged = with(|s| s.ctx_banner_html == html) && truthy(&id(CTX_BANNER_ID));
     if unchanged {
         return;
     }
+    cancel_timer(|s| &mut s.ctx_banner_confirm_timer);
+    with(|s| s.ctx_banner_confirm_armed = false);
     let body = get(&doc(), "body");
     if !truthy(&body) {
         return;
@@ -1244,6 +1256,138 @@ fn paint_context_warning_banner() {
             }),
         );
     }
+    // 1-click «Terminar sesión» (leaves terminal open)
+    let exit_btn = query(&host, "[data-ctx-banner-exit]");
+    if truthy(&exit_btn) {
+        let session = text(&get(&get(&exit_btn, "dataset"), "session"));
+        let pane = text(&get(&get(&exit_btn, "dataset"), "pane"));
+        listen(
+            &exit_btn,
+            "click",
+            function(move |_| {
+                let busy = with(|s| {
+                    if s.ctx_banner_busy {
+                        true
+                    } else {
+                        s.ctx_banner_busy = true;
+                        false
+                    }
+                });
+                if busy {
+                    return Ok(JsValue::UNDEFINED);
+                }
+                let session = session.clone();
+                let pane = pane.clone();
+                spawn_local(async move {
+                    let payload =
+                        json!({"session": session, "pane": pane, "closeTerminal": false});
+                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
+                    let resp = request("POST", "/api/session/exit-pane", body).await;
+                    let ok = resp
+                        .as_ref()
+                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
+                    with(|s| s.ctx_banner_busy = false);
+                    if ok {
+                        show_toast(
+                            "Sesión terminada · terminal libre",
+                            "Session ended · terminal open",
+                            false,
+                        );
+                        let _ = tick();
+                    } else {
+                        show_toast(
+                            "No se pudo terminar la sesión",
+                            "Could not end session",
+                            true,
+                        );
+                    }
+                });
+                Ok(JsValue::UNDEFINED)
+            }),
+        );
+    }
+    // 2-click inline micro-confirm «Terminar sesión y cerrar terminal» (5s reset)
+    let close_btn = query(&host, "[data-ctx-banner-exit-close]");
+    if truthy(&close_btn) {
+        let session = text(&get(&get(&close_btn, "dataset"), "session"));
+        let pane = text(&get(&get(&close_btn, "dataset"), "pane"));
+        let btn_ref = close_btn.clone();
+        listen(
+            &close_btn,
+            "click",
+            function(move |_| {
+                let armed = with(|s| s.ctx_banner_confirm_armed);
+                if !armed {
+                    with(|s| s.ctx_banner_confirm_armed = true);
+                    let confirm_lbl = t("¿Cerrar terminal? Confirmar", "Close terminal? Confirm");
+                    let _ = set(&btn_ref, "textContent", &utf16_value(&confirm_lbl));
+                    style(&btn_ref, "background", "#FF5C6C");
+                    style(&btn_ref, "color", "#0A0D13");
+                    let btn_reset = btn_ref.clone();
+                    cancel_timer(|s| &mut s.ctx_banner_confirm_timer);
+                    let timer = later(
+                        function(move |_| {
+                            with(|s| {
+                                s.ctx_banner_confirm_armed = false;
+                                s.ctx_banner_confirm_timer = None;
+                            });
+                            let base_lbl = t(
+                                "Terminar sesión y cerrar terminal",
+                                "End session & close terminal",
+                            );
+                            let _ = set(&btn_reset, "textContent", &utf16_value(&base_lbl));
+                            style(&btn_reset, "background", "transparent");
+                            style(&btn_reset, "color", "#FF808C");
+                            Ok(JsValue::UNDEFINED)
+                        }),
+                        5000.0,
+                    );
+                    with(|s| s.ctx_banner_confirm_timer = Some(timer));
+                    return Ok(JsValue::UNDEFINED);
+                }
+                cancel_timer(|s| &mut s.ctx_banner_confirm_timer);
+                let busy = with(|s| {
+                    s.ctx_banner_confirm_armed = false;
+                    if s.ctx_banner_busy {
+                        true
+                    } else {
+                        s.ctx_banner_busy = true;
+                        false
+                    }
+                });
+                if busy {
+                    return Ok(JsValue::UNDEFINED);
+                }
+                let session = session.clone();
+                let pane = pane.clone();
+                spawn_local(async move {
+                    let payload =
+                        json!({"session": session, "pane": pane, "closeTerminal": true});
+                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
+                    let resp = request("POST", "/api/session/exit-pane", body).await;
+                    let ok = resp
+                        .as_ref()
+                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
+                    with(|s| s.ctx_banner_busy = false);
+                    if ok {
+                        show_toast(
+                            "Sesión terminada y terminal cerrada",
+                            "Session ended and terminal closed",
+                            false,
+                        );
+                        let _ = tick();
+                    } else {
+                        show_toast(
+                            "No se pudo cerrar la terminal",
+                            "Could not close terminal",
+                            true,
+                        );
+                    }
+                });
+                Ok(JsValue::UNDEFINED)
+            }),
+        );
+    }
 }
 
 fn paint_context_limit() {
@@ -1291,8 +1435,10 @@ fn paint_context_limit() {
         "innerHTML",
         &utf16_value(&view::context_limit_modal_html(&alert, english())),
     );
+    cancel_timer(|s| &mut s.ctx_modal_confirm_timer);
     with(|s| {
         s.ctx_shown_key = key.clone();
+        s.ctx_modal_confirm_armed = false;
     });
 
     // Anti-reflex 3s countdown disabling «Ignorar SOLO este prompt».
@@ -1304,6 +1450,7 @@ fn paint_context_limit() {
     for (selector, action) in [
         ("[data-ctx-action='reopen']", "reopen"),
         ("[data-ctx-action='terminate']", "terminate"),
+        ("[data-ctx-action='exit-close']", "exit-close"),
         ("[data-ctx-action='snooze']", "snooze"),
     ] {
         let btn = query(&modal, selector);
@@ -1319,6 +1466,40 @@ fn paint_context_limit() {
             function(move |_| {
                 if action == "snooze" && truthy(&get(&btn_ref, "disabled")) {
                     return Ok(JsValue::UNDEFINED);
+                }
+                if action == "exit-close" {
+                    let armed = with(|s| s.ctx_modal_confirm_armed);
+                    if !armed {
+                        with(|s| s.ctx_modal_confirm_armed = true);
+                        let confirm_lbl =
+                            t("¿Cerrar terminal? Confirmar", "Close terminal? Confirm");
+                        let _ = set(&btn_ref, "textContent", &utf16_value(&confirm_lbl));
+                        style(&btn_ref, "background", "#FF5C6C");
+                        style(&btn_ref, "color", "#0A0D13");
+                        let btn_reset = btn_ref.clone();
+                        cancel_timer(|s| &mut s.ctx_modal_confirm_timer);
+                        let timer = later(
+                            function(move |_| {
+                                with(|s| {
+                                    s.ctx_modal_confirm_armed = false;
+                                    s.ctx_modal_confirm_timer = None;
+                                });
+                                let base_lbl = t(
+                                    "Terminar sesión y cerrar terminal",
+                                    "End session & close terminal",
+                                );
+                                let _ = set(&btn_reset, "textContent", &utf16_value(&base_lbl));
+                                style(&btn_reset, "background", "transparent");
+                                style(&btn_reset, "color", "#FF808C");
+                                Ok(JsValue::UNDEFINED)
+                            }),
+                            5000.0,
+                        );
+                        with(|s| s.ctx_modal_confirm_timer = Some(timer));
+                        return Ok(JsValue::UNDEFINED);
+                    }
+                    cancel_timer(|s| &mut s.ctx_modal_confirm_timer);
+                    with(|s| s.ctx_modal_confirm_armed = false);
                 }
                 let busy = with(|s| {
                     if s.ctx_busy {
@@ -1346,6 +1527,12 @@ fn paint_context_limit() {
                             json!({"session": alert.session, "pane": alert.pane, "reopen": false}),
                             "Handoff guardado y agente terminado",
                             "Handoff saved and agent terminated",
+                        ),
+                        "exit-close" => (
+                            "/api/session/exit-pane",
+                            json!({"session": alert.session, "pane": alert.pane, "closeTerminal": true}),
+                            "Sesión terminada y terminal cerrada",
+                            "Session ended and terminal closed",
                         ),
                         _ => (
                             "/api/session/context-snooze",

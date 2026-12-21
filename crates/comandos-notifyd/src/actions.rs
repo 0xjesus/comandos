@@ -329,6 +329,19 @@ pub fn context_snooze(fx: &Effects, target: &Target, _delta_tokens: u64) -> bool
     fx.dash("/api/session/context-snooze", &payload)
 }
 
+/// `POST /api/session/exit-pane` (`closeTerminal: true|false`).
+pub fn exit_pane(fx: &Effects, target: &Target, close_terminal: bool) -> bool {
+    if !valid_session(&target.session) || !valid_pane(&target.pane) {
+        return false;
+    }
+    let payload = serde_json::json!({
+        "session": target.session,
+        "pane": target.pane,
+        "closeTerminal": close_terminal,
+    });
+    fx.dash("/api/session/exit-pane", &payload)
+}
+
 /// Ejecuta una acción fuera del hilo de GTK (el Python bloqueaba el bucle).
 pub fn in_background(name: &str, action: impl FnOnce() + Send + 'static) {
     if let Err(err) = std::thread::Builder::new()
@@ -351,7 +364,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..5 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap();
@@ -373,6 +386,8 @@ mod tests {
         assert!(handoff_terminate(&fx, &target, true));
         assert!(handoff_terminate(&fx, &target, false));
         assert!(context_snooze(&fx, &target, 50_000));
+        assert!(exit_pane(&fx, &target, false));
+        assert!(exit_pane(&fx, &target, true));
 
         let seen = server.join().unwrap();
         assert!(seen[0].starts_with("POST /api/session/handoff-terminate "));
@@ -381,5 +396,9 @@ mod tests {
         assert!(seen[1].contains("\"reopen\": false"));
         assert!(seen[2].starts_with("POST /api/session/context-snooze "));
         assert!(seen[2].contains("\"mode\": \"this_prompt\""));
+        assert!(seen[3].starts_with("POST /api/session/exit-pane "));
+        assert!(seen[3].contains("\"closeTerminal\": false"));
+        assert!(seen[4].starts_with("POST /api/session/exit-pane "));
+        assert!(seen[4].contains("\"closeTerminal\": true"));
     }
 }

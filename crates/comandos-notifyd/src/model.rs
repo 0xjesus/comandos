@@ -24,6 +24,8 @@ pub enum Text {
     ContextLimitTag,
     RestartCleanHandoff,
     TerminateHandoff,
+    ExitAndCloseTerminal,
+    ConfirmCloseTerminal,
     IgnoreThisPrompt,
     IgnoreThisPromptTip,
 }
@@ -48,10 +50,18 @@ pub fn tr(text: Text, lang: Lang) -> &'static str {
         Text::CloseTip => ("Cerrar (Esc)", "Close (Esc)"),
         Text::ContextLimitTag => ("sesión cara (≥200k)", "expensive session (≥200k)"),
         Text::RestartCleanHandoff => (
-            "⚡ Reiniciar limpia con Handoff (0k)",
-            "⚡ Restart clean with Handoff (0k)",
+            "Reiniciar limpia con Handoff (0k)",
+            "Restart clean with Handoff (0k)",
         ),
         Text::TerminateHandoff => ("Solo terminar con Handoff", "Terminate only with Handoff"),
+        Text::ExitAndCloseTerminal => (
+            "Terminar sesión y cerrar terminal",
+            "End session & close terminal",
+        ),
+        Text::ConfirmCloseTerminal => (
+            "¿Cerrar terminal? Confirmar",
+            "Close terminal? Confirm",
+        ),
         Text::IgnoreThisPrompt => ("Ignorar SOLO este prompt", "Ignore ONLY this prompt"),
         Text::IgnoreThisPromptTip => (
             "Volverá a salir en el siguiente prompt",
@@ -147,6 +157,8 @@ pub struct PopupModel {
     pub close_tip: &'static str,
     pub restart_handoff_label: &'static str,
     pub terminate_handoff_label: &'static str,
+    pub exit_close_label: &'static str,
+    pub confirm_close_label: &'static str,
     pub ignore_prompt_label: &'static str,
     pub ignore_prompt_tip: &'static str,
     /// Los «listo» se cierran solos a los 10 s; los «te espera» y «sesión cara», no.
@@ -227,7 +239,7 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         waiting,
         context_limit,
         show_close_button: !context_limit,
-        title: notice.title.clone(),
+        title: strip_context_emojis(&notice.title),
         event_id: notice.event_id.clone(),
         severity,
         critical,
@@ -268,10 +280,22 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         close_tip: tr(Text::CloseTip, lang),
         restart_handoff_label: tr(Text::RestartCleanHandoff, lang),
         terminate_handoff_label: tr(Text::TerminateHandoff, lang),
+        exit_close_label: tr(Text::ExitAndCloseTerminal, lang),
+        confirm_close_label: tr(Text::ConfirmCloseTerminal, lang),
         ignore_prompt_label: tr(Text::IgnoreThisPrompt, lang),
         ignore_prompt_tip: tr(Text::IgnoreThisPromptTip, lang),
         auto_close: !waiting && !context_limit,
     }
+}
+
+/// Strips legacy alert emojis (`⚠`, `🔴`, `⚡`, `✅`) so popup titles remain strictly emoji-free.
+fn strip_context_emojis(s: &str) -> String {
+    let cleaned = s
+        .replace('⚠', "")
+        .replace('🔴', "")
+        .replace('⚡', "")
+        .replace('✅', "");
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -283,7 +307,7 @@ mod tests {
     #[test]
     fn context_limit_popup_model_is_sticky_without_close_button_and_with_cooldown() {
         let notice = Notice::from_payload(&json!({
-            "title": "⚠ SESIÓN QUEMANDO CUOTA · 215k tokens",
+            "title": "SESIÓN QUEMANDO CUOTA · 215k tokens",
             "body": "Demo (opus) reenvía 215k tokens en cada turno (~2.2× más caro). Haz Handoff ahora.",
             "session": "demo",
             "kind": "context_limit",
@@ -307,9 +331,23 @@ mod tests {
         assert_eq!(m.ignored_count, 1);
         assert_eq!(m.ignore_cooldown_secs, 3);
         assert_eq!(m.event_id, "ctx-demo-%12-p2");
-        assert_eq!(m.restart_handoff_label, "⚡ Reiniciar limpia con Handoff (0k)");
+        assert_eq!(m.restart_handoff_label, "Reiniciar limpia con Handoff (0k)");
         assert_eq!(m.terminate_handoff_label, "Solo terminar con Handoff");
+        assert_eq!(m.exit_close_label, "Terminar sesión y cerrar terminal");
+        assert_eq!(m.confirm_close_label, "¿Cerrar terminal? Confirmar");
         assert_eq!(m.ignore_prompt_label, "Ignorar SOLO este prompt");
+        for txt in [
+            m.title.as_str(),
+            m.restart_handoff_label,
+            m.terminate_handoff_label,
+            m.exit_close_label,
+            m.confirm_close_label,
+            m.ignore_prompt_label,
+        ] {
+            for emoji in ["⚡", "⚠", "🔴", "✅"] {
+                assert!(!txt.contains(emoji), "unexpected emoji in {txt:?}");
+            }
+        }
         assert_eq!(
             ignore_countdown_label(m.ignore_prompt_label, 3),
             "Ignorar SOLO este prompt (3s)"
@@ -320,7 +358,7 @@ mod tests {
         );
         assert_eq!(m.key, "demo|%12");
 
-        // Escalation to critical at >=250k or ignoredCount >= 2
+        // Escalation to critical at >=250k or ignoredCount >= 2 (legacy emojis stripped)
         let crit = Notice::from_payload(&json!({
             "title": "🔴 COSTO CRÍTICO · 260k tokens (ignorado 2 veces)",
             "body": "Demo reenvía 260k tokens.",
@@ -335,6 +373,7 @@ mod tests {
         let mc = popup_model(&crit, Lang::Es, &tk);
         assert!(mc.critical);
         assert_eq!(mc.severity, "critical");
+        assert_eq!(mc.title, "COSTO CRÍTICO · 260k tokens (ignorado 2 veces)");
         assert!((mc.saturation_fraction - 1.0).abs() < 1e-6);
     }
 }

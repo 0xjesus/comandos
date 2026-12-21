@@ -288,6 +288,27 @@ class ComandosApi {
     return r.map;
   }
 
+  /// `POST /api/session/exit-pane`: sends clean `/exit` to the agent in [pane]
+  /// (verified SIGTERM fallback) and, when [closeTerminal] is true, closes
+  /// the split pane (or the sole pane and its tab).
+  Future<Map<String, Object?>> exitPane({
+    required String session,
+    required String pane,
+    required bool closeTerminal,
+  }) async {
+    final ApiResponse r = await requestOk(
+      'POST',
+      '/api/session/exit-pane',
+      body: <String, Object?>{
+        'session': session,
+        'pane': pane,
+        'closeTerminal': closeTerminal,
+      },
+      timeout: ApiTimeouts.send,
+    );
+    return r.map;
+  }
+
   /// Releases the connection pool. The instance is unusable afterwards.
   void close() {
     _closed = true;

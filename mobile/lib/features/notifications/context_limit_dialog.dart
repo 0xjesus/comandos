@@ -10,6 +10,7 @@ import '../../ui/web_kit.dart';
 enum ContextLimitChoice {
   restartCleanWithHandoff,
   terminateWithHandoff,
+  exitAndCloseTerminal,
   ignoreThisPrompt,
 }
 
@@ -42,6 +43,8 @@ class ContextLimitDialog extends StatefulWidget {
 
 class _ContextLimitDialogState extends State<ContextLimitDialog> {
   Timer? _timer;
+  Timer? _confirmResetTimer;
+  bool _confirmCloseArmed = false;
   late int _remaining = widget.alert.ignoreCooldownSecs.clamp(1, 30);
 
   @override
@@ -64,7 +67,21 @@ class _ContextLimitDialogState extends State<ContextLimitDialog> {
   @override
   void dispose() {
     _timer?.cancel();
+    _confirmResetTimer?.cancel();
     super.dispose();
+  }
+
+  void _onExitCloseTap() {
+    if (_confirmCloseArmed) {
+      _confirmResetTimer?.cancel();
+      Navigator.of(context).pop(ContextLimitChoice.exitAndCloseTerminal);
+      return;
+    }
+    setState(() => _confirmCloseArmed = true);
+    _confirmResetTimer?.cancel();
+    _confirmResetTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _confirmCloseArmed = false);
+    });
   }
 
   @override
@@ -220,7 +237,7 @@ class _ContextLimitDialogState extends State<ContextLimitDialog> {
                     ink: Orbita.bg,
                     onTap: () => Navigator.of(context).pop(ContextLimitChoice.restartCleanWithHandoff),
                     child: const Text(
-                      '⚡ Reiniciar limpia con Handoff (0k)',
+                      'Reiniciar limpia con Handoff (0k)',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontFamily: Orbita.mono,
@@ -242,6 +259,27 @@ class _ContextLimitDialogState extends State<ContextLimitDialog> {
                       'Solo terminar con Handoff',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  WebButton(
+                    key: const ValueKey<String>('ctx-limit-exit-close'),
+                    radius: 8,
+                    lip: 2,
+                    face: _confirmCloseArmed ? Orbita.err : Orbita.panel,
+                    ink: _confirmCloseArmed ? Orbita.bg : Orbita.err,
+                    onTap: _onExitCloseTap,
+                    child: Text(
+                      _confirmCloseArmed
+                          ? '¿Cerrar terminal? Confirmar'
+                          : 'Terminar sesión y cerrar terminal',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 11.5,
+                        fontWeight: _confirmCloseArmed ? FontWeight.w800 : FontWeight.w700,
+                        color: _confirmCloseArmed ? Orbita.bg : Orbita.err,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),

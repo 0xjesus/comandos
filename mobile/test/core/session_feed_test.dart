@@ -60,6 +60,19 @@ void main() {
     expect(moved.signature == s.signature, isFalse, reason: 'a new account redraws the row');
   });
 
+  test('guardHealth parses ok/warn/danger on sessions and panes and updates signature', () {
+    final SessionFeed feed = SessionFeed.tryParse(jsonDecode(
+        '{"now":1,"sessions":[{"session":"s","pane":"%1","guardHealth":{"status":"ok","sleepActive":false,"tokens":42000,"hubActive":true,"label":"OK 42k"},'
+        '"paneList":[{"pane":"%1","guardHealth":{"status":"danger","sleepActive":true,"tokens":12000,"hubActive":true,"label":"sleep"}}]}]}'))!;
+    final SessionSummary s = feed.sessions.single;
+    expect(s.guardHealth.isOk, isTrue);
+    expect(s.guardHealth.label, 'OK 42k');
+    expect(s.guardHealth.tokens, 42000);
+    expect(s.paneList.single.guardHealth.isDanger, isTrue);
+    expect(s.paneList.single.guardHealth.sleepActive, isTrue);
+    expect(s.paneList.single.guardHealth.label, 'sleep');
+  });
+
   test('wrong types degrade to defaults instead of throwing', () {
     final SessionFeed? feed = SessionFeed.tryParse(jsonDecode(
         '{"now":"x","sessions":[{"session":"s","state":7,"unread":"yes","ts":null,"ask":{"options":[{"key":"x"}]}}]}'));

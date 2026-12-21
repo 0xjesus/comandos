@@ -145,10 +145,15 @@ void main() {
       expect(find.text('Ignorado 2 veces'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('ctx-limit-progress')), findsOneWidget);
       expect(find.textContaining('~2.6×'), findsWidgets);
-      expect(find.text('⚡ Reiniciar limpia con Handoff (0k)'), findsOneWidget);
+      expect(find.text('Reiniciar limpia con Handoff (0k)'), findsOneWidget);
       expect(find.text('Solo terminar con Handoff'), findsOneWidget);
+      expect(find.text('Terminar sesión y cerrar terminal'), findsOneWidget);
       expect(find.text('Ignorar en 3s…'), findsOneWidget);
       expect(find.text('Volverá a salir en el siguiente prompt'), findsOneWidget);
+      // Strictly zero emojis in the dialog!
+      for (final String emoji in <String>['⚡', '⚠', '🔴', '✅']) {
+        expect(find.textContaining(emoji), findsNothing, reason: 'unexpected emoji $emoji');
+      }
 
       // Tapping ignore during cooldown must NOT dismiss the dialog!
       await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-ignore')));
@@ -184,13 +189,33 @@ void main() {
       expect(picked, ContextLimitChoice.terminateWithHandoff);
       await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: false);
 
-      expect(calls, hasLength(3));
+      // 4. «Terminar sesión y cerrar terminal» uses 2-click inline micro-confirm (5s reset)
+      await openDialog();
+      await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-exit-close')));
+      await tester.pump();
+      expect(picked, isNull, reason: '1st tap must arm micro-confirm, not close immediately');
+      expect(find.text('¿Cerrar terminal? Confirmar'), findsOneWidget);
+      // Wait 5s -> resets back to original label
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('Terminar sesión y cerrar terminal'), findsOneWidget);
+      // Tap 1st -> armed, tap 2nd -> confirms!
+      await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-exit-close')));
+      await tester.pump();
+      expect(find.text('¿Cerrar terminal? Confirmar'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-exit-close')));
+      await tester.pumpAndSettle();
+      expect(picked, ContextLimitChoice.exitAndCloseTerminal);
+      await api.exitPane(session: alert.session, pane: alert.pane, closeTerminal: true);
+
+      expect(calls, hasLength(4));
       expect(calls[0].$1, '/api/session/context-snooze');
       expect(calls[0].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'mode': 'this_prompt'});
       expect(calls[1].$1, '/api/session/handoff-terminate');
       expect(calls[1].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'reopen': true});
       expect(calls[2].$1, '/api/session/handoff-terminate');
       expect(calls[2].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'reopen': false});
+      expect(calls[3].$1, '/api/session/exit-pane');
+      expect(calls[3].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'closeTerminal': true});
       api.close();
     },
   );

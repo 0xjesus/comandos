@@ -173,6 +173,10 @@ class _AppShellState extends State<AppShell> with RouteAware {
         case ContextLimitChoice.terminateWithHandoff:
           await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: false);
           if (mounted) showWebToast(context, 'Handoff guardado y agente terminado');
+        case ContextLimitChoice.exitAndCloseTerminal:
+          await api.exitPane(session: alert.session, pane: alert.pane, closeTerminal: true);
+          if (mounted) showWebToast(context, 'Sesión terminada y terminal cerrada');
+          _tabs.poke();
         case ContextLimitChoice.ignoreThisPrompt:
           await api.contextSnooze(session: alert.session, pane: alert.pane, mode: 'this_prompt');
           if (mounted) showWebToast(context, 'Ignorado solo este prompt · volverá en el siguiente');
@@ -433,6 +437,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
           title: title,
           agent: e == null ? '' : splitAgent(e, savedPanes[session] ?? _shell.pane),
           account: e == null ? '' : splitAccount(e, savedPanes[session] ?? _shell.pane),
+          guardHealth: e == null ? const GuardHealth() : splitGuardHealth(e, savedPanes[session] ?? _shell.pane),
           subtitle: queue
               ? <String>['Al día ${_catchUp.position}', ?split].join(' · ')
               : (model.isEmpty ? null : model),
@@ -500,9 +505,26 @@ class _ContextWarningBanner extends StatefulWidget {
 
 class _ContextWarningBannerState extends State<_ContextWarningBanner> {
   bool _busy = false;
+  String? _confirmCloseKey;
+  Timer? _confirmResetTimer;
+
+  @override
+  void dispose() {
+    _confirmResetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _disarmConfirm() {
+    _confirmResetTimer?.cancel();
+    _confirmResetTimer = null;
+    if (_confirmCloseKey != null) {
+      setState(() => _confirmCloseKey = null);
+    }
+  }
 
   Future<void> _runHandoff(ContextLimitAlert warning) async {
     if (_busy) return;
+    _disarmConfirm();
     final api = sl.get<Connection>().api;
     if (api == null) return;
     setState(() => _busy = true);
@@ -517,6 +539,47 @@ class _ContextWarningBannerState extends State<_ContextWarningBanner> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _runExitPane(ContextLimitAlert warning, {required bool closeTerminal}) async {
+    if (_busy) return;
+    _disarmConfirm();
+    final api = sl.get<Connection>().api;
+    if (api == null) return;
+    setState(() => _busy = true);
+    try {
+      await api.exitPane(session: warning.session, pane: warning.pane, closeTerminal: closeTerminal);
+      if (mounted) {
+        showWebToast(
+          context,
+          closeTerminal ? 'Sesión terminada y terminal cerrada' : 'Sesión terminada · terminal libre',
+        );
+        widget.feed.poke();
+      }
+    } catch (_) {
+      if (mounted) {
+        showWebToast(
+          context,
+          closeTerminal ? 'No se pudo cerrar la terminal' : 'No se pudo terminar la sesión',
+          error: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _onTapCloseTerminal(ContextLimitAlert warning) {
+    final String key = '${warning.session}|${warning.pane}';
+    if (_confirmCloseKey == key) {
+      unawaited(_runExitPane(warning, closeTerminal: true));
+      return;
+    }
+    setState(() => _confirmCloseKey = key);
+    _confirmResetTimer?.cancel();
+    _confirmResetTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _confirmCloseKey = null);
+    });
   }
 
   @override
@@ -536,47 +599,92 @@ class _ContextWarningBannerState extends State<_ContextWarningBanner> {
         final String msg = urgent
             ? '${top.project} · ${tokK}k tok (~${mult.toStringAsFixed(1)}×)$extra · volverá en tu próximo prompt'
             : '${top.project} · ${tokK}k tok (~${mult.toStringAsFixed(1)}×)$extra · haz Handoff antes de 200k';
+        final bool armed = _confirmCloseKey == '${top.session}|${top.pane}';
         return Container(
           key: const ValueKey<String>('ctx-warning-banner'),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
           decoration: BoxDecoration(
             color: accent.withValues(alpha: 0.14),
             border: Border(bottom: BorderSide(color: accent, width: 1.5)),
           ),
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Expanded(
-                child: Text(
-                  msg,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: Orbita.mono,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: accent,
-                  ),
+              Text(
+                msg,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: accent,
                 ),
               ),
-              const SizedBox(width: 8),
-              WebButton(
-                key: const ValueKey<String>('ctx-warning-handoff'),
-                radius: 7,
-                lip: 1,
-                minHeight: 32,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                face: accent,
-                ink: Orbita.bg,
-                onTap: _busy ? null : () => unawaited(_runHandoff(top)),
-                child: Text(
-                  _busy ? '…' : 'Handoff ya',
-                  style: const TextStyle(
-                    fontFamily: Orbita.mono,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w800,
-                    color: Orbita.bg,
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  WebButton(
+                    key: const ValueKey<String>('ctx-warning-handoff'),
+                    radius: 7,
+                    lip: 1,
+                    minHeight: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    face: accent,
+                    ink: Orbita.bg,
+                    onTap: _busy ? null : () => unawaited(_runHandoff(top)),
+                    child: Text(
+                      _busy ? '…' : 'Handoff ya',
+                      style: const TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        color: Orbita.bg,
+                      ),
+                    ),
                   ),
-                ),
+                  WebButton(
+                    key: const ValueKey<String>('ctx-warning-exit'),
+                    radius: 7,
+                    lip: 1,
+                    minHeight: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    face: Orbita.panel,
+                    ink: Orbita.text,
+                    onTap: _busy ? null : () => unawaited(_runExitPane(top, closeTerminal: false)),
+                    child: const Text(
+                      'Terminar sesión',
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: Orbita.text,
+                      ),
+                    ),
+                  ),
+                  WebButton(
+                    key: const ValueKey<String>('ctx-warning-exit-close'),
+                    radius: 7,
+                    lip: 1,
+                    minHeight: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    face: armed ? Orbita.err : Orbita.panel,
+                    ink: armed ? Orbita.bg : Orbita.err,
+                    onTap: _busy ? null : () => _onTapCloseTerminal(top),
+                    child: Text(
+                      armed ? '¿Cerrar terminal? Confirmar' : 'Terminar sesión y cerrar terminal',
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10.5,
+                        fontWeight: armed ? FontWeight.w800 : FontWeight.w700,
+                        color: armed ? Orbita.bg : Orbita.err,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

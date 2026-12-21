@@ -31,6 +31,66 @@ enum SessionState {
   bool get waitsForHuman => this == SessionState.ask || this == SessionState.limit;
 }
 
+/// Live guard health for a terminal pane (`ok` | `warn` | `danger`), strictly emoji-free.
+class GuardHealth {
+  const GuardHealth({
+    this.status = 'ok',
+    this.sleepActive = false,
+    this.tokens = 0,
+    this.hubActive = true,
+    this.label = 'OK',
+  });
+
+  final String status;
+  final bool sleepActive;
+  final int tokens;
+  final bool hubActive;
+  final String label;
+
+  bool get isOk => status == 'ok';
+  bool get isWarn => status == 'warn';
+  bool get isDanger => status == 'danger';
+
+  String get signature => '$status/$sleepActive/$tokens/$label';
+
+  @override
+  bool operator ==(Object other) =>
+      other is GuardHealth &&
+      other.status == status &&
+      other.sleepActive == sleepActive &&
+      other.tokens == tokens &&
+      other.hubActive == hubActive &&
+      other.label == label;
+
+  @override
+  int get hashCode => Object.hash(status, sleepActive, tokens, hubActive, label);
+
+  static GuardHealth tryParse(Object? raw) {
+    final Map<String, Object?>? m = asMap(raw);
+    if (m == null) return const GuardHealth();
+    final String rawStatus = readString(m, 'status');
+    final String status = (rawStatus == 'warn' || rawStatus == 'danger') ? rawStatus : 'ok';
+    final bool sleepActive = readBool(m, 'sleepActive');
+    final int tokens = readInt(m, 'tokens');
+    final bool hubActive = m.containsKey('hubActive') ? readBool(m, 'hubActive') : true;
+    final String rawLabel = readString(m, 'label');
+    final String label = rawLabel.isNotEmpty
+        ? rawLabel
+        : sleepActive
+            ? 'sleep'
+            : tokens >= 1000
+                ? (status == 'ok' ? 'OK ${tokens ~/ 1000}k' : '${tokens ~/ 1000}k')
+                : 'OK';
+    return GuardHealth(
+      status: status,
+      sleepActive: sleepActive,
+      tokens: tokens,
+      hubActive: hubActive,
+      label: label,
+    );
+  }
+}
+
 /// One pane of a session (from `paneList`).
 class PaneSummary {
   const PaneSummary({
@@ -43,6 +103,7 @@ class PaneSummary {
     this.accountLabel = '',
     this.reply = '',
     this.workSince,
+    this.guardHealth = const GuardHealth(),
   });
 
   final String pane;
@@ -59,6 +120,7 @@ class PaneSummary {
   /// Since when this pane has been working, seconds since epoch (server
   /// clock); null when it is not working.
   final double? workSince;
+  final GuardHealth guardHealth;
 
   static PaneSummary? tryParse(Map<String, Object?> m) {
     final String pane = readString(m, 'pane');
@@ -73,6 +135,7 @@ class PaneSummary {
       accountLabel: readString(m, 'accountLabel'),
       reply: readString(m, 'reply'),
       workSince: readDoubleOrNull(m, 'workSince'),
+      guardHealth: GuardHealth.tryParse(m['guardHealth']),
     );
   }
 }
@@ -95,6 +158,7 @@ class SessionSummary {
     this.reply = '',
     this.ask,
     this.workSince,
+    this.guardHealth = const GuardHealth(),
     this.paneList = const <PaneSummary>[],
   });
 
@@ -120,6 +184,7 @@ class SessionSummary {
   /// Since when the session has been working, seconds since epoch (server
   /// clock); null when it is not working.
   final double? workSince;
+  final GuardHealth guardHealth;
   final List<PaneSummary> paneList;
 
   /// "claude · opus-5", or whichever part is known.
@@ -129,7 +194,8 @@ class SessionSummary {
   /// Everything a row shows. Equal signatures ⇒ the row need not rebuild.
   String get signature =>
       '$label\u0001${state.name}\u0001$unread\u0001${ts.floor()}\u0001$agent\u0001$model'
-      '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince\u0001$accountLabel';
+      '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince\u0001$accountLabel'
+      '\u0001${guardHealth.signature}';
 
   static SessionSummary? tryParse(Map<String, Object?> m) {
     final String session = readString(m, 'session');
@@ -151,6 +217,7 @@ class SessionSummary {
       reply: readString(m, 'reply'),
       ask: AskPrompt.tryParse(m['ask']),
       workSince: readDoubleOrNull(m, 'workSince'),
+      guardHealth: GuardHealth.tryParse(m['guardHealth']),
       paneList: <PaneSummary>[
         for (final Map<String, Object?> p in readMapList(m, 'paneList'))
           if (PaneSummary.tryParse(p) case final PaneSummary ps) ps,

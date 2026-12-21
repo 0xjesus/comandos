@@ -2,6 +2,7 @@
 //!
 //! Routes:
 //! - `POST /api/session/handoff-terminate` (`{ session, pane, reopen }`)
+//! - `POST /api/session/exit-pane` (`{ session, pane, closeTerminal }`)
 //! - `POST /api/session/context-snooze` (`{ session, pane, mode?: "this_prompt" }`)
 //! - `POST /api/session/context-prompt` (`{ session, pane }`)
 //!
@@ -47,6 +48,7 @@ use tokio::runtime::Handle;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextGuardRoute {
     HandoffTerminate,
+    ExitPane,
     ContextSnooze,
     ContextPrompt,
 }
@@ -56,6 +58,11 @@ pub const ROUTES: &[Entry] = &[
         verb: Verb::Post,
         key: Key::Path("/api/session/handoff-terminate"),
         route: NativeRoute::ContextGuard(ContextGuardRoute::HandoffTerminate),
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/session/exit-pane"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::ExitPane),
     },
     Entry {
         verb: Verb::Post,
@@ -146,14 +153,14 @@ impl ContextLimitAlert {
         if self.severity == "critical" {
             if self.ignored_count > 0 {
                 format!(
-                    "🔴 COSTO CRÍTICO · {tok_k}k tokens (ignorado {} veces)",
+                    "COSTO CRÍTICO · {tok_k}k tokens (ignorado {} veces)",
                     self.ignored_count
                 )
             } else {
-                format!("🔴 COSTO CRÍTICO · {tok_k}k tokens")
+                format!("COSTO CRÍTICO · {tok_k}k tokens")
             }
         } else {
-            format!("⚠ SESIÓN QUEMANDO CUOTA · {tok_k}k tokens")
+            format!("SESIÓN QUEMANDO CUOTA · {tok_k}k tokens")
         }
     }
 
@@ -476,6 +483,273 @@ impl ContextGuardState {
         }
         inner.last_poll = Some(now);
         true
+    }
+
+    /// Snapshot of `(tokens, warn_threshold, popup_threshold)` per `(session, pane)`.
+    pub fn tokens_snapshot(&self) -> HashMap<(String, String), (u64, u64, u64)> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .panes
+            .iter()
+            .map(|(k, r)| (k.clone(), (r.tokens, r.warn_threshold, r.popup_threshold)))
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-pane Guard Health (0 LLM tokens: /proc sleep scan + observed tokens)
+// ---------------------------------------------------------------------------
+
+/// Live guard health for a single terminal pane.
+/// Exposed as `guardHealth` in `GET /state`, `app-tab-models.json`, and `GET /session-feed`.
+/// Labels are strictly emoji-free; colors and vector check icons are rendered by each client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardHealth {
+    pub status: String,
+    pub sleep_active: bool,
+    pub tokens: u64,
+    pub hub_active: bool,
+    pub label: String,
+}
+
+impl GuardHealth {
+    pub fn compute(tokens: u64, sleep_active: bool, hub_active: bool) -> Self {
+        Self::compute_with_thresholds(
+            tokens,
+            DEFAULT_WARN_TOKENS,
+            DEFAULT_POPUP_TOKENS,
+            sleep_active,
+            hub_active,
+        )
+    }
+
+    pub fn compute_with_thresholds(
+        tokens: u64,
+        warn_threshold: u64,
+        popup_threshold: u64,
+        sleep_active: bool,
+        hub_active: bool,
+    ) -> Self {
+        let status = if sleep_active || tokens >= popup_threshold {
+            "danger"
+        } else if tokens >= warn_threshold {
+            "warn"
+        } else {
+            "ok"
+        };
+        let label = if sleep_active {
+            "sleep".to_owned()
+        } else if tokens >= 1_000 {
+            let k = tokens / 1_000;
+            if status == "ok" {
+                format!("OK {k}k")
+            } else {
+                format!("{k}k")
+            }
+        } else {
+            "OK".to_owned()
+        };
+        Self {
+            status: status.to_owned(),
+            sleep_active,
+            tokens,
+            hub_active,
+            label,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "status": self.status,
+            "sleepActive": self.sleep_active,
+            "tokens": self.tokens,
+            "hubActive": self.hub_active,
+            "label": self.label,
+        })
+    }
+}
+
+pub fn default_guard_health_json() -> Value {
+    GuardHealth::compute(0, false, true).to_json()
+}
+
+pub fn guard_health_rank(v: &Value) -> u8 {
+    match v.get("status").and_then(Value::as_str).unwrap_or("ok") {
+        "danger" => 2,
+        "warn" => 1,
+        _ => 0,
+    }
+}
+
+/// Parses `(comm, ppid)` from Linux `/proc/<pid>/stat`.
+fn parse_proc_stat(stat: &str) -> Option<(String, i64)> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let comm = stat[open + 1..close].to_owned();
+    let after = stat[close + 1..].trim_start();
+    let mut fields = after.split_whitespace();
+    let _state = fields.next()?;
+    let ppid = fields.next()?.parse::<i64>().ok()?;
+    Some((comm, ppid))
+}
+
+/// Scans `proc_root` once and returns which `pane_pid`s have a literal `sleep` child/descendant
+/// (ignoring any ancestor belonging to `cc-extensions` or `comandos`).
+pub fn detect_sleep_panes(
+    proc_root: &Path,
+    pane_pids: &HashMap<(String, String), i64>,
+) -> HashMap<(String, String), bool> {
+    let mut out: HashMap<(String, String), bool> =
+        pane_pids.keys().map(|k| (k.clone(), false)).collect();
+    if pane_pids.is_empty() {
+        return out;
+    }
+    let mut by_pid: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+    for (k, &pid) in pane_pids {
+        if pid > 0 {
+            by_pid.entry(pid).or_default().push(k.clone());
+        }
+    }
+    if by_pid.is_empty() {
+        return out;
+    }
+    let Ok(entries) = fs::read_dir(proc_root) else {
+        return out;
+    };
+    let mut ppids: HashMap<i64, i64> = HashMap::new();
+    let mut comms: HashMap<i64, String> = HashMap::new();
+    let mut sleepers: Vec<i64> = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<i64>() else {
+            continue;
+        };
+        if pid <= 0 {
+            continue;
+        }
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((comm, ppid)) = parse_proc_stat(&stat) else {
+            continue;
+        };
+        if comm == "sleep" {
+            sleepers.push(pid);
+        }
+        ppids.insert(pid, ppid);
+        comms.insert(pid, comm);
+    }
+    for sleeper in sleepers {
+        let mut cur = ppids.get(&sleeper).copied().unwrap_or(0);
+        for _ in 0..16 {
+            if cur <= 1 {
+                break;
+            }
+            if let Some(c) = comms.get(&cur)
+                && (c.contains("cc-extensions") || c.contains("comandos"))
+            {
+                break;
+            }
+            if let Some(keys) = by_pid.get(&cur) {
+                for k in keys {
+                    out.insert(k.clone(), true);
+                }
+                break;
+            }
+            let next = ppids.get(&cur).copied().unwrap_or(0);
+            if next <= 1 || next == cur {
+                break;
+            }
+            cur = next;
+        }
+    }
+    out
+}
+
+/// Convenience single-pane check for whether `pane_pid` has a literal `sleep` descendant.
+pub fn pane_has_sleep_descendant(proc_root: &Path, pane_pid: i64) -> bool {
+    let mut map = HashMap::new();
+    map.insert(("s".to_owned(), "%0".to_owned()), pane_pid);
+    detect_sleep_panes(proc_root, &map)
+        .get(&("s".to_owned(), "%0".to_owned()))
+        .copied()
+        .unwrap_or(false)
+}
+
+/// Annotates live `/state` items AND `app-tab-models.json` panes with `guardHealth`.
+pub fn annotate_guard_health(
+    items: &mut [Value],
+    models: &mut Value,
+    proc_root: &Path,
+    pane_pids: &HashMap<(String, String), i64>,
+    tokens_map: &HashMap<(String, String), (u64, u64, u64)>,
+) {
+    let sleep_map = detect_sleep_panes(proc_root, pane_pids);
+    let mut by_pane: HashMap<(String, String), Value> = HashMap::new();
+    for item in items.iter_mut() {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        if obj.get("alive") != Some(&Value::Bool(true)) {
+            continue;
+        }
+        let session = obj
+            .get("session")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let pane = obj
+            .get("pane")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if session.is_empty() || pane.is_empty() {
+            continue;
+        }
+        let key = (session, pane);
+        let sleep_active = sleep_map.get(&key).copied().unwrap_or(false);
+        let (tokens, warn_t, popup_t) = tokens_map
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| {
+                let direct = obj
+                    .get("contextTokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (direct, DEFAULT_WARN_TOKENS, DEFAULT_POPUP_TOKENS)
+            });
+        let health =
+            GuardHealth::compute_with_thresholds(tokens, warn_t, popup_t, sleep_active, true)
+                .to_json();
+        obj.insert("guardHealth".into(), health.clone());
+        by_pane.insert(key, health);
+    }
+    if let Some(sessions) = models.as_object_mut() {
+        for (sess, doc) in sessions.iter_mut() {
+            let Some(panes) = doc.get_mut("panes").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for pane_val in panes.iter_mut() {
+                let Some(pobj) = pane_val.as_object_mut() else {
+                    continue;
+                };
+                let pane_id = pobj
+                    .get("pane")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let health = by_pane
+                    .get(&(sess.clone(), pane_id))
+                    .cloned()
+                    .unwrap_or_else(default_guard_health_json);
+                pobj.insert("guardHealth".into(), health);
+            }
+        }
     }
 }
 
@@ -938,6 +1212,7 @@ pub fn start_monitor(native: &Arc<Native>, stop: Arc<Stop>) -> bool {
 pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Request) -> Answer {
     match route {
         ContextGuardRoute::HandoffTerminate => handoff_terminate(native, request).await,
+        ContextGuardRoute::ExitPane => exit_pane(native, request).await,
         ContextGuardRoute::ContextSnooze => context_snooze(native, request).await,
         ContextGuardRoute::ContextPrompt => context_prompt(native, request).await,
     }
@@ -1320,6 +1595,175 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
     }
 }
 
+/// Protected internal sessions that `POST /api/session/exit-pane` must never kill.
+const PROTECTED_EXIT_SESSIONS: [&str; 2] = ["hub", "control"];
+
+/// `POST /api/session/exit-pane` (`{ session, pane, closeTerminal: bool }`):
+/// 1. Validates session and pane, blocking internal protected sessions (`hub`, `control`).
+/// 2. Finds the live agent PID in `pane`, sends `/exit` + `Enter` via tmux `send-keys`,
+///    waits up to 3s for PID exit, and falls back to verified `SIGTERM` on that exact PID.
+/// 3. Clears context alerts/warnings for `(session, pane)`.
+/// 4. If `closeTerminal == false`: restores tty (`stty sane`) and keeps the pane open.
+/// 5. If `closeTerminal == true`:
+///    - If `> 1` panes in `=<session>`: runs `tmux kill-pane -t <pane>` (`closedPane: true, closedTab: false`).
+///    - If `<= 1` pane in `=<session>`: closes the tab (`tab_registry::close_app_tab`) AND runs
+///      `tmux kill-pane -t <pane>` (`closedPane: true, closedTab: true`).
+async fn exit_pane(native: &Arc<Native>, request: &Request) -> Answer {
+    let data = light::data(request)?;
+    let session = data
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let pane = data
+        .get("pane")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let close_terminal = data
+        .get("closeTerminal")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !py::is_session(&session) || py::is_pane(&pane) != Some(true) {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "sesión y pane exactos requeridos"}),
+        );
+    }
+    if PROTECTED_EXIT_SESSIONS.contains(&session.as_str()) {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "sesión interna protegida"}),
+        );
+    }
+
+    let opts = native.options().clone();
+    let info_out = opts
+        .tmux
+        .run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            "#{session_name}\t#{pane_id}\t#{pane_pid}",
+        ])
+        .await
+        .map_err(|_| Fault::Error(HandlerError::Failure))?;
+    if !info_out.ok {
+        return reply(
+            StatusCode::NOT_FOUND,
+            &json!({"ok": false, "error": "pane no encontrado en tmux"}),
+        );
+    }
+    let parts: Vec<&str> = info_out.stdout.trim().split('\t').collect();
+    if parts.len() < 3 || parts[0] != session || parts[1] != pane {
+        return reply(
+            StatusCode::CONFLICT,
+            &json!({"ok": false, "error": "el pane ya no pertenece a esa sesión"}),
+        );
+    }
+    let pane_pid: i64 = parts[2].parse().unwrap_or(0);
+    let handle = Handle::current();
+    let opts_bg = opts.clone();
+    let pane_bg = pane.clone();
+
+    let exited = tokio::task::spawn_blocking(move || -> bool {
+        let env = build_lightweight_env(&opts_bg, handle);
+        let found = if pane_pid > 0 {
+            locate_pane_process(&opts_bg.proc_root, pane_pid, &env.registry)
+        } else {
+            None
+        };
+        let exited = match found {
+            Some((agent_pid, _harness, started)) if agent_pid > 0 && !started.is_empty() => {
+                // Send clean /exit + Enter via tmux send-keys and wait up to 3s.
+                let _ = (env.tmux)(&["send-keys", "-t", &pane_bg, "Escape"]);
+                std::thread::sleep(Duration::from_millis(80));
+                let _ = (env.tmux)(&["send-keys", "-t", &pane_bg, "C-u"]);
+                std::thread::sleep(Duration::from_millis(80));
+                let _ = (env.tmux)(&["send-keys", "-t", &pane_bg, "-l", "--", "/exit"]);
+                let _ = (env.tmux)(&["send-keys", "-t", &pane_bg, "Enter"]);
+
+                let mut gone = false;
+                for _ in 0..30 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if agent_procs::process_start(&opts_bg.proc_root, agent_pid) != started {
+                        gone = true;
+                        break;
+                    }
+                }
+                if gone {
+                    true
+                } else {
+                    // Fallback: verified SIGTERM strictly on that exact PID + start time.
+                    pane_exit::stop_owned_startup(&env, agent_pid, &started).unwrap_or(false)
+                }
+            }
+            _ => true,
+        };
+        if !close_terminal {
+            let _ = pane_exit::restore_shell_tty(&env, &pane_bg);
+        }
+        exited
+    })
+    .await
+    .map_err(|_| Fault::Error(HandlerError::Failure))?;
+
+    native.context_guard.clear_pane(&session, &pane);
+
+    if !close_terminal {
+        return reply(
+            StatusCode::OK,
+            &json!({
+                "ok": true,
+                "exited": exited,
+                "closedPane": false,
+                "closedTab": false,
+            }),
+        );
+    }
+
+    let target_sess = format!("={session}");
+    let list_out = opts
+        .tmux
+        .run(&["list-panes", "-t", &target_sess, "-F", "#{pane_id}"])
+        .await
+        .map_err(|_| Fault::Error(HandlerError::Failure))?;
+    let pane_ids: Vec<&str> = list_out
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('%'))
+        .collect();
+    let sole_pane = pane_ids.len() <= 1;
+
+    let closed_tab = if sole_pane {
+        matches!(
+            super::tabs::tab_registry::close_app_tab(native, &session, false).await,
+            Ok(None)
+        )
+    } else {
+        false
+    };
+
+    let kill_out = opts
+        .tmux
+        .run(&["kill-pane", "-t", &pane])
+        .await
+        .map_err(|_| Fault::Error(HandlerError::Failure))?;
+    let closed_pane = kill_out.ok;
+
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "exited": exited,
+            "closedPane": closed_pane,
+            "closedTab": closed_tab,
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1686,6 +2130,256 @@ mod tests {
         let content = fs::read_to_string(&handoff_path).unwrap();
         assert!(content.contains("# Handoff de ComandOS"));
         assert!(content.contains("WORKING_CONTEXT_LINE"));
+
+        // Clean up private tmux server BEFORE deleting tempdir (per CLAUDE.md!)
+        native.shutdown().await;
+        let _ = tmux.run(&["kill-server"]).await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_health_classifies_tokens_sleep_and_has_zero_emojis() {
+        let ok = GuardHealth::compute(42_000, false, true);
+        assert_eq!(ok.status, "ok");
+        assert_eq!(ok.label, "OK 42k");
+        assert!(!ok.sleep_active);
+
+        let zero = GuardHealth::compute(0, false, true);
+        assert_eq!(zero.status, "ok");
+        assert_eq!(zero.label, "OK");
+
+        let warn = GuardHealth::compute(145_000, false, true);
+        assert_eq!(warn.status, "warn");
+        assert_eq!(warn.label, "145k");
+
+        let over = GuardHealth::compute(215_000, false, true);
+        assert_eq!(over.status, "danger");
+        assert_eq!(over.label, "215k");
+
+        let sleep = GuardHealth::compute(20_000, true, true);
+        assert_eq!(sleep.status, "danger");
+        assert!(sleep.sleep_active);
+        assert_eq!(sleep.label, "sleep");
+
+        // Synthetic /proc scan for literal `sleep` child vs ignored `cc-extensions`.
+        let proc_dir = temp_dir("proc-sleep");
+        fs::create_dir_all(proc_dir.join("100")).unwrap();
+        fs::write(proc_dir.join("100/stat"), "100 (zsh) S 1 100 100 0 0 0\n").unwrap();
+        fs::create_dir_all(proc_dir.join("200")).unwrap();
+        fs::write(proc_dir.join("200/stat"), "200 (sleep) S 100 200 100 0 0 0\n").unwrap();
+        fs::create_dir_all(proc_dir.join("300")).unwrap();
+        fs::write(proc_dir.join("300/stat"), "300 (zsh) S 1 300 300 0 0 0\n").unwrap();
+        fs::create_dir_all(proc_dir.join("301")).unwrap();
+        fs::write(proc_dir.join("301/stat"), "301 (cc-extensions) S 300 301 300 0 0 0\n").unwrap();
+        fs::create_dir_all(proc_dir.join("302")).unwrap();
+        fs::write(proc_dir.join("302/stat"), "302 (sleep) S 301 302 300 0 0 0\n").unwrap();
+
+        assert!(pane_has_sleep_descendant(&proc_dir, 100));
+        assert!(!pane_has_sleep_descendant(&proc_dir, 300));
+        let _ = fs::remove_dir_all(&proc_dir);
+
+        // Alert titles must be strictly emoji-free.
+        let state = ContextGuardState::default();
+        let high = state
+            .observe_pane("proj", "%1", "Proj", "claude", "opus", 210_000, 200_000)
+            .unwrap();
+        for forbidden in ["⚠", "🔴", "⚡", "✅"] {
+            assert!(!high.title().contains(forbidden), "title had emoji: {}", high.title());
+        }
+        let _ = state.ignore_this_prompt("proj", "%1");
+        let _ = state.on_user_prompt("proj", "%1");
+        let _ = state.ignore_this_prompt("proj", "%1");
+        let crit = state.on_user_prompt("proj", "%1").pop().unwrap();
+        for forbidden in ["⚠", "🔴", "⚡", "✅"] {
+            assert!(!crit.title().contains(forbidden), "title had emoji: {}", crit.title());
+        }
+    }
+
+    #[tokio::test]
+    async fn exit_pane_rejects_protected_sessions() {
+        let dir = temp_dir("exit-prot");
+        let hooks = dir.join(".claude/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let native = Arc::new(Native::new(NativeOptions::for_home(
+            &dir,
+            hooks.join("app-state.sqlite3"),
+        )));
+        for protected in ["hub", "control"] {
+            let req = test_post(
+                "/api/session/exit-pane",
+                json!({"session": protected, "pane": "%1", "closeTerminal": true}),
+            );
+            let Ok(res) = answer(&native, ContextGuardRoute::ExitPane, &req).await else {
+                panic!("exit-pane failed");
+            };
+            assert_eq!(res.status, StatusCode::BAD_REQUEST);
+        }
+        native.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn exit_pane_e2e_keep_pane_close_split_and_close_sole_tab() {
+        let dir = temp_dir("exit-e2e");
+        let hooks = dir.join(".claude/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let tmux_dir = dir.join("tmux-sock");
+        fs::create_dir_all(&tmux_dir).unwrap();
+        let tmux = Tmux::private(&tmux_dir);
+
+        // Create isolated session with generous size so split-window always fits.
+        let started = tmux
+            .run(&[
+                "new-session",
+                "-d",
+                "-x",
+                "160",
+                "-y",
+                "40",
+                "-s",
+                "exit-demo",
+                "-c",
+                dir.to_str().unwrap(),
+                "bash",
+            ])
+            .await;
+        let Ok(out) = started else {
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        };
+        if !out.ok {
+            let _ = tmux.run(&["kill-server"]).await;
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        let split_out = tmux
+            .run(&[
+                "split-window",
+                "-h",
+                "-t",
+                "=exit-demo:",
+                "-c",
+                dir.to_str().unwrap(),
+                "sleep 60; exec bash",
+            ])
+            .await
+            .unwrap();
+        if !split_out.ok {
+            let _ = tmux.run(&["kill-server"]).await;
+            let _ = fs::remove_dir_all(&dir);
+            panic!("split-window failed: stderr={:?}", split_out.stderr);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let panes_out = tmux
+            .run(&["list-panes", "-t", "=exit-demo", "-F", "#{pane_id}"])
+            .await
+            .unwrap();
+        let panes: Vec<String> = panes_out
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('%'))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(panes.len(), 2, "expected 2 split panes: {panes:?}");
+        let pane_a = panes[0].clone();
+        let pane_b = panes[1].clone();
+
+        // Register tab in app-tabs.json (`{session: label}` object format) so Case C verifies tab removal.
+        fs::write(
+            hooks.join("app-tabs.json"),
+            json!({"exit-demo": "ExitDemo"}).to_string(),
+        )
+        .unwrap();
+
+        let state_db = hooks.join("app-state.sqlite3");
+        let mut opts = NativeOptions::for_home(&dir, state_db);
+        opts.tmux = tmux.clone();
+        opts.repo_root = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let native = Arc::new(Native::new(opts));
+
+        // Seed a context alert on pane_b to verify exit-pane clears it.
+        let _ = native
+            .context_guard
+            .observe_pane("exit-demo", &pane_b, "ExitDemo", "claude", "opus", 215_000, 200_000);
+        assert_eq!(native.context_guard.active_alerts_json().len(), 1);
+
+        // Case A: closeTerminal=false -> terminates agent/child, keeps pane open, clears alert.
+        let req_a = test_post(
+            "/api/session/exit-pane",
+            json!({"session": "exit-demo", "pane": pane_b, "closeTerminal": false}),
+        );
+        let Ok(rep_a) = answer(&native, ContextGuardRoute::ExitPane, &req_a).await else {
+            panic!("exit-pane A failed");
+        };
+        assert_eq!(rep_a.status, StatusCode::OK);
+        let crate::ReplyBody::Bytes(bytes_a) = rep_a.body else { panic!("expected bytes"); };
+        let body_a: Value = serde_json::from_slice(&bytes_a).unwrap();
+        assert_eq!(body_a["ok"], true);
+        assert_eq!(body_a["exited"], true);
+        assert_eq!(body_a["closedPane"], false);
+        assert_eq!(body_a["closedTab"], false);
+        assert!(native.context_guard.active_alerts_json().is_empty());
+
+        let after_a = tmux
+            .run(&["list-panes", "-t", "=exit-demo", "-F", "#{pane_id}"])
+            .await
+            .unwrap();
+        assert_eq!(after_a.stdout.lines().filter(|l| l.starts_with('%')).count(), 2);
+
+        // Case B: closeTerminal=true on 2-pane split -> kills ONLY pane_b, keeps pane_a + tab.
+        let req_b = test_post(
+            "/api/session/exit-pane",
+            json!({"session": "exit-demo", "pane": pane_b, "closeTerminal": true}),
+        );
+        let Ok(rep_b) = answer(&native, ContextGuardRoute::ExitPane, &req_b).await else {
+            panic!("exit-pane B failed");
+        };
+        assert_eq!(rep_b.status, StatusCode::OK);
+        let crate::ReplyBody::Bytes(bytes_b) = rep_b.body else { panic!("expected bytes"); };
+        let body_b: Value = serde_json::from_slice(&bytes_b).unwrap();
+        assert_eq!(body_b["ok"], true);
+        assert_eq!(body_b["closedPane"], true);
+        assert_eq!(body_b["closedTab"], false);
+
+        let after_b = tmux
+            .run(&["list-panes", "-t", "=exit-demo", "-F", "#{pane_id}"])
+            .await
+            .unwrap();
+        let remaining: Vec<&str> = after_b
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('%'))
+            .collect();
+        assert_eq!(remaining, vec![pane_a.as_str()]);
+
+        // Case C: closeTerminal=true on sole remaining pane -> closes pane AND tab!
+        let req_c = test_post(
+            "/api/session/exit-pane",
+            json!({"session": "exit-demo", "pane": pane_a, "closeTerminal": true}),
+        );
+        let Ok(rep_c) = answer(&native, ContextGuardRoute::ExitPane, &req_c).await else {
+            panic!("exit-pane C failed");
+        };
+        assert_eq!(rep_c.status, StatusCode::OK);
+        let crate::ReplyBody::Bytes(bytes_c) = rep_c.body else { panic!("expected bytes"); };
+        let body_c: Value = serde_json::from_slice(&bytes_c).unwrap();
+        assert_eq!(body_c["ok"], true);
+        assert_eq!(body_c["closedPane"], true);
+        assert_eq!(body_c["closedTab"], true);
+
+        let tabs_after: Value =
+            serde_json::from_str(&fs::read_to_string(hooks.join("app-tabs.json")).unwrap())
+                .unwrap();
+        assert!(
+            !tabs_after
+                .as_object()
+                .unwrap()
+                .contains_key("exit-demo"),
+            "tab must be removed from app-tabs.json: {tabs_after}"
+        );
 
         // Clean up private tmux server BEFORE deleting tempdir (per CLAUDE.md!)
         native.shutdown().await;
