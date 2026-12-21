@@ -1307,8 +1307,8 @@ impl PaneGuardAlert {
         }
     }
 
-    pub fn from_context_alert(a: &ContextAlert, sleep_active: bool) -> Self {
-        let is_danger = sleep_active || a.is_high_or_critical();
+    pub fn from_context_alert(a: &ContextAlert, _sleep_active: bool) -> Self {
+        let is_danger = a.is_high_or_critical();
         Self {
             session: a.session.clone(),
             pane: a.pane.clone(),
@@ -1320,7 +1320,7 @@ impl PaneGuardAlert {
             prompt_seq: a.prompt_seq,
             ignored_count: a.ignored_count,
             cost_multiplier: a.effective_multiplier(),
-            sleep_active,
+            sleep_active: false,
             is_danger,
         }
     }
@@ -1394,7 +1394,7 @@ pub fn active_pane_guard(
     }
     if let Some(e) = entry {
         let gh = e.pane_guard_health(pane);
-        if gh.sleep_active || gh.severity() == "danger" {
+        if !gh.sleep_active && gh.severity() == "danger" {
             return PaneGuardAlert::from_guard_health(e, pane.unwrap_or(&e.pane), gh);
         }
     }
@@ -1404,10 +1404,13 @@ pub fn active_pane_guard(
         .find(|a| matches_target(a))
         .or_else(|| feed.context_warnings.iter().find(|a| a.session == session))
     {
-        return Some(PaneGuardAlert::from_context_alert(w, sleep_active));
+        return Some(PaneGuardAlert::from_context_alert(w, false));
     }
     entry.and_then(|e| {
         let gh = e.pane_guard_health(pane);
+        if gh.sleep_active && gh.tokens < 220_000 {
+            return None;
+        }
         PaneGuardAlert::from_guard_health(e, pane.unwrap_or(&e.pane), gh)
     })
 }

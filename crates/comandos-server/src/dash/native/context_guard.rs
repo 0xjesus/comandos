@@ -848,6 +848,15 @@ pub fn pane_has_sleep_descendant(proc_root: &Path, pane_pid: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the `/proc` `sleep`-process detector is enabled.
+/// Off by default so benign shell `sleep` commands never trigger Handoff veils
+/// or burn `/proc` scan CPU on every poll; opt-in via `COMANDOS_SLEEP_GUARD=1`.
+pub fn sleep_guard_enabled() -> bool {
+    std::env::var("COMANDOS_SLEEP_GUARD")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 /// Annotates live `/state` items AND `app-tab-models.json` panes with `guardHealth`.
 pub fn annotate_guard_health(
     items: &mut [Value],
@@ -856,7 +865,11 @@ pub fn annotate_guard_health(
     pane_pids: &HashMap<(String, String), i64>,
     tokens_map: &HashMap<(String, String), (u64, u64, u64)>,
 ) {
-    let sleep_map = detect_sleep_panes(proc_root, pane_pids);
+    let sleep_map = if sleep_guard_enabled() {
+        detect_sleep_panes(proc_root, pane_pids)
+    } else {
+        HashMap::new()
+    };
     let mut by_pane: HashMap<(String, String), Value> = HashMap::new();
     for item in items.iter_mut() {
         let Some(obj) = item.as_object_mut() else {
@@ -4586,6 +4599,38 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Value>(&sb2).unwrap()["status"], "approved");
 
         native.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sleep_guard_is_disabled_by_default_in_annotate_guard_health() {
+        assert!(
+            !sleep_guard_enabled(),
+            "sleep guard must be off by default so benign sleep commands never open handoff modals"
+        );
+        let dir = temp_dir("sleep-off");
+        let p100 = dir.join("100");
+        let p200 = dir.join("200");
+        fs::create_dir_all(&p100).unwrap();
+        fs::create_dir_all(&p200).unwrap();
+        fs::write(p100.join("stat"), "100 (bash) S 1 100 100 0 -1 0\n").unwrap();
+        fs::write(p200.join("stat"), "200 (sleep) S 100 100 100 0 -1 0\n").unwrap();
+
+        let mut items = vec![json!({
+            "alive": true,
+            "session": "demo",
+            "pane": "%1",
+            "contextTokens": 42000
+        })];
+        let mut models = json!({"demo": {"panes": [{"pane": "%1"}]}});
+        let mut pane_pids = HashMap::new();
+        pane_pids.insert(("demo".into(), "%1".into()), 100);
+        let tokens_map = HashMap::new();
+
+        annotate_guard_health(&mut items, &mut models, &dir, &pane_pids, &tokens_map);
+        assert_eq!(items[0]["guardHealth"]["sleepActive"], false);
+        assert_eq!(items[0]["guardHealth"]["status"], "ok");
+        assert_eq!(models["demo"]["panes"][0]["guardHealth"]["sleepActive"], false);
         let _ = fs::remove_dir_all(&dir);
     }
 }
