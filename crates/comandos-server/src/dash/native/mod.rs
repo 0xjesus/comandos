@@ -11,6 +11,8 @@ pub mod background;
 pub mod catalog_cli;
 pub mod catalogs;
 pub mod census;
+pub mod chat;
+pub mod context_guard;
 pub mod events;
 pub mod feed;
 pub mod files;
@@ -38,7 +40,6 @@ pub mod sessions;
 pub mod settings;
 pub mod snippets;
 pub mod sidebar;
-mod chat;
 mod chat_sources;
 mod project_icons;
 pub mod ssh;
@@ -127,6 +128,8 @@ pub enum NativeRoute {
     AutoNew,
     /// `/replies`: respuestas y permisos de los hooks para el teléfono (solo nativa).
     Replies,
+    /// `/api/session/handoff-terminate` y `/api/session/context-snooze` (solo nativas).
+    ContextGuard(context_guard::ContextGuardRoute),
     ProjectIcons,
     ProjectIcon,
     ProjectIconSet,
@@ -211,6 +214,7 @@ impl NativeRoute {
             | NativeRoute::AutoSession
             | NativeRoute::AutoNew
             | NativeRoute::Replies
+            | NativeRoute::ContextGuard(_)
             | NativeRoute::ProjectIcons
             | NativeRoute::ProjectIcon
             | NativeRoute::ProjectIconSet
@@ -347,6 +351,7 @@ const TABLES: &[&[Entry]] = &[
     ask::ROUTES,
     auto::ROUTES,
     replies::ROUTES,
+    context_guard::ROUTES,
     // Cortes de la 2f. `residue` va la última: sus prefijos no deben tapar
     // ninguna entrada exacta.
     tabs::ROUTES,
@@ -365,7 +370,7 @@ const TABLES: &[&[Entry]] = &[
 /// Cuántas tablas de `TABLES` son de la base (2b–2e): las primeras, antes de
 /// las de los cortes de la 2f. Quien añada una tabla de base lo sube aquí.
 #[cfg(test)]
-const BASE_TABLES: usize = 25;
+const BASE_TABLES: usize = 26;
 
 pub fn route(method: &Method, target: &str) -> Option<NativeRoute> {
     if *method == Method::GET
@@ -785,6 +790,8 @@ pub struct Native {
     pub(crate) import_lane: Arc<lanes::Lane<lanes::UsageImportBackend>>,
     /// Dueño de la importación de uso (D1): intervalo, gracia, candado entre frentes.
     pub(crate) import: Arc<usage::import::ImportOwner>,
+    /// Monitor de contexto ≥200k + snooze por pane.
+    pub(crate) context_guard: Arc<context_guard::ContextGuardState>,
 }
 
 impl Native {
@@ -821,6 +828,7 @@ impl Native {
             remote: remote::RemoteCache::default(),
             cli: catalog_cli::CliState::default(),
             usage_engine: Arc::default(),
+            context_guard: Arc::default(),
         }
     }
 
@@ -1058,6 +1066,13 @@ impl Native {
         if route == NativeRoute::SessionMessage {
             return message::respond(self, request).await.map(Outcome::Reply);
         }
+        if let NativeRoute::ContextGuard(cg) = route {
+            return match context_guard::answer(self, cg, request).await {
+                Ok(reply) => Ok(Outcome::Reply(reply)),
+                Err(Fault::Decline) => Ok(self.decline(request)),
+                Err(Fault::Error(error)) => Err(error),
+            };
+        }
         if !self.ready().await {
             if route == NativeRoute::PaneType
                 && let Some(reply) = typing::retry_reply(&self.typing, request)
@@ -1089,6 +1104,7 @@ impl Native {
             NativeRoute::AutoSession => auto::session(self, request).await,
             NativeRoute::AutoNew => auto::new_session(self, request).await,
             NativeRoute::Replies => replies::answer(self, request).await,
+            NativeRoute::ContextGuard(route) => context_guard::answer(self, route, request).await,
             NativeRoute::ProjectIcons => project_icons::list(self).await,
             NativeRoute::ProjectIcon => project_icons::one(request).await,
             NativeRoute::ProjectIconSet => project_icons::set_icon(self, request).await,
@@ -1207,7 +1223,7 @@ mod scaffold_tests {
         // la apaga) y toda entrada de las tablas de la 2f, a su corte. La lista
         // explícita cubre las tablas de ambos carriles (2f-1 y 2f-3/2f-4); el
         // recuento debe igualar `TABLES.len()`.
-        let base: [&[Entry]; 25] = [
+        let base: [&[Entry]; 26] = [
             light::ROUTES,
             events::ROUTES,
             notices::ROUTES,
@@ -1233,6 +1249,7 @@ mod scaffold_tests {
             ask::ROUTES,
             auto::ROUTES,
             replies::ROUTES,
+            context_guard::ROUTES,
         ];
         let cuts: [&[Entry]; 11] = [
             tabs::ROUTES,

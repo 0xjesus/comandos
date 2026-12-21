@@ -159,13 +159,60 @@ class SessionSummary {
   }
 }
 
+/// Active ≥200k context-limit alert from `GET /session-feed` (`contextAlerts[]`).
+class ContextLimitAlert {
+  const ContextLimitAlert({
+    required this.session,
+    required this.pane,
+    required this.project,
+    this.harness = '',
+    this.model = '',
+    required this.tokens,
+    this.threshold = 200000,
+    this.eventId = '',
+  });
+
+  final String session;
+  final String pane;
+  final String project;
+  final String harness;
+  final String model;
+  final int tokens;
+  final int threshold;
+  final String eventId;
+
+  String get key => '$session|$pane|$threshold';
+
+  static ContextLimitAlert? tryParse(Map<String, Object?> m) {
+    final String session = readString(m, 'session');
+    final String pane = readString(m, 'pane');
+    if (session.isEmpty || pane.isEmpty) return null;
+    final String project = readString(m, 'project');
+    return ContextLimitAlert(
+      session: session,
+      pane: pane,
+      project: project.isEmpty ? session : project,
+      harness: readString(m, 'harness'),
+      model: readString(m, 'model'),
+      tokens: readInt(m, 'tokens'),
+      threshold: readInt(m, 'threshold', 200000),
+      eventId: readString(m, 'eventId'),
+    );
+  }
+}
+
 /// `GET /session-feed` answer.
 class SessionFeed {
-  const SessionFeed({required this.now, required this.sessions});
+  const SessionFeed({
+    required this.now,
+    required this.sessions,
+    this.contextAlerts = const <ContextLimitAlert>[],
+  });
 
   /// Server clock, seconds since epoch. Relative times use it, not the phone's.
   final double now;
   final List<SessionSummary> sessions;
+  final List<ContextLimitAlert> contextAlerts;
 
   static SessionFeed? tryParse(Object? json) {
     final Map<String, Object?>? m = asMap(json);
@@ -175,6 +222,10 @@ class SessionFeed {
       sessions: <SessionSummary>[
         for (final Map<String, Object?> s in readMapList(m, 'sessions'))
           if (SessionSummary.tryParse(s) case final SessionSummary ss) ss,
+      ],
+      contextAlerts: <ContextLimitAlert>[
+        for (final Map<String, Object?> a in readMapList(m, 'contextAlerts'))
+          if (ContextLimitAlert.tryParse(a) case final ContextLimitAlert ca) ca,
       ],
     );
   }

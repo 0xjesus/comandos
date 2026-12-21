@@ -35,6 +35,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Acción «Abrir» (`open_session(session, pane)`); la pone `main.rs`.
 pub type OpenAction = Box<dyn Fn(&str, &str)>;
+/// Acción «Reiniciar limpia con Handoff» / «Solo terminar con Handoff».
+pub type HandoffAction = Box<dyn Fn(&str, &str, bool)>;
+/// Acción «Posponer +50k».
+pub type SnoozeAction = Box<dyn Fn(&str, &str, u64)>;
 
 /// Lo que los popups necesitan del resto del proceso.
 pub struct Context {
@@ -48,6 +52,8 @@ pub struct Context {
     pub prefs: Arc<Mutex<PrefsCache>>,
     pub prefs_source: PrefsSource,
     pub on_open: OpenAction,
+    pub on_handoff: HandoffAction,
+    pub on_snooze: SnoozeAction,
 }
 
 /// Arrastre en curso (`win._dragging`).
@@ -471,6 +477,24 @@ fn open_and_close(id: u64, session: String, pane: String) {
     });
 }
 
+fn handoff_and_close(id: u64, session: String, pane: String, reopen: bool) {
+    with_stack(|shared| {
+        if let Ok(stack) = shared.try_borrow() {
+            (stack.ctx.on_handoff)(&session, &pane, reopen);
+        }
+        close_popup(shared, id);
+    });
+}
+
+fn snooze_and_close(id: u64, session: String, pane: String, delta_tokens: u64) {
+    with_stack(|shared| {
+        if let Ok(stack) = shared.try_borrow() {
+            (stack.ctx.on_snooze)(&session, &pane, delta_tokens);
+        }
+        close_popup(shared, id);
+    });
+}
+
 fn close_by_id(id: u64) {
     with_stack(|shared| close_popup(shared, id));
 }
@@ -558,7 +582,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     let model = popup_model(notice, lang, &tokens);
     let state = Rc::new(PopupState::default());
     state.expanded.set(false);
-    state.detail.set(expanded);
+    state.detail.set(expanded || model.context_limit);
 
     let win = notice_window();
     win.set_default_size(WIDTH, -1);
@@ -568,7 +592,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     // Franja de cabecera tintada por estado: la meta-info vive ARRIBA, separada del texto.
     let hd = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     hd.style_context().add_class("hd");
-    if model.waiting {
+    if model.waiting || model.context_limit {
         hd.style_context().add_class("waiting");
     }
     let hdi = gtk::Box::new(gtk::Orientation::Horizontal, 9);
@@ -598,7 +622,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     hdi.pack_start(&arrow_box, false, false, 0);
     let badge = kind_badge(icons_dir.as_deref(), &model);
     badge.style_context().add_class("kbadge");
-    if model.waiting {
+    if model.waiting || model.context_limit {
         badge.style_context().add_class("waiting");
     }
     badge.set_tooltip_text(Some(model.kind_tip));
@@ -735,6 +759,58 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     }
     tools.pack_end(&open, false, false, 0);
     content.pack_start(&tools, false, false, 0);
+    if model.context_limit {
+        let ctx_actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        ctx_actions.set_margin_top(4);
+
+        let restart_btn = gtk::Button::with_label(model.restart_handoff_label);
+        restart_btn.style_context().add_class("btn");
+        restart_btn.style_context().add_class("primary");
+        let pinned_restart = gtk::CssProvider::new();
+        if pinned_restart
+            .load_from_data(open_button_css(&tokens).as_bytes())
+            .is_ok()
+        {
+            restart_btn
+                .style_context()
+                .add_provider(&pinned_restart, gtk::STYLE_PROVIDER_PRIORITY_USER);
+            if let Some(child) = restart_btn.child() {
+                child
+                    .style_context()
+                    .add_provider(&pinned_restart, gtk::STYLE_PROVIDER_PRIORITY_USER);
+            }
+        }
+        {
+            let (session, pane) = (model.session.clone(), model.pane.clone());
+            restart_btn.connect_clicked(move |_| {
+                handoff_and_close(id, session.clone(), pane.clone(), true);
+            });
+        }
+        ctx_actions.pack_start(&restart_btn, false, false, 0);
+
+        let terminate_btn = gtk::Button::with_label(model.terminate_handoff_label);
+        terminate_btn.style_context().add_class("btn");
+        {
+            let (session, pane) = (model.session.clone(), model.pane.clone());
+            terminate_btn.connect_clicked(move |_| {
+                handoff_and_close(id, session.clone(), pane.clone(), false);
+            });
+        }
+        ctx_actions.pack_start(&terminate_btn, false, false, 0);
+
+        let snooze_btn = gtk::Button::with_label(model.snooze_50k_label);
+        snooze_btn.style_context().add_class("vermas");
+        snooze_btn.set_relief(gtk::ReliefStyle::None);
+        {
+            let (session, pane) = (model.session.clone(), model.pane.clone());
+            snooze_btn.connect_clicked(move |_| {
+                snooze_and_close(id, session.clone(), pane.clone(), 50_000);
+            });
+        }
+        ctx_actions.pack_start(&snooze_btn, false, false, 0);
+
+        content.pack_start(&ctx_actions, false, false, 0);
+    }
     if let Some(scroll) = &full_view {
         content.pack_start(scroll, false, false, 0);
     }

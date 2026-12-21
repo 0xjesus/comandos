@@ -386,11 +386,28 @@ pub async fn notice_emit(
     project: Option<&str>,
     source_event_id: Option<&str>,
 ) {
+    notice_emit_for_pane(native, kind, title, excerpt, project, None, None, source_event_id).await;
+}
+
+/// Igual que `notice_emit`, pero adjunta `sessionKey` y `paneId` para avisos
+/// vinculados a un pane exacto (p. ej. `context_limit`). Devuelve el `eventId`
+/// emitido si pudo generarse.
+#[allow(clippy::too_many_arguments)]
+pub async fn notice_emit_for_pane(
+    native: &Native,
+    kind: &str,
+    title: &str,
+    excerpt: &str,
+    project: Option<&str>,
+    session: Option<&str>,
+    pane: Option<&str>,
+    source_event_id: Option<&str>,
+) -> Option<String> {
     let now = (native.options().clock)();
     let mut random = [0u8; 4];
     if let Err(error) = getrandom::fill(&mut random) {
         eprintln!("notice_emit {kind}: {error}");
-        return;
+        return None;
     }
     let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let event_id = format!("{kind}:{now}:{hex}");
@@ -398,8 +415,12 @@ pub async fn notice_emit(
         Ok(id) => id,
         Err(error) => {
             eprintln!("notice_emit {kind}: {error}");
-            return;
+            return None;
         }
+    };
+    let pane_key = match (session, pane) {
+        (Some(s), Some(p)) if !s.is_empty() && !p.is_empty() => Some(format!("{s}|{p}")),
+        _ => None,
     };
     let event = json!({
         "eventId": event_id,
@@ -410,11 +431,15 @@ pub async fn notice_emit(
         "occurredAtMs": now,
         "receivedAtMs": now,
         "projectKey": project,
+        "sessionKey": session,
+        "paneId": pane,
+        "paneKey": pane_key,
         "title": take_chars(title, 200),
         "excerpt": take_chars(excerpt, 500),
         "sourceEventId": source_event_id,
     });
     let now_ms = u64::try_from(now).unwrap_or(0);
+    let event_id_copy = event_id.clone();
     let done = native
         .with_state(move |backend| -> Result<(), String> {
             let tx = rusqlite::Transaction::new_unchecked(
@@ -422,16 +447,25 @@ pub async fn notice_emit(
                 rusqlite::TransactionBehavior::Immediate,
             )
             .map_err(|e| e.to_string())?;
-            comandos_store::append_event(&backend.conn, &event, now_ms, &event_id, &receipt_id)
+            comandos_store::append_event(&backend.conn, &event, now_ms, &event_id_copy, &receipt_id)
                 .map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await;
     match done {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => eprintln!("notice_emit {kind}: {error}"),
-        Err(Fault::Decline) => eprintln!("notice_emit {kind}: base de estado no disponible"),
-        Err(Fault::Error(_)) => eprintln!("notice_emit {kind}: fallo del worker de la base"),
+        Ok(Ok(())) => Some(event_id),
+        Ok(Err(error)) => {
+            eprintln!("notice_emit {kind}: {error}");
+            None
+        }
+        Err(Fault::Decline) => {
+            eprintln!("notice_emit {kind}: base de estado no disponible");
+            None
+        }
+        Err(Fault::Error(_)) => {
+            eprintln!("notice_emit {kind}: fallo del worker de la base");
+            None
+        }
     }
 }
 

@@ -14,6 +14,9 @@ enum NoticeKind {
   /// The turn failed.
   error,
 
+  /// Session exceeded expensive context threshold (≥200k tokens).
+  contextLimit,
+
   /// Anything else (news, usage, focus, info): never a phone notification.
   other,
 }
@@ -61,6 +64,7 @@ class Notice {
   final bool read;
 
   NoticeKind get phoneKind {
+    if (kind == 'context_limit') return NoticeKind.contextLimit;
     if (needsHuman) return NoticeKind.needsHuman;
     switch (category) {
       case 'attention':

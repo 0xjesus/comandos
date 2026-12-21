@@ -257,6 +257,37 @@ class ComandosApi {
     await key(session: session, pane: pane, key: 'Enter');
   }
 
+  /// `POST /api/session/handoff-terminate`: saves handoff (0600), terminates
+  /// the agent cleanly, and optionally reopens a fresh 0k session with handoff.
+  Future<Map<String, Object?>> handoffTerminate({
+    required String session,
+    required String pane,
+    required bool reopen,
+  }) async {
+    final ApiResponse r = await requestOk(
+      'POST',
+      '/api/session/handoff-terminate',
+      body: <String, Object?>{'session': session, 'pane': pane, 'reopen': reopen},
+      timeout: ApiTimeouts.send,
+    );
+    return r.map;
+  }
+
+  /// `POST /api/session/context-snooze`: raises the context-limit alert
+  /// threshold for this pane by [deltaTokens] (default +50k).
+  Future<Map<String, Object?>> contextSnooze({
+    required String session,
+    required String pane,
+    int deltaTokens = 50000,
+  }) async {
+    final ApiResponse r = await requestOk(
+      'POST',
+      '/api/session/context-snooze',
+      body: <String, Object?>{'session': session, 'pane': pane, 'deltaTokens': deltaTokens},
+    );
+    return r.map;
+  }
+
   /// Releases the connection pool. The instance is unusable afterwards.
   void close() {
     _closed = true;

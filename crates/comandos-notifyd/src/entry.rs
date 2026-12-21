@@ -117,6 +117,32 @@ fn open_action(effects: Effects) -> popup::OpenAction {
     })
 }
 
+fn handoff_action(effects: Effects) -> popup::HandoffAction {
+    Box::new(move |session: &str, pane: &str, reopen: bool| {
+        let effects = effects.clone();
+        let target = Target {
+            session: session.to_string(),
+            pane: pane.to_string(),
+        };
+        actions::in_background("notifyd-handoff", move || {
+            actions::handoff_terminate(&effects, &target, reopen);
+        });
+    })
+}
+
+fn snooze_action(effects: Effects) -> popup::SnoozeAction {
+    Box::new(move |session: &str, pane: &str, delta_tokens: u64| {
+        let effects = effects.clone();
+        let target = Target {
+            session: session.to_string(),
+            pane: pane.to_string(),
+        };
+        actions::in_background("notifyd-snooze", move || {
+            actions::context_snooze(&effects, &target, delta_tokens);
+        });
+    })
+}
+
 /// Lanza el barrido de «te espera»: pregunta a la pila por el canal del hilo
 /// de GTK y le devuelve `/state` con `idle_add_once`.
 fn start_sweep(dash: DashClient) {
@@ -205,6 +231,14 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
     // Como `apply_theme_css()` al principio de `main()`: el tema antes del bucle.
     source.refresh(&cache);
     let pos_file = options.hooks.join("notifyd-pos.json");
+    let fx = Effects {
+        dash: options.dash.clone(),
+        tmux: options
+            .tmux_socket
+            .clone()
+            .map_or_else(TmuxRunner::system, TmuxRunner::with_socket),
+        wmctrl: "wmctrl".into(),
+    };
     popup::install(
         Context {
             lang,
@@ -212,14 +246,9 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
             pos_file: pos_file.clone(),
             prefs: Arc::clone(&cache),
             prefs_source: source.clone(),
-            on_open: open_action(Effects {
-                dash: options.dash.clone(),
-                tmux: options
-                    .tmux_socket
-                    .clone()
-                    .map_or_else(TmuxRunner::system, TmuxRunner::with_socket),
-                wmctrl: "wmctrl".into(),
-            }),
+            on_open: open_action(fx.clone()),
+            on_handoff: handoff_action(fx.clone()),
+            on_snooze: snooze_action(fx),
         },
         load_anchor(&pos_file),
     );

@@ -91,6 +91,10 @@ LocalAlert alertFor(Notice n, {bool carContent = true}) {
       title = '$who falló';
       fallback = 'Revisa la sesión.';
       state = 'Falló.';
+    case NoticeKind.contextLimit:
+      title = '$who · sesión cara (≥200k)';
+      fallback = 'Reinicia limpia con Handoff para ahorrar cuota.';
+      state = 'Sesión cara.';
     case NoticeKind.done:
     case NoticeKind.other:
       title = n.kind == 'turn_cancelled' ? '$who se detuvo' : '$who terminó';
@@ -102,7 +106,7 @@ LocalAlert alertFor(Notice n, {bool carContent = true}) {
   final String head = _clean(n.title);
   return LocalAlert(
     tag: n.sessionKey != null ? tagForSession(n.sessionKey!) : 'e:${n.eventId}',
-    urgent: kind == NoticeKind.needsHuman,
+    urgent: kind == NoticeKind.needsHuman || kind == NoticeKind.contextLimit,
     title: title,
     body: excerpt.isNotEmpty ? excerpt : (head.isNotEmpty ? head : fallback),
     session: n.sessionKey,

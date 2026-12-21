@@ -158,7 +158,7 @@ button:hover {{ background-color: {text}; }}"
 /// `done` (`tk.get(...) or "#…"`). Color `None` si el token no es texto: en el
 /// Python `color.encode()` falla y el icono cae a la viñeta `•`.
 pub fn kind_icon(kind: &str, t: &Tokens) -> (&'static str, Option<String>) {
-    let (name, key, fallback) = if kind == "waiting" {
+    let (name, key, fallback) = if matches!(kind, "waiting" | "context_limit") {
         ("bell", "waiting", "#F5B14C")
     } else {
         ("check", "done", "#34D399")
