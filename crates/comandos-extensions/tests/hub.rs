@@ -32,6 +32,10 @@ tools = {
         {'name': 'explode', 'description': 'Always fails', 'inputSchema': {'type': 'object'}},
         {'name': 'soft_fail', 'description': 'Returns a tool error', 'inputSchema': {'type': 'object'}},
     ],
+    'whatsapp': [
+        {'name': 'list_chats', 'description': 'List WhatsApp chats', 'inputSchema': {'type': 'object'}},
+        {'name': 'send_message', 'description': 'Send a WhatsApp message', 'inputSchema': {'type': 'object'}},
+    ],
 }[name]
 for line in sys.stdin:
     m = json.loads(line)
@@ -452,6 +456,101 @@ fn call_round_trips_reuses_one_child_and_reports_errors_as_tool_errors() {
         .into_iter()
         .chain(fixture.starts("beta"))
     {
+        assert!(gone(pid), "child {pid} must die with the hub");
+    }
+}
+
+#[test]
+fn hub_guard_blocks_unapproved_send_and_allows_read_and_single_use_approval() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    // Add protected `whatsapp` server to this test's catalog.
+    let script = fixture.root.join("fake.py");
+    let log = fixture.root.join("starts.log");
+    let mut catalog: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture.root.join("catalog.json")).unwrap())
+            .unwrap();
+    catalog["servers"]["whatsapp"] = json!({
+        "command": "/usr/bin/python3",
+        "args": ["-I", script, "whatsapp", log],
+        "shared": false
+    });
+    std::fs::write(fixture.root.join("catalog.json"), catalog.to_string()).unwrap();
+
+    let mut hub = fixture.hub();
+    hub.initialize();
+
+    // 1. Read-only tool passes freely with zero friction.
+    let read_res = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"whatsapp","herramienta":"list_chats","argumentos":{}}),
+    );
+    assert!(read_res.get("isError").is_none(), "{read_res}");
+
+    // 2. Protected send tool is blocked without approval and explains how to approve.
+    let blocked = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"c1","text":"hi"}}),
+    );
+    assert_eq!(blocked["isError"], true, "{blocked}");
+    let blocked_msg = blocked["content"][0]["text"].as_str().unwrap();
+    assert!(
+        blocked_msg.contains("cc-approve whatsapp 120"),
+        "{blocked_msg}"
+    );
+
+    // 3. Grant a single-use approval via CLI `approve whatsapp 120 1` and verify 0600 perms.
+    let approve_out = Command::new(env!("CARGO_BIN_EXE_comandos-extensions"))
+        .arg("--home")
+        .arg(fixture.home())
+        .arg("approve")
+        .arg("whatsapp")
+        .arg("120")
+        .arg("1")
+        .output()
+        .unwrap();
+    assert!(
+        approve_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&approve_out.stderr)
+    );
+    let granted: Value = serde_json::from_slice(&approve_out.stdout).unwrap();
+    assert_eq!(granted["server"], "whatsapp");
+    assert_eq!(granted["remaining_uses"], 1);
+    assert!(granted["expires_at"].as_u64().unwrap() > 0);
+
+    let approvals_file = fixture
+        .home()
+        .join(".local/state/comandos/extensions/approvals.json");
+    assert_eq!(
+        std::fs::metadata(&approvals_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    // 4. Protected send tool now succeeds once.
+    let allowed = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"c1","text":"hi"}}),
+    );
+    assert!(allowed.get("isError").is_none(), "{allowed}");
+    let body: Value =
+        serde_json::from_str(allowed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["server"], "whatsapp");
+    assert_eq!(body["tool"], "send_message");
+
+    // 5. Second call is blocked again because single-use approval was atomically consumed.
+    let blocked_again = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"c1","text":"again"}}),
+    );
+    assert_eq!(blocked_again["isError"], true, "{blocked_again}");
+
+    assert!(hub.close().success());
+    for pid in fixture.starts("whatsapp") {
         assert!(gone(pid), "child {pid} must die with the hub");
     }
 }

@@ -72,6 +72,39 @@ pub fn run(args: Vec<String>) -> Result<i32> {
                 result?;
                 return Ok(0);
             }
+            Some("approve") => {
+                let server = args.next().ok_or("Missing server name")?;
+                let ttl_secs = match args.next() {
+                    Some(raw) => raw
+                        .parse::<u64>()
+                        .map_err(|_| "Invalid ttl_secs (expected positive integer)")?,
+                    None => crate::hub::DEFAULT_APPROVAL_TTL_SECS,
+                };
+                let uses = match args.next() {
+                    Some(raw) => raw
+                        .parse::<u64>()
+                        .map_err(|_| "Invalid uses (expected positive integer)")?,
+                    None => crate::hub::DEFAULT_APPROVAL_USES,
+                };
+                if args.next().is_some() {
+                    return Err("Unexpected arguments".into());
+                }
+                let home = home.map(Ok).unwrap_or_else(home_dir)?;
+                let granted = crate::hub::approve(&home, &server, ttl_secs, uses)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&granted).map_err(|_| "Invalid command result")?
+                );
+                return Ok(0);
+            }
+            Some("doctor") => {
+                let filter = args.next();
+                if args.next().is_some() {
+                    return Err("Unexpected arguments".into());
+                }
+                let home = home.map(Ok).unwrap_or_else(home_dir)?;
+                return crate::doctor::run(&home, catalog.as_deref(), filter.as_deref());
+            }
             Some("count") if args.next().is_none() => {
                 let home = home.map(Ok).unwrap_or_else(home_dir)?;
                 crate::tokenizer::count_command(&home)?;
@@ -79,7 +112,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
             }
             _ => {
                 return Err(
-                    "Usage: comandos-extensions [--home PATH] [--catalog PATH] {import|sync|status|count|check [NAME...]|serve NAME|hub|broker}".into(),
+                    "Usage: comandos-extensions [--home PATH] [--catalog PATH] {import|sync|status|count|check [NAME...]|serve NAME|hub|broker|approve SERVER [TTL_SECS] [USES]|doctor [PROVIDER|--all]}".into(),
                 );
             }
         }
@@ -303,8 +336,19 @@ pub fn catalog_command(
             let mut observed = json!({});
             let configs = catalog::sync_configs(home, &c, &launcher, &mut observed, Some(&inputs))?;
             let skills = skills::sync_skills(home)?;
+            let budget = skills::budget_report(home)?;
             catalog::save_snapshot(home, &c, Some(&observed))?;
-            json!({"configurations_changed":configs.len(),"skill_links_changed":skills.len()})
+            let mut out = json!({"configurations_changed":configs.len(),"skill_links_changed":skills.len()});
+            if budget.over_budget {
+                if let Some(warning) = &budget.warning {
+                    eprintln!("WARN: {warning}");
+                    out["skills_warning"] = json!(warning);
+                }
+                out["skills_count"] = json!(budget.count);
+                out["skills_budget_max"] = json!(budget.budget_max);
+                out["skills_over_budget"] = json!(true);
+            }
+            out
         }
         "status" => {
             let c = config::read_config(path)?;
@@ -319,7 +363,17 @@ pub fn catalog_command(
                 .iter()
                 .collect::<Vec<_>>();
             servers.sort_by_key(|(n, _)| *n);
-            json!({"servers":servers.into_iter().map(|(n,s)|json!({"name":n,"enabled":s.get("enabled").cloned().unwrap_or(json!(true)),"credential_saved":credentials.get(n).is_some(),"transport":if s["command"].as_str().is_some_and(|s|!s.is_empty()){json!("stdio")}else{s.get("transport").cloned().unwrap_or(json!("http"))}})).collect::<Vec<_>>(),"targets":catalog::targets(home)?.iter().map(|t|&t.path).collect::<Vec<_>>()})
+            let budget = skills::budget_report(home)?;
+            let mut skills_status = json!({
+                "count": budget.count,
+                "budget_max": budget.budget_max,
+                "over_budget": budget.over_budget,
+            });
+            if let Some(warning) = &budget.warning {
+                eprintln!("WARN: {warning}");
+                skills_status["warning"] = json!(warning);
+            }
+            json!({"servers":servers.into_iter().map(|(n,s)|json!({"name":n,"enabled":s.get("enabled").cloned().unwrap_or(json!(true)),"credential_saved":credentials.get(n).is_some(),"transport":if s["command"].as_str().is_some_and(|s|!s.is_empty()){json!("stdio")}else{s.get("transport").cloned().unwrap_or(json!("http"))}})).collect::<Vec<_>>(),"targets":catalog::targets(home)?.iter().map(|t|&t.path).collect::<Vec<_>>(),"skills":skills_status})
         }
         _ => return Err("Unknown command".into()),
     };

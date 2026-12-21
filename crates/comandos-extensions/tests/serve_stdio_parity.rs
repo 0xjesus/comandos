@@ -178,9 +178,13 @@ fn stdio_serve_with_filters_takes_proxy_branch_like_python() {
 fn status_matches_python() {
     let home = prepare_home("status");
     let (r, p) = (rust(&home, &["status"]), python(&home, &["status"]));
+    let rv: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    let pv: serde_json::Value = serde_json::from_slice(&p.stdout).unwrap();
+    assert_eq!(rv["servers"], pv["servers"]);
+    assert_eq!(rv["targets"], pv["targets"]);
     assert_eq!(
-        String::from_utf8_lossy(&r.stdout),
-        String::from_utf8_lossy(&p.stdout)
+        rv["skills"],
+        serde_json::json!({"count": 0, "budget_max": 80, "over_budget": false})
     );
     assert_eq!(r.status.code(), p.status.code());
     let _ = fs::remove_dir_all(&home);
