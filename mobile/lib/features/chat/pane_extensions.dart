@@ -371,7 +371,7 @@ class _PaneExtensionsSheetState extends State<PaneExtensionsSheet> {
     final GuardHealth g = _guard;
     final GuardVisual v = GuardVisual.of(g);
     final int tokK = g.tokens ~/ 1000;
-    final double ratio = (g.tokens / 200000.0).clamp(0.0, 1.0);
+    final double ratio = (g.tokens / 350000.0).clamp(0.0, 1.0);
     final bool busy = _busyAction != null;
 
     Widget metricRow({
@@ -460,7 +460,7 @@ class _PaneExtensionsSheetState extends State<PaneExtensionsSheet> {
                     style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: Orbita.dim),
                   ),
                   Text(
-                    '${tokK}k / 200k',
+                    '${tokK}k / 350k',
                     key: const ValueKey<String>('guard-sheet-tokens'),
                     style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: v.color),
                   ),

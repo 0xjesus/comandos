@@ -47,7 +47,7 @@ class PaneGuardInfo {
   final int ignoredCount;
   final double costMultiplier;
 
-  double get saturationFraction => (tokens / 250000.0).clamp(0.0, 1.0);
+  double get saturationFraction => (tokens / 420000.0).clamp(0.0, 1.0);
 
   /// Derives the active pane-scoped guard info from matching feed alerts/warnings
   /// and live [GuardHealth]. Returns null when the pane is healthy (`OK`).
@@ -91,7 +91,7 @@ class PaneGuardInfo {
         project: matchedAlert?.project ?? matchedWarning?.project ?? project,
         model: matchedAlert?.model ?? matchedWarning?.model ?? '',
         tokens: tokens,
-        threshold: matchedAlert?.threshold ?? 200000,
+        threshold: matchedAlert?.threshold ?? 350000,
         sleepActive: true,
         urgent: true,
         critical: true,
@@ -119,7 +119,7 @@ class PaneGuardInfo {
     }
 
     if (guardHealth.isDanger) {
-      final int tokens = guardHealth.tokens >= 200000 ? guardHealth.tokens : 200000;
+      final int tokens = guardHealth.tokens >= 350000 ? guardHealth.tokens : 350000;
       final double mult = (((tokens / 100000.0).clamp(1.0, 99.0) * 10).round() / 10.0);
       return PaneGuardInfo(
         session: session,
@@ -127,10 +127,10 @@ class PaneGuardInfo {
         project: matchedWarning?.project ?? project,
         model: matchedWarning?.model ?? '',
         tokens: tokens,
-        threshold: 200000,
+        threshold: 350000,
         sleepActive: false,
         urgent: true,
-        critical: tokens >= 250000,
+        critical: tokens >= 420000,
         eventKey: matchedWarning?.key ?? 'danger|$session|$effectivePane',
         ignoredCount: matchedWarning?.ignoredCount ?? 0,
         costMultiplier: matchedWarning?.effectiveMultiplier ?? mult,
@@ -155,14 +155,14 @@ class PaneGuardInfo {
     }
 
     if (guardHealth.isWarn) {
-      final int tokens = guardHealth.tokens >= 120000 ? guardHealth.tokens : 120000;
+      final int tokens = guardHealth.tokens >= 220000 ? guardHealth.tokens : 220000;
       final double mult = (((tokens / 100000.0).clamp(1.0, 99.0) * 10).round() / 10.0);
       return PaneGuardInfo(
         session: session,
         pane: effectivePane,
         project: project,
         tokens: tokens,
-        threshold: 200000,
+        threshold: 350000,
         sleepActive: false,
         urgent: false,
         critical: false,

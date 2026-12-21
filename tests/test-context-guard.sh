@@ -22,25 +22,25 @@ out=$(jq -nc '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command
 out=$(jq -nc '{hook_event_name:"PreToolUse",tool_name:"Read",tool_input:{file_path:"/tmp/x"}}' | bash "$HOOK")
 [ -z "$out" ] || { echo "FAIL: Read tool should be silent, got: $out"; exit 1; }
 
-# 4. PostToolUse below 120k -> silent
+# 4. PostToolUse below 220k (e.g. 180k) -> silent
 T_LOW="$TMP/low.jsonl"
-printf '{"type":"assistant","message":{"usage":{"input_tokens":5000,"cache_read_input_tokens":75000}}}\n' > "$T_LOW"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":5000,"cache_read_input_tokens":175000}}}\n' > "$T_LOW"
 out=$(jq -nc --arg t "$T_LOW" '{hook_event_name:"PostToolUse",tool_name:"Read",transcript_path:$t}' | bash "$HOOK")
-[ -z "$out" ] || { echo "FAIL: 80k tokens should be silent, got: $out"; exit 1; }
+[ -z "$out" ] || { echo "FAIL: 180k tokens should be silent, got: $out"; exit 1; }
 
-# 5. PostToolUse at 135k -> soft warning (120k)
+# 5. PostToolUse at 245k -> soft warning (220k)
 T_WARN="$TMP/warn.jsonl"
-printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_creation_input_tokens":20000,"cache_read_input_tokens":100000}}}\n' > "$T_WARN"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_creation_input_tokens":30000,"cache_read_input_tokens":200000}}}\n' > "$T_WARN"
 out=$(jq -nc --arg t "$T_WARN" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | bash "$HOOK")
-echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse" and (.hookSpecificOutput.additionalContext | contains("135k")) and (.hookSpecificOutput.additionalContext | contains("120k"))' >/dev/null \
-  || { echo "FAIL: expected 120k soft warning, got: $out"; exit 1; }
+echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse" and (.hookSpecificOutput.additionalContext | contains("245k")) and (.hookSpecificOutput.additionalContext | contains("220k"))' >/dev/null \
+  || { echo "FAIL: expected 220k soft warning, got: $out"; exit 1; }
 
-# 6. PostToolUse at 215k -> strong warning (200k)
+# 6. PostToolUse at 365k -> strong warning (350k)
 T_HIGH="$TMP/high.jsonl"
-printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":200000}}}\n' > "$T_HIGH"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":350000}}}\n' > "$T_HIGH"
 out=$(jq -nc --arg t "$T_HIGH" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | bash "$HOOK")
-echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse" and (.hookSpecificOutput.additionalContext | contains("ALERTA FUERTE")) and (.hookSpecificOutput.additionalContext | contains("215k"))' >/dev/null \
-  || { echo "FAIL: expected 200k strong warning, got: $out"; exit 1; }
+echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse" and (.hookSpecificOutput.additionalContext | contains("ALERTA FUERTE")) and (.hookSpecificOutput.additionalContext | contains("365k"))' >/dev/null \
+  || { echo "FAIL: expected 350k strong warning, got: $out"; exit 1; }
 
 # 7. PostToolUse with >3 screenshots -> screenshot warning
 T_SHOTS="$TMP/shots.jsonl"
@@ -55,32 +55,32 @@ out=$(jq -nc --arg t "$T_SHOTS" '{hook_event_name:"PostToolUse",tool_name:"Read"
 echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse" and (.hookSpecificOutput.additionalContext | contains("4 capturas"))' >/dev/null \
   || { echo "FAIL: expected >3 screenshots warning, got: $out"; exit 1; }
 
-# 8. Debounce check: 2nd call at same 135k tier is silent; escalation to 215k warns immediately; reminder after N calls
+# 8. Debounce check: 2nd call at same 245k tier is silent; escalation to 365k warns immediately; reminder after N calls
 export CC_CONTEXT_STATE_DIR="$TMP/cg-state"
 T_DEB="$TMP/debounce.jsonl"
-printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":120000}}}\n' > "$T_DEB"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":230000}}}\n' > "$T_DEB"
 out1=$(CC_CONTEXT_DEBOUNCE_CALLS=3 jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=3 bash "$HOOK")
-echo "$out1" | jq -e '.hookSpecificOutput.additionalContext | contains("135k")' >/dev/null \
+echo "$out1" | jq -e '.hookSpecificOutput.additionalContext | contains("245k")' >/dev/null \
   || { echo "FAIL: first crossing should warn, got: $out1"; exit 1; }
 out2=$(jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=3 bash "$HOOK")
 [ -z "$out2" ] || { echo "FAIL: 2nd consecutive call at same tier should be debounced (silent), got: $out2"; exit 1; }
 out3=$(jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=3 bash "$HOOK")
 [ -z "$out3" ] || { echo "FAIL: 3rd call (2nd since warn) should still be debounced, got: $out3"; exit 1; }
 out4=$(jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=3 bash "$HOOK")
-echo "$out4" | jq -e '.hookSpecificOutput.additionalContext | contains("135k")' >/dev/null \
+echo "$out4" | jq -e '.hookSpecificOutput.additionalContext | contains("245k")' >/dev/null \
   || { echo "FAIL: 3rd call since warn should remind, got: $out4"; exit 1; }
-# Escalate to 215k -> must warn immediately despite debounce
-printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":200000}}}\n' >> "$T_DEB"
+# Escalate to 365k -> must warn immediately despite debounce
+printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":350000}}}\n' >> "$T_DEB"
 out5=$(jq -nc --arg t "$T_DEB" '{hook_event_name:"PostToolUse",tool_name:"Bash",transcript_path:$t}' | CC_CONTEXT_DEBOUNCE_CALLS=10 bash "$HOOK")
 echo "$out5" | jq -e '.hookSpecificOutput.additionalContext | contains("ALERTA FUERTE")' >/dev/null \
-  || { echo "FAIL: escalation to 215k should bypass debounce, got: $out5"; exit 1; }
+  || { echo "FAIL: escalation to 365k should bypass debounce, got: $out5"; exit 1; }
 
 # 9. Tail >64 KiB check: usage record followed by 100 KiB tool result is still detected (512 KiB tail)
 T_BIGTAIL="$TMP/bigtail.jsonl"
-printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":130000}}}\n' > "$T_BIGTAIL"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":15000,"cache_read_input_tokens":235000}}}\n' > "$T_BIGTAIL"
 python3 -c 'print("{\"type\":\"user\",\"content\":\"" + ("x" * 100000) + "\"}")' >> "$T_BIGTAIL"
 out=$(jq -nc --arg t "$T_BIGTAIL" '{hook_event_name:"PostToolUse",tool_name:"Read",transcript_path:$t}' | bash "$HOOK")
-echo "$out" | jq -e '.hookSpecificOutput.additionalContext | contains("145k")' >/dev/null \
+echo "$out" | jq -e '.hookSpecificOutput.additionalContext | contains("250k")' >/dev/null \
   || { echo "FAIL: 512 KiB tail should see usage before 100 KiB result, got: $out"; exit 1; }
 
 # 10. PreCompact hook writes meta.json and returns handoff_id reminder

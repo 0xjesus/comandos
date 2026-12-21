@@ -35,8 +35,8 @@
         "sendGuard": "hub+hook",
         "contextMonitor": {
           "source": "claude_jsonl",
-          "warnTokens": 120000,
-          "popupTokens": 175000,
+          "warnTokens": 220000,
+          "popupTokens": 350000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -96,8 +96,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "codex_rollout",
-          "warnTokens": 160000,
-          "popupTokens": 250000,
+          "warnTokens": 220000,
+          "popupTokens": 350000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -177,8 +177,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "grok_jsonl",
-          "warnTokens": 160000,
-          "popupTokens": 250000,
+          "warnTokens": 220000,
+          "popupTokens": 350000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -250,8 +250,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "opencode_sqlite",
-          "warnTokens": 160000,
-          "popupTokens": 250000,
+          "warnTokens": 220000,
+          "popupTokens": 350000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -306,8 +306,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "agy_sqlite",
-          "warnTokens": 160000,
-          "popupTokens": 250000,
+          "warnTokens": 220000,
+          "popupTokens": 350000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -363,8 +363,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "omp_jsonl",
-          "warnTokens": 160000,
-          "popupTokens": 250000,
+          "warnTokens": 220000,
+          "popupTokens": 350000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -418,8 +418,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "muse_jsonl",
-          "warnTokens": 160000,
-          "popupTokens": 250000,
+          "warnTokens": 220000,
+          "popupTokens": 350000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -473,8 +473,8 @@
         "sendGuard": "hub",
         "contextMonitor": {
           "source": "gemini_jsonl",
-          "warnTokens": 160000,
-          "popupTokens": 250000,
+          "warnTokens": 220000,
+          "popupTokens": 350000,
           "popupRequired": true
         },
         "handoffAction": {
@@ -620,9 +620,22 @@
           "defaultEffort": "high"
         },
         {
+          "id": "claude-opus-5-6",
+          "name": "Opus 5.6",
+          "tag": "potente",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "defaultEffort": "high"
+        },
+        {
           "id": "claude-opus-5-5",
           "name": "Opus 5.5",
-          "tag": "potente",
+          "tag": "generación anterior",
           "efforts": [
             "low",
             "medium",

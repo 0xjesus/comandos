@@ -1780,10 +1780,10 @@ impl App {
             0,
         );
         let tok_k = spec.tokens / 1_000;
-        let pct = ((spec.tokens as f64 / 200_000.0) * 100.0).round().min(999.0) as u64;
-        let ctx_color = if spec.tokens >= 200_000 {
+        let pct = ((spec.tokens as f64 / 350_000.0) * 100.0).round().min(999.0) as u64;
+        let ctx_color = if spec.tokens >= 350_000 {
             "#f85149"
-        } else if spec.tokens >= 120_000 {
+        } else if spec.tokens >= 220_000 {
             "#fbbf24"
         } else {
             "#3fb950"
@@ -1792,8 +1792,8 @@ impl App {
             &row(
                 ctx_color,
                 if en { "Context" } else { "Contexto" },
-                &format!("{tok_k}k / 200k ({pct}%)"),
-                spec.tokens >= 200_000,
+                &format!("{tok_k}k / 350k ({pct}%)"),
+                spec.tokens >= 350_000,
             ),
             false,
             false,

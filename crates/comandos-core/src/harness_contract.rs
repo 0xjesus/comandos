@@ -6,8 +6,8 @@
 use serde_json::Value;
 
 pub const MAX_SKILLS_BUDGET: u64 = 80;
-pub const DEFAULT_WARN_TOKENS: u64 = 120_000;
-pub const DEFAULT_POPUP_TOKENS: u64 = 200_000;
+pub const DEFAULT_WARN_TOKENS: u64 = 220_000;
+pub const DEFAULT_POPUP_TOKENS: u64 = 350_000;
 pub const DEFAULT_SNOOZE_DELTA_TOKENS: u64 = 50_000;
 
 /// Context monitor settings extracted from a harness's `harnessContract`.
@@ -266,13 +266,8 @@ mod tests {
             let cm = context_monitor_for(&registry, required)
                 .unwrap_or_else(|| panic!("missing contextMonitor for {required}"));
             assert!(cm.popup_required);
-            if required == "claude" {
-                assert_eq!(cm.warn_tokens, 120_000);
-                assert_eq!(cm.popup_tokens, 175_000);
-            } else {
-                assert_eq!(cm.warn_tokens, 160_000);
-                assert_eq!(cm.popup_tokens, 250_000);
-            }
+            assert_eq!(cm.warn_tokens, 220_000);
+            assert_eq!(cm.popup_tokens, 350_000);
         }
         assert_eq!(
             registry["harnesses"]["claude"]["harnessContract"]["sendGuard"],
