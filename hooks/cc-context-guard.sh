@@ -13,8 +13,8 @@ command -v jq >/dev/null 2>&1 || exit 0
 payload=$(cat)
 [ -n "$payload" ] || exit 0
 
-warn_tokens="${CC_CONTEXT_WARN_TOKENS:-120000}"
-popup_tokens="${CC_CONTEXT_POPUP_TOKENS:-200000}"
+warn_tokens="${CC_CONTEXT_WARN_TOKENS:-220000}"
+popup_tokens="${CC_CONTEXT_POPUP_TOKENS:-350000}"
 max_screenshots="${CC_CONTEXT_MAX_SCREENSHOTS:-3}"
 debounce_calls="${CC_CONTEXT_DEBOUNCE_CALLS:-10}"
 tail_bytes="${CC_CONTEXT_TAIL_BYTES:-524288}"
@@ -141,7 +141,7 @@ if [ "$ev" = "PostToolUse" ] && [ -n "$transcript" ] && [ -r "$transcript" ]; th
       warnings="[ComandOS context-guard] ALERTA FUERTE: sesión cara (${tok_k}k >= ${pop_k}k tokens). Guarda handoff ahora y reinicia limpia en 0k para proteger la cuota."
     else
       warn_k=$(( warn_tokens / 1000 ))
-      warnings="[ComandOS context-guard] Aviso de contexto (${tok_k}k >= ${warn_k}k tokens): planifica cerrar este bloque y hacer handoff antes de 200k."
+      warnings="[ComandOS context-guard] Aviso de contexto (${tok_k}k >= ${warn_k}k tokens): planifica cerrar este bloque y hacer handoff antes de 350k."
     fi
   fi
 

@@ -2163,8 +2163,8 @@
     const sleepActive = !!(g && g.sleepActive);
     const hubActive = g && typeof g.hubActive === 'boolean' ? g.hubActive : true;
     const raw = (g && g.status) || 'ok';
-    const status = (sleepActive || raw === 'danger' || tokens >= 200000) ? 'danger'
-      : (raw === 'warn' || tokens >= 120000) ? 'warn' : 'ok';
+    const status = (sleepActive || raw === 'danger' || tokens >= 350000) ? 'danger'
+      : (raw === 'warn' || tokens >= 220000) ? 'warn' : 'ok';
     const short = sleepActive ? 'sleep' : (tokens >= 1000 ? `${Math.floor(tokens / 1000)}k` : 'OK');
     const icon = status === 'danger' ? ICON.shieldDanger : (status === 'warn' ? ICON.shieldWarn : ICON.shieldOk);
     const tip = sleepActive ? 'Alerta Guard · proceso sleep detectado'
@@ -2427,7 +2427,7 @@
   function renderGuardTab(box, pane, harness, m) {
     const g = guardFor(pane, m);
     const k = Math.floor(g.tokens / 1000);
-    const pct = Math.min(100, Math.round((g.tokens / 200000) * 100));
+    const pct = Math.min(100, Math.round((g.tokens / 350000) * 100));
     const hasAcct = ACCOUNT_CLIS.has(harness);
     const tabs = `<div class="pc-pop-tabs">`
       + `<button type="button" class="${popTab === 'guard' ? 'on' : ''}" data-ptab="guard">Guard</button>`
@@ -2435,7 +2435,7 @@
       + `<button type="button" data-ptab="ext">MCPs · Skills</button></div>`;
     const body = `<div class="pc-g-rows">`
       + `<div class="pc-g-row"><span class="k">Procesos sleep</span><span class="v ${g.sleepActive ? 'danger' : 'ok'}">${g.sleepActive ? 'Detectado' : 'Ninguno'}</span></div>`
-      + `<div class="pc-g-row"><span class="k">Contexto</span><span class="v ${g.status}">${k}k / 200k (${pct}%)</span></div>`
+      + `<div class="pc-g-row"><span class="k">Contexto</span><span class="v ${g.status}">${k}k / 350k (${pct}%)</span></div>`
       + `<div class="pc-g-row"><span class="k">Hook context-guard</span><span class="v ok">Activo</span></div>`
       + `<div class="pc-g-row"><span class="k">Hub MCP / Skills</span><span class="v ${g.hubActive ? 'ok' : 'warn'}">${g.hubActive ? 'Activo' : 'Inactivo'}</span></div>`
       + `</div><div class="pc-g-acts">`

@@ -89,8 +89,8 @@ pub const ROUTES: &[Entry] = &[
     },
 ];
 
-/// Claude prompt cache TTL is 5 minutes; sessions >= 110k idle >= 5m pay full cache_write on resume.
-const COLD_CACHE_MIN_TOKENS: u64 = 110_000;
+/// Claude prompt cache TTL is 5 minutes; sessions >= 150k idle >= 5m pay full cache_write on resume.
+const COLD_CACHE_MIN_TOKENS: u64 = 150_000;
 const COLD_CACHE_IDLE_SECS: u64 = 300;
 
 fn now_epoch_secs() -> u64 {
@@ -117,7 +117,7 @@ const MONITOR_INTERVAL: Duration = Duration::from_secs(10);
 /// Tail bytes read from JSONL transcripts to extract the latest turn usage.
 const JSONL_TAIL_BYTES: u64 = 128 * 1024;
 /// Threshold above which severity escalates to `critical`.
-pub const CRITICAL_TOKENS: u64 = 250_000;
+pub const CRITICAL_TOKENS: u64 = 420_000;
 /// Number of ignored prompts after which severity escalates to `critical`.
 pub const CRITICAL_IGNORED_COUNT: u32 = 2;
 /// Anti-reflex cooldown in seconds before «Ignorar SOLO este prompt» unlocks.
@@ -3087,7 +3087,7 @@ async fn close_shell_only(native: &Arc<Native>, request: &Request) -> Answer {
     )
 }
 
-/// `POST /api/sessions/cleanup-stale-ai` (`{ minTokens?: 200000, minIdleMinutes?: 60, dryRun?: true }`):
+/// `POST /api/sessions/cleanup-stale-ai` (`{ minTokens?: 220000, minIdleMinutes?: 60, dryRun?: true }`):
 /// Finds idle expensive AI panes (excluding protected `local`/`hub`/`control` and busy workers).
 /// When `dryRun: false`, saves an Anchored Handoff v2 (`0600` + `.meta.json`) and cleanly exits each pane.
 async fn cleanup_stale_ai(native: &Arc<Native>, request: &Request) -> Answer {
@@ -3095,7 +3095,7 @@ async fn cleanup_stale_ai(native: &Arc<Native>, request: &Request) -> Answer {
     let min_tokens = data
         .get("minTokens")
         .and_then(Value::as_u64)
-        .unwrap_or(200_000);
+        .unwrap_or(220_000);
     let min_idle_minutes = data
         .get("minIdleMinutes")
         .and_then(Value::as_u64)
@@ -3385,52 +3385,52 @@ mod tests {
     #[test]
     fn context_guard_state_per_prompt_ignore_retrigger_and_preventive_warnings() {
         let state = ContextGuardState::default();
-        // Below 120k -> no alert, no warning
+        // Below 220k (e.g. 199k) -> no alert, no warning
         assert!(
             state
-                .observe_pane("proj", "%1", "Proj", "claude", "opus", 119_999, 200_000)
+                .observe_pane("proj", "%1", "Proj", "claude", "opus", 199_999, 350_000)
                 .is_none()
         );
         assert!(state.active_alerts_json().is_empty());
         assert!(state.active_warnings_json().is_empty());
 
-        // 120k..199k -> preventive amber warning only, no popup
+        // 220k..349k -> preventive amber warning only, no popup
         assert!(
             state
-                .observe_pane("proj", "%1", "Proj", "claude", "opus", 145_000, 200_000)
+                .observe_pane("proj", "%1", "Proj", "claude", "opus", 245_000, 350_000)
                 .is_none()
         );
         assert!(state.active_alerts_json().is_empty());
         let warns = state.active_warnings_json();
         assert_eq!(warns.len(), 1);
         assert_eq!(warns[0]["severity"], "warn");
-        assert_eq!(warns[0]["costMultiplier"], 1.5);
+        assert_eq!(warns[0]["costMultiplier"], 2.5);
 
-        // Crossing 200k -> emits p1 (high)
+        // Crossing 350k -> emits p1 (high)
         let first = state
-            .observe_pane("proj", "%1", "Proj", "claude", "opus", 210_000, 200_000)
-            .expect("should alert on crossing 200k");
-        assert_eq!(first.tokens, 210_000);
-        assert_eq!(first.threshold, 200_000);
+            .observe_pane("proj", "%1", "Proj", "claude", "opus", 360_000, 350_000)
+            .expect("should alert on crossing 350k");
+        assert_eq!(first.tokens, 360_000);
+        assert_eq!(first.threshold, 350_000);
         assert_eq!(first.prompt_seq, 1);
         assert_eq!(first.ignored_count, 0);
         assert_eq!(first.severity, "high");
-        assert_eq!(first.cost_multiplier, 2.1);
+        assert_eq!(first.cost_multiplier, 3.6);
         assert_eq!(first.ignore_cooldown_secs, 3);
         assert!(first.retriggers_next_prompt);
         assert_eq!(first.event_id, "ctx-proj-%1-p1");
         assert!(first.title().contains("SESIÓN QUEMANDO CUOTA"));
-        assert!(first.body().contains("~2.1× más caro"));
+        assert!(first.body().contains("~3.6× más caro"));
         assert_eq!(state.active_alerts_json().len(), 1);
 
         // Same prompt while popup is open -> deduped (updates tokens in place)
         assert!(
             state
-                .observe_pane("proj", "%1", "Proj", "claude", "opus", 212_000, 200_000)
+                .observe_pane("proj", "%1", "Proj", "claude", "opus", 362_000, 350_000)
                 .is_none()
         );
 
-        // 1-prompt ignore -> hides active popup for p1, keeps red warning in contextWarnings!
+        // 1-prompt ignore -> hides active popup for p1, keeps warning in contextWarnings!
         let (seq, ignored) = state.ignore_this_prompt("proj", "%1");
         assert_eq!((seq, ignored), (1, 1));
         assert!(state.active_alerts_json().is_empty());
@@ -3455,9 +3455,9 @@ mod tests {
         assert!(state.active_alerts_json().is_empty());
         assert_eq!(state.active_warnings_json()[0]["severity"], "critical");
 
-        // Universal 10s fallback: token change while >=200k after ignore bumps prompt_seq to p3!
+        // Universal 10s fallback: token change while >=350k after ignore bumps prompt_seq to p3!
         let p3 = state
-            .observe_pane("proj", "%1", "Proj", "claude", "opus", 220_000, 200_000)
+            .observe_pane("proj", "%1", "Proj", "claude", "opus", 370_000, 350_000)
             .expect("should re-trigger automatically when transcript advances after ignore");
         assert_eq!(p3.prompt_seq, 3);
         assert_eq!(p3.ignored_count, 2);
@@ -3479,11 +3479,11 @@ mod tests {
         opts.repo_root = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
         let native = Arc::new(Native::new(opts));
 
-        // Create a synthetic Claude JSONL over 200k tokens
+        // Create a synthetic Claude JSONL over 350k tokens
         let transcript = dir.join("sess-1.jsonl");
         fs::write(
             &transcript,
-            "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":10000,\"cache_read_input_tokens\":205000}}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":10000,\"cache_read_input_tokens\":350000}}}\n",
         )
         .unwrap();
 
@@ -3517,9 +3517,9 @@ mod tests {
             project: "DemoApp".into(),
             harness: "claude".into(),
             model: "claude-opus-5-5".into(),
-            tokens: 215_000,
-            threshold: 200_000,
-            cost_multiplier: compute_cost_multiplier(215_000),
+            tokens: 360_000,
+            threshold: 350_000,
+            cost_multiplier: compute_cost_multiplier(360_000),
             severity: "high".into(),
             prompt_seq: 1,
             ignored_count: 0,
@@ -3535,13 +3535,13 @@ mod tests {
         assert_eq!(posts[0]["pane"], "%42");
         assert_eq!(posts[0]["eventId"], "ctx-demo-app-%42-p1");
         assert_eq!(posts[0]["severity"], "high");
-        assert_eq!(posts[0]["tokens"], 215_000);
+        assert_eq!(posts[0]["tokens"], 360_000);
 
         // 2. active_alerts populated for web/mobile feed
         let active = native.context_guard.active_alerts_json();
         assert_eq!(active.len(), 1);
-        assert_eq!(active[0]["tokens"], 215_000);
-        assert_eq!(active[0]["threshold"], 175_000);
+        assert_eq!(active[0]["tokens"], 360_000);
+        assert_eq!(active[0]["threshold"], 350_000);
         assert_eq!(active[0]["eventId"], "ctx-demo-app-%42-p1");
         assert_eq!(active[0]["severity"], "high");
         assert_eq!(active[0]["promptSeq"], 1);
@@ -3706,13 +3706,13 @@ mod tests {
         assert_eq!(zero.status, "ok");
         assert_eq!(zero.label, "OK");
 
-        let warn = GuardHealth::compute(145_000, false, true);
+        let warn = GuardHealth::compute(245_000, false, true);
         assert_eq!(warn.status, "warn");
-        assert_eq!(warn.label, "145k");
+        assert_eq!(warn.label, "245k");
 
-        let over = GuardHealth::compute(215_000, false, true);
+        let over = GuardHealth::compute(360_000, false, true);
         assert_eq!(over.status, "danger");
-        assert_eq!(over.label, "215k");
+        assert_eq!(over.label, "360k");
 
         let sleep = GuardHealth::compute(20_000, true, true);
         assert_eq!(sleep.status, "danger");
@@ -4214,21 +4214,21 @@ mod tests {
         let state = ContextGuardState::default();
         let now = 1_800_000_000u64;
         let _ = state.observe_pane_with_activity(
-            "app", "%1", "App", "claude", "opus", 145_000, 120_000, 175_000, now - 720,
+            "app", "%1", "App", "claude", "opus", 165_000, 220_000, 350_000, now - 720,
         );
         let _ = state.observe_pane_with_activity(
-            "app", "%2", "App", "agy", "neon", 145_000, 160_000, 250_000, now - 720,
+            "app", "%2", "App", "agy", "neon", 165_000, 220_000, 350_000, now - 720,
         );
         let snap = state.health_snapshot(now);
         let (t1, _, _, cold1, idle1) = snap[&("app".into(), "%1".into())];
-        assert_eq!(t1, 145_000);
+        assert_eq!(t1, 165_000);
         assert!(cold1);
         assert_eq!(idle1, 12);
         let (_, _, _, cold2, _) = snap[&("app".into(), "%2".into())];
         assert!(!cold2);
 
-        let gh = GuardHealth::compute_with_cache(145_000, 120_000, 175_000, false, true, true, 12);
-        assert_eq!(gh.label, "145k · frío 12m");
+        let gh = GuardHealth::compute_with_cache(165_000, 220_000, 350_000, false, true, true, 12);
+        assert_eq!(gh.label, "165k · frío 12m");
         assert_eq!(gh.to_json()["coldCache"], true);
         assert_eq!(gh.to_json()["idleMinutes"], 12);
     }

@@ -127,7 +127,7 @@ fn parse_context_alerts(value: Option<&Value>) -> Vec<ContextAlert> {
                 harness: text(item, "harness"),
                 model: text(item, "model"),
                 tokens: item.get("tokens").and_then(Value::as_u64).unwrap_or(0),
-                threshold: item.get("threshold").and_then(Value::as_u64).unwrap_or(200_000),
+                threshold: item.get("threshold").and_then(Value::as_u64).unwrap_or(350_000),
                 event_id: text(item, "eventId"),
                 severity: text(item, "severity"),
                 prompt_seq: item.get("promptSeq").and_then(Value::as_u64).unwrap_or(0),
@@ -249,7 +249,7 @@ pub fn resolve_pane_guard(
         state.last_sleep = is_sleep;
 
         let tokens = alert.map_or(fallback_tokens, |a| a.tokens.max(fallback_tokens));
-        let threshold = alert.map_or(200_000, |a| if a.threshold > 0 { a.threshold } else { 200_000 });
+        let threshold = alert.map_or(350_000, |a| if a.threshold > 0 { a.threshold } else { 350_000 });
         let mult = alert
             .map(|a| a.cost_multiplier)
             .filter(|m| *m > 0.0)
@@ -304,7 +304,7 @@ pub fn resolve_pane_guard(
 
     if let Some(warn) = warning {
         let tokens = warn.tokens.max(fallback_tokens);
-        let threshold = if warn.threshold > 0 { warn.threshold } else { 200_000 };
+        let threshold = if warn.threshold > 0 { warn.threshold } else { 350_000 };
         let tok_k = tokens / 1_000;
         let thr_k = threshold / 1_000;
         let project = if warn.project.is_empty() {

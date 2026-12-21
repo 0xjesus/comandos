@@ -717,10 +717,8 @@ async fn feed(native: &Native) -> Answer {
             native.context_guard.active_warnings_json(),
         )
     } else {
-        // Blocking modals disabled: keep high-token panes as passive warnings (no modal/veil).
-        let mut warnings = native.context_guard.active_warnings_json();
-        warnings.extend(native.context_guard.active_alerts_json());
-        (Vec::new(), warnings)
+        // Blocking modals disabled: active_warnings_json() already includes >=warn and >=popup panes without duplicates.
+        (Vec::new(), native.context_guard.active_warnings_json())
     };
     if let Some(obj) = body.as_object_mut() {
         obj.insert("contextAlerts".into(), Value::Array(context_alerts));

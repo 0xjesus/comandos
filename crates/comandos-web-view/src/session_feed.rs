@@ -137,18 +137,18 @@ impl GuardHealth {
 
     /// Effective visual severity (`ok`, `warn`, `danger`).
     pub fn severity(&self) -> &'static str {
-        if self.sleep_active || self.status == "danger" || self.tokens >= 200_000 {
+        if self.sleep_active || self.status == "danger" || self.tokens >= 350_000 {
             "danger"
-        } else if self.status == "warn" || self.tokens >= 120_000 {
+        } else if self.status == "warn" || self.tokens >= 220_000 {
             "warn"
         } else {
             "ok"
         }
     }
 
-    /// Context saturation percentage relative to 200k tokens.
+    /// Context saturation percentage relative to 350k heavy-dev threshold.
     pub fn pct_of_200k(&self) -> u32 {
-        (((self.tokens as f64 / 200_000.0).clamp(0.0, 1.0)) * 100.0).round() as u32
+        (((self.tokens as f64 / 350_000.0).clamp(0.0, 1.0)) * 100.0).round() as u32
     }
 
     /// Vector shield SVG icon for the guard status (zero emojis).
@@ -171,15 +171,15 @@ impl GuardHealth {
             }
         } else if self.severity() == "danger" {
             if en {
-                format!("Guard alert · critical context ({tok_k}k / 200k tok)")
+                format!("Guard alert · heavy context ({tok_k}k / 350k tok)")
             } else {
-                format!("Alerta Guard · contexto crítico ({tok_k}k / 200k tok)")
+                format!("Alerta Guard · contexto pesado ({tok_k}k / 350k tok)")
             }
         } else if self.severity() == "warn" {
             if en {
-                format!("Guard active · high context ({tok_k}k / 200k tok)")
+                format!("Guard active · high context ({tok_k}k / 350k tok)")
             } else {
-                format!("Guard activo · contexto alto ({tok_k}k / 200k tok)")
+                format!("Guard activo · contexto alto ({tok_k}k / 350k tok)")
             }
         } else if self.tokens >= 1_000 {
             if en {
@@ -400,7 +400,7 @@ pub fn parse(v: &Value) -> Option<Feed> {
                 }
                 let project = s(a, "project");
                 let tokens = a.get("tokens").and_then(Value::as_u64).unwrap_or(0);
-                let threshold = a.get("threshold").and_then(Value::as_u64).unwrap_or(200_000);
+                let threshold = a.get("threshold").and_then(Value::as_u64).unwrap_or(350_000);
                 let ignored_count = a
                     .get("ignoredCount")
                     .and_then(Value::as_u64)
@@ -947,7 +947,7 @@ pub fn guard_popover_html(
          <div class=\"cv-pop-head\"><span>Guard</span><span class=\"cv-pop-badge {st}\">{}<span>{}</span></span></div>\
          <div class=\"cv-pop-rows\">\
            <div class=\"cv-pop-row\"><span class=\"k\">{k_sleep}</span><span class=\"v {sleep_cls}\">{sleep_val}</span></div>\
-           <div class=\"cv-pop-row\"><span class=\"k\">{k_ctx}</span><span class=\"v {st}\">{k}k / 200k ({pct}%)</span></div>\
+           <div class=\"cv-pop-row\"><span class=\"k\">{k_ctx}</span><span class=\"v {st}\">{k}k / 350k ({pct}%)</span></div>\
            <div class=\"cv-pop-row\"><span class=\"k\">{k_hook}</span><span class=\"v ok\">{hook_val}</span></div>\
            <div class=\"cv-pop-row\"><span class=\"k\">{k_hub}</span><span class=\"v {hub_cls}\">{}</span></div>\
            {acct_row}\
@@ -1315,7 +1315,7 @@ impl PaneGuardAlert {
             project: a.project.clone(),
             model: a.model.clone(),
             tokens: a.tokens,
-            threshold: a.threshold.max(200_000),
+            threshold: a.threshold.max(350_000),
             event_id: a.event_id.clone(),
             prompt_seq: a.prompt_seq,
             ignored_count: a.ignored_count,
@@ -1341,7 +1341,7 @@ impl PaneGuardAlert {
             project: e.label.clone(),
             model: e.model.clone(),
             tokens: g.tokens,
-            threshold: 200_000,
+            threshold: 350_000,
             event_id: String::new(),
             prompt_seq: 0,
             ignored_count: 0,
@@ -1352,7 +1352,7 @@ impl PaneGuardAlert {
     }
 
     pub fn saturation_pct(&self) -> u32 {
-        let denom = self.threshold.max(200_000) as f64;
+        let denom = self.threshold.max(350_000) as f64;
         (((self.tokens as f64 / denom).clamp(0.0, 1.0)) * 100.0).round() as u32
     }
 
@@ -1451,23 +1451,23 @@ pub fn pane_guard_html(
         } else if alert.is_danger {
             if en {
                 format!(
-                    "{} · {tok_k}k / 200k (~{mult:.1}×) · re-expands on next prompt",
+                    "{} · {tok_k}k / 350k (~{mult:.1}×) · re-expands on next prompt",
                     esc(&alert.project)
                 )
             } else {
                 format!(
-                    "{} · {tok_k}k / 200k (~{mult:.1}×) · volverá en el siguiente prompt",
+                    "{} · {tok_k}k / 350k (~{mult:.1}×) · volverá en el siguiente prompt",
                     esc(&alert.project)
                 )
             }
         } else if en {
             format!(
-                "{} · {tok_k}k / 200k (~{mult:.1}×) · prepare Handoff",
+                "{} · {tok_k}k / 350k (~{mult:.1}×) · prepare Handoff",
                 esc(&alert.project)
             )
         } else {
             format!(
-                "{} · {tok_k}k / 200k (~{mult:.1}×) · prepara Handoff",
+                "{} · {tok_k}k / 350k (~{mult:.1}×) · prepara Handoff",
                 esc(&alert.project)
             )
         };
@@ -1541,11 +1541,11 @@ pub fn pane_guard_html(
         }
     } else if en {
         format!(
-            "Context reached {tok_k}k / 200k tokens (~{mult:.1}× cost per turn). Only this pane is guarded; other sessions remain free."
+            "Context reached {tok_k}k / 350k tokens (~{mult:.1}× cost per turn). Only this pane is guarded; other sessions remain free."
         )
     } else {
         format!(
-            "El contexto llegó a {tok_k}k / 200k tokens (~{mult:.1}× por turno). Solo protege este pane; las demás sesiones siguen libres."
+            "El contexto llegó a {tok_k}k / 350k tokens (~{mult:.1}× por turno). Solo protege este pane; las demás sesiones siguen libres."
         )
     };
     let sat_pct = alert.saturation_pct();
@@ -1586,7 +1586,7 @@ pub fn pane_guard_html(
              <div class=\"cc-pg-title\"><b>{}</b><span>{model_part}</span></div>\
              <div class=\"cc-pg-meter\">\
                <div class=\"cc-pg-track\"><div class=\"cc-pg-fill {sev}\" style=\"width:{sat_pct}%\"></div></div>\
-               <div class=\"cc-pg-cap\"><span>{} {}</span><span>{tok_k}k / 200k · ~{mult:.1}×</span></div>\
+               <div class=\"cc-pg-cap\"><span>{} {}</span><span>{tok_k}k / 350k · ~{mult:.1}×</span></div>\
              </div>\
              <p class=\"cc-pg-desc\">{desc}</p>\
              <div class=\"cc-pg-card-acts\">\
@@ -2066,7 +2066,7 @@ mod tests {
         let strip = pane_guard_html(&warn, false, false, None, false);
         assert!(strip.contains("cc-pg-strip warn"));
         assert!(strip.contains("WarmApp"));
-        assert!(strip.contains("145k / 200k"));
+        assert!(strip.contains("145k / 350k"));
         assert!(!strip.contains("cc-pg-veil"));
 
         // 2B unified right-side chip & popover
@@ -2080,7 +2080,7 @@ mod tests {
 
         let pop = guard_popover_html(g, "demo", "%9", "claude", "main", "41/57 · 76 skills", false, Some(("Ejecutando...", false)), false);
         assert!(pop.contains("cv-guard-pop"));
-        assert!(pop.contains("212k / 200k (100%)"));
+        assert!(pop.contains("212k / 350k (61%)"));
         assert!(pop.contains("Terminar sesión"));
         assert!(pop.contains("Terminar sesión y cerrar terminal"));
         assert!(pop.contains("Ejecutando..."));
