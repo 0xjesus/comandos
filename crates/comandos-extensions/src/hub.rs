@@ -348,6 +348,139 @@ const SCHEMA_BUDGET_MULTI: usize = 1500;
 const SEARCH_TOTAL_BUDGET: usize = 16 * 1024;
 const HANDOFF_QUERY_MAX_BYTES: usize = 4800;
 const HANDOFF_TRANSCRIPT_TAIL_BYTES: usize = 8 * 1024 * 1024;
+const INTERACTIVE_APPROVAL_TTL_SECS: u64 = 90;
+
+fn format_approval_preview(server: &str, tool: &str, arguments: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(obj) = arguments.as_object() {
+        for (label, keys) in [
+            ("Para", &["recipient", "to", "chat_jid", "chat_id", "phone", "channel", "symbol"][..]),
+            ("Asunto", &["subject", "title", "name", "side"][..]),
+            ("Mensaje", &["message", "text", "body", "content", "amount", "quantity", "qty"][..]),
+        ] {
+            for k in keys {
+                if let Some(val) = obj.get(*k) {
+                    let s = match val {
+                        Value::String(s) => s.clone(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Array(a) => a
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        _ => continue,
+                    };
+                    let short = clip(&s, 180);
+                    if !short.is_empty() {
+                        parts.push(format!("{label}: {short}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        let fallback = clip(&arguments.to_string(), 220);
+        format!("{server}/{tool} · {fallback}")
+    } else {
+        format!("{server}/{tool}\n{}", parts.join("\n"))
+    }
+}
+
+/// Requests a 1-click interactive approval via `cc-dash` (`POST /api/hub/approval-request`)
+/// and waits up to 90s polling `GET /api/hub/approval-status`.
+/// Returns:
+/// - `None` if interactive approval is disabled, running in an isolated test home, or `cc-dash` is offline.
+/// - `Some(Ok(()))` if the user clicked "Aprobar 1 vez".
+/// - `Some(Err(msg))` if the user clicked "Rechazar" or approval timed out.
+async fn request_interactive_approval(
+    home: &Path,
+    server: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Option<std::result::Result<(), String>> {
+    if std::env::var("COMANDOS_HUB_INTERACTIVE_APPROVAL")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "0" | "false" | "no"))
+    {
+        return None;
+    }
+    // Only engage interactive desktop/mobile popups when running against a real ComandOS home
+    // (keeps isolated tempdir unit tests fast and strictly non-interactive).
+    let hooks_dir = home.join(".claude/hooks");
+    if !hooks_dir.is_dir() && std::env::var("COMANDOS_DASH_URL").is_err() {
+        return None;
+    }
+    let dash_url = std::env::var("COMANDOS_DASH_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:4777".to_owned());
+    let dash_base = dash_url.trim_end_matches('/');
+    let token = fs::read_to_string(hooks_dir.join("dash-token"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+
+    let preview = format_approval_preview(server, tool, arguments);
+    let pane = std::env::var("TMUX_PANE").ok().unwrap_or_default();
+    let mut req = client
+        .post(format!("{dash_base}/api/hub/approval-request"))
+        .json(&json!({
+            "server": server,
+            "tool": tool,
+            "preview": preview,
+            "pane": pane,
+            "ttlSecs": INTERACTIVE_APPROVAL_TTL_SECS,
+        }));
+    if let Some(ref tok) = token {
+        req = req.header("X-Comandos-Token", tok);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    let id = body.get("id").and_then(Value::as_str)?.to_owned();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(INTERACTIVE_APPROVAL_TTL_SECS + 2);
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let mut poll = client.get(format!("{dash_base}/api/hub/approval-status?id={id}"));
+        if let Some(ref tok) = token {
+            poll = poll.header("X-Comandos-Token", tok);
+        }
+        let Ok(st_resp) = poll.send().await else {
+            continue;
+        };
+        let Ok(st_body) = st_resp.json::<Value>().await else {
+            continue;
+        };
+        match st_body.get("status").and_then(Value::as_str) {
+            Some("approved") => return Some(Ok(())),
+            Some("denied") => {
+                return Some(Err(format!(
+                    "Acción rechazada por el usuario en la notificación: {server}/{tool}."
+                )));
+            }
+            Some("expired") => {
+                return Some(Err(format!(
+                    "Tiempo de aprobación agotado para {server}/{tool}. Reintenta para volver a pedir aprobación en 1 clic o usa: cc-approve {server} 120"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Some(Err(format!(
+        "Tiempo de aprobación agotado ({INTERACTIVE_APPROVAL_TTL_SECS}s) para {server}/{tool}. Reintenta o autoriza manualmente con: cc-approve {server} 120"
+    )))
+}
 
 fn builtin_tools() -> Vec<Value> {
     vec![json!({
@@ -1882,9 +2015,15 @@ impl Hub {
             match approved {
                 Ok(true) => {}
                 Ok(false) => {
-                    return tool_error(&format!(
-                        "Acción protegida bloqueada por guarda del hub: {server}/{tool} requiere aprobación explícita. Autoriza 1 uso con: cc-approve {server} 120 (o: cc-extensions approve {server} 120 1)"
-                    ));
+                    match request_interactive_approval(&self.home, server, tool, &arguments).await {
+                        Some(Ok(())) => {}
+                        Some(Err(msg)) => return tool_error(&msg),
+                        None => {
+                            return tool_error(&format!(
+                                "Acción protegida bloqueada por guarda del hub: {server}/{tool} requiere aprobación explícita. Autoriza 1 uso con: cc-approve {server} 120 (o: cc-extensions approve {server} 120 1)"
+                            ));
+                        }
+                    }
                 }
                 Err(error) => {
                     return tool_error(&format!(
@@ -2348,5 +2487,17 @@ mod tests {
         assert!(text.contains("HTTP 206"));
         assert!(text.contains("[intento tool: run_command]"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn format_approval_preview_extracts_recipient_and_message() {
+        let args = json!({
+            "recipient": "+15550100123",
+            "message": "Hola, mensaje de prueba."
+        });
+        let p = format_approval_preview("whatsapp", "send_message", &args);
+        assert!(p.contains("whatsapp/send_message"));
+        assert!(p.contains("Para: +15550100123"));
+        assert!(p.contains("Mensaje: Hola, mensaje de prueba."));
     }
 }

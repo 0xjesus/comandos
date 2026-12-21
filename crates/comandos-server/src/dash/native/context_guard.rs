@@ -54,6 +54,9 @@ pub enum ContextGuardRoute {
     ContextPrompt,
     CloseShellOnly,
     CleanupStaleAi,
+    HubApprovalRequest,
+    HubApprovalStatus,
+    HubApprovalDecide,
 }
 
 pub const ROUTES: &[Entry] = &[
@@ -86,6 +89,21 @@ pub const ROUTES: &[Entry] = &[
         verb: Verb::Post,
         key: Key::Path("/api/sessions/cleanup-stale-ai"),
         route: NativeRoute::ContextGuard(ContextGuardRoute::CleanupStaleAi),
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/hub/approval-request"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::HubApprovalRequest),
+    },
+    Entry {
+        verb: Verb::Get,
+        key: Key::Path("/api/hub/approval-status"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::HubApprovalStatus),
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/hub/approval-decide"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::HubApprovalDecide),
     },
 ];
 
@@ -1576,7 +1594,238 @@ pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Re
         ContextGuardRoute::ContextPrompt => context_prompt(native, request).await,
         ContextGuardRoute::CloseShellOnly => close_shell_only(native, request).await,
         ContextGuardRoute::CleanupStaleAi => cleanup_stale_ai(native, request).await,
+        ContextGuardRoute::HubApprovalRequest => hub_approval_request(native, request).await,
+        ContextGuardRoute::HubApprovalStatus => hub_approval_status(request).await,
+        ContextGuardRoute::HubApprovalDecide => hub_approval_decide(request).await,
     }
+}
+
+#[derive(Debug, Clone)]
+struct PendingHubApproval {
+    id: String,
+    server: String,
+    tool: String,
+    status: String, // "pending" | "approved" | "denied"
+    expires_at_secs: u64,
+}
+
+static HUB_APPROVALS: LazyLock<Mutex<HashMap<String, PendingHubApproval>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn prune_expired_approvals(map: &mut HashMap<String, PendingHubApproval>, now: u64) {
+    // Keep decided items for 120s so the polling hub reads the decision; drop stale entries.
+    map.retain(|_, v| v.expires_at_secs.saturating_add(120) > now);
+}
+
+/// `POST /api/hub/approval-request` (`{ server, tool, preview, session?, pane?, ttlSecs? }`):
+/// Registers a pending 1-use MCP hub approval and pops an interactive 1-click notice in `cc-notifyd`.
+async fn hub_approval_request(native: &Arc<Native>, request: &Request) -> Answer {
+    let data = light::data(request)?;
+    let server = data
+        .get("server")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let tool = data
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if server.is_empty() || tool.is_empty() {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "server y tool requeridos"}),
+        );
+    }
+    let preview = data
+        .get("preview")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .chars()
+        .take(1200)
+        .collect::<String>();
+    let session = data
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|s| py::is_session(s))
+        .unwrap_or("comandos-hub")
+        .to_owned();
+    let pane = data
+        .get("pane")
+        .and_then(Value::as_str)
+        .filter(|p| py::is_pane(p) == Some(true))
+        .unwrap_or("")
+        .to_owned();
+    let ttl_secs = data
+        .get("ttlSecs")
+        .and_then(Value::as_u64)
+        .unwrap_or(90)
+        .clamp(10, 300);
+
+    let now = now_epoch_secs();
+    let mut rand = [0u8; 4];
+    let _ = getrandom::fill(&mut rand);
+    let hex: String = rand.iter().map(|b| format!("{b:02x}")).collect();
+    let id = format!("ha-{now}-{hex}");
+    let title = format!("Autorizar {server}/{tool}");
+    let body = if preview.is_empty() {
+        format!("Un agente solicita ejecutar {server}/{tool} (1 uso).")
+    } else {
+        preview.clone()
+    };
+
+    {
+        let mut map = HUB_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+        prune_expired_approvals(&mut map, now);
+        map.insert(
+            id.clone(),
+            PendingHubApproval {
+                id: id.clone(),
+                server: server.to_owned(),
+                tool: tool.to_owned(),
+                status: "pending".into(),
+                expires_at_secs: now.saturating_add(ttl_secs),
+            },
+        );
+    }
+
+    // Record in app-state (for Mobile / Web notices) + push actionable popup to cc-notifyd.
+    let project_label = format!("MCP · {server}");
+    let _ = pane_models::notice_emit_for_pane(
+        native,
+        "hub_approval",
+        &title,
+        &body,
+        Some(&project_label),
+        (!session.is_empty()).then_some(session.as_str()),
+        (!pane.is_empty()).then_some(pane.as_str()),
+        Some(&id),
+    )
+    .await;
+    let payload = json!({
+        "title": title,
+        "body": body,
+        "session": session,
+        "kind": "hub_approval",
+        "project": project_label,
+        "options": "",
+        "full": body,
+        "pane": pane,
+        "eventId": id,
+    });
+    if let Ok(serialized) = response_dumps(&payload) {
+        native.options().notifyd.post(serialized).await;
+    }
+
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "id": id,
+            "status": "pending",
+            "expiresInSecs": ttl_secs,
+        }),
+    )
+}
+
+/// `GET /api/hub/approval-status?id=<approvalId>`: polled by `cc-extensions hub`.
+async fn hub_approval_status(request: &Request) -> Answer {
+    let query = request
+        .target
+        .split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or("");
+    let id = query
+        .split('&')
+        .find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            (k == "id").then_some(v.trim())
+        })
+        .unwrap_or("");
+    if id.is_empty() {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "id requerido"}),
+        );
+    }
+    let now = now_epoch_secs();
+    let status = {
+        let mut map = HUB_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+        prune_expired_approvals(&mut map, now);
+        match map.get(id) {
+            Some(entry) if entry.status == "pending" && now >= entry.expires_at_secs => "expired",
+            Some(entry) => match entry.status.as_str() {
+                "approved" => "approved",
+                "denied" => "denied",
+                _ => "pending",
+            },
+            None => "expired",
+        }
+    };
+    reply(
+        StatusCode::OK,
+        &json!({"ok": true, "id": id, "status": status}),
+    )
+}
+
+/// `POST /api/hub/approval-decide` (`{ id, decision: "approve" | "deny" }`):
+/// Invoked by 1-click user action in `cc-notifyd`, Web, or Mobile.
+async fn hub_approval_decide(request: &Request) -> Answer {
+    let data = light::data(request)?;
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let decision = data
+        .get("decision")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if id.is_empty() || !matches!(decision, "approve" | "deny") {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "id y decision ('approve'|'deny') requeridos"}),
+        );
+    }
+    let now = now_epoch_secs();
+    let mut map = HUB_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_approvals(&mut map, now);
+    let Some(entry) = map.get_mut(id) else {
+        return reply(
+            StatusCode::NOT_FOUND,
+            &json!({"ok": false, "error": "solicitud no encontrada o expirada"}),
+        );
+    };
+    if entry.status != "pending" {
+        return reply(
+            StatusCode::OK,
+            &json!({"ok": true, "id": entry.id, "status": entry.status}),
+        );
+    }
+    if now >= entry.expires_at_secs {
+        entry.status = "denied".into();
+        return reply(
+            StatusCode::GONE,
+            &json!({"ok": false, "id": entry.id, "status": "expired"}),
+        );
+    }
+    entry.status = if decision == "approve" {
+        "approved".into()
+    } else {
+        "denied".into()
+    };
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "id": entry.id,
+            "server": entry.server,
+            "tool": entry.tool,
+            "status": entry.status,
+        }),
+    )
 }
 
 async fn context_snooze(native: &Native, request: &Request) -> Answer {
@@ -4269,6 +4518,72 @@ mod tests {
         assert_eq!(body["count"], 1);
         assert_eq!(body["candidates"][0]["session"], "demo-old");
         assert_eq!(body["candidates"][0]["coldCache"], true);
+
+        native.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn hub_approval_request_status_and_decide_flow() {
+        let dir = std::env::temp_dir().join(format!("comandos-hub-appr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let hooks = dir.join(".claude/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let spy = Arc::new(SpyNotify::new());
+        let mut opts = NativeOptions::for_home(&dir, hooks.join("app-state.sqlite3"));
+        opts.notifyd = spy.clone();
+        let native = Arc::new(Native::new(opts));
+
+        // 1. Request approval -> emits hub_approval to notifyd
+        let req = test_post(
+            "/api/hub/approval-request",
+            json!({
+                "server": "whatsapp",
+                "tool": "send_message",
+                "preview": "Para: +15550100123 · Mensaje de prueba",
+                "ttlSecs": 60
+            }),
+        );
+        let Ok(rep) = answer(&native, ContextGuardRoute::HubApprovalRequest, &req).await else {
+            panic!("approval-request failed");
+        };
+        assert_eq!(rep.status, StatusCode::OK);
+        let crate::ReplyBody::Bytes(b) = rep.body else { panic!() };
+        let body: Value = serde_json::from_slice(&b).unwrap();
+        let id = body["id"].as_str().unwrap().to_owned();
+        assert_eq!(body["status"], "pending");
+        let posts = spy.take();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["kind"], "hub_approval");
+        assert_eq!(posts[0]["eventId"], id);
+
+        // 2. Poll status -> pending
+        let get_req = Request {
+            method: Method::GET,
+            target: format!("/api/hub/approval-status?id={id}"),
+            peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            headers: Vec::new(),
+            body: Bytes::new(),
+            data: None,
+            internal_producer: false,
+        };
+        let Ok(st_rep) = answer(&native, ContextGuardRoute::HubApprovalStatus, &get_req).await else {
+            panic!("status failed");
+        };
+        let crate::ReplyBody::Bytes(sb) = st_rep.body else { panic!() };
+        assert_eq!(serde_json::from_slice::<Value>(&sb).unwrap()["status"], "pending");
+
+        // 3. User clicks Approve -> status becomes approved
+        let dec_req = test_post("/api/hub/approval-decide", json!({"id": id, "decision": "approve"}));
+        let Ok(dec_rep) = answer(&native, ContextGuardRoute::HubApprovalDecide, &dec_req).await else {
+            panic!("decide failed");
+        };
+        assert_eq!(dec_rep.status, StatusCode::OK);
+        let Ok(st_rep2) = answer(&native, ContextGuardRoute::HubApprovalStatus, &get_req).await else {
+            panic!("status 2 failed");
+        };
+        let crate::ReplyBody::Bytes(sb2) = st_rep2.body else { panic!() };
+        assert_eq!(serde_json::from_slice::<Value>(&sb2).unwrap()["status"], "approved");
 
         native.shutdown().await;
         let _ = fs::remove_dir_all(&dir);

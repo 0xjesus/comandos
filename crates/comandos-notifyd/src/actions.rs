@@ -308,6 +308,25 @@ pub fn open_session(fx: &Effects, target: &Target) {
     run_captured(wmctrl, WMCTRL_TIMEOUT);
 }
 
+/// `POST /api/hub/approval-decide` (`{ id, decision: "approve" | "deny" }`):
+/// 1-click user approval/denial for protected MCP hub actions (`whatsapp/send_message`, etc.).
+pub fn hub_approval_decide(fx: &Effects, id: &str, approve: bool) -> bool {
+    if id.trim().is_empty() {
+        return false;
+    }
+    let payload = serde_json::json!({
+        "id": id.trim(),
+        "decision": if approve { "approve" } else { "deny" },
+    });
+    let ok = fx.dash("/api/hub/approval-decide", &payload);
+    if !ok {
+        eprintln!(
+            "comandos-notifyd: hub_approval_decide fallo via HTTP para id={id:?} (approve={approve})"
+        );
+    }
+    ok
+}
+
 /// `POST /api/session/handoff-terminate` (`reopen: true|false`).
 pub fn handoff_terminate(fx: &Effects, target: &Target, reopen: bool) -> bool {
     if !valid_session(&target.session) || !valid_pane(&target.pane) {
@@ -528,5 +547,36 @@ mod tests {
         assert!(!should_suppress_popup("context_limit", false));
         assert!(!should_suppress_popup("waiting", true));
         assert!(!should_suppress_popup("done", true));
+    }
+
+    #[test]
+    fn hub_approval_decide_posts_approve_and_deny() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
+            }
+            seen
+        });
+        let fx = Effects {
+            dash: DashClient::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+            tmux: TmuxRunner::system(),
+            wmctrl: "wmctrl".into(),
+        };
+        assert!(hub_approval_decide(&fx, "ha-1", true));
+        assert!(hub_approval_decide(&fx, "ha-2", false));
+        let seen = server.join().unwrap();
+        assert!(seen[0].starts_with("POST /api/hub/approval-decide "));
+        assert!(seen[0].contains("\"id\":\"ha-1\"") || seen[0].contains("\"id\": \"ha-1\""));
+        assert!(seen[0].contains("\"decision\":\"approve\"") || seen[0].contains("\"decision\": \"approve\""));
+        assert!(seen[1].starts_with("POST /api/hub/approval-decide "));
+        assert!(seen[1].contains("\"id\":\"ha-2\"") || seen[1].contains("\"id\": \"ha-2\""));
+        assert!(seen[1].contains("\"decision\":\"deny\"") || seen[1].contains("\"decision\": \"deny\""));
     }
 }

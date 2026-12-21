@@ -28,6 +28,9 @@ pub enum Text {
     ConfirmCloseTerminal,
     IgnoreThisPrompt,
     IgnoreThisPromptTip,
+    HubApprovalTag,
+    ApproveOnce,
+    DenyAction,
 }
 
 /// `tr(clave)` (y los literales `"…" if UI_LANG == "es" else "…"`).
@@ -67,6 +70,9 @@ pub fn tr(text: Text, lang: Lang) -> &'static str {
             "Volverá a salir en el siguiente prompt",
             "Will reappear on your next prompt",
         ),
+        Text::HubApprovalTag => ("requiere aprobación", "needs approval"),
+        Text::ApproveOnce => ("Aprobar 1 vez", "Approve once"),
+        Text::DenyAction => ("Rechazar", "Deny"),
     };
     match lang {
         Lang::Es => es,
@@ -121,6 +127,7 @@ pub struct PopupModel {
     pub kind: String,
     pub waiting: bool,
     pub context_limit: bool,
+    pub hub_approval: bool,
     /// `false` en `context_limit`: sin botón `×`, sin Escape, excluido de «Cerrar todas».
     pub show_close_button: bool,
     pub title: String,
@@ -161,6 +168,8 @@ pub struct PopupModel {
     pub confirm_close_label: &'static str,
     pub ignore_prompt_label: &'static str,
     pub ignore_prompt_tip: &'static str,
+    pub approve_once_label: &'static str,
+    pub deny_action_label: &'static str,
     /// Los «listo» se cierran solos a los 10 s; los «te espera» y «sesión cara», no.
     pub auto_close: bool,
 }
@@ -199,6 +208,7 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
     };
     let waiting = notice.kind == "waiting";
     let context_limit = notice.kind == "context_limit";
+    let hub_approval = notice.kind == "hub_approval";
     let critical = context_limit
         && (notice.severity == "critical"
             || notice.tokens >= 250_000
@@ -232,12 +242,17 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
     let see_all = (!full.is_empty() && full != py_strip(&head_txt))
         .then(|| blocks(py_prefix(&full, FULL_CHARS)));
     PopupModel {
-        key: popup_key(&notice.session, &pane),
+        key: if hub_approval && !notice.event_id.is_empty() {
+            format!("hub|{}", notice.event_id)
+        } else {
+            popup_key(&notice.session, &pane)
+        },
         session: notice.session.clone(),
         pane,
         kind: notice.kind.clone(),
         waiting,
         context_limit,
+        hub_approval,
         show_close_button: !context_limit,
         title: strip_context_emojis(&notice.title),
         event_id: notice.event_id.clone(),
@@ -256,7 +271,9 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         icon,
         icon_color,
         kind_tip: tr(
-            if context_limit {
+            if hub_approval {
+                Text::HubApprovalTag
+            } else if context_limit {
                 Text::ContextLimitTag
             } else if waiting {
                 Text::WaitingTag
@@ -284,7 +301,9 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         confirm_close_label: tr(Text::ConfirmCloseTerminal, lang),
         ignore_prompt_label: tr(Text::IgnoreThisPrompt, lang),
         ignore_prompt_tip: tr(Text::IgnoreThisPromptTip, lang),
-        auto_close: !waiting && !context_limit,
+        approve_once_label: tr(Text::ApproveOnce, lang),
+        deny_action_label: tr(Text::DenyAction, lang),
+        auto_close: !waiting && !context_limit && !hub_approval,
     }
 }
 
@@ -371,5 +390,29 @@ mod tests {
         assert_eq!(mc.severity, "critical");
         assert_eq!(mc.title, "COSTO CRÍTICO · 260k tokens (ignorado 2 veces)");
         assert!((mc.saturation_fraction - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hub_approval_popup_model_is_sticky_with_unique_key_and_labels() {
+        let notice = Notice::from_payload(&json!({
+            "title": "Autorizar whatsapp/send_message",
+            "body": "Acción: whatsapp/send_message\nPara: +15550100123\nMensaje: Mensaje de prueba",
+            "session": "",
+            "kind": "hub_approval",
+            "project": "MCP · whatsapp",
+            "eventId": "ha-1234-abcd",
+        }))
+        .unwrap();
+        let tk = tokens(&json!({}), &json!("noche")).unwrap();
+        let m = popup_model(&notice, Lang::Es, &tk);
+        assert!(m.hub_approval);
+        assert!(!m.context_limit);
+        assert!(!m.auto_close, "hub_approval must stay open until user decides");
+        assert!(m.show_close_button);
+        assert_eq!(m.key, "hub|ha-1234-abcd");
+        assert_eq!(m.event_id, "ha-1234-abcd");
+        assert_eq!(m.approve_once_label, "Aprobar 1 vez");
+        assert_eq!(m.deny_action_label, "Rechazar");
+        assert_eq!(m.kind_tip, "requiere aprobación");
     }
 }
