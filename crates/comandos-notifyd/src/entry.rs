@@ -171,6 +171,20 @@ fn snooze_action(effects: Effects) -> popup::SnoozeAction {
     })
 }
 
+fn hub_approval_action(effects: Effects) -> popup::HubApprovalAction {
+    Box::new(move |approval_id: &str, approve: bool| {
+        let effects = effects.clone();
+        let id = approval_id.to_string();
+        actions::in_background("notifyd-hub-approval", move || {
+            if !actions::hub_approval_decide(&effects, &id, approve) {
+                eprintln!(
+                    "comandos-notifyd: on_hub_approval no pudo completarse para id={id:?}"
+                );
+            }
+        });
+    })
+}
+
 /// Lanza el barrido de «te espera»: pregunta a la pila por el canal del hilo
 /// de GTK y le devuelve `/state` con `idle_add_once`.
 fn start_sweep(dash: DashClient) {
@@ -277,7 +291,8 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
             on_open: open_action(fx.clone()),
             on_handoff: handoff_action(fx.clone()),
             on_exit_pane: exit_pane_action(fx.clone()),
-            on_snooze: snooze_action(fx),
+            on_snooze: snooze_action(fx.clone()),
+            on_hub_approval: hub_approval_action(fx),
         },
         load_anchor(&pos_file),
     );

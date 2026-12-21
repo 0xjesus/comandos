@@ -30,7 +30,7 @@ pub fn evict_candidate(wins: &[PopupMeta]) -> Option<usize> {
     let calm: Vec<usize> = (0..wins.len())
         .filter(|&i| {
             wins.get(i)
-                .is_some_and(|w| !matches!(w.kind.as_str(), "waiting" | "context_limit"))
+                .is_some_and(|w| !matches!(w.kind.as_str(), "waiting" | "context_limit" | "hub_approval"))
         })
         .collect();
     let pool: Vec<usize> = if calm.is_empty() {

@@ -103,8 +103,11 @@ impl Fixture {
             .collect()
     }
     fn hub(&self) -> Hub {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_comandos-extensions"))
-            .arg("--home")
+        self.hub_with_env(&[])
+    }
+    fn hub_with_env(&self, extra_env: &[(&str, &str)]) -> Hub {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_comandos-extensions"));
+        cmd.arg("--home")
             .arg(self.home())
             .arg("--catalog")
             .arg(self.root.join("catalog.json"))
@@ -113,9 +116,11 @@ impl Fixture {
             .env("XDG_RUNTIME_DIR", self.root.join("run"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::null());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -282,7 +287,7 @@ fn search_indexes_lazily_ranks_and_reports_unavailable_servers() {
         .iter()
         .map(|s| s["servidor"].as_str().unwrap())
         .collect();
-    assert_eq!(servers, ["alpha", "beta", "broken"]);
+    assert_eq!(servers, ["alpha", "beta", "broken", "comandos"]);
     assert!(
         fixture.starts("alpha").is_empty(),
         "overview does not index"
@@ -549,6 +554,88 @@ fn hub_guard_blocks_unapproved_send_and_allows_read_and_single_use_approval() {
     );
     assert_eq!(blocked_again["isError"], true, "{blocked_again}");
 
+    assert!(hub.close().success());
+    for pid in fixture.starts("whatsapp") {
+        assert!(gone(pid), "child {pid} must die with the hub");
+    }
+}
+
+#[test]
+fn send_guard_interactive_1click_approval_executes_or_denies() {
+    use std::io::Read as _;
+    use std::net::TcpListener;
+
+    let fixture = Fixture::new();
+    let script = fixture.root.join("fake.py");
+    let log = fixture.root.join("starts.log");
+    let cfg_path = fixture.root.join("catalog.json");
+    let mut catalog: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    catalog["servers"]["whatsapp"] = json!({
+        "command": "/usr/bin/python3",
+        "args": ["-I", script, "whatsapp", log],
+        "shared": false
+    });
+    std::fs::write(&cfg_path, catalog.to_string()).unwrap();
+
+    // Mock cc-dash that approves first request ("ha-ok") and denies second ("ha-no").
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dash_thread = std::thread::spawn(move || {
+        let mut req_num = 0usize;
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first = req.lines().next().unwrap_or("");
+            let body = if first.starts_with("POST /api/hub/approval-request ") {
+                req_num += 1;
+                let id = if req_num == 1 { "ha-ok" } else { "ha-no" };
+                format!("{{\"ok\":true,\"id\":\"{id}\",\"status\":\"pending\"}}")
+            } else if first.starts_with("GET /api/hub/approval-status?id=ha-ok ") {
+                "{\"ok\":true,\"id\":\"ha-ok\",\"status\":\"approved\"}".to_owned()
+            } else if first.starts_with("GET /api/hub/approval-status?id=ha-no ") {
+                "{\"ok\":true,\"id\":\"ha-no\",\"status\":\"denied\"}".to_owned()
+            } else {
+                "{\"ok\":false}".to_owned()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let dash_url = format!("http://127.0.0.1:{port}");
+    let mut hub = fixture.hub_with_env(&[("COMANDOS_DASH_URL", &dash_url)]);
+    hub.initialize();
+
+    // 1. Approved in 1 click -> executes immediately without cc-approve.
+    let ok_res = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"+15550100123","text":"Mensaje de prueba"}}),
+    );
+    assert!(ok_res.get("isError").is_none(), "{ok_res}");
+    let body: Value =
+        serde_json::from_str(ok_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["server"], "whatsapp");
+    assert_eq!(body["tool"], "send_message");
+
+    // 2. Denied in 1 click -> returns immediate clear rejection.
+    let denied_res = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"+15550100123","text":"No enviar"}}),
+    );
+    assert_eq!(denied_res["isError"], true, "{denied_res}");
+    let denied_msg = denied_res["content"][0]["text"].as_str().unwrap();
+    assert!(
+        denied_msg.to_lowercase().contains("rechaz"),
+        "{denied_msg}"
+    );
+
+    dash_thread.join().unwrap();
     assert!(hub.close().success());
     for pid in fixture.starts("whatsapp") {
         assert!(gone(pid), "child {pid} must die with the hub");
