@@ -101,7 +101,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContextAlert {
     pub session: String,
     pub pane: String,
@@ -111,12 +111,51 @@ pub struct ContextAlert {
     pub tokens: u64,
     pub threshold: u64,
     pub event_id: String,
+    pub severity: String,
+    pub prompt_seq: u64,
+    pub ignored_count: u32,
+    pub cost_multiplier: f64,
+    pub ignore_cooldown_secs: u32,
+    pub retriggers_next_prompt: bool,
 }
 
 impl ContextAlert {
-    /// Unique alert key so dismissed/acted alerts are not re-opened for the same threshold.
+    /// Unique alert key tracked by `eventId` so every new `promptSeq` re-opens the modal
+    /// even if the previous prompt was ignored.
     pub fn key(&self) -> String {
-        format!("{}|{}|{}", self.session, self.pane, self.threshold)
+        if !self.event_id.is_empty() {
+            self.event_id.clone()
+        } else {
+            format!("{}|{}|p{}", self.session, self.pane, self.prompt_seq)
+        }
+    }
+
+    pub fn is_critical(&self) -> bool {
+        self.severity == "critical" || self.tokens >= 250_000 || self.ignored_count >= 2
+    }
+
+    pub fn is_high_or_critical(&self) -> bool {
+        self.is_critical() || self.severity == "high" || self.tokens >= self.threshold
+    }
+
+    pub fn saturation_pct(&self) -> u32 {
+        (((self.tokens as f64 / 250_000.0).clamp(0.0, 1.0)) * 100.0).round() as u32
+    }
+
+    pub fn effective_multiplier(&self) -> f64 {
+        if self.cost_multiplier >= 1.0 {
+            self.cost_multiplier
+        } else {
+            ((self.tokens as f64 / 100_000.0).max(1.0) * 10.0).round() / 10.0
+        }
+    }
+
+    pub fn effective_cooldown_secs(&self) -> u32 {
+        if self.ignore_cooldown_secs > 0 {
+            self.ignore_cooldown_secs
+        } else {
+            3
+        }
     }
 }
 
@@ -125,6 +164,7 @@ pub struct Feed {
     pub now: f64,
     pub sessions: Vec<Entry>,
     pub context_alerts: Vec<ContextAlert>,
+    pub context_warnings: Vec<ContextAlert>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -200,38 +240,83 @@ pub fn parse(v: &Value) -> Option<Feed> {
             })
         })
         .collect();
-    let context_alerts = v
-        .get("contextAlerts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|a| {
-            let session = s(a, "session");
-            let pane = s(a, "pane");
-            if session.is_empty() || pane.is_empty() {
-                return None;
-            }
-            let project = s(a, "project");
-            Some(ContextAlert {
-                project: if project.trim().is_empty() {
-                    session.clone()
-                } else {
-                    project
-                },
-                session,
-                pane,
-                harness: s(a, "harness"),
-                model: s(a, "model"),
-                tokens: a.get("tokens").and_then(Value::as_u64).unwrap_or(0),
-                threshold: a.get("threshold").and_then(Value::as_u64).unwrap_or(200_000),
-                event_id: s(a, "eventId"),
+    let parse_ctx_list = |field: &str| -> Vec<ContextAlert> {
+        v.get(field)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|a| {
+                let session = s(a, "session");
+                let pane = s(a, "pane");
+                if session.is_empty() || pane.is_empty() {
+                    return None;
+                }
+                let project = s(a, "project");
+                let tokens = a.get("tokens").and_then(Value::as_u64).unwrap_or(0);
+                let threshold = a.get("threshold").and_then(Value::as_u64).unwrap_or(200_000);
+                let ignored_count = a
+                    .get("ignoredCount")
+                    .and_then(Value::as_u64)
+                    .map(|n| n.min(u64::from(u32::MAX)) as u32)
+                    .unwrap_or(0);
+                let severity = {
+                    let raw = s(a, "severity");
+                    if !raw.is_empty() {
+                        raw
+                    } else if tokens < threshold {
+                        "warn".into()
+                    } else if tokens >= 250_000 || ignored_count >= 2 {
+                        "critical".into()
+                    } else {
+                        "high".into()
+                    }
+                };
+                let cost_multiplier = a
+                    .get("costMultiplier")
+                    .and_then(Value::as_f64)
+                    .filter(|f| f.is_finite() && *f >= 1.0)
+                    .unwrap_or_else(|| {
+                        ((tokens as f64 / 100_000.0).max(1.0) * 10.0).round() / 10.0
+                    });
+                let ignore_cooldown_secs = a
+                    .get("ignoreCooldownSecs")
+                    .and_then(Value::as_u64)
+                    .map(|n| n.clamp(1, 30) as u32)
+                    .unwrap_or(3);
+                let retriggers_next_prompt = a
+                    .get("retriggersNextPrompt")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                Some(ContextAlert {
+                    project: if project.trim().is_empty() {
+                        session.clone()
+                    } else {
+                        project
+                    },
+                    session,
+                    pane,
+                    harness: s(a, "harness"),
+                    model: s(a, "model"),
+                    tokens,
+                    threshold,
+                    event_id: s(a, "eventId"),
+                    severity,
+                    prompt_seq: a.get("promptSeq").and_then(Value::as_u64).unwrap_or(1),
+                    ignored_count,
+                    cost_multiplier,
+                    ignore_cooldown_secs,
+                    retriggers_next_prompt,
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
+    let context_alerts = parse_ctx_list("contextAlerts");
+    let context_warnings = parse_ctx_list("contextWarnings");
     Some(Feed {
         now: n(v, "now"),
         sessions,
         context_alerts,
+        context_warnings,
     })
 }
 
@@ -831,77 +916,190 @@ pub fn feed_html(feed: &Feed, v: &View) -> String {
     )
 }
 
-/// Renders the sticky «Sesión cara (≥200k)» modal/banner for Web UI and Desktop WebView.
+/// Renders the incisive per-prompt `context_limit` modal for Web UI and Desktop WebView.
+/// NO `×` close button, NO Escape dismiss, NO backdrop dismiss, 3s anti-reflex cooldown on ignore.
 pub fn context_limit_modal_html(alert: &ContextAlert, en: bool) -> String {
-    let threshold_k = alert.threshold / 1_000;
     let tokens_k = alert.tokens / 1_000;
-    let title = if en {
-        format!("Expensive session (≥{threshold_k}k)")
+    let critical = alert.is_critical();
+    let mult = alert.effective_multiplier();
+    let sat_pct = alert.saturation_pct();
+    let cooldown = alert.effective_cooldown_secs();
+    let accent = if critical {
+        "#FF5C6C"
     } else {
-        format!("Sesión cara (≥{threshold_k}k)")
+        "var(--waiting,#FFAE1A)"
     };
-    let model_suffix = if alert.model.is_empty() {
+    let shadow = if critical {
+        "0 18px 56px rgba(255,92,108,.30)"
+    } else {
+        "0 16px 48px rgba(0,0,0,.65)"
+    };
+    let title = match (critical, en) {
+        (true, true) => format!("🔴 CRITICAL COST · {tokens_k}k tokens"),
+        (true, false) => format!("🔴 COSTO CRÍTICO · {tokens_k}k tokens"),
+        (false, true) => format!("⚠ BURNING QUOTA · {tokens_k}k tokens"),
+        (false, false) => format!("⚠ SESIÓN QUEMANDO CUOTA · {tokens_k}k tokens"),
+    };
+    let ignored_badge = if alert.ignored_count > 0 {
+        let label = if en {
+            format!("Ignored {}×", alert.ignored_count)
+        } else {
+            format!(
+                "Ignorado {} {}",
+                alert.ignored_count,
+                if alert.ignored_count == 1 {
+                    "vez"
+                } else {
+                    "veces"
+                }
+            )
+        };
+        format!(
+            "<span class=\"cc-ctx-ignored\" style=\"background:rgba(255,92,108,.2);color:#FF808C;\
+             border:1px solid #FF5C6C;border-radius:999px;padding:2px 9px;font-size:11px;\
+             font-weight:700;white-space:nowrap\">{label}</span>"
+        )
+    } else {
+        String::new()
+    };
+    let model_part = if alert.model.is_empty() {
         String::new()
     } else {
-        format!(" · {}", esc(&alert.model))
+        format!(" ({})", esc(&alert.model))
     };
     let body = if en {
         format!(
-            "{} is at {}k tokens{} ({} {}). Restart clean with Handoff to save quota.",
+            "{}{} resends {}k tokens on every turn (~{:.1}× more expensive). Do a Handoff now.",
             esc(&alert.project),
+            model_part,
             tokens_k,
-            model_suffix,
-            esc(&alert.session),
-            esc(&alert.pane),
+            mult,
         )
     } else {
         format!(
-            "{} lleva {}k tokens{} ({} {}). Reinicia limpia con Handoff para ahorrar cuota.",
+            "{}{} reenvía {}k tokens en cada turno (~{:.1}× más caro). Haz Handoff ahora.",
             esc(&alert.project),
+            model_part,
             tokens_k,
-            model_suffix,
-            esc(&alert.session),
-            esc(&alert.pane),
+            mult,
         )
     };
     let btn_reopen = if en {
-        "Restart clean with Handoff"
+        "⚡ Restart clean with Handoff (0k)"
     } else {
-        "Reiniciar limpia con Handoff"
+        "⚡ Reiniciar limpia con Handoff (0k)"
     };
     let btn_terminate = if en {
         "Terminate only with Handoff"
     } else {
         "Solo terminar con Handoff"
     };
-    let btn_snooze = if en {
-        "Snooze +50k"
+    let btn_ignore_initial = if en {
+        format!("Ignore ONLY this prompt ({cooldown}s)")
     } else {
-        "Posponer +50k"
+        format!("Ignorar SOLO este prompt ({cooldown}s)")
     };
+    let ignore_sub = if en {
+        "Will reappear on your next prompt"
+    } else {
+        "Volverá a salir en el siguiente prompt"
+    };
+    let bar_caption = format!("{tokens_k}k / 250k tokens · ~{mult:.1}×");
+    let severity_cls = if critical { "critical" } else { "high" };
     format!(
-        "<div class=\"cc-ctx-card\" role=\"alertdialog\" aria-modal=\"true\" aria-label=\"{title}\" \
-         style=\"background:var(--panel2,#161C29);border:1px solid var(--waiting,#FFAE1A);border-radius:14px;\
-         box-shadow:0 16px 48px rgba(0,0,0,.6);max-width:440px;width:calc(100vw - 32px);padding:20px 22px;\
-         color:var(--text,#EAF0FB);font-family:var(--sans,sans-serif)\">\
-         <div style=\"display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px\">\
-           <strong style=\"color:var(--waiting,#FFAE1A);font-size:14px;letter-spacing:.2px\">{title}</strong>\
-           <button type=\"button\" data-ctx-action=\"dismiss\" aria-label=\"Cerrar\" \
-            style=\"background:none;border:none;color:var(--dim,#9AA6BF);font-size:18px;cursor:pointer;line-height:1\">×</button>\
-         </div>\
-         <p style=\"margin:0 0 16px;font-size:13px;line-height:1.5;color:var(--text,#EAF0FB)\">{body}</p>\
-         <div style=\"display:flex;flex-direction:column;gap:8px\">\
-           <button type=\"button\" data-ctx-action=\"reopen\" \
-            style=\"background:var(--brand,#8B7CFF);color:var(--bg,#0A0D13);border:1px solid var(--brand,#8B7CFF);\
-            border-radius:9px;padding:9px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_reopen}</button>\
-           <button type=\"button\" data-ctx-action=\"terminate\" \
-            style=\"background:transparent;color:var(--text,#EAF0FB);border:1px solid var(--line2,#2E3852);\
-            border-radius:9px;padding:8px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_terminate}</button>\
-           <button type=\"button\" data-ctx-action=\"snooze\" \
-            style=\"background:transparent;color:var(--dim,#9AA6BF);border:none;\
-            border-radius:9px;padding:7px 14px;font-weight:600;font-size:12px;cursor:pointer\">{btn_snooze}</button>\
-         </div>\
-        </div>"
+        "<div class=\"cc-ctx-card {severity_cls}\" role=\"alertdialog\" aria-modal=\"true\" \
+          aria-label=\"{title}\" data-event-id=\"{}\" \
+          style=\"background:var(--panel2,#161C29);border:3px solid {accent};border-radius:14px;\
+          box-shadow:{shadow};max-width:460px;width:calc(100vw - 32px);padding:20px 22px;\
+          color:var(--text,#EAF0FB);font-family:var(--sans,sans-serif)\">\
+          <div style=\"display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px\">\
+            <strong style=\"color:{accent};font-size:14px;letter-spacing:.2px\">{title}</strong>\
+            {ignored_badge}\
+          </div>\
+          <div style=\"margin-bottom:12px\">\
+            <div style=\"height:8px;background:var(--bg,#0A0D13);border-radius:999px;overflow:hidden;border:1px solid var(--line,#222A3A)\">\
+              <div class=\"cc-ctx-bar\" style=\"width:{sat_pct}%;height:100%;background:{accent};border-radius:999px\"></div>\
+            </div>\
+            <div style=\"display:flex;justify-content:space-between;margin-top:4px;font-size:11px;color:var(--dim,#9AA6BF);font-family:var(--mono,monospace)\">\
+              <span>{} {}</span><span>{bar_caption}</span>\
+            </div>\
+          </div>\
+          <p style=\"margin:0 0 16px;font-size:13px;line-height:1.5;color:var(--text,#EAF0FB)\">{body}</p>\
+          <div style=\"display:flex;flex-direction:column;gap:8px\">\
+            <button type=\"button\" data-ctx-action=\"reopen\" \
+             style=\"background:var(--brand,#8B7CFF);color:var(--bg,#0A0D13);border:1px solid var(--brand,#8B7CFF);\
+             border-radius:9px;padding:10px 14px;font-weight:800;font-size:12.5px;cursor:pointer\">{btn_reopen}</button>\
+            <button type=\"button\" data-ctx-action=\"terminate\" \
+             style=\"background:transparent;color:var(--text,#EAF0FB);border:1px solid var(--line2,#2E3852);\
+             border-radius:9px;padding:8px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_terminate}</button>\
+            <button type=\"button\" data-ctx-action=\"snooze\" disabled \
+             style=\"background:transparent;color:var(--dim,#9AA6BF);border:1px dashed var(--line2,#2E3852);\
+             border-radius:9px;padding:7px 14px;font-weight:600;font-size:12px;cursor:not-allowed;opacity:.55\">{btn_ignore_initial}</button>\
+            <div class=\"cc-ctx-sub\" style=\"text-align:center;font-size:11px;color:var(--dim,#9AA6BF)\">{ignore_sub}</div>\
+          </div>\
+        </div>",
+        esc(&alert.event_id),
+        esc(&alert.session),
+        esc(&alert.pane),
+    )
+}
+
+/// Renders the persistent preventive top banner for `contextWarnings` (`≥120k` amber / `≥200k` red)
+/// with a 1-click «⚡ Handoff ya» action button. Returns empty string when there are no warnings.
+pub fn context_warning_banner_html(warnings: &[ContextAlert], en: bool) -> String {
+    let Some(top) = warnings.first() else {
+        return String::new();
+    };
+    let urgent = top.is_high_or_critical();
+    let tok_k = top.tokens / 1_000;
+    let mult = top.effective_multiplier();
+    let extra = if warnings.len() > 1 {
+        if en {
+            format!(" (+{} more)", warnings.len() - 1)
+        } else {
+            format!(" (+{} más)", warnings.len() - 1)
+        }
+    } else {
+        String::new()
+    };
+    let (bg, border, fg, icon) = if urgent {
+        ("rgba(48,14,20,.96)", "#FF5C6C", "#FFD6DB", "🔴")
+    } else {
+        ("rgba(44,32,10,.96)", "#FFAE1A", "#FFE8B8", "⚠")
+    };
+    let text = match (urgent, en) {
+        (true, true) => format!(
+            "{icon} {} · {tok_k}k tok (~{mult:.1}×){extra} · popup will return on next prompt",
+            esc(&top.project)
+        ),
+        (true, false) => format!(
+            "{icon} {} · {tok_k}k tok (~{mult:.1}×){extra} · volverá en tu próximo prompt",
+            esc(&top.project)
+        ),
+        (false, true) => format!(
+            "{icon} {} · {tok_k}k tok (~{mult:.1}×){extra} · plan Handoff before 200k",
+            esc(&top.project)
+        ),
+        (false, false) => format!(
+            "{icon} {} · {tok_k}k tok (~{mult:.1}×){extra} · haz Handoff antes de 200k",
+            esc(&top.project)
+        ),
+    };
+    let btn_label = if en { "⚡ Handoff now" } else { "⚡ Handoff ya" };
+    let cls = if urgent { "urgent" } else { "warn" };
+    format!(
+        "<div class=\"cc-ctx-banner {cls}\" role=\"status\" \
+          style=\"display:flex;align-items:center;justify-content:space-between;gap:12px;\
+          background:{bg};border:1.5px solid {border};border-radius:10px;padding:6px 12px;\
+          color:{fg};font-family:var(--mono,monospace);font-size:12px;font-weight:700;\
+          box-shadow:0 8px 24px rgba(0,0,0,.45);max-width:760px;width:calc(100vw - 24px)\">\
+          <span style=\"overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">{text}</span>\
+          <button type=\"button\" data-ctx-banner-handoff data-session=\"{}\" data-pane=\"{}\" \
+           style=\"background:{border};color:#0A0D13;border:none;border-radius:7px;\
+           padding:5px 11px;font-weight:800;font-size:11.5px;cursor:pointer;white-space:nowrap\">{btn_label}</button>\
+        </div>",
+        esc(&top.session),
+        esc(&top.pane),
     )
 }
 
@@ -1289,7 +1487,7 @@ mod tests {
     }
 
     #[test]
-    fn context_limit_alert_parses_and_renders_three_actions() {
+    fn context_limit_alert_parses_event_id_cooldown_and_warnings_banner() {
         let f = parse(&json!({
             "now": 10.0,
             "sessions": [],
@@ -1301,21 +1499,58 @@ mod tests {
                 "model": "claude-opus-5-5",
                 "tokens": 212000,
                 "threshold": 200000,
-                "eventId": "context_limit:1:abcd"
+                "eventId": "ctx-demo-%9-p2",
+                "severity": "high",
+                "promptSeq": 2,
+                "ignoredCount": 1,
+                "costMultiplier": 2.1,
+                "ignoreCooldownSecs": 3,
+                "retriggersNextPrompt": true
+            }],
+            "contextWarnings": [{
+                "session": "warm",
+                "pane": "%3",
+                "project": "WarmApp",
+                "harness": "codex",
+                "model": "gpt-5",
+                "tokens": 145000,
+                "threshold": 200000,
+                "eventId": "ctx-warm-%3-p0",
+                "severity": "warn",
+                "costMultiplier": 1.5
             }]
         }))
         .unwrap();
         assert_eq!(f.context_alerts.len(), 1);
         let a = &f.context_alerts[0];
-        assert_eq!(a.key(), "demo|%9|200000");
+        assert_eq!(a.key(), "ctx-demo-%9-p2");
+        assert_eq!(a.prompt_seq, 2);
+        assert_eq!(a.ignored_count, 1);
+        assert!(!a.is_critical());
         let html = context_limit_modal_html(a, false);
-        assert!(html.contains("Sesión cara (≥200k)"));
-        assert!(html.contains("Reiniciar limpia con Handoff"));
+        assert!(html.contains("SESIÓN QUEMANDO CUOTA"));
+        assert!(html.contains("Ignorado 1 vez"));
+        assert!(html.contains("~2.1×"));
+        assert!(html.contains("⚡ Reiniciar limpia con Handoff (0k)"));
         assert!(html.contains("Solo terminar con Handoff"));
-        assert!(html.contains("Posponer +50k"));
-        assert!(html.contains("data-ctx-action=\"reopen\""));
-        assert!(html.contains("data-ctx-action=\"terminate\""));
-        assert!(html.contains("data-ctx-action=\"snooze\""));
+        assert!(html.contains("Ignorar SOLO este prompt (3s)"));
+        assert!(html.contains("Volverá a salir en el siguiente prompt"));
+        assert!(html.contains("data-ctx-action=\"snooze\" disabled"));
+        assert!(!html.contains("data-ctx-action=\"dismiss\""), "modal must NOT have a close × button");
+
+        // Preventive amber warning banner (>= 120k)
+        assert_eq!(f.context_warnings.len(), 1);
+        let banner = context_warning_banner_html(&f.context_warnings, false);
+        assert!(banner.contains("cc-ctx-banner warn"));
+        assert!(banner.contains("WarmApp"));
+        assert!(banner.contains("145k tok"));
+        assert!(banner.contains("⚡ Handoff ya"));
+        assert!(banner.contains("data-ctx-banner-handoff"));
+
+        // Red urgent banner (>= 200k)
+        let red_banner = context_warning_banner_html(&f.context_alerts, false);
+        assert!(red_banner.contains("cc-ctx-banner urgent"));
+        assert!(red_banner.contains("volverá en tu próximo prompt"));
     }
 
     /// Static page to eyeball the real CSS (no browser needed to produce it):

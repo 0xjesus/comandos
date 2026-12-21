@@ -1,13 +1,14 @@
-//! Context Limit Monitor + Handoff-Terminate & Snooze API.
+//! Context Limit Monitor + Handoff-Terminate, 1-Prompt Ignore & Re-Trigger API.
 //!
 //! Routes:
 //! - `POST /api/session/handoff-terminate` (`{ session, pane, reopen }`)
-//! - `POST /api/session/context-snooze` (`{ session, pane, deltaTokens }`)
+//! - `POST /api/session/context-snooze` (`{ session, pane, mode?: "this_prompt" }`)
+//! - `POST /api/session/context-prompt` (`{ session, pane }`)
 //!
-//! Also monitors live pane token counts (multi-provider via `harnessContract.contextMonitor`)
-//! and emits `context_limit` events to BOTH `cc-notifyd` and the web/mobile feed
-//! (`app-state` notices + `GET /session-feed`'s `contextAlerts`) whenever
-//! `tokens >= popupTokens` (respecting per-pane snooze).
+//! Monitors live pane token counts (multi-provider via `harnessContract.contextMonitor`),
+//! exposes preventive warnings (`>= 120k`) in `GET /session-feed` (`contextWarnings`),
+//! and emits incisive `context_limit` alerts (`>= 200k`) to BOTH `cc-notifyd` and
+//! `GET /session-feed` (`contextAlerts`) on EVERY user prompt (with 1-prompt ignore only).
 use super::{
     Answer, Entry, Fault, Key, Native, NativeOptions, NativeRoute, Verb,
     background::Stop,
@@ -17,7 +18,7 @@ use super::{
 use crate::{HandlerError, Request};
 use comandos_core::{
     harness_contract::{
-        DEFAULT_POPUP_TOKENS, DEFAULT_SNOOZE_DELTA_TOKENS, context_monitor_for,
+        DEFAULT_POPUP_TOKENS, DEFAULT_WARN_TOKENS, context_monitor_for,
     },
     json::response_dumps,
     text::shlex_quote,
@@ -47,6 +48,7 @@ use tokio::runtime::Handle;
 pub enum ContextGuardRoute {
     HandoffTerminate,
     ContextSnooze,
+    ContextPrompt,
 }
 
 pub const ROUTES: &[Entry] = &[
@@ -60,6 +62,11 @@ pub const ROUTES: &[Entry] = &[
         key: Key::Path("/api/session/context-snooze"),
         route: NativeRoute::ContextGuard(ContextGuardRoute::ContextSnooze),
     },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/session/context-prompt"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::ContextPrompt),
+    },
 ];
 
 /// Minimum interval between on-poll context checks.
@@ -68,12 +75,35 @@ const POLL_MIN_INTERVAL: Duration = Duration::from_secs(5);
 const MONITOR_INTERVAL: Duration = Duration::from_secs(10);
 /// Tail bytes read from JSONL transcripts to extract the latest turn usage.
 const JSONL_TAIL_BYTES: u64 = 128 * 1024;
-/// Bounds for `deltaTokens` on snooze.
-const MIN_SNOOZE_DELTA: u64 = 1_000;
-const MAX_SNOOZE_DELTA: u64 = 1_000_000;
+/// Threshold above which severity escalates to `critical`.
+pub const CRITICAL_TOKENS: u64 = 250_000;
+/// Number of ignored prompts after which severity escalates to `critical`.
+pub const CRITICAL_IGNORED_COUNT: u32 = 2;
+/// Anti-reflex cooldown in seconds before «Ignorar SOLO este prompt» unlocks.
+pub const IGNORE_COOLDOWN_SECS: u32 = 3;
 
-/// Active context-limit alert for a pane (exposed in `GET /session-feed` under `contextAlerts`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Computes the 1-decimal cost multiplier relative to a 100k baseline (min 1.0×).
+pub fn compute_cost_multiplier(tokens: u64) -> f64 {
+    ((tokens as f64 / 100_000.0).max(1.0) * 10.0).round() / 10.0
+}
+
+/// Classifies context severity:
+/// - `"warn"` for `warn_threshold..popup_threshold` (120k..199k)
+/// - `"critical"` for `>= 250k` or `ignored_count >= 2`
+/// - `"high"` for `200k..249k` with `ignored_count < 2`
+pub fn compute_severity(tokens: u64, popup_threshold: u64, ignored_count: u32) -> &'static str {
+    if tokens < popup_threshold {
+        "warn"
+    } else if tokens >= CRITICAL_TOKENS || ignored_count >= CRITICAL_IGNORED_COUNT {
+        "critical"
+    } else {
+        "high"
+    }
+}
+
+/// Active context-limit alert or preventive warning for a pane
+/// (exposed in `GET /session-feed` under `contextAlerts` and `contextWarnings`).
+#[derive(Debug, Clone, PartialEq)]
 pub struct ContextLimitAlert {
     pub session: String,
     pub pane: String,
@@ -83,6 +113,12 @@ pub struct ContextLimitAlert {
     pub tokens: u64,
     pub threshold: u64,
     pub event_id: String,
+    pub severity: String,
+    pub prompt_seq: u64,
+    pub ignored_count: u32,
+    pub cost_multiplier: f64,
+    pub ignore_cooldown_secs: u32,
+    pub retriggers_next_prompt: bool,
 }
 
 impl ContextLimitAlert {
@@ -96,12 +132,29 @@ impl ContextLimitAlert {
             "tokens": self.tokens,
             "threshold": self.threshold,
             "eventId": self.event_id,
+            "severity": self.severity,
+            "promptSeq": self.prompt_seq,
+            "ignoredCount": self.ignored_count,
+            "costMultiplier": self.cost_multiplier,
+            "ignoreCooldownSecs": self.ignore_cooldown_secs,
+            "retriggersNextPrompt": self.retriggers_next_prompt,
         })
     }
 
     pub fn title(&self) -> String {
-        let k = self.threshold / 1_000;
-        format!("Sesión cara (≥{k}k)")
+        let tok_k = self.tokens / 1_000;
+        if self.severity == "critical" {
+            if self.ignored_count > 0 {
+                format!(
+                    "🔴 COSTO CRÍTICO · {tok_k}k tokens (ignorado {} veces)",
+                    self.ignored_count
+                )
+            } else {
+                format!("🔴 COSTO CRÍTICO · {tok_k}k tokens")
+            }
+        } else {
+            format!("⚠ SESIÓN QUEMANDO CUOTA · {tok_k}k tokens")
+        }
     }
 
     pub fn body(&self) -> String {
@@ -117,12 +170,60 @@ impl ContextLimitAlert {
             format!(" ({})", self.model)
         };
         format!(
-            "{who} lleva {tok_k}k tokens{model_part}. Reinicia limpia con Handoff para ahorrar cuota."
+            "{who}{model_part} reenvía {tok_k}k tokens en cada turno (~{:.1}× más caro). Haz Handoff ahora.",
+            self.cost_multiplier
         )
     }
 }
 
-/// Per-pane context-guard state: snooze thresholds, deduplication, and active alerts.
+/// Per-pane tracked context state for preventive warnings (`>=120k`) and
+/// per-prompt incisive re-triggers (`>=200k`).
+#[derive(Debug, Clone)]
+struct PaneRecord {
+    session: String,
+    pane: String,
+    project: String,
+    harness: String,
+    model: String,
+    tokens: u64,
+    warn_threshold: u64,
+    popup_threshold: u64,
+    prompt_seq: u64,
+    ignored_prompt_seq: u64,
+    alerted_prompt_seq: u64,
+    ignored_count: u32,
+    active_alert: Option<ContextLimitAlert>,
+}
+
+impl PaneRecord {
+    fn build_alert(&self, seq: u64) -> ContextLimitAlert {
+        let severity = compute_severity(self.tokens, self.popup_threshold, self.ignored_count);
+        let event_id = format!("ctx-{}-{}-p{seq}", self.session, self.pane);
+        ContextLimitAlert {
+            session: self.session.clone(),
+            pane: self.pane.clone(),
+            project: if self.project.is_empty() {
+                self.session.clone()
+            } else {
+                self.project.clone()
+            },
+            harness: self.harness.clone(),
+            model: self.model.clone(),
+            tokens: self.tokens,
+            threshold: self.popup_threshold,
+            event_id,
+            severity: severity.to_owned(),
+            prompt_seq: seq,
+            ignored_count: self.ignored_count,
+            cost_multiplier: compute_cost_multiplier(self.tokens),
+            ignore_cooldown_secs: IGNORE_COOLDOWN_SECS,
+            retriggers_next_prompt: true,
+        }
+    }
+}
+
+/// Per-pane context-guard state: 1-prompt ignore tracking, per-prompt re-trigger,
+/// active popups (`>= 200k`), and preventive warnings (`>= 120k`).
 #[derive(Debug, Default)]
 pub struct ContextGuardState {
     inner: Mutex<GuardInner>,
@@ -130,64 +231,86 @@ pub struct ContextGuardState {
 
 #[derive(Debug, Default)]
 struct GuardInner {
-    snoozed_until: HashMap<(String, String), u64>,
-    last_tokens: HashMap<(String, String), u64>,
-    alerted_threshold: HashMap<(String, String), u64>,
-    active_alerts: HashMap<(String, String), ContextLimitAlert>,
+    panes: HashMap<(String, String), PaneRecord>,
     last_poll: Option<Instant>,
 }
 
 impl ContextGuardState {
-    /// Returns the effective threshold for `(session, pane)`.
-    pub fn effective_threshold(&self, session: &str, pane: &str, base: u64) -> u64 {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let key = (session.to_owned(), pane.to_owned());
-        inner
-            .snoozed_until
-            .get(&key)
-            .copied()
-            .unwrap_or(base)
-            .max(base)
-    }
-
-    /// Snoozes alerts for `(session, pane)` by `delta_tokens` above the higher of
-    /// its current threshold and its last observed token count.
-    pub fn snooze(
-        &self,
-        session: &str,
-        pane: &str,
-        base_threshold: u64,
-        delta_tokens: u64,
-    ) -> u64 {
+    /// Ignores the active popup for the CURRENT prompt ONLY (`mode: "this_prompt"`).
+    /// Increments `ignored_count`, hides the active popup for `current_prompt_seq`,
+    /// and leaves the pane visible in `contextWarnings` (red banner until next prompt).
+    /// Returns `(prompt_seq, ignored_count)`.
+    pub fn ignore_this_prompt(&self, session: &str, pane: &str) -> (u64, u32) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let key = (session.to_owned(), pane.to_owned());
-        let current_threshold = inner
-            .snoozed_until
-            .get(&key)
-            .copied()
-            .unwrap_or(base_threshold)
-            .max(base_threshold);
-        let observed = inner.last_tokens.get(&key).copied().unwrap_or(0);
-        let anchor = current_threshold.max(observed);
-        let next = anchor.saturating_add(delta_tokens);
-        inner.snoozed_until.insert(key.clone(), next);
-        inner.active_alerts.remove(&key);
-        next
+        let rec = inner.panes.entry(key).or_insert_with(|| PaneRecord {
+            session: session.to_owned(),
+            pane: pane.to_owned(),
+            project: session.to_owned(),
+            harness: String::new(),
+            model: String::new(),
+            tokens: 0,
+            warn_threshold: DEFAULT_WARN_TOKENS,
+            popup_threshold: DEFAULT_POPUP_TOKENS,
+            prompt_seq: 1,
+            ignored_prompt_seq: 0,
+            alerted_prompt_seq: 0,
+            ignored_count: 0,
+            active_alert: None,
+        });
+        let seq = rec.prompt_seq.max(1);
+        rec.prompt_seq = seq;
+        rec.ignored_prompt_seq = seq;
+        rec.ignored_count = rec.ignored_count.saturating_add(1);
+        rec.active_alert = None;
+        (seq, rec.ignored_count)
     }
 
-    /// Clears all alert and snooze state for `(session, pane)` (e.g. after handoff/restart).
+    /// Called whenever the user submits a new prompt to `(session, pane)` (via Web/APK
+    /// `/send` or `/session/message`, or terminal hook `POST /api/session/context-prompt`).
+    /// Bumps `prompt_seq` and, if the pane is `>= popup_threshold`, immediately emits a
+    /// fresh `ContextLimitAlert` with a brand-new `eventId` (`ctx-{session}-{pane}-p{prompt_seq}`).
+    ///
+    /// If `pane` is not an exact `%N` id (e.g. session-wide `/send`), triggers every
+    /// tracked pane in `session` that is currently `>= popup_threshold`.
+    pub fn on_user_prompt(&self, session: &str, pane: &str) -> Vec<ContextLimitAlert> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let exact_pane = pane.starts_with('%');
+        let mut emitted = Vec::new();
+        for ((s, p), rec) in inner.panes.iter_mut() {
+            if s != session {
+                continue;
+            }
+            if exact_pane && p != pane {
+                continue;
+            }
+            let next_seq = rec.prompt_seq.max(rec.ignored_prompt_seq).saturating_add(1);
+            rec.prompt_seq = next_seq;
+            if rec.tokens >= rec.popup_threshold {
+                let alert = rec.build_alert(next_seq);
+                rec.alerted_prompt_seq = next_seq;
+                rec.active_alert = Some(alert.clone());
+                emitted.push(alert);
+            }
+        }
+        emitted
+    }
+
+    /// Clears all alert and ignore state for `(session, pane)` (e.g. after handoff/restart).
     pub fn clear_pane(&self, session: &str, pane: &str) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let key = (session.to_owned(), pane.to_owned());
-        inner.snoozed_until.remove(&key);
-        inner.last_tokens.remove(&key);
-        inner.alerted_threshold.remove(&key);
-        inner.active_alerts.remove(&key);
+        inner.panes.remove(&key);
     }
 
-    /// Evaluates one pane's token count against its threshold.
-    /// Returns `Some(alert)` ONLY when a notification should be newly emitted
-    /// (first crossing of the current effective threshold).
+    /// Evaluates one pane's token count against its `warn_threshold` (`120k`) and
+    /// `popup_threshold` (`200k`).
+    ///
+    /// Returns `Some(alert)` whenever a popup should be newly emitted:
+    /// - first time crossing `popup_threshold`, OR
+    /// - after a 1-prompt ignore when a new turn advances `tokens` (universal 10s fallback
+    ///   for CLIs without prompt hooks), OR
+    /// - after `on_user_prompt` bumped `prompt_seq > alerted_prompt_seq`.
     #[allow(clippy::too_many_arguments)]
     pub fn observe_pane(
         &self,
@@ -199,75 +322,147 @@ impl ContextGuardState {
         tokens: u64,
         base_threshold: u64,
     ) -> Option<ContextLimitAlert> {
+        self.observe_pane_with_warn(
+            session,
+            pane,
+            project,
+            harness,
+            model,
+            tokens,
+            DEFAULT_WARN_TOKENS.min(base_threshold),
+            base_threshold,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_pane_with_warn(
+        &self,
+        session: &str,
+        pane: &str,
+        project: &str,
+        harness: &str,
+        model: &str,
+        tokens: u64,
+        warn_threshold: u64,
+        popup_threshold: u64,
+    ) -> Option<ContextLimitAlert> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let key = (session.to_owned(), pane.to_owned());
-        inner.last_tokens.insert(key.clone(), tokens);
-        let threshold = inner
-            .snoozed_until
-            .get(&key)
-            .copied()
-            .unwrap_or(base_threshold)
-            .max(base_threshold);
-        if tokens < threshold {
-            inner.active_alerts.remove(&key);
-            return None;
-        }
-        let already = inner.alerted_threshold.get(&key).copied();
-        let existing_event_id = inner
-            .active_alerts
-            .get(&key)
-            .map(|a| a.event_id.clone())
-            .unwrap_or_default();
-        let alert = ContextLimitAlert {
+        let clean_project = if project.is_empty() {
+            session.to_owned()
+        } else {
+            project.to_owned()
+        };
+        let rec = inner.panes.entry(key).or_insert_with(|| PaneRecord {
             session: session.to_owned(),
             pane: pane.to_owned(),
-            project: if project.is_empty() {
-                session.to_owned()
-            } else {
-                project.to_owned()
-            },
+            project: clean_project.clone(),
             harness: harness.to_owned(),
             model: model.to_owned(),
-            tokens,
-            threshold,
-            event_id: existing_event_id,
-        };
-        if already == Some(threshold) {
-            // Keep active alert tokens updated if still visible, without re-emitting.
-            if let Some(active) = inner.active_alerts.get_mut(&key) {
-                active.tokens = tokens;
+            tokens: 0,
+            warn_threshold,
+            popup_threshold,
+            prompt_seq: 0,
+            ignored_prompt_seq: 0,
+            alerted_prompt_seq: 0,
+            ignored_count: 0,
+            active_alert: None,
+        });
+        let prev_tokens = rec.tokens;
+        rec.project = clean_project;
+        if !harness.is_empty() {
+            rec.harness = harness.to_owned();
+        }
+        if !model.is_empty() {
+            rec.model = model.to_owned();
+        }
+        rec.warn_threshold = warn_threshold;
+        rec.popup_threshold = popup_threshold;
+        rec.tokens = tokens;
+
+        if tokens < popup_threshold {
+            rec.active_alert = None;
+            if tokens < warn_threshold {
+                rec.prompt_seq = 0;
+                rec.ignored_prompt_seq = 0;
+                rec.alerted_prompt_seq = 0;
+                rec.ignored_count = 0;
             }
             return None;
         }
-        inner.alerted_threshold.insert(key.clone(), threshold);
-        inner.active_alerts.insert(key, alert.clone());
-        Some(alert)
-    }
 
-    /// Records the emitted `eventId` onto an active alert.
-    pub fn set_event_id(&self, session: &str, pane: &str, event_id: String) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let key = (session.to_owned(), pane.to_owned());
-        if let Some(alert) = inner.active_alerts.get_mut(&key) {
-            alert.event_id = event_id;
+        // Pane is >= popup_threshold (200k).
+        if rec.prompt_seq == 0 {
+            rec.prompt_seq = 1;
+        } else if rec.ignored_prompt_seq >= rec.prompt_seq
+            && prev_tokens >= popup_threshold
+            && tokens != prev_tokens
+        {
+            // Universal 10s fallback: transcript token signature advanced while >=200k
+            // after an ignore -> bump prompt_seq automatically!
+            rec.prompt_seq = rec.prompt_seq.saturating_add(1);
         }
+
+        // Still ignored for this prompt? Keep active_alert cleared (banner remains in contextWarnings).
+        if rec.prompt_seq <= rec.ignored_prompt_seq {
+            rec.active_alert = None;
+            return None;
+        }
+
+        // Already emitted for this prompt_seq? Refresh tokens/multiplier in place without re-emitting.
+        if rec.alerted_prompt_seq == rec.prompt_seq {
+            if let Some(active) = rec.active_alert.as_mut() {
+                active.tokens = tokens;
+                active.cost_multiplier = compute_cost_multiplier(tokens);
+                active.severity =
+                    compute_severity(tokens, popup_threshold, rec.ignored_count).to_owned();
+                active.ignored_count = rec.ignored_count;
+            }
+            return None;
+        }
+
+        let seq = rec.prompt_seq;
+        let alert = rec.build_alert(seq);
+        rec.alerted_prompt_seq = seq;
+        rec.active_alert = Some(alert.clone());
+        Some(alert)
     }
 
     /// Removes dead panes so memory stays bounded.
     pub fn prune(&self, live: &BTreeSet<(String, String)>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.snoozed_until.retain(|k, _| live.contains(k));
-        inner.last_tokens.retain(|k, _| live.contains(k));
-        inner.alerted_threshold.retain(|k, _| live.contains(k));
-        inner.active_alerts.retain(|k, _| live.contains(k));
+        inner.panes.retain(|k, _| live.contains(k));
     }
 
-    /// Active context alerts sorted by `(session, pane)` for `GET /session-feed`.
+    /// Active context popup alerts (`>= 200k`, not ignored for current prompt) sorted by `(session, pane)`.
     pub fn active_alerts_json(&self) -> Vec<Value> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut alerts: Vec<&ContextLimitAlert> = inner.active_alerts.values().collect();
+        let mut alerts: Vec<&ContextLimitAlert> = inner
+            .panes
+            .values()
+            .filter_map(|r| r.active_alert.as_ref())
+            .collect();
         alerts.sort_by(|a, b| a.session.cmp(&b.session).then(a.pane.cmp(&b.pane)));
         alerts.into_iter().map(ContextLimitAlert::to_json).collect()
+    }
+
+    /// Preventive context warnings (`>= 120k` amber, OR `>= 200k` red even after 1-prompt ignore)
+    /// sorted by urgency (highest tokens first, then `(session, pane)`) for `GET /session-feed`.
+    pub fn active_warnings_json(&self) -> Vec<Value> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut warnings: Vec<ContextLimitAlert> = inner
+            .panes
+            .values()
+            .filter(|r| r.tokens >= r.warn_threshold)
+            .map(|r| r.build_alert(r.prompt_seq))
+            .collect();
+        warnings.sort_by(|a, b| {
+            b.tokens
+                .cmp(&a.tokens)
+                .then(a.session.cmp(&b.session))
+                .then(a.pane.cmp(&b.pane))
+        });
+        warnings.into_iter().map(|w| w.to_json()).collect()
     }
 
     /// Returns true if enough time passed since the last poll, updating the timestamp.
@@ -531,15 +726,11 @@ fn read_opencode_tokens(db: &Path, session: &str) -> Option<u64> {
 // ---------------------------------------------------------------------------
 
 /// Emits a `context_limit` alert to BOTH `app-state` (`GET /notices`) and `cc-notifyd`
-/// (`POST /notify` with `kind: "context_limit"`).
+/// (`POST /notify` with `kind: "context_limit"` and full severity/progress/cooldown metadata).
 pub async fn emit_context_limit_alert(native: &Native, alert: &ContextLimitAlert) {
     let title = alert.title();
     let body = alert.body();
-    let source_event_id = format!(
-        "context_limit:{}:{}:{}",
-        alert.session, alert.pane, alert.threshold
-    );
-    if let Some(event_id) = pane_models::notice_emit_for_pane(
+    let _ = pane_models::notice_emit_for_pane(
         native,
         "context_limit",
         &title,
@@ -547,14 +738,9 @@ pub async fn emit_context_limit_alert(native: &Native, alert: &ContextLimitAlert
         Some(&alert.project),
         Some(&alert.session),
         Some(&alert.pane),
-        Some(&source_event_id),
+        Some(&alert.event_id),
     )
-    .await
-    {
-        native
-            .context_guard
-            .set_event_id(&alert.session, &alert.pane, event_id);
-    }
+    .await;
 
     let payload = json!({
         "title": title,
@@ -565,10 +751,34 @@ pub async fn emit_context_limit_alert(native: &Native, alert: &ContextLimitAlert
         "options": "",
         "full": body,
         "pane": alert.pane,
+        "eventId": alert.event_id,
+        "severity": alert.severity,
+        "tokens": alert.tokens,
+        "threshold": alert.threshold,
+        "promptSeq": alert.prompt_seq,
+        "ignoredCount": alert.ignored_count,
+        "costMultiplier": alert.cost_multiplier,
+        "ignoreCooldownSecs": alert.ignore_cooldown_secs,
+        "retriggersNextPrompt": alert.retriggers_next_prompt,
     });
     if let Ok(serialized) = response_dumps(&payload) {
         native.options().notifyd.post(serialized).await;
     }
+}
+
+/// Handles a newly submitted user prompt for `(session, pane)` (from Web/APK `/send`,
+/// `/session/message`, or terminal hook `POST /api/session/context-prompt`).
+/// Re-emits a fresh `context_limit` alert immediately if the pane is `>= 200k`.
+pub async fn on_user_prompt_event(
+    native: &Native,
+    session: &str,
+    pane: &str,
+) -> Vec<ContextLimitAlert> {
+    let alerts = native.context_guard.on_user_prompt(session, pane);
+    for alert in &alerts {
+        emit_context_limit_alert(native, alert).await;
+    }
+    alerts
 }
 
 /// Evaluates a batch of live pane cards (from `/state`) and emits `context_limit`
@@ -610,16 +820,28 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
                 .unwrap_or("")
                 .to_owned(),
             contract.source,
+            contract.warn_tokens,
             contract.popup_tokens,
             item.clone(),
         ));
     }
     native.context_guard.prune(&live);
 
-    let measured: Vec<(String, String, String, String, String, u64, u64)> =
+    let measured: Vec<(String, String, String, String, String, u64, u64, u64)> =
         tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
-            for (session, pane, project, harness, model, source, popup_tokens, card) in candidates {
+            for (
+                session,
+                pane,
+                project,
+                harness,
+                model,
+                source,
+                warn_tokens,
+                popup_tokens,
+                card,
+            ) in candidates
+            {
                 // Allow a direct numeric `contextTokens` field on card if already computed.
                 let tokens = card
                     .get("contextTokens")
@@ -628,7 +850,16 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
                         read_pane_context_tokens(&home, &proc_root, &harness, &source, &card)
                     });
                 if let Some(tokens) = tokens {
-                    out.push((session, pane, project, harness, model, tokens, popup_tokens));
+                    out.push((
+                        session,
+                        pane,
+                        project,
+                        harness,
+                        model,
+                        tokens,
+                        warn_tokens,
+                        popup_tokens,
+                    ));
                 }
             }
             out
@@ -636,14 +867,15 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
         .await
         .unwrap_or_default();
 
-    for (session, pane, project, harness, model, tokens, popup_tokens) in measured {
-        if let Some(alert) = native.context_guard.observe_pane(
+    for (session, pane, project, harness, model, tokens, warn_tokens, popup_tokens) in measured {
+        if let Some(alert) = native.context_guard.observe_pane_with_warn(
             &session,
             &pane,
             &project,
             &harness,
             &model,
             tokens,
+            warn_tokens,
             popup_tokens,
         ) {
             emit_context_limit_alert(native, &alert).await;
@@ -707,6 +939,7 @@ pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Re
     match route {
         ContextGuardRoute::HandoffTerminate => handoff_terminate(native, request).await,
         ContextGuardRoute::ContextSnooze => context_snooze(native, request).await,
+        ContextGuardRoute::ContextPrompt => context_prompt(native, request).await,
     }
 }
 
@@ -728,21 +961,49 @@ async fn context_snooze(native: &Native, request: &Request) -> Answer {
             &json!({"ok": false, "error": "sesión y pane exactos requeridos"}),
         );
     }
-    let delta = data
-        .get("deltaTokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_SNOOZE_DELTA_TOKENS)
-        .clamp(MIN_SNOOZE_DELTA, MAX_SNOOZE_DELTA);
-    let next = native
-        .context_guard
-        .snooze(&session, &pane, DEFAULT_POPUP_TOKENS, delta);
+    let (prompt_seq, ignored_count) = native.context_guard.ignore_this_prompt(&session, &pane);
     reply(
         StatusCode::OK,
         &json!({
             "ok": true,
             "session": session,
             "pane": pane,
-            "nextThreshold": next,
+            "mode": "this_prompt",
+            "promptSeq": prompt_seq,
+            "ignoredCount": ignored_count,
+            "retriggersNextPrompt": true,
+        }),
+    )
+}
+
+async fn context_prompt(native: &Native, request: &Request) -> Answer {
+    let data = light::data(request)?;
+    let session = data
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let pane = data
+        .get("pane")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if !py::is_session(&session) || py::is_pane(&pane) != Some(true) {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "sesión y pane exactos requeridos"}),
+        );
+    }
+    let emitted = on_user_prompt_event(native, &session, &pane).await;
+    let first_id = emitted.first().map(|a| a.event_id.as_str()).unwrap_or("");
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "session": session,
+            "pane": pane,
+            "retriggered": !emitted.is_empty(),
+            "eventId": first_id,
         }),
     )
 }
@@ -1141,45 +1402,88 @@ mod tests {
     }
 
     #[test]
-    fn context_guard_state_alert_snooze_and_retrigger() {
+    fn context_guard_state_per_prompt_ignore_retrigger_and_preventive_warnings() {
         let state = ContextGuardState::default();
-        // Below 200k -> no alert
+        // Below 120k -> no alert, no warning
         assert!(
             state
-                .observe_pane("proj", "%1", "Proj", "claude", "opus", 199_999, 200_000)
+                .observe_pane("proj", "%1", "Proj", "claude", "opus", 119_999, 200_000)
                 .is_none()
         );
-        // Crossing 200k -> emits once
+        assert!(state.active_alerts_json().is_empty());
+        assert!(state.active_warnings_json().is_empty());
+
+        // 120k..199k -> preventive amber warning only, no popup
+        assert!(
+            state
+                .observe_pane("proj", "%1", "Proj", "claude", "opus", 145_000, 200_000)
+                .is_none()
+        );
+        assert!(state.active_alerts_json().is_empty());
+        let warns = state.active_warnings_json();
+        assert_eq!(warns.len(), 1);
+        assert_eq!(warns[0]["severity"], "warn");
+        assert_eq!(warns[0]["costMultiplier"], 1.5);
+
+        // Crossing 200k -> emits p1 (high)
         let first = state
-            .observe_pane("proj", "%1", "Proj", "claude", "opus", 205_000, 200_000)
+            .observe_pane("proj", "%1", "Proj", "claude", "opus", 210_000, 200_000)
             .expect("should alert on crossing 200k");
-        assert_eq!(first.tokens, 205_000);
+        assert_eq!(first.tokens, 210_000);
         assert_eq!(first.threshold, 200_000);
+        assert_eq!(first.prompt_seq, 1);
+        assert_eq!(first.ignored_count, 0);
+        assert_eq!(first.severity, "high");
+        assert_eq!(first.cost_multiplier, 2.1);
+        assert_eq!(first.ignore_cooldown_secs, 3);
+        assert!(first.retriggers_next_prompt);
+        assert_eq!(first.event_id, "ctx-proj-%1-p1");
+        assert!(first.title().contains("SESIÓN QUEMANDO CUOTA"));
+        assert!(first.body().contains("~2.1× más caro"));
         assert_eq!(state.active_alerts_json().len(), 1);
 
-        // Same threshold again -> deduped (no repeat emit)
+        // Same prompt while popup is open -> deduped (updates tokens in place)
         assert!(
             state
-                .observe_pane("proj", "%1", "Proj", "claude", "opus", 210_000, 200_000)
+                .observe_pane("proj", "%1", "Proj", "claude", "opus", 212_000, 200_000)
                 .is_none()
         );
 
-        // Snooze +50k -> next threshold is max(200k, 210k) + 50k = 260k, active alert cleared
-        let next = state.snooze("proj", "%1", 200_000, 50_000);
-        assert_eq!(next, 260_000);
+        // 1-prompt ignore -> hides active popup for p1, keeps red warning in contextWarnings!
+        let (seq, ignored) = state.ignore_this_prompt("proj", "%1");
+        assert_eq!((seq, ignored), (1, 1));
         assert!(state.active_alerts_json().is_empty());
+        let warns_after_ignore = state.active_warnings_json();
+        assert_eq!(warns_after_ignore.len(), 1);
+        assert_eq!(warns_after_ignore[0]["severity"], "high");
+        assert_eq!(warns_after_ignore[0]["ignoredCount"], 1);
 
-        // Below 260k -> still quiet
-        assert!(
-            state
-                .observe_pane("proj", "%1", "Proj", "claude", "opus", 259_000, 200_000)
-                .is_none()
-        );
-        // Crossing 260k -> emits again
-        let second = state
-            .observe_pane("proj", "%1", "Proj", "claude", "opus", 262_000, 200_000)
-            .expect("should alert after snoozed threshold");
-        assert_eq!(second.threshold, 260_000);
+        // Next user prompt -> IMMEDIATELY re-triggers p2 with fresh eventId and ignoredCount=1!
+        let retriggered = state.on_user_prompt("proj", "%1");
+        assert_eq!(retriggered.len(), 1);
+        let p2 = &retriggered[0];
+        assert_eq!(p2.prompt_seq, 2);
+        assert_eq!(p2.ignored_count, 1);
+        assert_eq!(p2.severity, "high");
+        assert_eq!(p2.event_id, "ctx-proj-%1-p2");
+        assert_eq!(state.active_alerts_json().len(), 1);
+
+        // 2nd ignore -> ignoredCount = 2 -> escalates warning & next prompt to critical!
+        let (seq2, ignored2) = state.ignore_this_prompt("proj", "%1");
+        assert_eq!((seq2, ignored2), (2, 2));
+        assert!(state.active_alerts_json().is_empty());
+        assert_eq!(state.active_warnings_json()[0]["severity"], "critical");
+
+        // Universal 10s fallback: token change while >=200k after ignore bumps prompt_seq to p3!
+        let p3 = state
+            .observe_pane("proj", "%1", "Proj", "claude", "opus", 220_000, 200_000)
+            .expect("should re-trigger automatically when transcript advances after ignore");
+        assert_eq!(p3.prompt_seq, 3);
+        assert_eq!(p3.ignored_count, 2);
+        assert_eq!(p3.severity, "critical");
+        assert_eq!(p3.event_id, "ctx-proj-%1-p3");
+        assert!(p3.title().contains("COSTO CRÍTICO"));
+        assert!(p3.title().contains("ignorado 2 veces"));
     }
 
     #[tokio::test]
@@ -1221,19 +1525,25 @@ mod tests {
 
         evaluate_cards(&native, &cards, &registry).await;
 
-        // 1. cc-notifyd received kind="context_limit"
+        // 1. cc-notifyd received kind="context_limit" with rich metadata
         let posts = spy.take();
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0]["kind"], "context_limit");
         assert_eq!(posts[0]["session"], "demo-app");
         assert_eq!(posts[0]["pane"], "%42");
+        assert_eq!(posts[0]["eventId"], "ctx-demo-app-%42-p1");
+        assert_eq!(posts[0]["severity"], "high");
+        assert_eq!(posts[0]["tokens"], 215_000);
 
         // 2. active_alerts populated for web/mobile feed
         let active = native.context_guard.active_alerts_json();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0]["tokens"], 215_000);
         assert_eq!(active[0]["threshold"], 200_000);
-        assert!(!active[0]["eventId"].as_str().unwrap_or("").is_empty());
+        assert_eq!(active[0]["eventId"], "ctx-demo-app-%42-p1");
+        assert_eq!(active[0]["severity"], "high");
+        assert_eq!(active[0]["promptSeq"], 1);
+        assert_eq!(active[0]["ignoreCooldownSecs"], 3);
 
         // 3. app-state received the context_limit event
         let count: i64 = match native
@@ -1253,10 +1563,10 @@ mod tests {
         };
         assert_eq!(count, 1);
 
-        // 4. Snooze via POST /api/session/context-snooze clears active alert
+        // 4. Ignore 1 prompt via POST /api/session/context-snooze clears active alert but keeps contextWarnings
         let snooze_req = test_post(
             "/api/session/context-snooze",
-            json!({"session": "demo-app", "pane": "%42", "deltaTokens": 50000}),
+            json!({"session": "demo-app", "pane": "%42", "mode": "this_prompt"}),
         );
         let snooze_reply = match answer(&native, ContextGuardRoute::ContextSnooze, &snooze_req).await
         {
@@ -1265,6 +1575,26 @@ mod tests {
         };
         assert_eq!(snooze_reply.status, StatusCode::OK);
         assert!(native.context_guard.active_alerts_json().is_empty());
+        assert_eq!(native.context_guard.active_warnings_json().len(), 1);
+
+        // 5. Next prompt via POST /api/session/context-prompt IMMEDIATELY re-emits p2 to notifyd + feed!
+        let prompt_req = test_post(
+            "/api/session/context-prompt",
+            json!({"session": "demo-app", "pane": "%42"}),
+        );
+        let prompt_reply = match answer(&native, ContextGuardRoute::ContextPrompt, &prompt_req).await
+        {
+            Ok(r) => r,
+            Err(_) => panic!("context-prompt failed"),
+        };
+        assert_eq!(prompt_reply.status, StatusCode::OK);
+        let posts2 = spy.take();
+        assert_eq!(posts2.len(), 2);
+        assert_eq!(posts2[1]["eventId"], "ctx-demo-app-%42-p2");
+        assert_eq!(posts2[1]["ignoredCount"], 1);
+        let active2 = native.context_guard.active_alerts_json();
+        assert_eq!(active2.len(), 1);
+        assert_eq!(active2[0]["eventId"], "ctx-demo-app-%42-p2");
 
         native.shutdown().await;
         let _ = fs::remove_dir_all(&dir);

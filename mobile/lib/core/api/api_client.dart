@@ -273,17 +273,17 @@ class ComandosApi {
     return r.map;
   }
 
-  /// `POST /api/session/context-snooze`: raises the context-limit alert
-  /// threshold for this pane by [deltaTokens] (default +50k).
+  /// `POST /api/session/context-snooze`: ignores the context-limit popup for
+  /// THIS prompt only (`mode: 'this_prompt'`). The popup returns on the next prompt.
   Future<Map<String, Object?>> contextSnooze({
     required String session,
     required String pane,
-    int deltaTokens = 50000,
+    String mode = 'this_prompt',
   }) async {
     final ApiResponse r = await requestOk(
       'POST',
       '/api/session/context-snooze',
-      body: <String, Object?>{'session': session, 'pane': pane, 'deltaTokens': deltaTokens},
+      body: <String, Object?>{'session': session, 'pane': pane, 'mode': mode},
     );
     return r.map;
   }

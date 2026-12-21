@@ -32,6 +32,19 @@ emit_context() {
     '{hookSpecificOutput:{hookEventName:$ev,additionalContext:$msg}}'
 }
 
+if [ "$ev" = "UserPromptSubmit" ]; then
+  if [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    sess=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null || true)
+    if [ -n "$sess" ]; then
+      dash_url="${COMANDOS_DASH_URL:-http://127.0.0.1:4777}"
+      (curl -sS -m 1 -X POST "${dash_url%/}/api/session/context-prompt" \
+        -H 'Content-Type: application/json' \
+        -d "$(jq -nc --arg s "$sess" --arg p "$TMUX_PANE" '{session:$s,pane:$p}')" >/dev/null 2>&1 &)
+    fi
+  fi
+  exit 0
+fi
+
 if [ "$ev" = "PreToolUse" ] && [ "$tool" = "Bash" ] && [ -n "$cmd" ]; then
   # Detect standalone sleep >= 3 seconds (integer or float) used for polling.
   if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])sleep[[:space:]]+([3-9]([.][0-9]+)?|[1-9][0-9]+([.][0-9]+)?)([[:space:]]|[;&|]|$)'; then

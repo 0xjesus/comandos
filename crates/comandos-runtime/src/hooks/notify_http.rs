@@ -21,6 +21,8 @@ use std::time::Duration;
 /// Nombre interno del subcomando del proceso de entrega.
 pub const WORKER: &str = "__deliver";
 const DEFAULT_NOTIFYD: &str = "http://127.0.0.1:4778";
+const DEFAULT_DASH: &str = "http://127.0.0.1:4777";
+const CONTEXT_PROMPT_TIMEOUT: Duration = Duration::from_millis(400);
 
 /// Voz (`speak`) o chime (`sound`) ya decididos por el hook.
 pub struct Voice {
@@ -52,6 +54,9 @@ pub struct Job {
     pub volume: u32,
     pub voice: Option<Voice>,
     pub desktop: Option<Desktop>,
+    /// Notificación ligera `POST /api/session/context-prompt` al tablero local
+    /// cuando el usuario envía un prompt desde terminal (best-effort, sin bloquear).
+    pub context_prompt: Option<(String, String)>,
 }
 
 /// Lanza el proceso de entrega sin esperarlo; si nada que entregar, no lanza nada.
@@ -64,8 +69,9 @@ pub fn spawn(job: Job) {
         volume,
         voice,
         desktop,
+        context_prompt,
     } = job;
-    if usage.is_empty() && voice.is_none() && desktop.is_none() {
+    if usage.is_empty() && voice.is_none() && desktop.is_none() && context_prompt.is_none() {
         return;
     }
     let job = json!({
@@ -79,6 +85,7 @@ pub fn spawn(job: Job) {
             "sound": v.sound.as_deref().map(b64),
         })),
         "desktop": desktop.map(|d| json!({"payload": d.payload, "osa": b64(&d.osa_script)})),
+        "contextPrompt": context_prompt.map(|(session, pane)| json!({"session": session, "pane": pane})),
     });
     let Some(exe) = worker_exe() else {
         return;
@@ -120,7 +127,22 @@ pub fn worker_main() -> i32 {
     let desktop = job["desktop"].clone();
     let home = PathBuf::from(OsString::from_vec(unb64(&job["home"]).unwrap_or_default()));
     let usage = job["usage"].as_array().cloned().unwrap_or_default();
+    let ctx_prompt = job["contextPrompt"].clone();
     let usage_thread = std::thread::spawn(move || super::usage_hook::apply(&home, &usage));
+    let ctx_thread = std::thread::spawn(move || {
+        if let (Some(session), Some(pane)) = (
+            ctx_prompt.get("session").and_then(Value::as_str),
+            ctx_prompt.get("pane").and_then(Value::as_str),
+        ) && !session.is_empty()
+            && pane.starts_with('%')
+        {
+            let base = std::env::var("COMANDOS_DASH_URL").unwrap_or_else(|_| DEFAULT_DASH.into());
+            if !base.is_empty() {
+                let payload = json!({"session": session, "pane": pane}).to_string();
+                let _ = post_path(&base, "/api/session/context-prompt", payload, CONTEXT_PROMPT_TIMEOUT);
+            }
+        }
+    });
     let voice_thread = std::thread::spawn(move || {
         if voice.is_object() {
             run_voice(&voice, volume);
@@ -138,6 +160,7 @@ pub fn worker_main() -> i32 {
             );
         }
     }
+    let _ = ctx_thread.join();
     let _ = voice_thread.join();
     let _ = usage_thread.join();
     0
@@ -221,6 +244,10 @@ fn play(file: &Path, volume: u32) {
 /// `curl -s -m 2 -X POST <base>/notify -H 'Content-Type: application/json' -d …`:
 /// éxito es completar el intercambio HTTP, sea cual sea el código.
 fn post(base: &str, payload: String) -> bool {
+    post_path(base, "/notify", payload, Duration::from_secs(2))
+}
+
+pub(crate) fn post_path(base: &str, route: &str, payload: String, timeout: Duration) -> bool {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -228,13 +255,13 @@ fn post(base: &str, payload: String) -> bool {
         return false;
     };
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), send(base, payload))
+        tokio::time::timeout(timeout, send_path(base, route, payload))
             .await
             .is_ok_and(|r| r.is_some())
     })
 }
 
-async fn send(base: &str, payload: String) -> Option<()> {
+async fn send_path(base: &str, route: &str, payload: String) -> Option<()> {
     let rest = base.strip_prefix("http://")?;
     let (authority, prefix) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
     let address = if authority.contains(':') {
@@ -247,7 +274,8 @@ async fn send(base: &str, payload: String) -> Option<()> {
         .await
         .ok()?;
     tokio::spawn(connection);
-    let path = format!("/{}/notify", prefix.trim_matches('/')).replace("//", "/");
+    let clean_route = route.trim_start_matches('/');
+    let path = format!("/{}/{clean_route}", prefix.trim_matches('/')).replace("//", "/");
     let request = hyper::Request::post(path)
         .header(hyper::header::HOST, authority)
         .header(hyper::header::CONTENT_TYPE, "application/json")
@@ -256,4 +284,35 @@ async fn send(base: &str, payload: String) -> Option<()> {
     let response = sender.send_request(request).await.ok()?;
     response.into_body().collect().await.ok()?;
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn post_path_sends_context_prompt_payload_and_never_panics() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
+            req
+        });
+        let ok = post_path(
+            &format!("http://127.0.0.1:{port}"),
+            "/api/session/context-prompt",
+            r#"{"session":"demo","pane":"%9"}"#.to_string(),
+            Duration::from_secs(1),
+        );
+        assert!(ok);
+        let req = server.join().unwrap();
+        assert!(req.starts_with("POST /api/session/context-prompt "));
+        assert!(req.contains(r#"{"session":"demo","pane":"%9"}"#));
+    }
 }

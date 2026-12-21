@@ -24,7 +24,8 @@ pub enum Text {
     ContextLimitTag,
     RestartCleanHandoff,
     TerminateHandoff,
-    Snooze50k,
+    IgnoreThisPrompt,
+    IgnoreThisPromptTip,
 }
 
 /// `tr(clave)` (y los literales `"…" if UI_LANG == "es" else "…"`).
@@ -47,15 +48,28 @@ pub fn tr(text: Text, lang: Lang) -> &'static str {
         Text::CloseTip => ("Cerrar (Esc)", "Close (Esc)"),
         Text::ContextLimitTag => ("sesión cara (≥200k)", "expensive session (≥200k)"),
         Text::RestartCleanHandoff => (
-            "Reiniciar limpia con Handoff",
-            "Restart clean with Handoff",
+            "⚡ Reiniciar limpia con Handoff (0k)",
+            "⚡ Restart clean with Handoff (0k)",
         ),
         Text::TerminateHandoff => ("Solo terminar con Handoff", "Terminate only with Handoff"),
-        Text::Snooze50k => ("Posponer +50k", "Snooze +50k"),
+        Text::IgnoreThisPrompt => ("Ignorar SOLO este prompt", "Ignore ONLY this prompt"),
+        Text::IgnoreThisPromptTip => (
+            "Volverá a salir en el siguiente prompt",
+            "Will reappear on your next prompt",
+        ),
     };
     match lang {
         Lang::Es => es,
         Lang::En => en,
+    }
+}
+
+/// Etiqueta del botón «Ignorar SOLO este prompt» durante la cuenta regresiva anti-reflejo.
+pub fn ignore_countdown_label(base: &str, remaining_secs: u32) -> String {
+    if remaining_secs > 0 {
+        format!("{base} ({remaining_secs}s)")
+    } else {
+        base.to_string()
     }
 }
 
@@ -97,6 +111,18 @@ pub struct PopupModel {
     pub kind: String,
     pub waiting: bool,
     pub context_limit: bool,
+    /// `false` en `context_limit`: sin botón `×`, sin Escape, excluido de «Cerrar todas».
+    pub show_close_button: bool,
+    pub title: String,
+    pub event_id: String,
+    pub severity: String,
+    pub critical: bool,
+    pub tokens: u64,
+    pub threshold: u64,
+    pub ignored_count: u32,
+    pub cost_multiplier: f64,
+    pub saturation_fraction: f64,
+    pub ignore_cooldown_secs: u32,
     /// Icono de Lucide y su color; color `None` = viñeta `•` (como el Python).
     pub icon: &'static str,
     pub icon_color: Option<String>,
@@ -121,7 +147,8 @@ pub struct PopupModel {
     pub close_tip: &'static str,
     pub restart_handoff_label: &'static str,
     pub terminate_handoff_label: &'static str,
-    pub snooze_50k_label: &'static str,
+    pub ignore_prompt_label: &'static str,
+    pub ignore_prompt_tip: &'static str,
     /// Los «listo» se cierran solos a los 10 s; los «te espera» y «sesión cara», no.
     pub auto_close: bool,
 }
@@ -160,6 +187,25 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
     };
     let waiting = notice.kind == "waiting";
     let context_limit = notice.kind == "context_limit";
+    let critical = context_limit
+        && (notice.severity == "critical"
+            || notice.tokens >= 250_000
+            || notice.ignored_count >= 2);
+    let severity = if !context_limit {
+        String::new()
+    } else if critical {
+        "critical".to_string()
+    } else {
+        "high".to_string()
+    };
+    let cost_multiplier = f64::from(notice.cost_multiplier_tenths.max(10)) / 10.0;
+    let saturation_fraction = if notice.tokens > 0 {
+        (notice.tokens as f64 / 250_000.0).clamp(0.0, 1.0)
+    } else if context_limit {
+        0.8
+    } else {
+        0.0
+    };
     let (icon, icon_color) = kind_icon(&notice.kind, tokens);
     let text = or(&full, &notice.body);
     let first_line = py_splitlines(text)
@@ -180,6 +226,21 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         kind: notice.kind.clone(),
         waiting,
         context_limit,
+        show_close_button: !context_limit,
+        title: notice.title.clone(),
+        event_id: notice.event_id.clone(),
+        severity,
+        critical,
+        tokens: notice.tokens,
+        threshold: if notice.threshold > 0 {
+            notice.threshold
+        } else {
+            200_000
+        },
+        ignored_count: notice.ignored_count,
+        cost_multiplier,
+        saturation_fraction,
+        ignore_cooldown_secs: notice.ignore_cooldown_secs.max(1),
         icon,
         icon_color,
         kind_tip: tr(
@@ -207,7 +268,8 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         close_tip: tr(Text::CloseTip, lang),
         restart_handoff_label: tr(Text::RestartCleanHandoff, lang),
         terminate_handoff_label: tr(Text::TerminateHandoff, lang),
-        snooze_50k_label: tr(Text::Snooze50k, lang),
+        ignore_prompt_label: tr(Text::IgnoreThisPrompt, lang),
+        ignore_prompt_tip: tr(Text::IgnoreThisPromptTip, lang),
         auto_close: !waiting && !context_limit,
     }
 }
@@ -219,24 +281,60 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn context_limit_popup_model_is_sticky_with_three_handoff_buttons() {
+    fn context_limit_popup_model_is_sticky_without_close_button_and_with_cooldown() {
         let notice = Notice::from_payload(&json!({
-            "title": "Sesión cara (≥200k)",
-            "body": "Proyecto lleva 210k tokens. Reinicia limpia con Handoff.",
+            "title": "⚠ SESIÓN QUEMANDO CUOTA · 215k tokens",
+            "body": "Demo (opus) reenvía 215k tokens en cada turno (~2.2× más caro). Haz Handoff ahora.",
             "session": "demo",
             "kind": "context_limit",
             "project": "Demo",
             "pane": "%12",
+            "eventId": "ctx-demo-%12-p2",
+            "severity": "high",
+            "tokens": 215000,
+            "threshold": 200000,
+            "ignoredCount": 1,
+            "costMultiplier": 2.2,
+            "ignoreCooldownSecs": 3,
         }))
         .unwrap();
         let tk = tokens(&json!({}), &json!("noche")).unwrap();
         let m = popup_model(&notice, Lang::Es, &tk);
         assert!(m.context_limit);
         assert!(!m.auto_close, "context_limit popup must be sticky");
-        assert_eq!(m.icon, "bell");
-        assert_eq!(m.restart_handoff_label, "Reiniciar limpia con Handoff");
+        assert!(!m.show_close_button, "context_limit must NOT have a close × button");
+        assert!(!m.critical);
+        assert_eq!(m.ignored_count, 1);
+        assert_eq!(m.ignore_cooldown_secs, 3);
+        assert_eq!(m.event_id, "ctx-demo-%12-p2");
+        assert_eq!(m.restart_handoff_label, "⚡ Reiniciar limpia con Handoff (0k)");
         assert_eq!(m.terminate_handoff_label, "Solo terminar con Handoff");
-        assert_eq!(m.snooze_50k_label, "Posponer +50k");
+        assert_eq!(m.ignore_prompt_label, "Ignorar SOLO este prompt");
+        assert_eq!(
+            ignore_countdown_label(m.ignore_prompt_label, 3),
+            "Ignorar SOLO este prompt (3s)"
+        );
+        assert_eq!(
+            ignore_countdown_label(m.ignore_prompt_label, 0),
+            "Ignorar SOLO este prompt"
+        );
         assert_eq!(m.key, "demo|%12");
+
+        // Escalation to critical at >=250k or ignoredCount >= 2
+        let crit = Notice::from_payload(&json!({
+            "title": "🔴 COSTO CRÍTICO · 260k tokens (ignorado 2 veces)",
+            "body": "Demo reenvía 260k tokens.",
+            "session": "demo",
+            "kind": "context_limit",
+            "project": "Demo",
+            "pane": "%12",
+            "tokens": 260000,
+            "ignoredCount": 2,
+        }))
+        .unwrap();
+        let mc = popup_model(&crit, Lang::Es, &tk);
+        assert!(mc.critical);
+        assert_eq!(mc.severity, "critical");
+        assert!((mc.saturation_fraction - 1.0).abs() < 1e-6);
     }
 }

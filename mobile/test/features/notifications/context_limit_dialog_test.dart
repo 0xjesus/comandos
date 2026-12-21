@@ -12,7 +12,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
-  test('SessionFeed parses contextAlerts and Notice classifies context_limit', () {
+  test('SessionFeed parses contextAlerts, contextWarnings and tracks key by eventId', () {
     final SessionFeed? feed = SessionFeed.tryParse(<String, Object?>{
       'now': 100.0,
       'sessions': <Object?>[],
@@ -25,7 +25,27 @@ void main() {
           'model': 'claude-opus-5-5',
           'tokens': 215000,
           'threshold': 200000,
-          'eventId': 'context_limit:1:abcd',
+          'eventId': 'ctx-demo-app-%12-p2',
+          'severity': 'high',
+          'promptSeq': 2,
+          'ignoredCount': 1,
+          'costMultiplier': 2.2,
+          'ignoreCooldownSecs': 3,
+          'retriggersNextPrompt': true,
+        },
+      ],
+      'contextWarnings': <Object?>[
+        <String, Object?>{
+          'session': 'warm-app',
+          'pane': '%3',
+          'project': 'WarmApp',
+          'harness': 'codex',
+          'model': 'gpt-5',
+          'tokens': 140000,
+          'threshold': 200000,
+          'eventId': 'ctx-warm-app-%3-p0',
+          'severity': 'warn',
+          'costMultiplier': 1.4,
         },
       ],
     });
@@ -35,10 +55,20 @@ void main() {
     expect(alert.session, 'demo-app');
     expect(alert.pane, '%12');
     expect(alert.tokens, 215000);
-    expect(alert.key, 'demo-app|%12|200000');
+    expect(alert.key, 'ctx-demo-app-%12-p2');
+    expect(alert.severity, 'high');
+    expect(alert.promptSeq, 2);
+    expect(alert.ignoredCount, 1);
+    expect(alert.effectiveMultiplier, 2.2);
+    expect(alert.isCritical, isFalse);
+
+    expect(feed.contextWarnings, hasLength(1));
+    final ContextLimitAlert warn = feed.contextWarnings.first;
+    expect(warn.severity, 'warn');
+    expect(warn.isHighOrCritical, isFalse);
 
     final Notice? notice = Notice.tryParse(<String, Object?>{
-      'eventId': 'context_limit:1:abcd',
+      'eventId': 'ctx-demo-app-%12-p2',
       'sequence': 42,
       'kind': 'context_limit',
       'category': 'usage',
@@ -46,8 +76,8 @@ void main() {
       'project': 'DemoApp',
       'sessionKey': 'demo-app',
       'paneId': '%12',
-      'title': 'Sesión cara (≥200k)',
-      'excerpt': 'DemoApp lleva 215k tokens.',
+      'title': '⚠ SESIÓN QUEMANDO CUOTA · 215k tokens',
+      'excerpt': 'DemoApp reenvía 215k tokens.',
       'occurredAtMs': 1700000000000,
     });
     expect(notice, isNotNull);
@@ -57,67 +87,111 @@ void main() {
     expect(local.title, contains('sesión cara'));
   });
 
-  testWidgets('ContextLimitDialog renders 3 buttons and maps each choice to API calls', (WidgetTester tester) async {
-    final List<(String, Map<String, Object?>)> calls = <(String, Map<String, Object?>)>[];
-    final MockClient client = MockClient((http.Request req) async {
-      calls.add((req.url.path, jsonDecode(req.body) as Map<String, Object?>));
-      return http.Response(jsonEncode(<String, Object?>{'ok': true}), 200);
-    });
-    final ComandosApi api = ComandosApi(
-      const PairedServer(host: '127.0.0.1', port: 4777, token: 'test-token'),
-      client: client,
-    );
-    const ContextLimitAlert alert = ContextLimitAlert(
-      session: 'demo-app',
-      pane: '%12',
-      project: 'DemoApp',
-      harness: 'claude',
-      model: 'claude-opus-5-5',
-      tokens: 215000,
-      threshold: 200000,
-    );
+  testWidgets(
+    'ContextLimitDialog uses PopScope(canPop:false), has no X, enforces 3s cooldown on ignore, and maps API calls',
+    (WidgetTester tester) async {
+      final List<(String, Map<String, Object?>)> calls = <(String, Map<String, Object?>)>[];
+      final MockClient client = MockClient((http.Request req) async {
+        calls.add((req.url.path, jsonDecode(req.body) as Map<String, Object?>));
+        return http.Response(jsonEncode(<String, Object?>{'ok': true}), 200);
+      });
+      final ComandosApi api = ComandosApi(
+        const PairedServer(host: '127.0.0.1', port: 4777, token: 'test-token'),
+        client: client,
+      );
+      const ContextLimitAlert alert = ContextLimitAlert(
+        session: 'demo-app',
+        pane: '%12',
+        project: 'DemoApp',
+        harness: 'claude',
+        model: 'claude-opus-5-5',
+        tokens: 260000,
+        threshold: 200000,
+        eventId: 'ctx-demo-app-%12-p3',
+        severity: 'critical',
+        promptSeq: 3,
+        ignoredCount: 2,
+        costMultiplier: 2.6,
+        ignoreCooldownSecs: 3,
+      );
 
-    Future<ContextLimitChoice?> openAndTap(String key) async {
       ContextLimitChoice? picked;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (BuildContext context) => ElevatedButton(
-              onPressed: () async {
-                picked = await showContextLimitDialog(context, alert: alert);
-              },
-              child: const Text('open'),
+      Future<void> openDialog() async {
+        picked = null;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (BuildContext context) => ElevatedButton(
+                onPressed: () async {
+                  picked = await showContextLimitDialog(context, alert: alert);
+                },
+                child: const Text('open'),
+              ),
             ),
           ),
-        ),
-      );
-      await tester.tap(find.text('open'));
-      await tester.pumpAndSettle();
-      expect(find.text('Sesión cara (≥200k)'), findsOneWidget);
-      expect(find.text('Reiniciar limpia con Handoff'), findsOneWidget);
+        );
+        await tester.tap(find.text('open'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      // 1. Verify PopScope(canPop: false), NO × button, critical badge, ignored pill, progress bar, and 3s cooldown
+      await openDialog();
+      final PopScope scope = tester.widget<PopScope>(find.byType(PopScope));
+      expect(scope.canPop, isFalse);
+      expect(find.byKey(const ValueKey<String>('ctx-limit-close')), findsNothing);
+      expect(find.text('×'), findsNothing);
+      expect(find.text('CRÍTICO'), findsOneWidget);
+      expect(find.text('Ignorado 2 veces'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('ctx-limit-progress')), findsOneWidget);
+      expect(find.textContaining('~2.6×'), findsWidgets);
+      expect(find.text('⚡ Reiniciar limpia con Handoff (0k)'), findsOneWidget);
       expect(find.text('Solo terminar con Handoff'), findsOneWidget);
-      expect(find.text('Posponer +50k'), findsOneWidget);
-      await tester.tap(find.byKey(ValueKey<String>(key)));
+      expect(find.text('Ignorar en 3s…'), findsOneWidget);
+      expect(find.text('Volverá a salir en el siguiente prompt'), findsOneWidget);
+
+      // Tapping ignore during cooldown must NOT dismiss the dialog!
+      await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-ignore')));
+      await tester.pump();
+      expect(picked, isNull);
+      expect(find.byType(ContextLimitDialog), findsOneWidget);
+
+      // Advance 1s -> 2s…; 1s -> 1s…; 1s -> unlocked!
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Ignorar en 2s…'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Ignorar en 1s…'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Ignorar SOLO este prompt'), findsOneWidget);
+
+      // Now tapping ignore works and returns ignoreThisPrompt
+      await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-ignore')));
       await tester.pumpAndSettle();
-      return picked;
-    }
+      expect(picked, ContextLimitChoice.ignoreThisPrompt);
+      await api.contextSnooze(session: alert.session, pane: alert.pane, mode: 'this_prompt');
 
-    expect(await openAndTap('ctx-limit-reopen'), ContextLimitChoice.restartCleanWithHandoff);
-    await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: true);
+      // 2. Reopen action works immediately (no cooldown on primary/secondary actions)
+      await openDialog();
+      await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-reopen')));
+      await tester.pumpAndSettle();
+      expect(picked, ContextLimitChoice.restartCleanWithHandoff);
+      await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: true);
 
-    expect(await openAndTap('ctx-limit-terminate'), ContextLimitChoice.terminateWithHandoff);
-    await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: false);
+      // 3. Terminate action works immediately
+      await openDialog();
+      await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-terminate')));
+      await tester.pumpAndSettle();
+      expect(picked, ContextLimitChoice.terminateWithHandoff);
+      await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: false);
 
-    expect(await openAndTap('ctx-limit-snooze'), ContextLimitChoice.snooze50k);
-    await api.contextSnooze(session: alert.session, pane: alert.pane, deltaTokens: 50000);
-
-    expect(calls, hasLength(3));
-    expect(calls[0].$1, '/api/session/handoff-terminate');
-    expect(calls[0].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'reopen': true});
-    expect(calls[1].$1, '/api/session/handoff-terminate');
-    expect(calls[1].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'reopen': false});
-    expect(calls[2].$1, '/api/session/context-snooze');
-    expect(calls[2].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'deltaTokens': 50000});
-    api.close();
-  });
+      expect(calls, hasLength(3));
+      expect(calls[0].$1, '/api/session/context-snooze');
+      expect(calls[0].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'mode': 'this_prompt'});
+      expect(calls[1].$1, '/api/session/handoff-terminate');
+      expect(calls[1].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'reopen': true});
+      expect(calls[2].$1, '/api/session/handoff-terminate');
+      expect(calls[2].$2, <String, Object?>{'session': 'demo-app', 'pane': '%12', 'reopen': false});
+      api.close();
+    },
+  );
 }

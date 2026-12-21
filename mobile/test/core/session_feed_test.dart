@@ -130,4 +130,28 @@ void main() {
         TranscriptResponse.tryParse(jsonDecode('{"ok":true,"agent":null,"pane":null,"messages":[]}'))!;
     expect(none.agent, isNull);
   });
+
+  test('parses contextAlerts and contextWarnings with severity, promptSeq and eventId key', () {
+    final SessionFeed feed = SessionFeed.tryParse(jsonDecode('''
+{"now": 1000.0,
+ "sessions": [],
+ "contextAlerts": [
+   {"session":"s1","pane":"%9","project":"Demo","harness":"claude","model":"opus",
+    "tokens":230000,"threshold":200000,"eventId":"ctx-s1-%9-p2","severity":"high",
+    "promptSeq":2,"ignoredCount":1,"costMultiplier":2.3,"ignoreCooldownSecs":3,"retriggersNextPrompt":true}
+ ],
+ "contextWarnings": [
+   {"session":"s2","pane":"%4","project":"WarnProj","harness":"codex","model":"gpt",
+    "tokens":155000,"threshold":200000,"eventId":"ctx-s2-%4-p0","severity":"warn",
+    "promptSeq":0,"ignoredCount":0,"costMultiplier":1.6}
+ ]}
+'''))!;
+    expect(feed.contextAlerts, hasLength(1));
+    expect(feed.contextAlerts.single.key, 'ctx-s1-%9-p2');
+    expect(feed.contextAlerts.single.ignoredCount, 1);
+    expect(feed.contextAlerts.single.isCritical, isFalse);
+    expect(feed.contextWarnings, hasLength(1));
+    expect(feed.contextWarnings.single.severity, 'warn');
+    expect(feed.contextWarnings.single.isHighOrCritical, isFalse);
+  });
 }

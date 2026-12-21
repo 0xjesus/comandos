@@ -159,7 +159,8 @@ class SessionSummary {
   }
 }
 
-/// Active ≥200k context-limit alert from `GET /session-feed` (`contextAlerts[]`).
+/// Active ≥200k context-limit alert or ≥120k preventive warning from
+/// `GET /session-feed` (`contextAlerts[]` and `contextWarnings[]`).
 class ContextLimitAlert {
   const ContextLimitAlert({
     required this.session,
@@ -170,6 +171,12 @@ class ContextLimitAlert {
     required this.tokens,
     this.threshold = 200000,
     this.eventId = '',
+    this.severity = 'high',
+    this.promptSeq = 1,
+    this.ignoredCount = 0,
+    this.costMultiplier = 0.0,
+    this.ignoreCooldownSecs = 3,
+    this.retriggersNextPrompt = true,
   });
 
   final String session;
@@ -180,23 +187,65 @@ class ContextLimitAlert {
   final int tokens;
   final int threshold;
   final String eventId;
+  final String severity;
+  final int promptSeq;
+  final int ignoredCount;
+  final double costMultiplier;
+  final int ignoreCooldownSecs;
+  final bool retriggersNextPrompt;
 
-  String get key => '$session|$pane|$threshold';
+  /// Tracked by `eventId` so every new `promptSeq` re-opens the dialog even if
+  /// the previous prompt was ignored.
+  String get key => eventId.isNotEmpty ? eventId : '$session|$pane|p$promptSeq';
+
+  bool get isCritical => severity == 'critical' || tokens >= 250000 || ignoredCount >= 2;
+
+  bool get isHighOrCritical => isCritical || severity == 'high' || tokens >= threshold;
+
+  double get saturationFraction => (tokens / 250000.0).clamp(0.0, 1.0);
+
+  double get effectiveMultiplier {
+    if (costMultiplier >= 1.0) return costMultiplier;
+    final double raw = (tokens / 100000.0).clamp(1.0, 99.0);
+    return (raw * 10).round() / 10.0;
+  }
 
   static ContextLimitAlert? tryParse(Map<String, Object?> m) {
     final String session = readString(m, 'session');
     final String pane = readString(m, 'pane');
     if (session.isEmpty || pane.isEmpty) return null;
     final String project = readString(m, 'project');
+    final int tokens = readInt(m, 'tokens');
+    final int threshold = readInt(m, 'threshold', 200000);
+    final int ignoredCount = readInt(m, 'ignoredCount');
+    final String rawSeverity = readString(m, 'severity');
+    final String severity = rawSeverity.isNotEmpty
+        ? rawSeverity
+        : (tokens < threshold
+            ? 'warn'
+            : (tokens >= 250000 || ignoredCount >= 2 ? 'critical' : 'high'));
+    final double rawMult = readDouble(m, 'costMultiplier');
+    final double mult = rawMult >= 1.0
+        ? rawMult
+        : (((tokens / 100000.0).clamp(1.0, 99.0) * 10).round() / 10.0);
+    final int cooldown = readInt(m, 'ignoreCooldownSecs', 3).clamp(1, 30);
     return ContextLimitAlert(
       session: session,
       pane: pane,
       project: project.isEmpty ? session : project,
       harness: readString(m, 'harness'),
       model: readString(m, 'model'),
-      tokens: readInt(m, 'tokens'),
-      threshold: readInt(m, 'threshold', 200000),
+      tokens: tokens,
+      threshold: threshold,
       eventId: readString(m, 'eventId'),
+      severity: severity,
+      promptSeq: readInt(m, 'promptSeq', 1),
+      ignoredCount: ignoredCount,
+      costMultiplier: mult,
+      ignoreCooldownSecs: cooldown,
+      retriggersNextPrompt: m.containsKey('retriggersNextPrompt')
+          ? readBool(m, 'retriggersNextPrompt')
+          : true,
     );
   }
 }
@@ -207,12 +256,14 @@ class SessionFeed {
     required this.now,
     required this.sessions,
     this.contextAlerts = const <ContextLimitAlert>[],
+    this.contextWarnings = const <ContextLimitAlert>[],
   });
 
   /// Server clock, seconds since epoch. Relative times use it, not the phone's.
   final double now;
   final List<SessionSummary> sessions;
   final List<ContextLimitAlert> contextAlerts;
+  final List<ContextLimitAlert> contextWarnings;
 
   static SessionFeed? tryParse(Object? json) {
     final Map<String, Object?>? m = asMap(json);
@@ -226,6 +277,10 @@ class SessionFeed {
       contextAlerts: <ContextLimitAlert>[
         for (final Map<String, Object?> a in readMapList(m, 'contextAlerts'))
           if (ContextLimitAlert.tryParse(a) case final ContextLimitAlert ca) ca,
+      ],
+      contextWarnings: <ContextLimitAlert>[
+        for (final Map<String, Object?> w in readMapList(m, 'contextWarnings'))
+          if (ContextLimitAlert.tryParse(w) case final ContextLimitAlert cw) cw,
       ],
     );
   }

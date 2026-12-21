@@ -10,7 +10,7 @@ pub enum Lang {
 }
 
 /// Aviso tal como lo recibe el hilo de GTK (`native_notify` del Python).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Notice {
     pub title: String,
     pub body: String,
@@ -20,6 +20,15 @@ pub struct Notice {
     pub options: String,
     pub full: String,
     pub pane: String,
+    pub event_id: String,
+    pub severity: String,
+    pub tokens: u64,
+    pub threshold: u64,
+    pub prompt_seq: u64,
+    pub ignored_count: u32,
+    /// Multiplicador de costo en décimas (p.ej. `21` = `2.1×`) para mantener `Eq`.
+    pub cost_multiplier_tenths: u32,
+    pub ignore_cooldown_secs: u32,
 }
 
 impl Notice {
@@ -35,6 +44,34 @@ impl Notice {
                 None => text,
             }
         };
+        let tokens = object.get("tokens").and_then(Value::as_u64).unwrap_or(0);
+        let threshold = object
+            .get("threshold")
+            .and_then(Value::as_u64)
+            .unwrap_or(200_000);
+        let prompt_seq = object.get("promptSeq").and_then(Value::as_u64).unwrap_or(0);
+        let ignored_count = object
+            .get("ignoredCount")
+            .and_then(Value::as_u64)
+            .map(|n| n.min(u64::from(u32::MAX)) as u32)
+            .unwrap_or(0);
+        let cost_multiplier_tenths = object
+            .get("costMultiplier")
+            .and_then(Value::as_f64)
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| (f * 10.0).round() as u32)
+            .unwrap_or_else(|| {
+                if tokens > 0 {
+                    ((tokens as f64 / 100_000.0).max(1.0) * 10.0).round() as u32
+                } else {
+                    20
+                }
+            });
+        let ignore_cooldown_secs = object
+            .get("ignoreCooldownSecs")
+            .and_then(Value::as_u64)
+            .map(|n| n.clamp(1, 30) as u32)
+            .unwrap_or(3);
         Some(Notice {
             title: field("title", "Claude Code", Some(200)),
             body: field("body", "", Some(400)),
@@ -44,6 +81,14 @@ impl Notice {
             options: field("options", "", Some(600)),
             full: field("full", "", Some(60_000)),
             pane: field("pane", "", Some(10)),
+            event_id: field("eventId", "", Some(120)),
+            severity: field("severity", "", Some(24)),
+            tokens,
+            threshold,
+            prompt_seq,
+            ignored_count,
+            cost_multiplier_tenths,
+            ignore_cooldown_secs,
         })
     }
 

@@ -12,18 +12,18 @@ use crate::dash::{POST_TIMEOUT, PrefsCache, PrefsSource};
 use crate::markup::{Block, LabelText};
 use crate::model::{
     ARROW_CLOSED, ARROW_OPEN, CLOSE_GLYPH, ICON_FALLBACK, ICON_SIZE, PopupModel, Text,
-    close_all_label, icon_svg, popup_model, tr,
+    close_all_label, icon_svg, ignore_countdown_label, popup_model, tr,
 };
 use crate::notice::{Lang, Notice};
 use crate::position::{
     AnchorWriter, Configure, Geometry, anchor_from, clear_all_position, layout, on_configure,
 };
 use crate::stack::{
-    AUTO_CLOSE_SECS, CLEAR_ALL_MIN, PopupMeta, STACK_MAX, WIDTH, evict_candidate, popup_key,
-    valid_pane,
+    AUTO_CLOSE_SECS, CLEAR_ALL_MIN, CONTEXT_LIMIT_WIDTH, PopupMeta, STACK_MAX, WIDTH,
+    evict_candidate, is_closable_by_clear_all, popup_key, valid_pane,
 };
 use crate::sweep::stale_waiting;
-use crate::theme::{build_css, open_button_css};
+use crate::theme::{build_css, context_limit_css, open_button_css};
 use gtk::prelude::*;
 use gtk::{gdk, gdk_pixbuf, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -93,6 +93,7 @@ pub struct Stack {
     next_id: u64,
     clear_all: Option<(gtk::Window, gtk::Button)>,
     css: Option<gtk::CssProvider>,
+    ctx_css: Option<gtk::CssProvider>,
     anchor: Option<(i64, i64)>,
     /// El único escritor de `notifyd-pos.json`.
     anchor_writer: Option<AnchorWriter>,
@@ -115,6 +116,7 @@ pub fn install(ctx: Context, anchor: Option<(i64, i64)>) {
         next_id: 0,
         clear_all: None,
         css: None,
+        ctx_css: None,
         anchor,
         refreshing: Arc::new(AtomicBool::new(false)),
     }));
@@ -198,9 +200,25 @@ fn apply_theme_css(shared: &Shared) {
         }
         stack.css = Some(provider);
     }
-    if let (Some(provider), Some(tokens)) = (&stack.css, tokens) {
-        // Como el `except: pass` del Python: un CSS que no carga no rompe nada.
-        let _ = provider.load_from_data(build_css(&tokens).as_bytes());
+    if stack.ctx_css.is_none() {
+        let provider = gtk::CssProvider::new();
+        if let Some(screen) = gdk::Screen::default() {
+            gtk::StyleContext::add_provider_for_screen(
+                &screen,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+        stack.ctx_css = Some(provider);
+    }
+    if let Some(tokens) = tokens {
+        if let Some(provider) = &stack.css {
+            // Como el `except: pass` del Python: un CSS que no carga no rompe nada.
+            let _ = provider.load_from_data(build_css(&tokens).as_bytes());
+        }
+        if let Some(provider) = &stack.ctx_css {
+            let _ = provider.load_from_data(context_limit_css(&tokens).as_bytes());
+        }
     }
 }
 
@@ -286,7 +304,11 @@ fn sync_clear_all(shared: &Shared, end: (i64, i64), up: bool) {
     let Ok(mut stack) = shared.try_borrow_mut() else {
         return;
     };
-    let n = stack.popups.len();
+    let n = stack
+        .popups
+        .iter()
+        .filter(|p| is_closable_by_clear_all(&p.meta.kind))
+        .count();
     if n < CLEAR_ALL_MIN {
         if let Some((win, _)) = &stack.clear_all {
             win.hide();
@@ -319,9 +341,15 @@ fn sync_clear_all(shared: &Shared, end: (i64, i64), up: bool) {
 }
 
 /// `close_all_popups()`: lo mismo que la ✕ de cada uno.
+/// Excluye los popups `context_limit`: requieren decisión explícita.
 pub fn close_all(shared: &Shared) {
     let ids: Vec<u64> = match shared.try_borrow() {
-        Ok(stack) => stack.popups.iter().map(|p| p.id).collect(),
+        Ok(stack) => stack
+            .popups
+            .iter()
+            .filter(|p| is_closable_by_clear_all(&p.meta.kind))
+            .map(|p| p.id)
+            .collect(),
         Err(_) => return,
     };
     for id in ids {
@@ -584,10 +612,23 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     state.expanded.set(false);
     state.detail.set(expanded || model.context_limit);
 
+    let popup_width = if model.context_limit {
+        CONTEXT_LIMIT_WIDTH
+    } else {
+        WIDTH
+    };
     let win = notice_window();
-    win.set_default_size(WIDTH, -1);
+    win.set_default_size(popup_width, -1);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.style_context().add_class("card");
+    if model.context_limit {
+        card.style_context().add_class("ctx-limit");
+        card.style_context().add_class(if model.critical {
+            "ctx-critical"
+        } else {
+            "ctx-high"
+        });
+    }
 
     // Franja de cabecera tintada por estado: la meta-info vive ARRIBA, separada del texto.
     let hd = gtk::Box::new(gtk::Orientation::Horizontal, 9);
@@ -728,7 +769,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
                 }
                 button.set_label(see_all);
                 if let Some(window) = window.upgrade() {
-                    window.resize(WIDTH, 1);
+                    window.resize(popup_width, 1);
                 }
             }
             with_stack(reposition);
@@ -760,8 +801,42 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     tools.pack_end(&open, false, false, 0);
     content.pack_start(&tools, false, false, 0);
     if model.context_limit {
-        let ctx_actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let ctx_actions = gtk::Box::new(gtk::Orientation::Vertical, 7);
         ctx_actions.set_margin_top(4);
+
+        let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title_lbl = gtk::Label::new(Some(&model.title));
+        title_lbl.set_xalign(0.0);
+        title_lbl.set_line_wrap(true);
+        title_lbl.style_context().add_class("ctx-title");
+        if model.critical {
+            title_lbl.style_context().add_class("critical");
+        }
+        header_row.pack_start(&title_lbl, true, true, 0);
+        if model.ignored_count > 0 {
+            let pill = gtk::Label::new(Some(&format!(
+                "Ignorado {} {}",
+                model.ignored_count,
+                if model.ignored_count == 1 { "vez" } else { "veces" }
+            )));
+            pill.style_context().add_class("ctx-ignored-pill");
+            header_row.pack_end(&pill, false, false, 0);
+        }
+        ctx_actions.pack_start(&header_row, false, false, 0);
+
+        let bar = gtk::ProgressBar::new();
+        bar.set_fraction(model.saturation_fraction);
+        bar.set_show_text(true);
+        bar.set_text(Some(&format!(
+            "{}k / 250k tokens (~{:.1}×)",
+            model.tokens / 1_000,
+            model.cost_multiplier
+        )));
+        bar.style_context().add_class("ctx-progress");
+        if model.critical {
+            bar.style_context().add_class("critical");
+        }
+        ctx_actions.pack_start(&bar, false, false, 0);
 
         let restart_btn = gtk::Button::with_label(model.restart_handoff_label);
         restart_btn.style_context().add_class("btn");
@@ -798,16 +873,44 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         }
         ctx_actions.pack_start(&terminate_btn, false, false, 0);
 
-        let snooze_btn = gtk::Button::with_label(model.snooze_50k_label);
+        let cooldown = model.ignore_cooldown_secs.max(1);
+        let ignore_base = model.ignore_prompt_label;
+        let snooze_btn =
+            gtk::Button::with_label(&ignore_countdown_label(ignore_base, cooldown));
         snooze_btn.style_context().add_class("vermas");
         snooze_btn.set_relief(gtk::ReliefStyle::None);
+        snooze_btn.set_tooltip_text(Some(model.ignore_prompt_tip));
+        snooze_btn.set_sensitive(false);
+        {
+            let btn_weak = snooze_btn.downgrade();
+            let left = Cell::new(cooldown);
+            glib::timeout_add_seconds_local(1, move || {
+                let Some(btn) = btn_weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let next = left.get().saturating_sub(1);
+                left.set(next);
+                btn.set_label(&ignore_countdown_label(ignore_base, next));
+                if next == 0 {
+                    btn.set_sensitive(true);
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+        }
         {
             let (session, pane) = (model.session.clone(), model.pane.clone());
             snooze_btn.connect_clicked(move |_| {
-                snooze_and_close(id, session.clone(), pane.clone(), 50_000);
+                snooze_and_close(id, session.clone(), pane.clone(), 0);
             });
         }
         ctx_actions.pack_start(&snooze_btn, false, false, 0);
+
+        let sub = gtk::Label::new(Some(model.ignore_prompt_tip));
+        sub.style_context().add_class("ctx-ignore-sub");
+        sub.set_halign(gtk::Align::Center);
+        ctx_actions.pack_start(&sub, false, false, 0);
 
         content.pack_start(&ctx_actions, false, false, 0);
     }
@@ -851,7 +954,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
                 let window = window.clone();
                 later(ms, move || {
                     if let Some(window) = window.upgrade() {
-                        window.resize(WIDTH, 1);
+                        window.resize(popup_width, 1);
                     }
                     with_stack(reposition);
                 });
@@ -997,13 +1100,15 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     }
     {
         let toggle = Rc::clone(&toggle);
+        let allow_escape = model.show_close_button;
         win.connect_key_press_event(move |_, event| {
             let name = event.keyval().name();
             match name.as_deref() {
-                Some("Escape") => {
+                Some("Escape") if allow_escape => {
                     close_by_id(id);
                     glib::Propagation::Stop
                 }
+                Some("Escape") => glib::Propagation::Stop,
                 Some("Return" | "KP_Enter" | "space") => {
                     toggle();
                     glib::Propagation::Stop
@@ -1013,22 +1118,28 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         });
     }
 
-    // ✕ FLOTANTE (Overlay): recibe el click antes que la tarjeta; cerrar siempre funciona.
-    let close = gtk::Button::with_label(CLOSE_GLYPH);
-    close.style_context().add_class("close");
-    close.set_relief(gtk::ReliefStyle::None);
-    close.set_halign(gtk::Align::End);
-    close.set_valign(gtk::Align::Start);
-    close.set_margin_top(5);
-    close.set_margin_end(7);
-    close.connect_clicked(move |_| close_by_id(id));
-    close.set_tooltip_text(Some(model.close_tip));
     let overlay = gtk::Overlay::new();
     overlay.add(&card);
-    overlay.add_overlay(&close);
+    if model.show_close_button {
+        // ✕ FLOTANTE (Overlay): recibe el click antes que la tarjeta; cerrar siempre funciona.
+        let close = gtk::Button::with_label(CLOSE_GLYPH);
+        close.style_context().add_class("close");
+        close.set_relief(gtk::ReliefStyle::None);
+        close.set_halign(gtk::Align::End);
+        close.set_valign(gtk::Align::Start);
+        close.set_margin_top(5);
+        close.set_margin_end(7);
+        close.connect_clicked(move |_| close_by_id(id));
+        close.set_tooltip_text(Some(model.close_tip));
+        overlay.add_overlay(&close);
+    }
     win.add(&overlay);
     win.set_opacity(0.0);
     win.show_all();
+    if model.context_limit {
+        win.set_keep_above(true);
+        win.present();
+    }
     if !state.detail.get() {
         content.hide(); // `no_show_all` lo protege; el Revealer arranca cerrado
     }
@@ -1056,7 +1167,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
             if let Some(window) = window.upgrade()
                 && !state.expanded.get()
             {
-                window.resize(WIDTH, 1);
+                window.resize(popup_width, 1);
             }
         });
     }

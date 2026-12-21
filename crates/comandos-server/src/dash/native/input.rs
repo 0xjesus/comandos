@@ -306,6 +306,7 @@ async fn send(
         );
     }
     mutate(fx, opts, &["send-keys", "-t", &pt.pane, "Enter"]).await?;
+    let _ = super::context_guard::on_user_prompt_event(native, &pt.sess, &pt.pane).await;
     ok_reply()
 }
 

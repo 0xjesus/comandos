@@ -514,6 +514,9 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
                     } else {
                         deliver(&native, &message, &pt.sess, &pane, in_mode).await
                     };
+                if status == StatusCode::OK && message.submit {
+                    let _ = super::context_guard::on_user_prompt_event(&native, &pt.sess, &pane).await;
+                }
                 match state {
                     Some(state) => native.messages.settle(&message.id, state, &body),
                     None => native.messages.forget(&message.id),
