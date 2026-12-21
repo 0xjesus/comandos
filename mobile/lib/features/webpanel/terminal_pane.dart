@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 import '../../core/api/api_response.dart';
 import '../../core/config/paired_server.dart';
+import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import 'term_interaction.dart';
@@ -52,9 +54,16 @@ class _TerminalPaneState extends State<TerminalPane> {
   @override
   void initState() {
     super.initState();
+    unawaited(StylePrefs.instance.load());
+    StylePrefs.instance.terminalStyle.addListener(_styleChanged);
     _visible = WebPorts.visibility();
     _visible?.addListener(_visibilityChanged);
     if (_visible?.value ?? true) _attach();
+  }
+
+  void _styleChanged() {
+    _engine?.applyVisualStyle(StylePrefs.instance.terminalStyle.value);
+    if (mounted) setState(() {});
   }
 
   void _attach() {
@@ -100,6 +109,7 @@ class _TerminalPaneState extends State<TerminalPane> {
 
   @override
   void dispose() {
+    StylePrefs.instance.terminalStyle.removeListener(_styleChanged);
     _hiddenTimer?.cancel();
     _visible?.removeListener(_visibilityChanged);
     _engine?.detach(this);
@@ -128,22 +138,139 @@ class _TerminalPaneState extends State<TerminalPane> {
   Widget build(BuildContext context) {
     final TerminalEngine? e = _engine;
     final TermStatus status = e?.status ?? TermStatus.loading;
+    final TerminalVisualStyle preset = StylePrefs.instance.terminalStyle.value;
+    final Widget surfaceStack = Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        if (e != null && !e.destroyed) KeyedSubtree(key: ObjectKey(e), child: e.surface.view()),
+        // The page paints its own background; until it is docked and
+        // connected only the terminal background shows (no flash of its
+        // own key bar).
+        if (status == TermStatus.loading) ColoredBox(color: preset.surface),
+        if (status == TermStatus.error)
+          _TermError(onRetry: () => e?.retry()),
+      ],
+    );
+
+    final Widget framed = preset == TerminalVisualStyle.zen
+        ? ColoredBox(color: preset.surface, child: surfaceStack)
+        : Container(
+            color: preset.frameBg,
+            padding: preset.padding,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(preset.radius),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: preset.surface,
+                  border: preset.leftAccent > 0
+                      ? Border(
+                          left: BorderSide(color: preset.accent, width: preset.leftAccent),
+                          top: BorderSide(color: preset.border),
+                          right: BorderSide(color: preset.border),
+                          bottom: BorderSide(color: preset.border),
+                        )
+                      : Border.all(color: preset.border),
+                ),
+                child: surfaceStack,
+              ),
+            ),
+          );
+
     return ColoredBox(
-      color: Orbita.bg,
-      child: Stack(
-        fit: StackFit.expand,
+      key: ValueKey<String>('term-preset-${preset.id}'),
+      color: preset.frameBg,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (e != null && !e.destroyed) KeyedSubtree(key: ObjectKey(e), child: e.surface.view()),
-          // The page paints its own background; until it is docked and
-          // connected only the terminal background shows (no flash of its
-          // own key bar).
-          if (status == TermStatus.loading) const ColoredBox(color: Orbita.bg),
-          if (status == TermStatus.error)
-            _TermError(onRetry: () => e?.retry()),
+          _TerminalStyleBar(
+            current: preset,
+            onSelect: (TerminalVisualStyle s) => StylePrefs.instance.setTerminalStyle(s),
+          ),
+          Expanded(child: framed),
         ],
       ),
     );
   }
+}
+
+/// Compact, emoji-free 5-preset switcher bar for the mobile terminal view
+/// (`Linear` default 4E, `Studio` 4A, `Editorial` 4B, `Bloques` 4C, `Zen` 4D).
+class _TerminalStyleBar extends StatelessWidget {
+  const _TerminalStyleBar({required this.current, required this.onSelect});
+
+  final TerminalVisualStyle current;
+  final void Function(TerminalVisualStyle style) onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      type: MaterialType.transparency,
+      child: Container(
+        key: const ValueKey<String>('term-style-switcher'),
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: const BoxDecoration(
+          color: Orbita.bar,
+          border: Border(bottom: BorderSide(color: Orbita.line)),
+        ),
+        child: Row(
+          children: <Widget>[
+            const Icon(Icons.tune_rounded, size: 13, color: Orbita.faint),
+            const SizedBox(width: 6),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    for (final TerminalVisualStyle s in TerminalVisualStyle.values) ...<Widget>[
+                      GestureDetector(
+                        key: ValueKey<String>('term-style-opt-${s.id}'),
+                        onTap: () => onSelect(s),
+                        behavior: HitTestBehavior.opaque,
+                        child: Container(
+                          margin: const EdgeInsets.only(right: 5),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: s == current ? s.accent.withValues(alpha: 0.16) : Colors.transparent,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: s == current ? s.accent.withValues(alpha: 0.7) : Orbita.line,
+                            ),
+                          ),
+                          child: Text(
+                            s.label,
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 10.5,
+                              height: 1.15,
+                              fontWeight: s == current ? FontWeight.w700 : FontWeight.w500,
+                              color: s == current ? s.accent : Orbita.dim,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Safe CSS injection adjusting surface, padding, font-size and line-height inside
+/// the terminal WebView for the chosen [TerminalVisualStyle].
+String terminalVisualStyleScript(TerminalVisualStyle style) {
+  final String css = 'html,body{background:${style.surfaceHex}!important;}'
+      '.xterm{padding:${style.cssPaddingPx}px!important;}'
+      '.xterm-viewport{background:${style.surfaceHex}!important;}'
+      '.xterm-rows{font-size:${style.fontSizePx}px!important;line-height:${style.lineHeight}!important;}';
+  return '(function(){try{var id="cmd-term-preset-style";var el=document.getElementById(id);'
+      'if(!el){el=document.createElement("style");el.id=id;document.head.appendChild(el);}'
+      'el.textContent=${jsonEncode(css)};}catch(e){}})();';
 }
 
 class _TermError extends StatelessWidget {
@@ -376,6 +503,11 @@ class TerminalEngine {
     }
   }
 
+  void applyVisualStyle(TerminalVisualStyle style) {
+    if (!_ready || destroyed) return;
+    unawaited(surface.runJs(terminalVisualStyleScript(style)));
+  }
+
   void _applyLook() {
     final TermLook look = _look;
     if (look.palette != null || look.theme != _urlLook.theme) _post(look.themeMessage);
@@ -400,6 +532,7 @@ class TerminalEngine {
         _ready = true;
         _post(kDockMessage);
         _applyLook();
+        applyVisualStyle(StylePrefs.instance.terminalStyle.value);
         final String? pane = _pane;
         if (pane != null) _post(selectPaneMessage(pane));
         _setStatus(TermStatus.ready);

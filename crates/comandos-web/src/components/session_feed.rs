@@ -18,7 +18,7 @@ use comandos_web_dom::port::*;
 use comandos_web_view::session_feed as view;
 use serde_json::json;
 use std::cell::RefCell;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
 
 const POLL_MS: f64 = 2500.0;
@@ -56,16 +56,14 @@ struct Feed {
     started: bool,
     key_listener: Option<JsValue>,
     frames: Vec<JsValue>,
-    ctx_dismissed: Vec<String>,
-    ctx_shown_key: String,
-    ctx_busy: bool,
-    ctx_cooldown_timer: Option<JsValue>,
-    ctx_banner_html: String,
-    ctx_banner_busy: bool,
-    ctx_banner_confirm_armed: bool,
-    ctx_banner_confirm_timer: Option<JsValue>,
-    ctx_modal_confirm_armed: bool,
-    ctx_modal_confirm_timer: Option<JsValue>,
+    pg_folded_keys: Vec<String>,
+    pg_last_session: String,
+    pg_last_html: String,
+    pg_busy: bool,
+    pg_armed_close: bool,
+    pg_confirm_timer: Option<JsValue>,
+    pg_status: Option<(String, bool)>,
+    pg_status_timer: Option<JsValue>,
 }
 
 thread_local! {
@@ -145,6 +143,24 @@ fn entry(session: &str) -> Option<view::Entry> {
 pub fn tab_account(session: &str, pane: Option<&str>) -> (String, String) {
     entry(session).map(|e| e.tab_account(pane, english())).unwrap_or_default()
 }
+
+/// Live `GuardHealth` for `(session, pane)` from `/session-feed`.
+pub fn guard_health(session: &str, pane: Option<&str>) -> view::GuardHealth {
+    entry(session)
+        .map(|e| e.pane_guard_health(pane).clone())
+        .unwrap_or_default()
+}
+
+/// Refreshes the pane-scoped 3E guard when the user switches sessions or splits.
+pub fn notify_pane_changed() {
+    paint_pane_guard();
+}
+
+/// Triggers an immediate `/session-feed` poll (for example after a guard action).
+pub fn refresh_now() {
+    with(|s| s.until = 0.0);
+    let _ = tick();
+}
 fn feed_now() -> f64 {
     with(|s| s.data.as_ref().map(|d| d.now).unwrap_or_default())
 }
@@ -154,6 +170,24 @@ pub fn install() -> Result<(), JsValue> {
     let api = object();
     method(&api, "hover", |a| {
         set_hover(&text(&a.get(0)), false);
+        Ok(JsValue::UNDEFINED)
+    })?;
+    method(&api, "guardHealth", |a| {
+        let session = text(&a.get(0));
+        let pane = text(&a.get(1));
+        let g = guard_health(&session, (!pane.is_empty()).then_some(pane.as_str()));
+        Ok(from_utf16_json(&json!({
+            "status": g.severity(),
+            "sleepActive": g.sleep_active,
+            "tokens": g.tokens,
+            "hubActive": g.hub_active,
+            "label": g.label,
+            "shortLabel": g.short_label(),
+        }))
+        .unwrap_or(JsValue::NULL))
+    })?;
+    method(&api, "refresh", |_| {
+        refresh_now();
         Ok(JsValue::UNDEFINED)
     })?;
     set(&js_sys::global(), "ComandosFeed", &api)?;
@@ -307,8 +341,12 @@ fn paint() {
     paint_feed();
     paint_tab();
     refresh_peek();
-    paint_context_warning_banner();
-    paint_context_limit();
+    paint_pane_guard();
+    if let Ok(ctor) = global("Event").dyn_into::<js_sys::Function>()
+        && let Ok(ev) = js_sys::Reflect::construct(&ctor, &js_sys::Array::of1(&"comandos:feed".into()))
+    {
+        let _ = call(&js_sys::global(), "dispatchEvent", &[ev]);
+    }
 }
 
 /// K5 classes and mark of one top-bar tile; `make_tab` calls it after each render too.
@@ -894,13 +932,7 @@ fn unwatch_frames() {
 }
 
 /// With the card shown over a tile that waits on a menu, 1–9 answer it. No other key.
-/// While `#cc-context-limit-modal` is open, block `Escape` so the modal cannot be dismissed silently.
 fn on_key(e: &JsValue) -> Result<JsValue, JsValue> {
-    if text(&get(e, "key")) == "Escape" && truthy(&id(CTX_MODAL_ID)) {
-        stop(e);
-        let _ = call(e, "stopImmediatePropagation", &[]);
-        return Ok(JsValue::UNDEFINED);
-    }
     let Some(session) = with(|s| {
         s.peek
             .as_ref()
@@ -1049,12 +1081,14 @@ fn visible_session() -> String {
     text(&global("activeTerm"))
 }
 
-/// `show_view` calls it: opening a session's view in the remote marks it seen.
+/// `show_view` calls it: opening a session's view in the remote marks it seen
+/// and updates the pane-scoped 3E guard to the newly focused session.
 pub fn viewed() {
     let session = visible_session();
     if !session.is_empty() {
         post_seen(&session, false);
     }
+    paint_pane_guard();
 }
 
 fn seen_visible() {
@@ -1094,21 +1128,7 @@ fn post_seen(session: &str, only_if_new: bool) {
     paint();
 }
 
-const CTX_MODAL_ID: &str = "cc-context-limit-modal";
-const CTX_BANNER_ID: &str = "cc-context-warning-banner";
-
-fn hide_context_limit_modal() {
-    cancel_timer(|s| &mut s.ctx_cooldown_timer);
-    cancel_timer(|s| &mut s.ctx_modal_confirm_timer);
-    let existing = id(CTX_MODAL_ID);
-    if truthy(&existing) {
-        let _ = call(&existing, "remove", &[]);
-    }
-    with(|s| {
-        s.ctx_shown_key.clear();
-        s.ctx_modal_confirm_armed = false;
-    });
-}
+const PANE_GUARD_HOST_ID: &str = "cc-pane-guard-host";
 
 fn show_toast(es: &str, en: &str, is_err: bool) {
     let msg = if english() { en } else { es };
@@ -1117,455 +1137,290 @@ fn show_toast(es: &str, en: &str, is_err: bool) {
     }
 }
 
-fn schedule_ignore_cooldown(btn: JsValue, remaining: u32, expected_key: String) {
-    cancel_timer(|s| &mut s.ctx_cooldown_timer);
-    if remaining == 0 {
-        let _ = call(&btn, "removeAttribute", &["disabled".into()]);
-        let _ = set(&btn, "disabled", &false.into());
-        let label = t("Ignorar SOLO este prompt", "Ignore ONLY this prompt");
-        let _ = set(&btn, "textContent", &utf16_value(&label));
-        style(&btn, "opacity", "1");
-        style(&btn, "cursor", "pointer");
-        return;
-    }
-    let label = if english() {
-        format!("Ignore ONLY this prompt ({remaining}s)")
-    } else {
-        format!("Ignorar SOLO este prompt ({remaining}s)")
-    };
-    let _ = set(&btn, "textContent", &utf16_value(&label));
-    let timer = later(
-        function(move |_| {
-            let still_same = with(|s| {
-                s.ctx_cooldown_timer = None;
-                s.ctx_shown_key == expected_key
-            });
-            if still_same {
-                schedule_ignore_cooldown(btn.clone(), remaining - 1, expected_key.clone());
+/// Extracts an explicit human-readable HTTP error message from a `request()` result.
+pub fn http_error_message(resp: &Result<JsValue, JsValue>, fallback_es: &str, fallback_en: &str) -> String {
+    let en = english();
+    match resp {
+        Ok(r) => {
+            let status = number(&get(r, "status")) as u16;
+            let body = to_utf16_json(&get(r, "body"));
+            let detail = body
+                .get("error")
+                .or_else(|| body.get("detail"))
+                .or_else(|| body.get("message"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !detail.is_empty() && status > 0 {
+                format!("HTTP {status}: {detail}")
+            } else if !detail.is_empty() {
+                detail.to_owned()
+            } else if status > 0 {
+                if en {
+                    format!("HTTP {status}: {fallback_en}")
+                } else {
+                    format!("Error HTTP {status}: {fallback_es}")
+                }
+            } else if en {
+                fallback_en.to_owned()
+            } else {
+                fallback_es.to_owned()
             }
-            Ok(JsValue::UNDEFINED)
-        }),
-        1000.0,
-    );
-    with(|s| s.ctx_cooldown_timer = Some(timer));
+        }
+        Err(_) => {
+            if en {
+                format!("Network error: {fallback_en}")
+            } else {
+                format!("Error de red: {fallback_es}")
+            }
+        }
+    }
 }
 
-fn paint_context_warning_banner() {
-    let html = with(|s| {
+fn remove_pane_guard() {
+    cancel_timer(|s| &mut s.pg_confirm_timer);
+    cancel_timer(|s| &mut s.pg_status_timer);
+    let existing = id(PANE_GUARD_HOST_ID);
+    if truthy(&existing) {
+        let _ = call(&existing, "remove", &[]);
+    }
+    with(|s| {
+        s.pg_last_html.clear();
+        s.pg_armed_close = false;
+        s.pg_status = None;
+    });
+}
+
+fn set_pg_status(msg: String, is_err: bool, clear_after_ms: Option<f64>) {
+    cancel_timer(|s| &mut s.pg_status_timer);
+    with(|s| s.pg_status = Some((msg, is_err)));
+    paint_pane_guard();
+    if let Some(ms) = clear_after_ms {
+        let timer = later(
+            function(|_| {
+                with(|s| {
+                    s.pg_status = None;
+                    s.pg_status_timer = None;
+                });
+                paint_pane_guard();
+                Ok(JsValue::UNDEFINED)
+            }),
+            ms,
+        );
+        with(|s| s.pg_status_timer = Some(timer));
+    }
+}
+
+fn current_pane_guard_alert() -> Option<view::PaneGuardAlert> {
+    let session = active_session();
+    if session.is_empty() {
+        return None;
+    }
+    let pane = crate::components::chat_view::tab_pane(&session);
+    with(|s| {
         s.data
             .as_ref()
-            .map(|d| view::context_warning_banner_html(&d.context_warnings, english()))
-            .unwrap_or_default()
-    });
-    if html.is_empty() {
-        cancel_timer(|s| &mut s.ctx_banner_confirm_timer);
-        let existing = id(CTX_BANNER_ID);
-        if truthy(&existing) {
-            let _ = call(&existing, "remove", &[]);
-        }
-        with(|s| {
-            s.ctx_banner_html.clear();
-            s.ctx_banner_confirm_armed = false;
-        });
+            .and_then(|d| view::active_pane_guard(d, &session, pane.as_deref()))
+    })
+}
+
+/// Entrega 3 (3E · Guardia de Pane Plegable):
+/// Renders strictly inside `#term-area` (never full-screen over `document.body`).
+/// - `>=120k` starts folded as a slim 28px top strip inside the pane.
+/// - `>=200k` or `sleep` renders a translucent veil over ONLY `#term-area` with
+///   «Ver terminal (plegar arriba)» that folds it to the 28px strip (and re-expands
+///   automatically on the next prompt when `event_id`/`prompt_seq` advances).
+fn paint_pane_guard() {
+    let area = id("term-area");
+    let session = active_session();
+    if !truthy(&area) || session.is_empty() || !has_class(&area, "on") {
+        remove_pane_guard();
         return;
     }
-    let unchanged = with(|s| s.ctx_banner_html == html) && truthy(&id(CTX_BANNER_ID));
-    if unchanged {
-        return;
-    }
-    cancel_timer(|s| &mut s.ctx_banner_confirm_timer);
-    with(|s| s.ctx_banner_confirm_armed = false);
-    let body = get(&doc(), "body");
-    if !truthy(&body) {
-        return;
-    }
-    let host = {
-        let existing = id(CTX_BANNER_ID);
-        if truthy(&existing) {
-            existing
+    let switched = with(|s| {
+        if s.pg_last_session != session {
+            s.pg_last_session = session.clone();
+            s.pg_armed_close = false;
+            s.pg_status = None;
+            true
         } else {
-            let Ok(el) = call(&doc(), "createElement", &["div".into()]) else {
-                return;
-            };
-            let _ = set(&el, "id", &CTX_BANNER_ID.into());
-            let top = if truthy(&id("app-navigation")) && !in_app() {
-                "50px"
-            } else {
-                "8px"
-            };
-            let _ = set(
-                &el,
-                "style",
-                &format!(
-                    "position:fixed;top:{top};left:50%;transform:translateX(-50%);z-index:9500;\
-                     display:flex;justify-content:center;pointer-events:auto"
-                )
-                .into(),
-            );
-            let _ = call(&body, "appendChild", std::slice::from_ref(&el));
-            el
+            false
         }
+    });
+    if switched {
+        cancel_timer(|s| &mut s.pg_confirm_timer);
+        cancel_timer(|s| &mut s.pg_status_timer);
+    }
+    let Some(alert) = current_pane_guard_alert() else {
+        remove_pane_guard();
+        return;
     };
+    let key = alert.key();
+    let (folded, armed, status) = with(|s| {
+        let folded = !alert.is_danger || s.pg_folded_keys.contains(&key);
+        (folded, s.pg_armed_close, s.pg_status.clone())
+    });
+    let html = view::pane_guard_html(
+        &alert,
+        folded,
+        armed,
+        status.as_ref().map(|(m, e)| (m.as_str(), *e)),
+        english(),
+    );
+    let existing = id(PANE_GUARD_HOST_ID);
+    if truthy(&existing) && with(|s| s.pg_last_html == html) {
+        return;
+    }
+    let host = if truthy(&existing) {
+        existing
+    } else {
+        let Ok(el) = call(&doc(), "createElement", &["div".into()]) else {
+            return;
+        };
+        let _ = set(&el, "id", &PANE_GUARD_HOST_ID.into());
+        let _ = call(&area, "appendChild", std::slice::from_ref(&el));
+        bind_pane_guard(&el);
+        el
+    };
+    classes(&host, "veil-open", !folded && alert.is_danger);
     let _ = set(&host, "innerHTML", &utf16_value(&html));
-    with(|s| s.ctx_banner_html = html);
-    let btn = query(&host, "[data-ctx-banner-handoff]");
-    if truthy(&btn) {
-        let session = text(&get(&get(&btn, "dataset"), "session"));
-        let pane = text(&get(&get(&btn, "dataset"), "pane"));
-        listen(
-            &btn,
-            "click",
-            function(move |_| {
-                let busy = with(|s| {
-                    if s.ctx_banner_busy {
-                        true
-                    } else {
-                        s.ctx_banner_busy = true;
-                        false
-                    }
-                });
-                if busy {
-                    return Ok(JsValue::UNDEFINED);
-                }
-                let session = session.clone();
-                let pane = pane.clone();
-                spawn_local(async move {
-                    let payload = json!({"session": session, "pane": pane, "reopen": true});
-                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
-                    let resp = request("POST", "/api/session/handoff-terminate", body).await;
-                    let ok = resp
-                        .as_ref()
-                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
-                    with(|s| s.ctx_banner_busy = false);
-                    if ok {
-                        show_toast(
-                            "Handoff guardado y sesión reiniciada limpia",
-                            "Handoff saved and fresh session started",
-                            false,
-                        );
-                        let _ = tick();
-                    } else {
-                        show_toast(
-                            "No se pudo completar el handoff",
-                            "Could not complete handoff",
-                            true,
-                        );
-                    }
-                });
-                Ok(JsValue::UNDEFINED)
-            }),
-        );
+    with(|s| s.pg_last_html = html);
+}
+
+fn bind_pane_guard(host: &JsValue) {
+    if truthy(&get(host, "__pgBound")) {
+        return;
     }
-    // 1-click «Terminar sesión» (leaves terminal open)
-    let exit_btn = query(&host, "[data-ctx-banner-exit]");
-    if truthy(&exit_btn) {
-        let session = text(&get(&get(&exit_btn, "dataset"), "session"));
-        let pane = text(&get(&get(&exit_btn, "dataset"), "pane"));
-        listen(
-            &exit_btn,
-            "click",
-            function(move |_| {
-                let busy = with(|s| {
-                    if s.ctx_banner_busy {
-                        true
-                    } else {
-                        s.ctx_banner_busy = true;
-                        false
+    let _ = set(host, "__pgBound", &true.into());
+    listen(
+        host,
+        "click",
+        function(|args| {
+            let e = args.get(0);
+            let btn = closest(&get(&e, "target"), "[data-pg-action]");
+            if !truthy(&btn) {
+                return Ok(JsValue::UNDEFINED);
+            }
+            stop(&e);
+            let data = get(&btn, "dataset");
+            let action = text(&get(&data, "pgAction"));
+            match action.as_str() {
+                "fold" => {
+                    if let Some(alert) = current_pane_guard_alert() {
+                        let key = alert.key();
+                        with(|s| {
+                            if !s.pg_folded_keys.contains(&key) {
+                                s.pg_folded_keys.push(key);
+                            }
+                            s.pg_armed_close = false;
+                        });
+                        cancel_timer(|s| &mut s.pg_confirm_timer);
+                        paint_pane_guard();
                     }
-                });
-                if busy {
-                    return Ok(JsValue::UNDEFINED);
                 }
-                let session = session.clone();
-                let pane = pane.clone();
-                spawn_local(async move {
-                    let payload =
-                        json!({"session": session, "pane": pane, "closeTerminal": false});
-                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
-                    let resp = request("POST", "/api/session/exit-pane", body).await;
-                    let ok = resp
-                        .as_ref()
-                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
-                    with(|s| s.ctx_banner_busy = false);
-                    if ok {
-                        show_toast(
-                            "Sesión terminada · terminal libre",
-                            "Session ended · terminal open",
-                            false,
-                        );
-                        let _ = tick();
-                    } else {
-                        show_toast(
-                            "No se pudo terminar la sesión",
-                            "Could not end session",
-                            true,
-                        );
+                "unfold" => {
+                    if let Some(alert) = current_pane_guard_alert() {
+                        let key = alert.key();
+                        with(|s| {
+                            s.pg_folded_keys.retain(|k| k != &key);
+                            s.pg_armed_close = false;
+                        });
+                        cancel_timer(|s| &mut s.pg_confirm_timer);
+                        paint_pane_guard();
                     }
-                });
-                Ok(JsValue::UNDEFINED)
-            }),
-        );
-    }
-    // 2-click inline micro-confirm «Terminar sesión y cerrar terminal» (5s reset)
-    let close_btn = query(&host, "[data-ctx-banner-exit-close]");
-    if truthy(&close_btn) {
-        let session = text(&get(&get(&close_btn, "dataset"), "session"));
-        let pane = text(&get(&get(&close_btn, "dataset"), "pane"));
-        let btn_ref = close_btn.clone();
-        listen(
-            &close_btn,
-            "click",
-            function(move |_| {
-                let armed = with(|s| s.ctx_banner_confirm_armed);
-                if !armed {
-                    with(|s| s.ctx_banner_confirm_armed = true);
-                    let confirm_lbl = t("¿Cerrar terminal? Confirmar", "Close terminal? Confirm");
-                    let _ = set(&btn_ref, "textContent", &utf16_value(&confirm_lbl));
-                    style(&btn_ref, "background", "#FF5C6C");
-                    style(&btn_ref, "color", "#0A0D13");
-                    let btn_reset = btn_ref.clone();
-                    cancel_timer(|s| &mut s.ctx_banner_confirm_timer);
+                }
+                "arm-close" => {
+                    cancel_timer(|s| &mut s.pg_confirm_timer);
+                    with(|s| s.pg_armed_close = true);
+                    paint_pane_guard();
                     let timer = later(
-                        function(move |_| {
+                        function(|_| {
                             with(|s| {
-                                s.ctx_banner_confirm_armed = false;
-                                s.ctx_banner_confirm_timer = None;
+                                s.pg_armed_close = false;
+                                s.pg_confirm_timer = None;
                             });
-                            let base_lbl = t(
-                                "Terminar sesión y cerrar terminal",
-                                "End session & close terminal",
-                            );
-                            let _ = set(&btn_reset, "textContent", &utf16_value(&base_lbl));
-                            style(&btn_reset, "background", "transparent");
-                            style(&btn_reset, "color", "#FF808C");
+                            paint_pane_guard();
                             Ok(JsValue::UNDEFINED)
                         }),
                         5000.0,
                     );
-                    with(|s| s.ctx_banner_confirm_timer = Some(timer));
-                    return Ok(JsValue::UNDEFINED);
+                    with(|s| s.pg_confirm_timer = Some(timer));
                 }
-                cancel_timer(|s| &mut s.ctx_banner_confirm_timer);
-                let busy = with(|s| {
-                    s.ctx_banner_confirm_armed = false;
-                    if s.ctx_banner_busy {
-                        true
-                    } else {
-                        s.ctx_banner_busy = true;
-                        false
-                    }
-                });
-                if busy {
-                    return Ok(JsValue::UNDEFINED);
+                "cancel-close" => {
+                    cancel_timer(|s| &mut s.pg_confirm_timer);
+                    with(|s| s.pg_armed_close = false);
+                    paint_pane_guard();
                 }
-                let session = session.clone();
-                let pane = pane.clone();
-                spawn_local(async move {
-                    let payload =
-                        json!({"session": session, "pane": pane, "closeTerminal": true});
-                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
-                    let resp = request("POST", "/api/session/exit-pane", body).await;
-                    let ok = resp
-                        .as_ref()
-                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
-                    with(|s| s.ctx_banner_busy = false);
-                    if ok {
-                        show_toast(
-                            "Sesión terminada y terminal cerrada",
-                            "Session ended and terminal closed",
-                            false,
-                        );
-                        let _ = tick();
-                    } else {
-                        show_toast(
-                            "No se pudo cerrar la terminal",
-                            "Could not close terminal",
-                            true,
-                        );
-                    }
-                });
-                Ok(JsValue::UNDEFINED)
-            }),
-        );
-    }
-}
-
-fn paint_context_limit() {
-    let alert = with(|s| {
-        s.data.as_ref().and_then(|d| {
-            d.context_alerts
-                .iter()
-                .find(|a| !s.ctx_dismissed.contains(&a.key()))
-                .cloned()
-        })
-    });
-    let Some(alert) = alert else {
-        hide_context_limit_modal();
-        return;
-    };
-    let key = alert.key();
-    let already_shown = with(|s| s.ctx_shown_key == key);
-    if already_shown && truthy(&id(CTX_MODAL_ID)) {
-        return;
-    }
-    let body = get(&doc(), "body");
-    if !truthy(&body) {
-        return;
-    }
-    let modal = {
-        let existing = id(CTX_MODAL_ID);
-        if truthy(&existing) {
-            existing
-        } else {
-            let Ok(el) = call(&doc(), "createElement", &["div".into()]) else {
-                return;
-            };
-            let _ = set(&el, "id", &CTX_MODAL_ID.into());
-            let _ = set(
-                &el,
-                "style",
-                &"position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.68);display:flex;align-items:center;justify-content:center;padding:16px".into(),
-            );
-            let _ = call(&body, "appendChild", std::slice::from_ref(&el));
-            el
-        }
-    };
-    let _ = set(
-        &modal,
-        "innerHTML",
-        &utf16_value(&view::context_limit_modal_html(&alert, english())),
-    );
-    cancel_timer(|s| &mut s.ctx_modal_confirm_timer);
-    with(|s| {
-        s.ctx_shown_key = key.clone();
-        s.ctx_modal_confirm_armed = false;
-    });
-
-    // Anti-reflex 3s countdown disabling «Ignorar SOLO este prompt».
-    let snooze_btn = query(&modal, "[data-ctx-action='snooze']");
-    if truthy(&snooze_btn) {
-        schedule_ignore_cooldown(snooze_btn, alert.effective_cooldown_secs(), key.clone());
-    }
-
-    for (selector, action) in [
-        ("[data-ctx-action='reopen']", "reopen"),
-        ("[data-ctx-action='terminate']", "terminate"),
-        ("[data-ctx-action='exit-close']", "exit-close"),
-        ("[data-ctx-action='snooze']", "snooze"),
-    ] {
-        let btn = query(&modal, selector);
-        if !truthy(&btn) {
-            continue;
-        }
-        let alert = alert.clone();
-        let key = key.clone();
-        let btn_ref = btn.clone();
-        listen(
-            &btn,
-            "click",
-            function(move |_| {
-                if action == "snooze" && truthy(&get(&btn_ref, "disabled")) {
-                    return Ok(JsValue::UNDEFINED);
-                }
-                if action == "exit-close" {
-                    let armed = with(|s| s.ctx_modal_confirm_armed);
-                    if !armed {
-                        with(|s| s.ctx_modal_confirm_armed = true);
-                        let confirm_lbl =
-                            t("¿Cerrar terminal? Confirmar", "Close terminal? Confirm");
-                        let _ = set(&btn_ref, "textContent", &utf16_value(&confirm_lbl));
-                        style(&btn_ref, "background", "#FF5C6C");
-                        style(&btn_ref, "color", "#0A0D13");
-                        let btn_reset = btn_ref.clone();
-                        cancel_timer(|s| &mut s.ctx_modal_confirm_timer);
-                        let timer = later(
-                            function(move |_| {
-                                with(|s| {
-                                    s.ctx_modal_confirm_armed = false;
-                                    s.ctx_modal_confirm_timer = None;
-                                });
-                                let base_lbl = t(
-                                    "Terminar sesión y cerrar terminal",
-                                    "End session & close terminal",
-                                );
-                                let _ = set(&btn_reset, "textContent", &utf16_value(&base_lbl));
-                                style(&btn_reset, "background", "transparent");
-                                style(&btn_reset, "color", "#FF808C");
-                                Ok(JsValue::UNDEFINED)
-                            }),
-                            5000.0,
-                        );
-                        with(|s| s.ctx_modal_confirm_timer = Some(timer));
+                "reopen" | "exit" | "confirm-close" => {
+                    let session = text(&get(&data, "session"));
+                    let pane = text(&get(&data, "pane"));
+                    if session.is_empty() {
                         return Ok(JsValue::UNDEFINED);
                     }
-                    cancel_timer(|s| &mut s.ctx_modal_confirm_timer);
-                    with(|s| s.ctx_modal_confirm_armed = false);
-                }
-                let busy = with(|s| {
-                    if s.ctx_busy {
-                        true
-                    } else {
-                        s.ctx_busy = true;
-                        false
-                    }
-                });
-                if busy {
-                    return Ok(JsValue::UNDEFINED);
-                }
-                let alert = alert.clone();
-                let key = key.clone();
-                spawn_local(async move {
-                    let (path, payload, ok_es, ok_en) = match action {
-                        "reopen" => (
-                            "/api/session/handoff-terminate",
-                            json!({"session": alert.session, "pane": alert.pane, "reopen": true}),
-                            "Handoff guardado y sesión reiniciada limpia",
-                            "Handoff saved and fresh session started",
-                        ),
-                        "terminate" => (
-                            "/api/session/handoff-terminate",
-                            json!({"session": alert.session, "pane": alert.pane, "reopen": false}),
-                            "Handoff guardado y agente terminado",
-                            "Handoff saved and agent terminated",
-                        ),
-                        "exit-close" => (
-                            "/api/session/exit-pane",
-                            json!({"session": alert.session, "pane": alert.pane, "closeTerminal": true}),
-                            "Sesión terminada y terminal cerrada",
-                            "Session ended and terminal closed",
-                        ),
-                        _ => (
-                            "/api/session/context-snooze",
-                            json!({"session": alert.session, "pane": alert.pane, "mode": "this_prompt"}),
-                            "Ignorado solo este prompt · volverá en el siguiente",
-                            "Ignored for this prompt only · will return on next prompt",
-                        ),
-                    };
-                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
-                    let resp = request("POST", path, body).await;
-                    let ok = resp
-                        .as_ref()
-                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
-                    with(|s| {
-                        s.ctx_busy = false;
-                        if ok && !s.ctx_dismissed.contains(&key) {
-                            s.ctx_dismissed.push(key);
+                    cancel_timer(|s| &mut s.pg_confirm_timer);
+                    let busy = with(|s| {
+                        s.pg_armed_close = false;
+                        if s.pg_busy {
+                            true
+                        } else {
+                            s.pg_busy = true;
+                            false
                         }
                     });
-                    if ok {
-                        hide_context_limit_modal();
-                        show_toast(ok_es, ok_en, false);
-                        let _ = tick();
-                    } else {
-                        show_toast(
-                            "No se pudo completar la acción de handoff",
-                            "Could not complete handoff action",
-                            true,
-                        );
+                    if busy {
+                        return Ok(JsValue::UNDEFINED);
                     }
-                });
-                Ok(JsValue::UNDEFINED)
-            }),
-        );
-    }
+                    set_pg_status(t("Ejecutando...", "Running..."), false, None);
+                    let action_owned = action.clone();
+                    spawn_local(async move {
+                        let (path, payload, ok_es, ok_en, err_es, err_en) =
+                            match action_owned.as_str() {
+                                "reopen" => (
+                                    "/api/session/handoff-terminate",
+                                    json!({"session": session, "pane": pane, "reopen": true}),
+                                    "Handoff guardado y sesión reiniciada limpia",
+                                    "Handoff saved and fresh session started",
+                                    "No se pudo completar el handoff",
+                                    "Could not complete handoff",
+                                ),
+                                "exit" => (
+                                    "/api/session/exit-pane",
+                                    json!({"session": session, "pane": pane, "closeTerminal": false}),
+                                    "Sesión terminada · terminal libre",
+                                    "Session ended · terminal open",
+                                    "No se pudo terminar la sesión",
+                                    "Could not end session",
+                                ),
+                                _ => (
+                                    "/api/session/exit-pane",
+                                    json!({"session": session, "pane": pane, "closeTerminal": true}),
+                                    "Sesión terminada y terminal cerrada",
+                                    "Session ended and terminal closed",
+                                    "No se pudo cerrar la terminal",
+                                    "Could not close terminal",
+                                ),
+                            };
+                        let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
+                        let resp = request("POST", path, body).await;
+                        let ok = resp
+                            .as_ref()
+                            .is_ok_and(|r| number(&get(r, "status")) == 200.0);
+                        with(|s| s.pg_busy = false);
+                        if ok {
+                            let msg = t(ok_es, ok_en);
+                            set_pg_status(msg, false, Some(3000.0));
+                            show_toast(ok_es, ok_en, false);
+                            refresh_now();
+                        } else {
+                            let err = http_error_message(&resp, err_es, err_en);
+                            set_pg_status(err.clone(), true, Some(6000.0));
+                            show_toast(&err, &err, true);
+                        }
+                    });
+                }
+                _ => {}
+            }
+            Ok(JsValue::UNDEFINED)
+        }),
+    );
 }

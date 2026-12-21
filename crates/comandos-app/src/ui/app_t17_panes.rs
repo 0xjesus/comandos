@@ -589,14 +589,27 @@ impl App {
             .cloned()
             .unwrap_or_default();
         let mut chips = String::new();
+        let mut guards_sig = String::new();
         for pane in panes.iter().take(6) {
             let field = |k| pane.get(k).and_then(Value::as_str).unwrap_or_default();
+            let pid = field("pane");
             if CHIP_HARNESSES.contains(&field("harness")) {
-                self.want_chip(owner, field("pane"), field("harness"), field("hAcct"), CHIP_FRESH_SECONDS);
-                let key = chip_key(&owner.session, field("pane"));
+                self.want_chip(owner, pid, field("harness"), field("hAcct"), CHIP_FRESH_SECONDS);
+                let key = chip_key(&owner.session, pid);
                 if let Some((_, data)) = self.t17.chips.borrow().get(&key) {
                     chips.push_str(&chip_digest(data));
                 }
+            }
+            if let Some(g) = self.pane_guard_health(&owner.session, pid) {
+                guards_sig.push_str(&g.to_string());
+            }
+        }
+        for rec in owner.panes.borrow().iter() {
+            if overlays::is_shell(&rec.command)
+                && let Some(g) = self.pane_guard_health(&owner.session, &rec.geometry.id)
+            {
+                guards_sig.push_str(&rec.geometry.id);
+                guards_sig.push_str(&g.to_string());
             }
         }
         let theme = self.applied_theme.borrow();
@@ -629,7 +642,7 @@ impl App {
             .unwrap_or(&owner.session)
             .to_string();
         let signature = format!(
-            "{title}|{chips}|{}|{:?}|{fg}|{brand}",
+            "{title}|{chips}|{guards_sig}|{}|{:?}|{fg}|{brand}",
             panes
                 .iter()
                 .take(6)
@@ -639,6 +652,7 @@ impl App {
             geometry
         );
         if *owner.signature.borrow() == signature {
+            self.place_pane_guards(owner, &title);
             return;
         }
         *owner.signature.borrow_mut() = signature;
@@ -701,7 +715,8 @@ impl App {
                 .get(&chip_key(&owner.session, id))
                 .map(|(_, v)| v.clone())
                 .filter(|v| v["ok"] == true);
-            let button = chip_button(alias, summary.as_ref(), self.english.get(), &fg);
+            let guard = self.pane_guard_health(&owner.session, id);
+            let button = chip_button(alias, summary.as_ref(), guard.as_ref(), self.english.get(), &fg);
             button.set_valign(gtk::Align::Center);
             let weak = Rc::downgrade(self);
             let d = Rc::downgrade(owner);
@@ -711,7 +726,8 @@ impl App {
                     && app.pane_current(&owner)
                 {
                     owner.term.widget().grab_focus();
-                    app.chip_popover(b, &owner, &target.0, &target.1, &target.2);
+                    let g = app.pane_guard_health(&owner.session, &target.0);
+                    app.chip_popover(b, &owner, &target.0, &target.1, &target.2, g.as_ref());
                 }
             });
             keys.pack_start(&button, false, false, 0);
@@ -776,16 +792,48 @@ impl App {
                 }
             });
             pill.pack_start(&button, false, false, 0);
-            pill.pack_start(&guard_badge_widget(None, self.english.get()), false, false, 0);
             owner.widget.add_overlay(&pill);
             pill.show_all();
+            let shell_width = pill.preferred_width().1;
             owner.pills.borrow_mut().push(PaneWidget {
                 pane: record.geometry.id.clone(),
                 kind: "shell",
                 widget: pill.upcast(),
-                width: 0,
+                width: shell_width,
+            });
+            // Compact right-side unified 2B chip on shell panes as well.
+            let shell_keys = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            shell_keys.style_context().add_class("pane-card-keys");
+            let guard = self.pane_guard_health(&owner.session, &record.geometry.id);
+            let chip = chip_button(None, None, guard.as_ref(), self.english.get(), &fg);
+            chip.set_valign(gtk::Align::Center);
+            let weak = Rc::downgrade(self);
+            let d = Rc::downgrade(owner);
+            let pane_id = record.geometry.id.clone();
+            chip.connect_clicked(move |b| {
+                if let (Some(app), Some(owner)) = (weak.upgrade(), d.upgrade())
+                    && app.pane_current(&owner)
+                {
+                    owner.term.widget().grab_focus();
+                    let g = app.pane_guard_health(&owner.session, &pane_id);
+                    app.chip_popover(b, &owner, &pane_id, "", "", g.as_ref());
+                }
+            });
+            shell_keys.pack_start(&chip, false, false, 0);
+            shell_keys.set_halign(gtk::Align::Start);
+            shell_keys.set_valign(gtk::Align::Start);
+            owner.widget.add_overlay(&shell_keys);
+            shell_keys.show_all();
+            overlays::set_key_tier(shell_keys.upcast_ref(), 'F');
+            let keys_width = shell_keys.preferred_width().1;
+            owner.pills.borrow_mut().push(PaneWidget {
+                pane: record.geometry.id.clone(),
+                kind: "keys",
+                widget: shell_keys.upcast(),
+                width: keys_width,
             });
         }
+        self.place_pane_guards(owner, &title);
         owner.reposition(self.pane_focused(owner));
     }
     pub(super) fn paint_pane_indicators(&self, seconds: f64) {
@@ -1046,6 +1094,9 @@ fn svg_image(name: &str, size: i32, color: &str) -> gtk::Widget {
         "omp" => include_str!("../../../../dash/icons/omp.svg"),
         "muse" => include_str!("../../../../dash/icons/muse.svg"),
         "check" => include_str!("../../../../dash/icons/check.svg"),
+        "shield-ok" => "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.3\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z\"/><path d=\"m9 12 2 2 4-4\"/></svg>",
+        "shield-warn" => "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.3\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z\"/><path d=\"M12 9v4\"/><path d=\"M12 16h.01\"/></svg>",
+        "shield-danger" => "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.3\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z\"/><path d=\"m9.5 9.5 5 5\"/><path d=\"m14.5 9.5-5 5\"/></svg>",
         "guard-warn" => "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z\"/><line x1=\"12\" y1=\"9\" x2=\"12\" y2=\"13\"/><line x1=\"12\" y1=\"17\" x2=\"12.01\" y2=\"17\"/></svg>",
         "guard-danger" => "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"12\" y1=\"8\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"16\" x2=\"12.01\" y2=\"16\"/></svg>",
         _ => return gtk::Label::new(Some("⬤")).upcast(),
@@ -1063,17 +1114,22 @@ fn svg_image(name: &str, size: i32, color: &str) -> gtk::Widget {
     gtk::Label::new(Some("⬤")).upcast()
 }
 
-/// Pure presentation spec for the per-terminal guard health badge (zero emojis).
+/// Pure presentation spec for the unified 2B right-chip guard segment (zero emojis).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct GuardBadgeSpec {
-    css_class: &'static str,
-    icon_name: &'static str,
-    color: &'static str,
-    label: String,
-    tooltip: String,
+pub(super) struct GuardBadgeSpec {
+    pub css_class: &'static str,
+    pub icon_name: &'static str,
+    pub color: &'static str,
+    pub border_rgba: &'static str,
+    pub bg_rgba: &'static str,
+    pub label: String,
+    pub tokens: u64,
+    pub sleep_active: bool,
+    pub hub_active: bool,
+    pub tooltip: String,
 }
 
-fn guard_badge_spec(guard: Option<&Value>, en: bool) -> GuardBadgeSpec {
+pub(super) fn guard_badge_spec(guard: Option<&Value>, en: bool) -> GuardBadgeSpec {
     let status = guard
         .and_then(|g| g.get("status"))
         .and_then(Value::as_str)
@@ -1086,28 +1142,48 @@ fn guard_badge_spec(guard: Option<&Value>, en: bool) -> GuardBadgeSpec {
         .and_then(|g| g.get("tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let raw_label = guard
-        .and_then(|g| g.get("label"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let hub_active = guard
+        .and_then(|g| g.get("hubActive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let tok_k = tokens / 1_000;
-    let label = if !raw_label.is_empty() {
-        raw_label.to_owned()
-    } else if sleep_active {
+    // Compact 2B right-chip label: "sleep", "42k", "148k", "218k", or "OK".
+    let label = if sleep_active {
         "sleep".to_owned()
     } else if tokens >= 1_000 {
-        if status == "ok" {
-            format!("OK {tok_k}k")
-        } else {
-            format!("{tok_k}k")
-        }
+        format!("{tok_k}k")
     } else {
         "OK".to_owned()
     };
-    let (css_class, icon_name, color) = match status {
-        "danger" => ("guard-danger", "guard-danger", "#f85149"),
-        "warn" => ("guard-warn", "guard-warn", "#fbbf24"),
-        _ => ("guard-ok", "check", "#3fb950"),
+    let effective_status = if sleep_active || status == "danger" {
+        "danger"
+    } else if status == "warn" {
+        "warn"
+    } else {
+        "ok"
+    };
+    let (css_class, icon_name, color, border_rgba, bg_rgba) = match effective_status {
+        "danger" => (
+            "guard-danger",
+            "shield-danger",
+            "#f85149",
+            "rgba(248,81,73,0.62)",
+            "rgba(248,81,73,0.14)",
+        ),
+        "warn" => (
+            "guard-warn",
+            "shield-warn",
+            "#fbbf24",
+            "rgba(251,191,36,0.55)",
+            "rgba(251,191,36,0.10)",
+        ),
+        _ => (
+            "guard-ok",
+            "shield-ok",
+            "#3fb950",
+            "rgba(63,185,80,0.46)",
+            "rgba(20,24,35,0.85)",
+        ),
     };
     let tooltip = if sleep_active {
         if en {
@@ -1115,13 +1191,13 @@ fn guard_badge_spec(guard: Option<&Value>, en: bool) -> GuardBadgeSpec {
         } else {
             "Alerta Guard · proceso sleep detectado en esta terminal".to_owned()
         }
-    } else if status == "danger" {
+    } else if effective_status == "danger" {
         if en {
             format!("Guard alert · critical context ({tok_k}k tok) · run Handoff")
         } else {
             format!("Alerta Guard · contexto crítico ({tok_k}k tok) · haz Handoff")
         }
-    } else if status == "warn" {
+    } else if effective_status == "warn" {
         if en {
             format!("Guard active · high context ({tok_k}k tok) · plan Handoff before 200k")
         } else {
@@ -1142,28 +1218,16 @@ fn guard_badge_spec(guard: Option<&Value>, en: bool) -> GuardBadgeSpec {
         css_class,
         icon_name,
         color,
+        border_rgba,
+        bg_rgba,
         label,
+        tokens,
+        sleep_active,
+        hub_active,
         tooltip,
     }
 }
 
-fn guard_badge_widget(guard: Option<&Value>, en: bool) -> gtk::Box {
-    let spec = guard_badge_spec(guard, en);
-    let badge = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-    badge.style_context().add_class("guard-badge");
-    badge.style_context().add_class(spec.css_class);
-    badge.set_valign(gtk::Align::Center);
-    badge.pack_start(&svg_image(spec.icon_name, 11, spec.color), false, false, 0);
-    let lbl = gtk::Label::new(None);
-    lbl.set_markup(&format!(
-        "<span foreground=\"{}\" weight=\"bold\" size=\"x-small\">{}</span>",
-        spec.color,
-        glib::markup_escape_text(&spec.label)
-    ));
-    badge.pack_start(&lbl, false, false, 0);
-    badge.set_tooltip_text(Some(&spec.tooltip));
-    badge
-}
 /// A pane header as the app draws it, `width` px wide, for the `header_shot` bench:
 /// the same card, the same buttons and the same fitting as `place_pane_pills`.
 pub fn header_preview(pane: &Value, title: &str, account: &str, summary: Option<&Value>, width: i32) -> gtk::Widget {
@@ -1181,7 +1245,12 @@ pub fn header_preview(pane: &Value, title: &str, account: &str, summary: Option<
     area.add_overlay(&card);
     let keys = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     keys.style_context().add_class("pane-card-keys");
-    keys.pack_start(&chip_button(Some(account), summary, false, fg), false, false, 0);
+    keys.pack_start(
+        &chip_button(Some(account), summary, pane.get("guardHealth"), false, fg),
+        false,
+        false,
+        0,
+    );
     keys.set_halign(gtk::Align::Start);
     keys.set_valign(gtk::Align::Start);
     keys.show_all();
@@ -1302,8 +1371,6 @@ fn pane_card(p: &Value, title: &str, fg: &str) -> gtk::Box {
         "<span foreground=\"{state_color}\" weight=\"bold\">{symbol}</span>"
     ));
     card.pack_start(&label, false, false, 0);
-    let guard_spec = guard_badge_spec(p.get("guardHealth"), false);
-    card.pack_start(&guard_badge_widget(p.get("guardHealth"), false), false, false, 0);
     let mut tooltip = format!(
         "{harness} → {motor} · {}",
         if text("model").is_empty() {
@@ -1341,7 +1408,6 @@ fn pane_card(p: &Value, title: &str, fg: &str) -> gtk::Box {
         "detecting" => " · detectando, aun sin confirmar",
         _ => "",
     });
-    tooltip.push_str(&format!(" · {}", guard_spec.tooltip));
     card.set_tooltip_text(Some(&tooltip));
     card
 }
@@ -1414,9 +1480,17 @@ fn chip_digest(data: &Value) -> String {
         data["skills"]["on"]
     )
 }
-/// The header chip (grill 7): account and extensions in one piece. Each part is named
-/// after the widths it shows at — `F` wide, `S` short, `D` just a dot — for `fit_keys`.
-pub(super) fn chip_button(alias: Option<&str>, summary: Option<&Value>, english: bool, fg: &str) -> gtk::Button {
+/// The unified 2B header chip: left guard segment (shield SVG + 42k/sleep/OK)
+/// separated by a subtle 1px vertical divider from account + MCP + skills.
+/// Each part is named after the widths it shows at (`F` wide, `S` short, `D` dot) for `fit_keys`.
+pub(super) fn chip_button(
+    alias: Option<&str>,
+    summary: Option<&Value>,
+    guard: Option<&Value>,
+    english: bool,
+    fg: &str,
+) -> gtk::Button {
+    let spec = guard_badge_spec(guard, english);
     let button = gtk::Button::new();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     let part = |widget: gtk::Widget, tiers: &str| {
@@ -1430,7 +1504,30 @@ pub(super) fn chip_button(alias: Option<&str>, summary: Option<&Value>, english:
     };
     let esc = |t: &str| glib::markup_escape_text(t).to_string();
     let dim = "#8A8F98";
-    let mut tip = String::new();
+
+    // Left segment: shield SVG + compact guard value (42k / sleep / OK).
+    part(svg_image(spec.icon_name, 12, spec.color), "FSD");
+    part(
+        label(&format!(
+            "<span font_family=\"Ubuntu Sans Mono\" foreground=\"{}\" weight=\"bold\">{}</span>",
+            spec.color,
+            esc(&spec.label)
+        )),
+        "FS",
+    );
+
+    let is_shell = alias.is_none() && summary.is_none();
+
+    // Subtle 1px vertical divider between guard segment and account/MCP/skills.
+    let vsep = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    vsep.set_size_request(1, 12);
+    vsep.set_valign(gtk::Align::Center);
+    vsep.set_margin_start(2);
+    vsep.set_margin_end(2);
+    vsep.style_context().add_class("chip-vsep");
+    part(vsep.upcast(), if is_shell { "F" } else { "FS" });
+
+    let mut tip = spec.tooltip.clone();
     if let Some(alias) = alias {
         part(svg_image("user", 12, fg), "F");
         part(label(&format!("<span foreground=\"{fg}\">{}</span>", esc(alias))), "F");
@@ -1438,10 +1535,19 @@ pub(super) fn chip_button(alias: Option<&str>, summary: Option<&Value>, english:
         let avatar = label(&format!("<span foreground=\"#CFC7FF\" weight=\"bold\">{}</span>", esc(&initial)));
         avatar.style_context().add_class("chip-av");
         part(avatar, "S");
-        tip = format!("{}: {alias}", if english { "Account" } else { "Cuenta" });
-    } else {
+        tip.push_str(&format!(" · {}: {alias}", if english { "Account" } else { "Cuenta" }));
+    } else if !is_shell {
         part(svg_image("ia-spark", 12, fg), "FS");
+    } else {
+        part(
+            label(&format!(
+                "<span foreground=\"{dim}\">{}</span>",
+                if english { "Shell" } else { "Terminal" }
+            )),
+            "F",
+        );
     }
+
     let mono = |t: String| format!("<span font_family=\"Ubuntu Sans Mono\" foreground=\"{fg}\">{t}</span>");
     let sep = format!("<span foreground=\"{dim}\">·</span>");
     match summary {
@@ -1452,7 +1558,7 @@ pub(super) fn chip_button(alias: Option<&str>, summary: Option<&Value>, english:
             let down = data["mcps"]["down"].as_array().map_or(0, Vec::len);
             part(
                 label(&format!(
-                    "{sep} {} MCP {sep} {} skills",
+                    "{sep} {} MCP {sep} {} sk",
                     mono(format!("{on}/{total}")),
                     mono(skills.to_string())
                 )),
@@ -1460,38 +1566,39 @@ pub(super) fn chip_button(alias: Option<&str>, summary: Option<&Value>, english:
             );
             part(label(&mono(format!("{on}/{total}"))), "S");
             if down > 0 {
-                part(label(&format!("<span foreground=\"#F25F5C\" weight=\"bold\">⚠{down}</span>")), "FSD");
-            } else {
-                part(label("<span foreground=\"#4ADE80\">●</span>"), "D");
+                part(
+                    label(&format!("<span foreground=\"#f85149\" weight=\"bold\">!{down}</span>")),
+                    "FSD",
+                );
             }
-            if !tip.is_empty() {
-                tip.push_str(" · ");
-            }
-            tip.push_str(&format!("{on}/{total} MCP · {skills} skills"));
+            tip.push_str(&format!(" · {on}/{total} MCP · {skills} skills"));
             if down > 0 {
-                tip.push_str(&if english { format!(" · {down} not connected") } else { format!(" · {down} sin conectar") });
+                tip.push_str(&if english {
+                    format!(" · {down} not connected")
+                } else {
+                    format!(" · {down} sin conectar")
+                });
             }
         }
-        None => {
+        None if !is_shell => {
             part(label(&format!("{sep} <span foreground=\"{dim}\">MCPs · Skills</span>")), "F");
-            if alias.is_some() {
-                part(svg_image("ia-spark", 12, dim), "D");
-            }
         }
+        None => {}
     }
+
     button.add(&content);
     button.set_relief(gtk::ReliefStyle::None);
     button.style_context().add_class("pill-btn");
     button.style_context().add_class("pane-chip");
-    // Flat like the card text beside it: the app's button themes add a frame that
-    // sticks out over the tile's top edge, so this widget's own rule wins over them.
+    button.style_context().add_class(spec.css_class);
+    // Tinted 2B pill border + subtle background matching guard status (overrides button themes).
     let flat = gtk::CssProvider::new();
-    if flat
-        .load_from_data(
-            b"button{border:none;box-shadow:none;outline:none;background:none;background-image:none;min-height:16px;padding:2px 12px;border-radius:7px;}button:hover{background-color:rgba(148,148,148,0.18);}",
-        )
-        .is_ok()
-    {
+    let css = format!(
+        "button{{border:1px solid {bd};box-shadow:none;outline:none;background-color:{bg};background-image:none;min-height:18px;padding:1px 9px 1px 7px;border-radius:999px;}}button:hover{{background-color:rgba(139,124,255,0.16);border-color:#8b7cff;}}",
+        bd = spec.border_rgba,
+        bg = spec.bg_rgba,
+    );
+    if flat.load_from_data(css.as_bytes()).is_ok() {
         button
             .style_context()
             .add_provider(&flat, gtk::STYLE_PROVIDER_PRIORITY_USER);
@@ -1550,8 +1657,8 @@ impl App {
             },
         );
     }
-    /// The chip's list: Cuenta · MCPs · Skills, built from the cached summary. Nothing
-    /// web and no full extensions panel (Jesús, grill 7).
+    /// The chip's list: Guard · Cuenta · MCPs · Skills, built from live guard health
+    /// and the cached extension summary.
     pub(super) fn chip_popover(
         self: &Rc<Self>,
         chip: &gtk::Button,
@@ -1559,13 +1666,17 @@ impl App {
         pane: &str,
         harness: &str,
         alias: &str,
+        guard: Option<&Value>,
     ) {
         if let Some(old) = self.t17.chip_open.borrow_mut().take() {
             old.popdown();
         }
         // The chip updates after the list closes: a rebuild would take its anchor away.
-        self.want_chip(owner, pane, harness, alias, CHIP_OPEN_FRESH_SECONDS);
+        if !harness.is_empty() {
+            self.want_chip(owner, pane, harness, alias, CHIP_OPEN_FRESH_SECONDS);
+        }
         let en = self.english.get();
+        let spec = guard_badge_spec(guard, en);
         let data = self
             .t17
             .chips
@@ -1585,13 +1696,13 @@ impl App {
         let stack = gtk::Stack::new();
         // Every tab the same height: switching tabs never moves or flips the list.
         stack.set_vhomogeneous(true);
-        stack.set_size_request(340, -1);
+        stack.set_size_request(356, -1);
         let switcher = gtk::StackSwitcher::new();
         switcher.set_stack(Some(&stack));
         switcher.set_homogeneous(true);
         // Separate tabs with air between them, not GTK's joined "linked" buttons.
         switcher.style_context().remove_class("linked");
-        switcher.set_spacing(8);
+        switcher.set_spacing(6);
         switcher.set_margin_bottom(6);
         outer.pack_start(&switcher, false, false, 0);
         outer.pack_start(&stack, false, false, 0);
@@ -1606,7 +1717,7 @@ impl App {
             l.style_context().add_class("acct-note");
             l.set_xalign(0.0);
             l.set_line_wrap(true);
-            l.set_max_width_chars(40);
+            l.set_max_width_chars(42);
             l
         };
         let row = |color: &str, name: &str, right: &str, bad: bool| {
@@ -1644,7 +1755,98 @@ impl App {
         };
         let size = |t: u64| if t >= 1000 { format!("{:.1}k", t as f64 / 1000.0) } else { t.to_string() };
         let session = owner.session.clone();
-        // Cuenta
+
+        // Tab 1: Guard
+        let guard_tab = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        guard_tab.pack_start(
+            &title(if en { "PANE GUARD STATUS" } else { "ESTADO DEL GUARD" }),
+            false,
+            false,
+            0,
+        );
+        let sleep_text = if spec.sleep_active {
+            if en { "Detected" } else { "Detectado" }
+        } else if en {
+            "None"
+        } else {
+            "Ninguno"
+        };
+        guard_tab.pack_start(
+            &row(
+                if spec.sleep_active { "#f85149" } else { "#3fb950" },
+                if en { "Sleep processes" } else { "Procesos sleep" },
+                sleep_text,
+                spec.sleep_active,
+            ),
+            false,
+            false,
+            0,
+        );
+        let tok_k = spec.tokens / 1_000;
+        let pct = ((spec.tokens as f64 / 200_000.0) * 100.0).round().min(999.0) as u64;
+        let ctx_color = if spec.tokens >= 200_000 {
+            "#f85149"
+        } else if spec.tokens >= 120_000 {
+            "#fbbf24"
+        } else {
+            "#3fb950"
+        };
+        guard_tab.pack_start(
+            &row(
+                ctx_color,
+                if en { "Context" } else { "Contexto" },
+                &format!("{tok_k}k / 200k ({pct}%)"),
+                spec.tokens >= 200_000,
+            ),
+            false,
+            false,
+            0,
+        );
+        let hook_installed = self.cfg.hooks_dir().join("cc-context-guard.sh").is_file();
+        guard_tab.pack_start(
+            &row(
+                if hook_installed { "#3fb950" } else { "#fbbf24" },
+                "cc-context-guard.sh",
+                if hook_installed {
+                    if en { "Active" } else { "Activo" }
+                } else if en {
+                    "Missing"
+                } else {
+                    "No encontrado"
+                },
+                !hook_installed,
+            ),
+            false,
+            false,
+            0,
+        );
+        let hub_summary = match &data {
+            Some(d) => format!(
+                "{}/{} MCP · {} sk",
+                d["mcps"]["on"].as_u64().unwrap_or(0),
+                d["mcps"]["total"].as_u64().unwrap_or(0),
+                d["skills"]["on"].as_u64().unwrap_or(0)
+            ),
+            None if harness.is_empty() => {
+                if en { "Shell terminal" } else { "Terminal sin agente" }.to_owned()
+            }
+            None => if en { "Reading…" } else { "Leyendo…" }.to_owned(),
+        };
+        guard_tab.pack_start(
+            &row(
+                if spec.hub_active { "#3fb950" } else { "#fbbf24" },
+                if en { "Hub MCP / Skills" } else { "Hub MCP / Skills" },
+                &hub_summary,
+                !spec.hub_active,
+            ),
+            false,
+            false,
+            0,
+        );
+        guard_tab.pack_start(&note(&spec.tooltip), false, false, 0);
+        stack.add_titled(&guard_tab, "guard", "Guard");
+
+        // Tab 2: Cuenta
         let acct = gtk::Box::new(gtk::Orientation::Vertical, 4);
         acct.pack_start(&title(if en { "ACCOUNT" } else { "CUENTA" }), false, false, 0);
         if alias.is_empty() {
@@ -1668,7 +1870,6 @@ impl App {
                 }
             });
             acct.pack_start(&change, false, false, 0);
-            // Añadir, renombrar, volver a iniciar sesión o eliminar cuentas (12-nov).
             let manage = gtk::Button::with_label(if en {
                 "Add, edit or delete accounts…"
             } else {
@@ -1687,12 +1888,24 @@ impl App {
             acct.pack_start(&manage, false, false, 0);
         }
         stack.add_titled(&acct, "acct", if en { "Account" } else { "Cuenta" });
-        // MCPs
+
+        // Tab 3: MCPs
         let mcps = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let down = data.as_ref().map_or(0, |d| list(&d["mcps"]["down"]).len());
         match &data {
             None => {
-                mcps.pack_start(&note(if en { "Reading…" } else { "Leyendo…" }), false, false, 0);
+                mcps.pack_start(
+                    &note(if harness.is_empty() {
+                        if en { "No AI agent in this terminal." } else { "Sin agente IA en esta terminal." }
+                    } else if en {
+                        "Reading…"
+                    } else {
+                        "Leyendo…"
+                    }),
+                    false,
+                    false,
+                    0,
+                );
             }
             Some(d) => {
                 let up = list(&d["mcps"]["up"]);
@@ -1728,11 +1941,23 @@ impl App {
         }
         let mcp_title = if down > 0 { format!("MCPs ({down})") } else { "MCPs".into() };
         stack.add_titled(&mcps, "mcp", &mcp_title);
-        // Skills
+
+        // Tab 4: Skills
         let skills = gtk::Box::new(gtk::Orientation::Vertical, 4);
         match &data {
             None => {
-                skills.pack_start(&note(if en { "Reading…" } else { "Leyendo…" }), false, false, 0);
+                skills.pack_start(
+                    &note(if harness.is_empty() {
+                        if en { "No AI agent in this terminal." } else { "Sin agente IA en esta terminal." }
+                    } else if en {
+                        "Reading…"
+                    } else {
+                        "Leyendo…"
+                    }),
+                    false,
+                    false,
+                    0,
+                );
             }
             Some(d) => {
                 let k = d["skills"]["tokens"].as_u64().unwrap_or(0) / 1000;
@@ -1778,33 +2003,62 @@ impl App {
         }
         stack.add_titled(&skills, "sk", "Skills");
 
-        // Session exit actions: «Terminar sesión» (1 click) + «Terminar sesión y cerrar terminal» (2-click micro-confirm).
+        // Session exit & handoff actions with visible inline status feedback.
         let exit_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
         exit_sep.set_margin_top(6);
         exit_sep.set_margin_bottom(4);
         outer.pack_start(&exit_sep, false, false, 0);
 
-        let exit_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let exit_only_btn = gtk::Button::with_label(if en {
-            "End session"
-        } else {
-            "Terminar sesión"
-        });
-        exit_only_btn.style_context().add_class("acct-row");
-        exit_only_btn.style_context().add_class("guard-exit-btn");
-        {
+        let feedback = gtk::Label::new(None);
+        feedback.style_context().add_class("guard-action-status");
+        feedback.set_xalign(0.0);
+        feedback.set_line_wrap(true);
+        feedback.set_max_width_chars(42);
+        feedback.set_no_show_all(true);
+
+        let exit_box = gtk::Box::new(gtk::Orientation::Vertical, 5);
+        if !harness.is_empty() && spec.css_class != "guard-ok" {
+            let handoff_btn = gtk::Button::with_label(if en {
+                "Generate handoff & open clean session"
+            } else {
+                "Generar handoff y abrir sesión limpia"
+            });
+            handoff_btn.style_context().add_class("acct-primary");
             let weak = Rc::downgrade(self);
-            let p = pop.clone();
             let s = session.clone();
             let pn = pane.to_string();
-            exit_only_btn.connect_clicked(move |_| {
-                p.popdown();
+            let fb = feedback.downgrade();
+            let pop_w = pop.downgrade();
+            handoff_btn.connect_clicked(move |btn| {
                 if let Some(app) = weak.upgrade() {
-                    app.request_exit_pane(&s, &pn, false);
+                    app.request_handoff_pane(&s, &pn, true, Some(fb.clone()), Some(btn.downgrade()), Some(pop_w.clone()));
                 }
             });
+            exit_box.pack_start(&handoff_btn, false, false, 0);
         }
-        exit_box.pack_start(&exit_only_btn, false, false, 0);
+
+        if !harness.is_empty() {
+            let exit_only_btn = gtk::Button::with_label(if en {
+                "End session (/exit)"
+            } else {
+                "Terminar sesión (/exit)"
+            });
+            exit_only_btn.style_context().add_class("acct-row");
+            exit_only_btn.style_context().add_class("guard-exit-btn");
+            {
+                let weak = Rc::downgrade(self);
+                let s = session.clone();
+                let pn = pane.to_string();
+                let fb = feedback.downgrade();
+                let pop_w = pop.downgrade();
+                exit_only_btn.connect_clicked(move |btn| {
+                    if let Some(app) = weak.upgrade() {
+                        app.request_exit_pane(&s, &pn, false, Some(fb.clone()), Some(btn.downgrade()), Some(pop_w.clone()));
+                    }
+                });
+            }
+            exit_box.pack_start(&exit_only_btn, false, false, 0);
+        }
 
         let close_base_lbl = if en {
             "End session & close terminal"
@@ -1821,9 +2075,10 @@ impl App {
         exit_close_btn.style_context().add_class("guard-close-btn");
         {
             let weak = Rc::downgrade(self);
-            let p = pop.clone();
             let s = session.clone();
             let pn = pane.to_string();
+            let fb = feedback.downgrade();
+            let pop_w = pop.downgrade();
             let armed = Rc::new(Cell::new(false));
             let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
             exit_close_btn.connect_clicked(move |btn| {
@@ -1832,9 +2087,9 @@ impl App {
                         tid.remove();
                     }
                     armed.set(false);
-                    p.popdown();
+                    btn.style_context().remove_class("guard-confirm-armed");
                     if let Some(app) = weak.upgrade() {
-                        app.request_exit_pane(&s, &pn, true);
+                        app.request_exit_pane(&s, &pn, true, Some(fb.clone()), Some(btn.downgrade()), Some(pop_w.clone()));
                     }
                     return;
                 }
@@ -1859,11 +2114,18 @@ impl App {
             });
         }
         exit_box.pack_start(&exit_close_btn, false, false, 0);
+        exit_box.pack_start(&feedback, false, false, 0);
         outer.pack_start(&exit_box, false, false, 0);
 
         pop.add(&outer);
         outer.show_all();
-        stack.set_visible_child_name(if down > 0 || alias.is_empty() { "mcp" } else { "acct" });
+        stack.set_visible_child_name(if spec.css_class != "guard-ok" || harness.is_empty() {
+            "guard"
+        } else if down > 0 {
+            "mcp"
+        } else {
+            "guard"
+        });
         let weak = Rc::downgrade(self);
         pop.connect_closed(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -1874,11 +2136,595 @@ impl App {
         pop.popup();
     }
 
-    fn request_exit_pane(self: &Rc<Self>, session: &str, pane: &str, close_terminal: bool) {
-        let dash = self.dash.clone();
-        let sess = session.to_string();
-        let pn = pane.to_string();
+    /// Merges live `guardHealth` for `(session, pane)` across `app-tab-models.json`,
+    /// `/state` `pane_items`, and `/session-feed` (`paneList` + `contextAlerts`/`contextWarnings`).
+    pub(super) fn pane_guard_health(&self, session: &str, pane: &str) -> Option<Value> {
+        let base_session = session.split(':').next().unwrap_or(session);
+        let mut base = self
+            .t17
+            .models
+            .borrow()
+            .get(base_session)
+            .and_then(|v| v.get("panes"))
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.iter().find(|p| p.get("pane").and_then(Value::as_str) == Some(pane)))
+            .and_then(|p| p.get("guardHealth"))
+            .cloned();
+        if base.is_none() {
+            base = self
+                .pane_items
+                .borrow()
+                .get(pane)
+                .and_then(|v| v.get("guardHealth"))
+                .cloned();
+        }
+        let feed = self.feed.feed.borrow();
+        if let Some(feed) = feed.as_ref() {
+            if base.is_none() {
+                base = feed
+                    .sessions
+                    .get(base_session)
+                    .and_then(|s| s.pane_list.iter().find(|p| p.pane == pane))
+                    .and_then(|p| p.guard_health.clone());
+            }
+            let alert = feed
+                .context_alerts
+                .iter()
+                .find(|a| a.session == base_session && a.pane == pane);
+            let warn = feed
+                .context_warnings
+                .iter()
+                .find(|w| w.session == base_session && w.pane == pane);
+            if alert.is_some() || warn.is_some() {
+                let mut obj = base
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let prev_tokens = obj.get("tokens").and_then(Value::as_u64).unwrap_or(0);
+                let prev_sleep = obj.get("sleepActive").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(a) = alert {
+                    obj.insert("status".into(), json!("danger"));
+                    obj.insert("tokens".into(), json!(prev_tokens.max(a.tokens)));
+                    obj.insert("sleepActive".into(), json!(prev_sleep || a.sleep_active));
+                } else if let Some(w) = warn {
+                    if obj.get("status").and_then(Value::as_str) != Some("danger") {
+                        obj.insert("status".into(), json!("warn"));
+                    }
+                    obj.insert("tokens".into(), json!(prev_tokens.max(w.tokens)));
+                }
+                base = Some(Value::Object(obj));
+            }
+        }
+        base
+    }
+
+    /// Resolves the 3E `PaneGuardView` for `(session, pane)`.
+    pub(super) fn pane_guard_view(
+        &self,
+        session: &str,
+        pane: &str,
+        fallback_title: &str,
+    ) -> Option<crate::feed::PaneGuardView> {
+        let base_session = session.split(':').next().unwrap_or(session);
+        let guard = self.pane_guard_health(session, pane);
+        let sleep_active = guard
+            .as_ref()
+            .and_then(|g| g.get("sleepActive"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let fallback_tokens = guard
+            .as_ref()
+            .and_then(|g| g.get("tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let feed = self.feed.feed.borrow();
+        let alert = feed
+            .as_ref()
+            .and_then(|f| f.context_alerts.iter().find(|a| a.session == base_session && a.pane == pane));
+        let warning = feed
+            .as_ref()
+            .and_then(|f| f.context_warnings.iter().find(|w| w.session == base_session && w.pane == pane));
+        let key = chip_key(base_session, pane);
+        let mut states = self.t17.guard_states.borrow_mut();
+        let state = states.entry(key).or_default();
+        crate::feed::resolve_pane_guard(
+            alert,
+            warning,
+            sleep_active,
+            fallback_tokens,
+            fallback_title,
+            state,
+            self.english.get(),
+        )
+    }
+
+    /// Refreshes 3E pane guard overlays across all visible terminal panes AND the Chat view.
+    pub(super) fn sync_pane_guards(self: &Rc<Self>) {
+        let boxes: Vec<Rc<PaneOverlay>> = self.t17.boxes.borrow().values().cloned().collect();
+        for owner in boxes {
+            if self.pane_visible(&owner) {
+                self.place_pane_pills(&owner);
+            }
+        }
+        self.chat_sync_guard();
+    }
+
+    fn place_pane_guards(self: &Rc<Self>, owner: &Rc<PaneOverlay>, title: &str) {
+        let records: Vec<String> = owner.panes.borrow().iter().map(|p| p.geometry.id.clone()).collect();
+        let mut resolved: Vec<(String, crate::feed::PaneGuardView)> = Vec::new();
+        let mut sig = String::new();
+        for pane_id in &records {
+            if let Some(view) = self.pane_guard_view(&owner.session, pane_id, title) {
+                sig.push_str(&format!(
+                    "{pane_id}:{:?}:{:?}:{}:{}:{};",
+                    view.mode, view.severity, view.is_sleep, view.tokens / 1_000, view.ignored_count
+                ));
+                resolved.push((pane_id.clone(), view));
+            }
+        }
+        if *owner.guard_signature.borrow() == sig {
+            return;
+        }
+        *owner.guard_signature.borrow_mut() = sig;
+        // Take the list first before removing GTK widgets (no_widget_removal_under_borrow).
+        let old = std::mem::take(&mut *owner.guards.borrow_mut());
+        for g in old {
+            owner.widget.remove(&g.widget);
+        }
+        for (pane_id, view) in resolved {
+            let (kind, widget): (&'static str, gtk::Widget) = match view.mode {
+                crate::feed::GuardMode::FoldedBar => (
+                    "guard-strip",
+                    self.build_guard_strip(&owner.session, &pane_id, &view).upcast(),
+                ),
+                crate::feed::GuardMode::ExpandedVeil => (
+                    "guard-veil",
+                    self.build_guard_veil(&owner.session, &pane_id, &view).upcast(),
+                ),
+            };
+            widget.set_halign(gtk::Align::Start);
+            widget.set_valign(gtk::Align::Start);
+            owner.widget.add_overlay(&widget);
+            widget.show_all();
+            owner.guards.borrow_mut().push(PaneWidget {
+                pane: pane_id,
+                kind,
+                widget,
+                width: 0,
+            });
+        }
+        owner.reposition(self.pane_focused(owner));
+    }
+
+    /// Slim 28px 3E top bar scoped to one pane (used for >=120k warnings or folded >=200k/sleep).
+    pub(super) fn build_guard_strip(
+        self: &Rc<Self>,
+        session: &str,
+        pane: &str,
+        view: &crate::feed::PaneGuardView,
+    ) -> gtk::Box {
         let en = self.english.get();
+        let is_danger = view.severity == crate::feed::GuardSeverity::Danger;
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        strip.style_context().add_class("guard-strip");
+        strip
+            .style_context()
+            .add_class(if is_danger { "danger" } else { "warn" });
+        strip.set_size_request(-1, 28);
+
+        let icon = if is_danger { "shield-danger" } else { "shield-warn" };
+        let color = if is_danger { "#f85149" } else { "#fbbf24" };
+        strip.pack_start(&svg_image(icon, 13, color), false, false, 0);
+
+        let text = gtk::Label::new(Some(&format!("{}: {}", view.project, view.summary_line)));
+        text.style_context().add_class("guard-strip-text");
+        text.set_xalign(0.0);
+        text.set_ellipsize(pango::EllipsizeMode::End);
+        strip.pack_start(&text, true, true, 0);
+
+        let status_lbl = gtk::Label::new(None);
+        status_lbl.style_context().add_class("guard-action-status");
+        status_lbl.set_ellipsize(pango::EllipsizeMode::End);
+        status_lbl.set_max_width_chars(26);
+        status_lbl.set_no_show_all(true);
+        strip.pack_start(&status_lbl, false, false, 0);
+
+        let acts = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        acts.set_valign(gtk::Align::Center);
+
+        if is_danger {
+            let expand = gtk::Button::with_label(if en { "Expand" } else { "Expandir" });
+            expand.style_context().add_class("guard-btn");
+            let weak = Rc::downgrade(self);
+            let key = chip_key(session.split(':').next().unwrap_or(session), pane);
+            expand.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.t17.guard_states.borrow_mut().entry(key.clone()).or_default().folded = false;
+                    app.sync_pane_guards();
+                }
+            });
+            acts.pack_start(&expand, false, false, 0);
+        }
+
+        let handoff = gtk::Button::with_label("Handoff");
+        handoff.style_context().add_class("guard-btn");
+        handoff.style_context().add_class("pri");
+        {
+            let weak = Rc::downgrade(self);
+            let s = session.to_string();
+            let pn = pane.to_string();
+            let fb = status_lbl.downgrade();
+            handoff.connect_clicked(move |btn| {
+                if let Some(app) = weak.upgrade() {
+                    app.request_handoff_pane(&s, &pn, true, Some(fb.clone()), Some(btn.downgrade()), None);
+                }
+            });
+        }
+        acts.pack_start(&handoff, false, false, 0);
+
+        let exit_btn = gtk::Button::with_label(if en { "End" } else { "Terminar" });
+        exit_btn.style_context().add_class("guard-btn");
+        {
+            let weak = Rc::downgrade(self);
+            let s = session.to_string();
+            let pn = pane.to_string();
+            let fb = status_lbl.downgrade();
+            exit_btn.connect_clicked(move |btn| {
+                if let Some(app) = weak.upgrade() {
+                    app.request_exit_pane(&s, &pn, false, Some(fb.clone()), Some(btn.downgrade()), None);
+                }
+            });
+        }
+        acts.pack_start(&exit_btn, false, false, 0);
+
+        let close_base = if en { "Close" } else { "Cerrar" };
+        let close_confirm = if en { "Confirm close" } else { "Sí, cerrar" };
+        let close_btn = gtk::Button::with_label(close_base);
+        close_btn.style_context().add_class("guard-btn");
+        close_btn.style_context().add_class("dng");
+        {
+            let weak = Rc::downgrade(self);
+            let s = session.to_string();
+            let pn = pane.to_string();
+            let fb = status_lbl.downgrade();
+            let armed = Rc::new(Cell::new(false));
+            let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            close_btn.connect_clicked(move |btn| {
+                if armed.get() {
+                    if let Some(tid) = timer.borrow_mut().take() {
+                        tid.remove();
+                    }
+                    armed.set(false);
+                    btn.style_context().remove_class("guard-confirm-armed");
+                    if let Some(app) = weak.upgrade() {
+                        app.request_exit_pane(&s, &pn, true, Some(fb.clone()), Some(btn.downgrade()), None);
+                    }
+                    return;
+                }
+                armed.set(true);
+                btn.set_label(close_confirm);
+                btn.style_context().add_class("guard-confirm-armed");
+                if let Some(old) = timer.borrow_mut().take() {
+                    old.remove();
+                }
+                let btn_w = btn.downgrade();
+                let armed_c = Rc::clone(&armed);
+                let timer_c = Rc::clone(&timer);
+                let tid = glib::timeout_add_seconds_local_once(5, move || {
+                    timer_c.borrow_mut().take();
+                    armed_c.set(false);
+                    if let Some(b) = btn_w.upgrade() {
+                        b.set_label(close_base);
+                        b.style_context().remove_class("guard-confirm-armed");
+                    }
+                });
+                *timer.borrow_mut() = Some(tid);
+            });
+        }
+        acts.pack_start(&close_btn, false, false, 0);
+        strip.pack_end(&acts, false, false, 0);
+        strip
+    }
+
+    /// 3E translucent dark pane-scoped overlay card (ONLY inside the affected pane).
+    pub(super) fn build_guard_veil(
+        self: &Rc<Self>,
+        session: &str,
+        pane: &str,
+        view: &crate::feed::PaneGuardView,
+    ) -> gtk::Box {
+        let en = self.english.get();
+        let veil = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        veil.style_context().add_class("guard-veil");
+        veil.set_hexpand(true);
+        veil.set_vexpand(true);
+
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        card.style_context().add_class("guard-veil-card");
+        card.set_halign(gtk::Align::Center);
+        card.set_valign(gtk::Align::Center);
+        card.set_size_request(440, -1);
+
+        // Header row: danger badge + fold button («Ver terminal (plegar arriba)»).
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let badge = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        badge.style_context().add_class("guard-badge");
+        badge.style_context().add_class("guard-danger");
+        badge.set_valign(gtk::Align::Center);
+        badge.pack_start(&svg_image("shield-danger", 12, "#f85149"), false, false, 0);
+        let badge_lbl = gtk::Label::new(Some(&view.badge_text));
+        badge_lbl.style_context().add_class("guard-veil-badge-lbl");
+        badge.pack_start(&badge_lbl, false, false, 0);
+        head.pack_start(&badge, false, false, 0);
+
+        let fold_btn = gtk::Button::with_label(if en {
+            "View terminal (fold to top)"
+        } else {
+            "Ver terminal (plegar arriba)"
+        });
+        fold_btn.style_context().add_class("guard-btn");
+        {
+            let weak = Rc::downgrade(self);
+            let key = chip_key(session.split(':').next().unwrap_or(session), pane);
+            fold_btn.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.t17.guard_states.borrow_mut().entry(key.clone()).or_default().folded = true;
+                    app.sync_pane_guards();
+                }
+            });
+        }
+        head.pack_end(&fold_btn, false, false, 0);
+        card.pack_start(&head, false, false, 0);
+
+        let title_text = if view.model.is_empty() {
+            view.project.clone()
+        } else {
+            format!("{} · {}", view.project, view.model)
+        };
+        let title_lbl = gtk::Label::new(Some(&title_text));
+        title_lbl.style_context().add_class("guard-veil-title");
+        title_lbl.set_xalign(0.0);
+        title_lbl.set_ellipsize(pango::EllipsizeMode::End);
+        card.pack_start(&title_lbl, false, false, 0);
+
+        let desc_text = if en {
+            format!(
+                "{}. Protects only this pane; all other tabs and Usage stay unobstructed.",
+                view.summary_line
+            )
+        } else {
+            format!(
+                "{}. Solo protege este pane; las demás pestañas y Consumos siguen libres.",
+                view.summary_line
+            )
+        };
+        let desc_lbl = gtk::Label::new(Some(&desc_text));
+        desc_lbl.style_context().add_class("guard-veil-desc");
+        desc_lbl.set_xalign(0.0);
+        desc_lbl.set_line_wrap(true);
+        desc_lbl.set_max_width_chars(56);
+        card.pack_start(&desc_lbl, false, false, 0);
+
+        let status_lbl = gtk::Label::new(None);
+        status_lbl.style_context().add_class("guard-action-status");
+        status_lbl.set_xalign(0.0);
+        status_lbl.set_line_wrap(true);
+        status_lbl.set_max_width_chars(56);
+        status_lbl.set_no_show_all(true);
+
+        let actions = gtk::Box::new(gtk::Orientation::Vertical, 7);
+        let handoff_btn = gtk::Button::with_label(if en {
+            "Generate handoff & open clean session"
+        } else {
+            "Generar handoff y abrir sesión limpia"
+        });
+        handoff_btn.style_context().add_class("guard-btn");
+        handoff_btn.style_context().add_class("pri");
+        handoff_btn.style_context().add_class("guard-btn-lg");
+        {
+            let weak = Rc::downgrade(self);
+            let s = session.to_string();
+            let pn = pane.to_string();
+            let fb = status_lbl.downgrade();
+            handoff_btn.connect_clicked(move |btn| {
+                if let Some(app) = weak.upgrade() {
+                    app.request_handoff_pane(&s, &pn, true, Some(fb.clone()), Some(btn.downgrade()), None);
+                }
+            });
+        }
+        actions.pack_start(&handoff_btn, false, false, 0);
+
+        let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        row2.set_homogeneous(true);
+        let exit_btn = gtk::Button::with_label(if en {
+            "End session"
+        } else {
+            "Terminar sesión"
+        });
+        exit_btn.style_context().add_class("guard-btn");
+        {
+            let weak = Rc::downgrade(self);
+            let s = session.to_string();
+            let pn = pane.to_string();
+            let fb = status_lbl.downgrade();
+            exit_btn.connect_clicked(move |btn| {
+                if let Some(app) = weak.upgrade() {
+                    app.request_exit_pane(&s, &pn, false, Some(fb.clone()), Some(btn.downgrade()), None);
+                }
+            });
+        }
+        row2.pack_start(&exit_btn, true, true, 0);
+
+        let close_base = if en {
+            "End & close terminal"
+        } else {
+            "Terminar y cerrar terminal"
+        };
+        let close_confirm = if en {
+            "Close terminal? Confirm"
+        } else {
+            "¿Cerrar terminal? Confirmar"
+        };
+        let close_btn = gtk::Button::with_label(close_base);
+        close_btn.style_context().add_class("guard-btn");
+        close_btn.style_context().add_class("dng");
+        {
+            let weak = Rc::downgrade(self);
+            let s = session.to_string();
+            let pn = pane.to_string();
+            let fb = status_lbl.downgrade();
+            let armed = Rc::new(Cell::new(false));
+            let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            close_btn.connect_clicked(move |btn| {
+                if armed.get() {
+                    if let Some(tid) = timer.borrow_mut().take() {
+                        tid.remove();
+                    }
+                    armed.set(false);
+                    btn.style_context().remove_class("guard-confirm-armed");
+                    if let Some(app) = weak.upgrade() {
+                        app.request_exit_pane(&s, &pn, true, Some(fb.clone()), Some(btn.downgrade()), None);
+                    }
+                    return;
+                }
+                armed.set(true);
+                btn.set_label(close_confirm);
+                btn.style_context().add_class("guard-confirm-armed");
+                if let Some(old) = timer.borrow_mut().take() {
+                    old.remove();
+                }
+                let btn_w = btn.downgrade();
+                let armed_c = Rc::clone(&armed);
+                let timer_c = Rc::clone(&timer);
+                let tid = glib::timeout_add_seconds_local_once(5, move || {
+                    timer_c.borrow_mut().take();
+                    armed_c.set(false);
+                    if let Some(b) = btn_w.upgrade() {
+                        b.set_label(close_base);
+                        b.style_context().remove_class("guard-confirm-armed");
+                    }
+                });
+                *timer.borrow_mut() = Some(tid);
+            });
+        }
+        row2.pack_start(&close_btn, true, true, 0);
+        actions.pack_start(&row2, false, false, 0);
+        card.pack_start(&actions, false, false, 0);
+        card.pack_start(&status_lbl, false, false, 0);
+
+        veil.pack_start(&card, true, false, 0);
+        veil
+    }
+
+    fn request_handoff_pane(
+        self: &Rc<Self>,
+        session: &str,
+        pane: &str,
+        reopen: bool,
+        feedback: Option<glib::WeakRef<gtk::Label>>,
+        button: Option<glib::WeakRef<gtk::Button>>,
+        popover: Option<glib::WeakRef<gtk::Popover>>,
+    ) {
+        let en = self.english.get();
+        let running_msg = if en { "Running handoff…" } else { "Ejecutando handoff…" };
+        self.status.set_text(running_msg);
+        if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
+            lbl.style_context().remove_class("err");
+            lbl.set_text(running_msg);
+            lbl.show();
+        }
+        if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
+            btn.set_sensitive(false);
+        }
+        let dash = self.dash.clone();
+        let sess = session.split(':').next().unwrap_or(session).to_string();
+        let pn = pane.to_string();
+        let weak = Rc::downgrade(self);
+        self.jobs.spawn(
+            move || {
+                dash.post(
+                    "/api/session/handoff-terminate",
+                    &json!({"session": sess, "pane": pn, "reopen": reopen}),
+                    Duration::from_secs(20),
+                )
+            },
+            move |result| {
+                let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
+                    return;
+                };
+                if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
+                    btn.set_sensitive(true);
+                }
+                match guard_action_outcome(
+                    result,
+                    if reopen {
+                        if en {
+                            "Handoff saved and clean session opened"
+                        } else {
+                            "Handoff guardado y sesión abierta limpia"
+                        }
+                    } else if en {
+                        "Handoff saved and session ended"
+                    } else {
+                        "Handoff guardado y sesión terminada"
+                    },
+                    if en { "Handoff failed" } else { "Error al ejecutar handoff" },
+                ) {
+                    Ok(ok_msg) => {
+                        app.status.set_text(&ok_msg);
+                        if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
+                            lbl.style_context().remove_class("err");
+                            lbl.set_text(&ok_msg);
+                            lbl.show();
+                        }
+                        if let Some(pop) = popover.as_ref().and_then(glib::WeakRef::upgrade) {
+                            pop.popdown();
+                        }
+                        app.refresh_pane_models();
+                    }
+                    Err(err_msg) => {
+                        app.status.set_text(&err_msg);
+                        if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
+                            lbl.style_context().add_class("err");
+                            lbl.set_text(&err_msg);
+                            lbl.show();
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    fn request_exit_pane(
+        self: &Rc<Self>,
+        session: &str,
+        pane: &str,
+        close_terminal: bool,
+        feedback: Option<glib::WeakRef<gtk::Label>>,
+        button: Option<glib::WeakRef<gtk::Button>>,
+        popover: Option<glib::WeakRef<gtk::Popover>>,
+    ) {
+        let en = self.english.get();
+        let running_msg = if close_terminal {
+            if en { "Closing terminal…" } else { "Cerrando terminal…" }
+        } else if en {
+            "Ending session…"
+        } else {
+            "Terminando sesión…"
+        };
+        self.status.set_text(running_msg);
+        if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
+            lbl.style_context().remove_class("err");
+            lbl.set_text(running_msg);
+            lbl.show();
+        }
+        if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
+            btn.set_sensitive(false);
+        }
+        let dash = self.dash.clone();
+        let sess = session.split(':').next().unwrap_or(session).to_string();
+        let pn = pane.to_string();
         let weak = Rc::downgrade(self);
         self.jobs.spawn(
             move || {
@@ -1892,31 +2738,72 @@ impl App {
                 let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
                     return;
                 };
-                match result {
-                    Ok((200, _)) => {
-                        app.status.set_text(if close_terminal {
-                            if en {
-                                "Session ended and terminal closed"
-                            } else {
-                                "Sesión terminada y terminal cerrada"
-                            }
-                        } else if en {
-                            "Session ended · terminal open"
-                        } else {
-                            "Sesión terminada · terminal libre"
-                        });
+                if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
+                    btn.set_sensitive(true);
+                }
+                let ok_text = if close_terminal {
+                    if en {
+                        "Session ended and terminal closed"
+                    } else {
+                        "Sesión terminada y terminal cerrada"
+                    }
+                } else if en {
+                    "Session ended · terminal open"
+                } else {
+                    "Sesión terminada · terminal libre"
+                };
+                let fail_prefix = if en {
+                    "Could not end session"
+                } else {
+                    "No se pudo terminar la sesión"
+                };
+                match guard_action_outcome(result, ok_text, fail_prefix) {
+                    Ok(ok_msg) => {
+                        app.status.set_text(&ok_msg);
+                        if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
+                            lbl.style_context().remove_class("err");
+                            lbl.set_text(&ok_msg);
+                            lbl.show();
+                        }
+                        if let Some(pop) = popover.as_ref().and_then(glib::WeakRef::upgrade) {
+                            pop.popdown();
+                        }
                         app.refresh_pane_models();
                     }
-                    _ => {
-                        app.status.set_text(if en {
-                            "Could not end session"
-                        } else {
-                            "No se pudo terminar la sesión"
-                        });
+                    Err(err_msg) => {
+                        app.status.set_text(&err_msg);
+                        if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
+                            lbl.style_context().add_class("err");
+                            lbl.set_text(&err_msg);
+                            lbl.show();
+                        }
                     }
                 }
             },
         );
+    }
+}
+
+/// Converts an HTTP action result into explicit user-visible success or error text (never silent).
+pub(super) fn guard_action_outcome<E: std::fmt::Debug>(
+    result: Result<(u16, Value), E>,
+    ok_message: &str,
+    fail_prefix: &str,
+) -> Result<String, String> {
+    match result {
+        Ok((status, body)) if (200..300).contains(&status) && body.get("ok") != Some(&Value::Bool(false)) => {
+            Ok(ok_message.to_owned())
+        }
+        Ok((status, body)) => {
+            let detail = body
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_owned())
+                .unwrap_or_else(|| format!("HTTP {status}"));
+            Err(format!("{fail_prefix}: {detail}"))
+        }
+        Err(err) => Err(format!("{fail_prefix}: {err:?}")),
     }
 }
 
@@ -1931,33 +2818,65 @@ mod guard_badge_tests {
             false,
         );
         assert_eq!(ok.css_class, "guard-ok");
-        assert_eq!(ok.icon_name, "check");
+        assert_eq!(ok.icon_name, "shield-ok");
         assert_eq!(ok.color, "#3fb950");
-        assert_eq!(ok.label, "OK 42k");
+        assert_eq!(ok.label, "42k");
         assert!(ok.tooltip.contains("sin sleep"));
         assert!(ok.tooltip.contains("42k tok"));
 
+        let idle = guard_badge_spec(None, false);
+        assert_eq!(idle.css_class, "guard-ok");
+        assert_eq!(idle.icon_name, "shield-ok");
+        assert_eq!(idle.label, "OK");
+
         let warn = guard_badge_spec(
-            Some(&json!({"status": "warn", "sleepActive": false, "tokens": 145_000, "label": "145k"})),
+            Some(&json!({"status": "warn", "sleepActive": false, "tokens": 145_000})),
             false,
         );
         assert_eq!(warn.css_class, "guard-warn");
+        assert_eq!(warn.icon_name, "shield-warn");
         assert_eq!(warn.color, "#fbbf24");
         assert_eq!(warn.label, "145k");
 
         let danger = guard_badge_spec(
-            Some(&json!({"status": "danger", "sleepActive": true, "tokens": 10_000, "label": "sleep"})),
+            Some(&json!({"status": "danger", "sleepActive": true, "tokens": 10_000})),
             false,
         );
         assert_eq!(danger.css_class, "guard-danger");
+        assert_eq!(danger.icon_name, "shield-danger");
         assert_eq!(danger.color, "#f85149");
         assert_eq!(danger.label, "sleep");
 
-        for spec in [&ok, &warn, &danger] {
+        for spec in [&ok, &idle, &warn, &danger] {
             for emoji in ["⚡", "⚠", "🔴", "✅"] {
                 assert!(!spec.label.contains(emoji));
                 assert!(!spec.tooltip.contains(emoji));
             }
         }
+    }
+
+    #[test]
+    fn guard_action_outcome_surfaces_http_and_transport_errors() {
+        assert_eq!(
+            guard_action_outcome::<&str>(Ok((200, json!({"ok": true}))), "Listo", "Fallo"),
+            Ok("Listo".to_owned())
+        );
+        assert_eq!(
+            guard_action_outcome::<&str>(
+                Ok((500, json!({"ok": false, "error": "pane no encontrado"}))),
+                "Listo",
+                "Fallo"
+            ),
+            Err("Fallo: pane no encontrado".to_owned())
+        );
+        assert_eq!(
+            guard_action_outcome::<&str>(Ok((502, json!({}))), "Listo", "Fallo"),
+            Err("Fallo: HTTP 502".to_owned())
+        );
+        assert!(
+            guard_action_outcome(Err("connection refused"), "Listo", "Fallo")
+                .unwrap_err()
+                .contains("connection refused")
+        );
     }
 }

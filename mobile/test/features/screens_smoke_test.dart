@@ -17,6 +17,7 @@ import 'package:comandos_mobile/core/outbox/outbox_store.dart';
 import 'package:comandos_mobile/core/polling/app_visibility.dart';
 import 'package:comandos_mobile/features/car/car_mode.dart';
 import 'package:comandos_mobile/features/chat/chat_screen.dart';
+import 'package:comandos_mobile/features/chat/outbox_bubble.dart';
 import 'package:comandos_mobile/features/notifications/notifications_controller.dart';
 import 'package:comandos_mobile/features/notifications/notifications_hook.dart';
 import 'package:comandos_mobile/features/voice/voice.dart';
@@ -155,8 +156,12 @@ void main() {
     await tester.pump();
 
     // Folded like the web: the last answer and what followed it.
+    // 1D · Lectura: tool steps are collapsed at the bottom of the response (tap to expand).
     expect(find.text('revisa las reglas'), findsNothing);
     expect(find.text('Ver 1 mensaje anterior', skipOffstage: false), findsOneWidget);
+    expect(find.text('2 pasos'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('tool-steps-toggle')));
+    await tester.pump();
     expect(find.text('Bash · ls'), findsOneWidget);
     expect(find.byTooltip('1. Sí'), findsOneWidget); // permission card
     // No OpenAI key, but paired: the desktop's Whisper transcribes, so the mic shows.
@@ -234,11 +239,12 @@ void main() {
       navigatorObservers: <NavigatorObserver>[AppNavigator.routes],
       home: const ChatScreen(session: 'term-r1', pane: '%1'),
     ));
-    await until(() => find.text('Editar').evaluate().isNotEmpty);
+    final Finder outboxEdit = find.descendant(of: find.byType(OutboxBubble), matching: find.text('Editar'));
+    await until(() => outboxEdit.evaluate().isNotEmpty);
     // At the bottom of the feed, where a new failed message shows.
     await tester.drag(find.byKey(const ValueKey<String>('cv-feed')), const Offset(0, -3000));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Editar'));
+    await tester.tap(outboxEdit);
     await until(() => outbox.editingFor('term-r1') != null);
     expect(find.text('1 mensaje en espera hasta que envíes el texto editado'), findsOneWidget);
     expect(find.text('Descartar edición'), findsOneWidget);

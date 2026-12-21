@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/models/transcript.dart';
+import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../voice/chat_voice.dart';
@@ -101,7 +102,16 @@ class MessageView extends StatelessWidget {
 /// `.cv-act`: 44 px raised button under a bubble (`--bg` face, radius 12,
 /// 600 13.5 px). [me]: the translucent variant inside the brand bubble.
 class CvAct extends StatelessWidget {
-  const CvAct({super.key, required this.label, required this.onTap, this.me = false, this.primary = false, this.ok = false, this.icon});
+  const CvAct({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.me = false,
+    this.primary = false,
+    this.ok = false,
+    this.icon,
+    this.materialIcon,
+  });
 
   final String label;
   final VoidCallback? onTap;
@@ -109,6 +119,7 @@ class CvAct extends StatelessWidget {
   final bool primary;
   final bool ok;
   final WebIconData? icon;
+  final IconData? materialIcon;
 
   @override
   Widget build(BuildContext context) {
@@ -119,31 +130,44 @@ class CvAct extends StatelessWidget {
             : me
                 ? Colors.white
                 : Orbita.text;
-    final Widget text = Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w600, color: ink));
+    final Widget text = Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: ink));
+    final Widget? leading = icon != null
+        ? WebIcon(icon!, size: 15, color: ink)
+        : (materialIcon != null ? Icon(materialIcon!, size: 15, color: ink) : null);
     return SelectionContainer.disabled(
       child: WebButton(
         onTap: onTap,
         face: primary ? Orbita.brand : (me ? Colors.black.withValues(alpha: .18) : Orbita.bg),
         ink: ink,
         on: ok,
-        radius: 12,
+        radius: 10,
         lip: 2,
-        minHeight: me ? 36 : 44,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        child: icon == null
+        minHeight: me ? 34 : 38,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: leading == null
             ? text
-            : Row(mainAxisSize: MainAxisSize.min, children: <Widget>[WebIcon(icon!, size: 16, color: ink), const SizedBox(width: 6), text]),
+            : Row(mainAxisSize: MainAxisSize.min, children: <Widget>[leading, const SizedBox(width: 5), text]),
       ),
     );
   }
 }
 
-/// A [CvAct] that copies and says «Copiado ✓» for 1.6 s.
+/// A [CvAct] that copies and says «Copiado» (or [copiedLabel]) for 1.6 s + SnackBar.
 class CopyAct extends StatefulWidget {
-  const CopyAct({super.key, required this.text, this.label = 'Copiar', this.me = false, this.primary = false});
+  const CopyAct({
+    super.key,
+    required this.text,
+    this.label = 'Copiar',
+    this.copiedLabel = 'Copiado',
+    this.iconData = Icons.content_copy_rounded,
+    this.me = false,
+    this.primary = false,
+  });
 
   final String Function() text;
   final String label;
+  final String copiedLabel;
+  final IconData? iconData;
   final bool me;
   final bool primary;
 
@@ -169,11 +193,18 @@ class _CopyActState extends State<CopyAct> {
     _t = Timer(const Duration(milliseconds: 1600), () {
       if (mounted) setState(() => _ok = false);
     });
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(widget.copiedLabel),
+        duration: const Duration(milliseconds: 1400),
+      ));
   }
 
   @override
   Widget build(BuildContext context) => CvAct(
-        label: _ok ? 'Copiado ✓' : widget.label,
+        label: _ok ? widget.copiedLabel : widget.label,
+        materialIcon: _ok ? Icons.check_rounded : widget.iconData,
         onTap: _copy,
         me: widget.me,
         primary: widget.primary && !_ok,
@@ -232,57 +263,162 @@ class _AiCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: edits,
+      listenable: Listenable.merge(<Listenable>[edits, StylePrefs.instance.chatStyle]),
       builder: (BuildContext context, Widget? _) {
+        final ChatMarkdownStyle style = StylePrefs.instance.chatStyle.value;
         final bool editing = edits.isEditing(message);
         final String? edited = edits.editedText(message);
+        final TextStyle editTextStyle = TextStyle(
+          fontFamily: style.fontFamily,
+          fontFamilyFallback: style.fontFamilyFallback,
+          fontSize: style.fontSize,
+          height: style.lineHeight,
+          color: Orbita.text,
+        );
         final Widget body = editing
-            ? _EditBody(message: message, edits: edits, initial: edited ?? plainOf(message))
+            ? _EditBody(message: message, edits: edits, initial: edited ?? plainOf(message), textStyle: editTextStyle)
             : edited != null
-                ? Text(edited, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15, height: 1.6, color: Orbita.text))
-                : MarkdownView(_render(message).blocks);
-        return Container(
-          padding: const EdgeInsets.fromLTRB(15, 12, 15, 8),
-          decoration: BoxDecoration(
-            color: Orbita.panel,
-            border: Border.all(color: editing ? Orbita.brand : Orbita.line),
-            borderRadius: const BorderRadius.only(
+                ? Text(edited, style: editTextStyle)
+                : MarkdownView(_render(message).blocks, style: style);
+
+        final EdgeInsets pad = switch (style) {
+          ChatMarkdownStyle.lectura => const EdgeInsets.fromLTRB(16, 14, 16, 10),
+          ChatMarkdownStyle.documento => const EdgeInsets.fromLTRB(10, 10, 10, 10),
+          ChatMarkdownStyle.terminal => const EdgeInsets.fromLTRB(13, 10, 13, 8),
+          ChatMarkdownStyle.tarjetas => const EdgeInsets.fromLTRB(16, 13, 16, 10),
+          ChatMarkdownStyle.denso => const EdgeInsets.fromLTRB(11, 8, 11, 6),
+        };
+
+        final Widget content = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (style == ChatMarkdownStyle.tarjetas)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: <Widget>[
+                    Container(width: 6, height: 6, decoration: const BoxDecoration(color: Orbita.brand, shape: BoxShape.circle)),
+                    const SizedBox(width: 6),
+                    const Text(
+                      'RESPUESTA',
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                        color: Orbita.faint,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            body,
+            SizedBox(height: style == ChatMarkdownStyle.denso ? 6 : 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                if (editing)
+                  CopyAct(
+                    key: const ValueKey<String>('ai-copy-plain'),
+                    text: () => edits.currentText(message),
+                    label: 'Copiar editado',
+                    primary: true,
+                  )
+                else
+                  CopyAct(
+                    key: const ValueKey<String>('ai-copy-plain'),
+                    text: () => edited ?? plainOf(message),
+                    label: 'Copiar',
+                    copiedLabel: 'Copiado',
+                  ),
+                if (!editing)
+                  CopyAct(
+                    key: const ValueKey<String>('ai-copy-md'),
+                    text: () => message.text,
+                    label: 'MD',
+                    copiedLabel: 'MD copiado',
+                    iconData: Icons.code_rounded,
+                  ),
+                if (!editing)
+                  CvAct(
+                    key: const ValueKey<String>('ai-edit'),
+                    label: 'Editar',
+                    materialIcon: Icons.edit_outlined,
+                    onTap: () => edits.start(message),
+                  ),
+                if (editing)
+                  CvAct(label: 'Listo', onTap: () => edits.finish(message, edits.currentText(message))),
+                if (editing || edited != null)
+                  CvAct(label: editing ? 'Deshacer' : 'Ver original', onTap: () => edits.restore(message)),
+                ReadAloudAct(text: message.text),
+              ],
+            ),
+            if (edited != null && !editing)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Editado solo aquí',
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: Orbita.faint)),
+              ),
+          ],
+        );
+
+        if (style == ChatMarkdownStyle.documento) {
+          return Container(
+            key: ValueKey<String>('ai-card-${style.id}'),
+            padding: pad,
+            decoration: BoxDecoration(
+              color: Colors.transparent,
+              border: Border(bottom: BorderSide(color: editing ? Orbita.brand : Orbita.line)),
+            ),
+            child: content,
+          );
+        }
+
+        if (style == ChatMarkdownStyle.terminal) {
+          return ClipRRect(
+            key: ValueKey<String>('ai-card-${style.id}'),
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: pad,
+              decoration: BoxDecoration(
+                color: Orbita.bar,
+                border: Border(left: BorderSide(color: editing ? Orbita.brand : Orbita.done.withValues(alpha: 0.7), width: 2.5)),
+              ),
+              child: content,
+            ),
+          );
+        }
+
+        final Color bg = style == ChatMarkdownStyle.tarjetas ? Orbita.panel2 : Orbita.panel;
+        final Color border = editing
+            ? Orbita.brand
+            : (style == ChatMarkdownStyle.tarjetas ? Orbita.line2 : Orbita.line);
+        final BorderRadius radius = switch (style) {
+          ChatMarkdownStyle.tarjetas => BorderRadius.circular(16),
+          ChatMarkdownStyle.denso => BorderRadius.circular(12),
+          _ => const BorderRadius.only(
               topLeft: Radius.circular(18),
               topRight: Radius.circular(18),
               bottomRight: Radius.circular(18),
               bottomLeft: Radius.circular(4),
             ),
+        };
+        return Container(
+          key: ValueKey<String>('ai-card-${style.id}'),
+          padding: pad,
+          decoration: BoxDecoration(
+            color: bg,
+            border: Border.all(color: border),
+            borderRadius: radius,
+            boxShadow: style == ChatMarkdownStyle.tarjetas
+                ? const <BoxShadow>[
+                    BoxShadow(color: Color(0x33000000), blurRadius: 14, offset: Offset(0, 6)),
+                  ]
+                : null,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              body,
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: <Widget>[
-                  if (editing)
-                    CopyAct(text: () => edits.currentText(message), label: 'Copiar editado', primary: true)
-                  else
-                    CopyAct(text: () => edited ?? plainOf(message)),
-                  if (!editing) CvAct(label: '✎ Editar', onTap: () => edits.start(message)),
-                  if (editing)
-                    CvAct(label: 'Listo', onTap: () => edits.finish(message, edits.currentText(message))),
-                  if (editing || edited != null)
-                    CvAct(label: editing ? 'Deshacer' : 'Ver original', onTap: () => edits.restore(message)),
-                  ReadAloudAct(text: message.text),
-                ],
-              ),
-              if (edited != null && !editing)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text('Editado solo aquí',
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: Orbita.faint)),
-                ),
-            ],
-          ),
+          child: content,
         );
       },
     );
@@ -291,10 +427,11 @@ class _AiCard extends StatelessWidget {
 
 /// The answer's text, editable in place (dashed brand outline on the web).
 class _EditBody extends StatefulWidget {
-  const _EditBody({required this.message, required this.edits, required this.initial});
+  const _EditBody({required this.message, required this.edits, required this.initial, required this.textStyle});
   final ChatMessage message;
   final BubbleEdits edits;
   final String initial;
+  final TextStyle textStyle;
 
   @override
   State<_EditBody> createState() => _EditBodyState();
@@ -332,7 +469,7 @@ class _EditBodyState extends State<_EditBody> {
         maxLines: null,
         keyboardType: TextInputType.multiline,
         cursorColor: Orbita.brand,
-        style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15, height: 1.6, color: Orbita.text),
+        style: widget.textStyle,
         decoration: const InputDecoration(
           isCollapsed: true,
           filled: false,
@@ -345,33 +482,120 @@ class _EditBodyState extends State<_EditBody> {
   }
 }
 
-/// `.cv-tool`: one slim mono line per tool call, under a 2 px rule.
-class _ToolLines extends StatelessWidget {
+/// `1D · Lectura` collapsed tool steps at the bottom of a response:
+/// starts collapsed showing the step count + latest step preview; tapping
+/// expands every mono tool line cleanly. Strictly emoji-free.
+class _ToolLines extends StatefulWidget {
   const _ToolLines(this.message);
   final ChatMessage message;
 
   @override
+  State<_ToolLines> createState() => _ToolLinesState();
+}
+
+class _ToolLinesState extends State<_ToolLines> {
+  bool _open = false;
+
+  @override
   Widget build(BuildContext context) {
-    final List<String> lines = message.text.split('\n');
+    final List<String> lines = widget.message.text
+        .split('\n')
+        .where((String l) => l.trim().isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return const SizedBox.shrink();
+    final int count = lines.length;
+    final String summary = count == 1 ? '1 paso' : '$count pasos';
+    final String preview = lines.last;
     return Align(
       alignment: Alignment.centerLeft,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(10, 2, 4, 2),
-        decoration: const BoxDecoration(border: Border(left: BorderSide(color: Orbita.line2, width: 2))),
+        key: const ValueKey<String>('tool-steps-disclosure'),
+        decoration: BoxDecoration(
+          color: Orbita.panel2.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: Orbita.line),
+        ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            for (final (int i, String l) in lines.indexed) ...<Widget>[
-              if (i > 0) const SizedBox(height: 2),
-              Text(
-                l,
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: Orbita.faint, height: 1.3),
+            SelectionContainer.disabled(
+              child: GestureDetector(
+                key: const ValueKey<String>('tool-steps-toggle'),
+                onTap: () => setState(() => _open = !_open),
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.terminal_rounded, size: 13, color: Orbita.faint),
+                      const SizedBox(width: 6),
+                      Text(
+                        summary,
+                        style: const TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Orbita.dim,
+                        ),
+                      ),
+                      if (!_open) ...<Widget>[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            preview,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 11,
+                              color: Orbita.faint,
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                      ] else
+                        const Spacer(),
+                      const SizedBox(width: 4),
+                      Icon(
+                        _open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                        size: 16,
+                        color: Orbita.faint,
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ],
+            ),
+            if (_open)
+              Container(
+                padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+                decoration: const BoxDecoration(
+                  border: Border(top: BorderSide(color: Orbita.line)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    for (final (int i, String l) in lines.indexed) ...<Widget>[
+                      if (i > 0) const SizedBox(height: 3),
+                      Text(
+                        l,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 11.5,
+                          color: Orbita.faint,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
           ],
         ),
       ),

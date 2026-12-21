@@ -12,8 +12,10 @@ pub use web::{install, tab_agent, tab_detail, tab_pane};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-use super::{CatchCard, PaneRow, Verdict, acct_chip, chip_tooltip, pane_detail, pane_word, pill_text, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, pane_label, pane_number, remaining, restore, split_label, swipe, verdict, working};
+use super::{CatchCard, PaneRow, Verdict, chip_tooltip, pane_word, pill_text, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, mcp_short_summary, md_style_select_html, normalize_md_style, pane_label, pane_number, remaining, restore, split_label, split_tabs_html, swipe, verdict, working, MD_STYLE_KEY};
 use comandos_web_view::escape::text as esc;
+use comandos_web_view::session_feed as sf_view;
+use crate::components::session_feed as sf;
 use crate::components::web_support::*;
 use comandos_web_dom::port::*;
 use serde_json::json;
@@ -56,10 +58,6 @@ struct Chat {
     /// terminal's pane header reads it (`/pane-extensions … summary=1`).
     ext: RefCell<std::collections::HashMap<String, (f64, serde_json::Value)>>,
     ext_busy: RefCell<std::collections::HashSet<String>>,
-    /// MCP/skills of the pane being read, shown in the header after the account.
-    ext_html: RefCell<String>,
-    /// «1 · the whole title» of the pane being read, in a split (header line).
-    split_text: RefCell<String>,
     /// `session|pane` last focused in the terminal frame for this phone.
     synced: RefCell<String>,
     /// The bubble being edited in place (only here; the agent never sees it). While it is
@@ -89,9 +87,21 @@ struct Chat {
     deck: RefCell<Vec<CatchCard>>,
     at: Cell<usize>,
     advance: Cell<i32>,
+    /// 2B unified right-side chip popover state.
+    guard_open: Cell<bool>,
+    guard_armed: Cell<bool>,
+    guard_arm_timer: Cell<i32>,
+    guard_busy: Cell<bool>,
+    guard_status: RefCell<Option<(String, bool)>>,
+    guard_status_timer: Cell<i32>,
+    /// Last rendered HTML for the C · Pestañas header slots (avoids DOM churn).
+    tabs_html: RefCell<String>,
+    chip_html: RefCell<String>,
+    pop_html: RefCell<String>,
 }
-/// Shared by chat and terminal: the session header (‹ name ›) above, keys and composer below.
-const BARS: &str = r#"<header id="cv-head" class="cv-head"><button type="button" data-cv="prev" aria-label="Sesión anterior">‹</button><div class="cv-title"><b></b><span></span></div><button type="button" data-cv="next" aria-label="Sesión siguiente">›</button></header><div id="cv-dock"><div class="cv-queue" role="group" aria-label="Ponerse al día" hidden><button type="button" class="cv-q-prev" data-cv="prev" title="Split anterior" aria-label="Split anterior">‹</button><div class="cv-q-at"><b></b><span></span></div><button type="button" class="cv-q-next" data-cv="next">Siguiente ›</button></div><div class="cv-panes" role="toolbar" aria-label="Panes de la sesión" hidden></div><div class="cv-keys" role="toolbar" aria-label="Teclas y herramientas de la terminal"><button type="button" class="hot" data-key="escape">Esc</button><button type="button" class="hot" data-key="ctrlc" title="Interrumpir (Ctrl+C)" aria-label="Enviar Ctrl+C">Ctrl+C</button><button type="button" data-action="mode">Seleccionar</button><button type="button" data-action="panes">Paneles</button><button type="button" data-key="backspace" title="Borrar un carácter (Backspace)" aria-label="Borrar un carácter en la terminal">⌫</button><button type="button" data-action="history">Historial</button><button type="button" data-action="copy">Copiar</button><button type="button" data-action="paste">Pegar</button><button type="button" data-action="keyboard" title="Escribir directo en la terminal">Teclado directo</button><button type="button" data-action="ctrl">Ctrl</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="left" aria-label="Izquierda" title="Izquierda"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button type="button" data-key="up" aria-label="Arriba" title="Arriba"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button><button type="button" data-key="down" aria-label="Abajo" title="Abajo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" data-key="right" aria-label="Derecha" title="Derecha"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button><button type="button" data-cv-key="1">1</button><button type="button" data-cv-key="2">2</button></div><form class="cv-compose"><textarea rows="1" aria-label="Mensaje para la sesión" placeholder="Escribe a la sesión…"></textarea><button type="submit" aria-label="Enviar (vacío: Enter)" title="Enviar; vacío envía Enter"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form></div>"#;
+/// Shared by chat and terminal: C · Pestañas header (split tabs + sub-bar with session/model & 2B chip)
+/// above, keys and composer below.
+const BARS: &str = r#"<header id="cv-head" class="cv-head"><div class="cv-tabs-row" role="tablist" aria-label="Panes de la sesión" hidden></div><div class="cv-sub"><div class="cv-sub-l"><button type="button" class="cv-nav-btn" data-cv="prev" aria-label="Sesión anterior" title="Sesión anterior">‹</button><button type="button" class="cv-nav-btn" data-cv="next" aria-label="Sesión siguiente" title="Sesión siguiente">›</button><b class="cv-sess-name"></b><span class="cv-vsep" aria-hidden="true"></span><span class="cv-meta"></span></div><div class="cv-sub-r"><span class="cv-style-slot"></span><span class="cv-chip-slot"></span></div></div><div class="cv-pop-host" hidden></div></header><div id="cv-dock"><div class="cv-queue" role="group" aria-label="Ponerse al día" hidden><button type="button" class="cv-q-prev" data-cv="prev" title="Split anterior" aria-label="Split anterior">‹</button><div class="cv-q-at"><b></b><span></span></div><button type="button" class="cv-q-next" data-cv="next">Siguiente ›</button></div><div class="cv-panes" role="toolbar" aria-label="Panes de la sesión" hidden></div><div class="cv-keys" role="toolbar" aria-label="Teclas y herramientas de la terminal"><button type="button" class="hot" data-key="escape">Esc</button><button type="button" class="hot" data-key="ctrlc" title="Interrumpir (Ctrl+C)" aria-label="Enviar Ctrl+C">Ctrl+C</button><button type="button" data-action="mode">Seleccionar</button><button type="button" data-action="panes">Paneles</button><button type="button" data-key="backspace" title="Borrar un carácter (Backspace)" aria-label="Borrar un carácter en la terminal">⌫</button><button type="button" data-action="history">Historial</button><button type="button" data-action="copy">Copiar</button><button type="button" data-action="paste">Pegar</button><button type="button" data-action="keyboard" title="Escribir directo en la terminal">Teclado directo</button><button type="button" data-action="ctrl">Ctrl</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="left" aria-label="Izquierda" title="Izquierda"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button type="button" data-key="up" aria-label="Arriba" title="Arriba"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button><button type="button" data-key="down" aria-label="Abajo" title="Abajo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" data-key="right" aria-label="Derecha" title="Derecha"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button><button type="button" data-cv-key="1">1</button><button type="button" data-cv-key="2">2</button></div><form class="cv-compose"><textarea rows="1" aria-label="Mensaje para la sesión" placeholder="Escribe a la sesión…"></textarea><button type="submit" aria-label="Enviar (vacío: Enter)" title="Enviar; vacío envía Enter"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form></div>"#;
 const SKELETON: &str = "<div class=\"cv-skel\" role=\"status\" aria-label=\"Cargando conversación\"><i></i><i></i><i></i></div>";
 
 fn text(v: &JsValue) -> String {
@@ -189,6 +199,7 @@ fn save(session: &str, pane: &str) {
     let _ = comandos_web_dom::storage::set(&format!("comandos.pane.{session}"), pane);
     // The tab names the split this device writes to: redraw it now, not at the next poll.
     let _ = invoke(&global("renderTabbar"), &[]);
+    sf::notify_pane_changed();
 }
 /// «2 · Claude · opus-5.5» for a session's tab on a remote dashboard: the split this
 /// device writes to (`None` on the desktop app, which has no chat view, or without agent).
@@ -320,12 +331,12 @@ fn copy_rich(body: &JsValue, button: JsValue) {
     if !truthy(body) {
         return;
     }
-    let plain = text(&get(body, "innerText")).trim().to_owned();
     let copy = call(body, "cloneNode", &[true.into()]).unwrap_or(JsValue::NULL);
-    for head in all(&copy, ".cv-code-head") {
-        let _ = call(&head, "remove", &[]);
+    for chrome in all(&copy, ".cv-copy-bar,.cv-code-head,.cv-tbl-head,.cv-acts,.cv-tsum") {
+        let _ = call(&chrome, "remove", &[]);
     }
     let _ = call(&copy, "removeAttribute", &["contenteditable".into()]);
+    let plain = text(&get(&copy, "innerText")).trim().to_owned();
     let html = format!("<meta charset=\"utf-8\"><div>{}</div>", text(&get(&copy, "innerHTML")));
     let item = (|| {
         let parts = object();
@@ -407,6 +418,11 @@ impl Chat {
                     .filter(|v| v["ok"] == true)
                     .unwrap_or(serde_json::Value::Null);
                 me.ext.borrow_mut().insert(key, (js_sys::Date::now(), data));
+                let active = text(&global("activeTerm"));
+                if !active.is_empty() {
+                    let (p, rows) = me.target(&active);
+                    me.paint_guard_chip(&active, &p, &rows);
+                }
             });
         }
     }
@@ -430,38 +446,18 @@ impl Chat {
                 )
             })
             .collect();
-        // MCP/skills of the pane being read go to the header, after the account:
-        // the pane line keeps only the panes.
-        let ext = rows
-            .iter()
-            .find(|r| r.pane == pane)
-            .filter(|r| ext_harness(&r.agent))
-            .map(|r| {
-                let summary = self.ext.borrow().get(&format!("{session}|{}", r.pane)).map(|(_, v)| v.clone()).unwrap_or_default();
-                acct_chip(r, &summary)
-            })
-            .unwrap_or_default();
-        // The pills carry one word each; the header names the pane read, whole.
-        let whole = rows
-            .iter()
-            .position(|r| r.pane == pane)
-            .filter(|_| split)
-            .map(|i| format!("{} · {}", i + 1, if rows[i].title.is_empty() { pane_detail(&rows[i]) } else { rows[i].title.clone() }))
-            .unwrap_or_default();
-        if *self.split_text.borrow() != whole {
-            let slot = query(&id("cv-head"), ".cv-title span .cv-split");
-            if truthy(&slot) {
-                let _ = set(&slot, "textContent", &whole.clone().into());
+        // C · Pestañas top row: split tabs live at the top of #cv-head.
+        let tabs = split_tabs_html(rows, pane);
+        if *self.tabs_html.borrow() != tabs {
+            let row_el = query(&id("cv-head"), ".cv-tabs-row");
+            if truthy(&row_el) {
+                let _ = set(&row_el, "innerHTML", &tabs.clone().into());
+                let _ = set(&row_el, "hidden", &tabs.is_empty().into());
             }
-            self.split_text.replace(whole);
+            self.tabs_html.replace(tabs);
         }
-        if *self.ext_html.borrow() != ext {
-            let slot = query(&id("cv-head"), ".cv-title span .cv-ext");
-            if truthy(&slot) {
-                let _ = set(&slot, "innerHTML", &ext.clone().into());
-            }
-            self.ext_html.replace(ext);
-        }
+        // 2B unified right-side chip + optional popover inside #cv-head.
+        self.paint_guard_chip(session, pane, rows);
         // Wide screens have no chips: the placeholder alone names the split it writes to.
         let target = rows
             .iter()
@@ -478,6 +474,216 @@ impl Chat {
         let _ = set(&host, "hidden", &html.is_empty().into());
         attr(&query(&id("cv-dock"), "textarea"), "placeholder", &target);
         self.chips.replace(memo);
+    }
+    fn paint_guard_chip(&self, session: &str, pane: &str, rows: &[PaneRow]) {
+        let active_row = rows
+            .iter()
+            .find(|r| r.pane == pane)
+            .or_else(|| rows.first());
+        let g = sf::guard_health(session, (!pane.is_empty()).then_some(pane));
+        let harness = active_row.map(|r| r.agent.as_str()).unwrap_or("");
+        let acct = active_row
+            .map(|r| r.account.as_str())
+            .filter(|a| !a.is_empty() && *a != "unknown")
+            .map(str::to_owned)
+            .unwrap_or_else(|| sf::tab_account(session, (!pane.is_empty()).then_some(pane)).0);
+        let summary = if ext_harness(harness) && !pane.is_empty() {
+            self.ext
+                .borrow()
+                .get(&format!("{session}|{pane}"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        } else {
+            serde_json::Value::Null
+        };
+        let mcp_short = if ext_harness(harness) {
+            mcp_short_summary(&summary)
+        } else {
+            String::new()
+        };
+        let chip = sf_view::unified_guard_chip_html(
+            &g,
+            &acct,
+            &mcp_short,
+            pane,
+            harness,
+            self.guard_open.get(),
+            english(),
+        );
+        if *self.chip_html.borrow() != chip {
+            let slot = query(&id("cv-head"), ".cv-chip-slot");
+            if truthy(&slot) {
+                let _ = set(&slot, "innerHTML", &chip.clone().into());
+            }
+            self.chip_html.replace(chip);
+        }
+        let pop_host = query(&id("cv-head"), ".cv-pop-host");
+        if truthy(&pop_host) {
+            let pop = if self.guard_open.get() {
+                let st = self.guard_status.borrow();
+                sf_view::guard_popover_html(
+                    &g,
+                    session,
+                    pane,
+                    harness,
+                    &acct,
+                    &mcp_short,
+                    self.guard_armed.get(),
+                    st.as_ref().map(|(m, e)| (m.as_str(), *e)),
+                    english(),
+                )
+            } else {
+                String::new()
+            };
+            if *self.pop_html.borrow() != pop {
+                let _ = set(&pop_host, "innerHTML", &pop.clone().into());
+                let _ = set(&pop_host, "hidden", &pop.is_empty().into());
+                self.pop_html.replace(pop);
+            }
+        }
+    }
+    fn guard_cancel_arm(&self) {
+        let id = self.guard_arm_timer.replace(0);
+        if id != 0 {
+            let _ = invoke(&global("clearTimeout"), &[id.into()]);
+        }
+        self.guard_armed.set(false);
+    }
+    fn guard_close_pop(&self) {
+        self.guard_cancel_arm();
+        if self.guard_open.replace(false) {
+            let session = text(&global("activeTerm"));
+            if !session.is_empty() {
+                let (pane, rows) = self.target(&session);
+                self.paint_guard_chip(&session, &pane, &rows);
+            }
+        }
+    }
+    fn guard_set_status(self: &Rc<Self>, msg: String, is_err: bool, clear_ms: Option<i32>) {
+        let old = self.guard_status_timer.replace(0);
+        if old != 0 {
+            let _ = invoke(&global("clearTimeout"), &[old.into()]);
+        }
+        self.guard_status.replace(Some((msg, is_err)));
+        let session = text(&global("activeTerm"));
+        if !session.is_empty() {
+            let (pane, rows) = self.target(&session);
+            self.paint_guard_chip(&session, &pane, &rows);
+        }
+        if let Some(ms) = clear_ms {
+            let me = self.clone();
+            let id = invoke(
+                &global("setTimeout"),
+                &[
+                    function(move |_| {
+                        me.guard_status_timer.set(0);
+                        me.guard_status.replace(None);
+                        let session = text(&global("activeTerm"));
+                        if !session.is_empty() {
+                            let (pane, rows) = me.target(&session);
+                            me.paint_guard_chip(&session, &pane, &rows);
+                        }
+                        Ok(JsValue::UNDEFINED)
+                    }),
+                    ms.into(),
+                ],
+            );
+            self.guard_status_timer
+                .set(id.ok().and_then(|v| v.as_f64()).unwrap_or(0.) as i32);
+        }
+    }
+    fn guard_act(self: &Rc<Self>, action: &str, session: String, pane: String) {
+        match action {
+            "arm-close" => {
+                self.guard_cancel_arm();
+                self.guard_armed.set(true);
+                let (p, rows) = self.target(&session);
+                self.paint_guard_chip(&session, if pane.is_empty() { &p } else { &pane }, &rows);
+                let me = self.clone();
+                let id = invoke(
+                    &global("setTimeout"),
+                    &[
+                        function(move |_| {
+                            me.guard_arm_timer.set(0);
+                            me.guard_armed.set(false);
+                            let s = text(&global("activeTerm"));
+                            if !s.is_empty() {
+                                let (p, rows) = me.target(&s);
+                                me.paint_guard_chip(&s, &p, &rows);
+                            }
+                            Ok(JsValue::UNDEFINED)
+                        }),
+                        5000.into(),
+                    ],
+                );
+                self.guard_arm_timer
+                    .set(id.ok().and_then(|v| v.as_f64()).unwrap_or(0.) as i32);
+            }
+            "cancel-close" => {
+                self.guard_cancel_arm();
+                let s = text(&global("activeTerm"));
+                if !s.is_empty() {
+                    let (p, rows) = self.target(&s);
+                    self.paint_guard_chip(&s, &p, &rows);
+                }
+            }
+            "reopen" | "exit" | "confirm-close" => {
+                if self.guard_busy.get() || session.is_empty() {
+                    return;
+                }
+                self.guard_cancel_arm();
+                self.guard_busy.set(true);
+                self.guard_set_status(t("Ejecutando...", "Running..."), false, None);
+                let me = self.clone();
+                let act = action.to_owned();
+                spawn_local(async move {
+                    let (path, payload, ok_es, ok_en, err_es, err_en) = match act.as_str() {
+                        "reopen" => (
+                            "/api/session/handoff-terminate",
+                            json!({"session": session, "pane": pane, "reopen": true}),
+                            "Handoff guardado y sesión reiniciada limpia",
+                            "Handoff saved and fresh session started",
+                            "No se pudo completar el handoff",
+                            "Could not complete handoff",
+                        ),
+                        "exit" => (
+                            "/api/session/exit-pane",
+                            json!({"session": session, "pane": pane, "closeTerminal": false}),
+                            "Sesión terminada · terminal libre",
+                            "Session ended · terminal open",
+                            "No se pudo terminar la sesión",
+                            "Could not end session",
+                        ),
+                        _ => (
+                            "/api/session/exit-pane",
+                            json!({"session": session, "pane": pane, "closeTerminal": true}),
+                            "Sesión terminada y terminal cerrada",
+                            "Session ended and terminal closed",
+                            "No se pudo cerrar la terminal",
+                            "Could not close terminal",
+                        ),
+                    };
+                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
+                    let resp = request("POST", path, body).await;
+                    let ok = resp
+                        .as_ref()
+                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
+                    me.guard_busy.set(false);
+                    if ok {
+                        let msg = t(ok_es, ok_en);
+                        me.guard_set_status(msg.clone(), false, Some(2800));
+                        toast(&msg);
+                        sf::refresh_now();
+                        me.tick(true);
+                    } else {
+                        let err = sf::http_error_message(&resp, err_es, err_en);
+                        me.guard_set_status(err.clone(), true, Some(6000));
+                        toast(&err);
+                    }
+                });
+            }
+            _ => {}
+        }
     }
     /// The terminal frame focuses the same pane for this phone only (tmux per-client
     /// focus): toolbar keys and the direct keyboard land there, the desktop keeps its own.
@@ -509,17 +715,13 @@ impl Chat {
             field(".mdl")
         };
         let logo = comandos_web_view::command_sidebar::logo_mark(&tab_agent(&session));
-        // The account after the model, as its tab shows it (person mark and «signara»).
-        let account = row
-            .as_ref()
-            .map(|r| query(r, ".acct"))
-            .filter(|a| truthy(a) && !truthy(&get(a, "hidden")))
-            .map(|a| text(&get(&a, "outerHTML")))
-            .unwrap_or_default();
         let name = Some(field(".lbl")).filter(|n| !n.is_empty()).unwrap_or(session);
-        let _ = set(&query(&id("cv-head"), ".cv-title b"), "textContent", &name.into());
-        // The tool's logo before «Codex · gpt-6-luna».
-        let _ = set(&query(&id("cv-head"), ".cv-title span"), "innerHTML", &format!("{logo}{}{account}<span class=\"cv-ext\">{}</span><span class=\"cv-split\">{}</span>", esc(&model), self.ext_html.borrow(), esc(&self.split_text.borrow())).into());
+        let _ = set(&query(&id("cv-head"), ".cv-sess-name"), "textContent", &name.into());
+        let _ = set(
+            &query(&id("cv-head"), ".cv-meta"),
+            "innerHTML",
+            &format!("{logo}<span>{}</span>", esc(&model)).into(),
+        );
     }
     fn show(self: &Rc<Self>, on: bool) {
         self.on.set(on);
@@ -676,8 +878,9 @@ impl Chat {
             }
             let _ = call(&list, "insertAdjacentHTML", &["beforeend".into(), slice[keep..].iter().map(|(_, h)| h.as_str()).collect::<String>().into()]);
         }
-        // Diagrams and PDF previews the HTML only marks (`chat_media.js`).
+        // Diagrams, PDF previews (`chat_media.js`) and 1D per-block Copy/MD + tool collapse (`chat_enhance.js`).
         let _ = invoke(&global("__cvMedia"), &[list.clone()]);
+        let _ = invoke(&global("__cvEnhance"), &[list.clone()]);
         *shown = if slice.is_empty() { Vec::new() } else { slice.to_vec() };
         let more = query(&el(), ".cv-more");
         let _ = set(&more, "hidden", &(folded == 0).into());
@@ -1120,6 +1323,9 @@ impl Chat {
         let at = (0..number(&get(&children, "length")) as u32).find(|i| get(&children, &i.to_string()) == *bubble);
         if let Some(html) = at.and_then(|i| self.shown.borrow().get(i as usize).map(|(_, h)| h.clone())) {
             let _ = set(bubble, "outerHTML", &html.into());
+            let list = query(&el(), ".cv-list");
+            let _ = invoke(&global("__cvMedia"), &[list.clone()]);
+            let _ = invoke(&global("__cvEnhance"), &[list]);
         }
     }
     fn key(&self, key: &str) {
@@ -1245,12 +1451,33 @@ pub fn install() -> Result<(), JsValue> {
     }
     call(&area, "insertAdjacentHTML", &["beforeend".into(), r#"<section id="chat-view" hidden aria-label="Sesión como chat"><div class="cv-feed"><button type="button" class="cv-more" data-cv="more" hidden></button><div class="cv-list" aria-live="polite"></div><div class="cv-ask" role="group" aria-label="Permiso pendiente" hidden></div><div class="cv-typing" role="status" aria-label="El agente está trabajando" hidden><i></i><i></i><i></i></div></div></section>"#.into()])?;
     call(&area, "insertAdjacentHTML", &["afterend".into(), BARS.into()])?;
+    // Initialize the 5-style Markdown switcher (persisted in localStorage; default: Lectura 1D).
+    let initial_style = comandos_web_dom::storage::get(MD_STYLE_KEY).unwrap_or_default();
+    let initial_style = normalize_md_style(&initial_style);
+    attr(&el(), "data-md-style", initial_style);
+    let style_slot = query(&id("cv-head"), ".cv-style-slot");
+    if truthy(&style_slot) {
+        let _ = set(&style_slot, "innerHTML", &md_style_select_html(initial_style).into());
+    }
+    listen(&id("cv-head"), "change", function(|args| {
+        let target = get(&args.get(0), "target");
+        if truthy(&get(&get(&target, "dataset"), "cvMdStyle")) {
+            let next = normalize_md_style(&text(&get(&target, "value")));
+            attr(&el(), "data-md-style", next);
+            let _ = comandos_web_dom::storage::set(MD_STYLE_KEY, next);
+        }
+        Ok(JsValue::UNDEFINED)
+    }));
     let open = id("tab-open");
     if truthy(&open) {
         call(&open, "insertAdjacentHTML", &["beforebegin".into(), format!(r#"<button type="button" id="tab-catchup" class="tab-nav-btn" aria-pressed="false" aria-label="Ponerse al día" title="Ponerse al día">{DECK}</button><button type="button" id="tab-chat" class="tab-nav-btn" aria-pressed="false" aria-label="Ver como chat" title="Ver como chat">{BUBBLE}</button>"#).into()])?;
     }
     // Mermaid and PDF previews: the libraries load only when a message needs them.
     if let Ok(f) = js_sys::Function::new_no_args(comandos_web_view::CHAT_MEDIA_JS).dyn_into::<js_sys::Function>() {
+        let _ = f.call0(&JsValue::NULL);
+    }
+    // 1D Lectura per-block Copy (rendered / MD) and collapsible tool steps.
+    if let Ok(f) = js_sys::Function::new_no_args(comandos_web_view::CHAT_ENHANCE_JS).dyn_into::<js_sys::Function>() {
         let _ = f.call0(&JsValue::NULL);
     }
     // «Leer»: a few lines that do nothing until an answer's button is pressed.
@@ -1366,8 +1593,29 @@ pub fn install() -> Result<(), JsValue> {
             me.act(&act, &button);
             return Ok(JsValue::UNDEFINED);
         }
+        if truthy(&get(&data, "cvGuardPop")) {
+            let open = !me.guard_open.get();
+            me.guard_open.set(open);
+            if !open {
+                me.guard_cancel_arm();
+            }
+            let session = text(&global("activeTerm"));
+            if !session.is_empty() {
+                let (pane, rows) = me.target(&session);
+                me.paint_guard_chip(&session, &pane, &rows);
+            }
+            return Ok(JsValue::UNDEFINED);
+        }
+        let gp_act = text(&get(&data, "gpAction"));
+        if !gp_act.is_empty() {
+            let session = text(&get(&data, "session"));
+            let pane = text(&get(&data, "pane"));
+            me.guard_act(&gp_act, session, pane);
+            return Ok(JsValue::UNDEFINED);
+        }
         match text(&get(&data, "cv")).as_str() {
             "prev" | "next" => {
+                me.guard_close_pop();
                 let delta = if text(&get(&data, "cv")) == "prev" { -1 } else { 1 };
                 if me.catching() {
                     me.catch_step(delta);
@@ -1381,6 +1629,7 @@ pub fn install() -> Result<(), JsValue> {
         }
         let ext = text(&get(&data, "cvExt"));
         if !ext.is_empty() {
+            me.guard_close_pop();
             let session = text(&global("activeTerm"));
             if !session.is_empty() {
                 let _ = invoke(&global("openPaneExtensions"), &[session.into(), ext.into(), text(&get(&data, "cvH")).into()]);
@@ -1389,6 +1638,7 @@ pub fn install() -> Result<(), JsValue> {
         }
         let pane = text(&get(&data, "cvPane"));
         if !pane.is_empty() {
+            me.guard_close_pop();
             let session = text(&global("activeTerm"));
             if !session.is_empty() {
                 save(&session, &pane);
@@ -1412,6 +1662,33 @@ pub fn install() -> Result<(), JsValue> {
     for host in [el(), id("cv-head"), id("cv-dock")] {
         listen(&host, "click", clicks.clone());
     }
+    // Close the 2B guard popover on outside click or Escape, and refresh 2B chip on feed polls.
+    let me = chat.clone();
+    listen(&doc(), "pointerdown", function(move |args| {
+        if me.guard_open.get() {
+            let target = get(&args.get(0), "target");
+            if !truthy(&closest(&target, "[data-cv-guard-dialog],[data-cv-guard-pop]")) {
+                me.guard_close_pop();
+            }
+        }
+        Ok(JsValue::UNDEFINED)
+    }));
+    let me = chat.clone();
+    listen(&js_sys::global(), "keydown", function(move |args| {
+        if me.guard_open.get() && text(&get(&args.get(0), "key")) == "Escape" {
+            me.guard_close_pop();
+        }
+        Ok(JsValue::UNDEFINED)
+    }));
+    let me = chat.clone();
+    listen(&js_sys::global(), "comandos:feed", function(move |_| {
+        let session = text(&global("activeTerm"));
+        if !session.is_empty() {
+            let (pane, rows) = me.target(&session);
+            me.paint_guard_chip(&session, &pane, &rows);
+        }
+        Ok(JsValue::UNDEFINED)
+    }));
     // Tapping a key or a pane chip leaves the keyboard and the draft's focus where they were.
     for row in [".cv-keys", ".cv-panes", ".cv-queue"] {
         listen(&query(&id("cv-dock"), row), "mousedown", function(|args| {
@@ -1589,6 +1866,95 @@ pub fn ext_harness(agent: &str) -> bool {
 /// The header's MCP and skills marks (the app's plug and sparkles).
 const PLUG: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0V8zM12 17v5\"/></svg>";
 const SPARK: &str = "<svg class=\"fill\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M11 3l1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8L11 3zM19 14l.9 2.6 2.6.9-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9L19 14z\"/></svg>";
+/// `localStorage` key for the persisted 5-style Markdown preference in Web Chat.
+pub const MD_STYLE_KEY: &str = "comandos.chat.mdStyle";
+
+/// The 5 user-approved Markdown reading styles (default: `lectura` = 1D).
+pub const MD_STYLES: [(&str, &str); 5] = [
+    ("lectura", "Lectura"),
+    ("documento", "Documento"),
+    ("terminal", "Terminal"),
+    ("tarjetas", "Tarjetas"),
+    ("denso", "Denso"),
+];
+
+pub fn normalize_md_style(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    for (key, _) in MD_STYLES {
+        if key == lower {
+            return key;
+        }
+    }
+    "lectura"
+}
+
+/// Emoji-free 5-style Markdown `<select>` rendered in `#cv-head .cv-style-slot`.
+pub fn md_style_select_html(current: &str) -> String {
+    let cur = normalize_md_style(current);
+    let opts: String = MD_STYLES
+        .iter()
+        .map(|(k, label)| {
+            let sel = if *k == cur { " selected" } else { "" };
+            format!("<option value=\"{k}\"{sel}>{label}</option>")
+        })
+        .collect();
+    format!(
+        "<select class=\"cv-style-sel\" data-cv-md-style=\"1\" aria-label=\"Estilo de lectura\" title=\"Estilo Markdown\">{opts}</select>"
+    )
+}
+
+/// Compact zero-emoji MCP & skills summary for the 2B unified right-side chip.
+pub fn mcp_short_summary(summary: &serde_json::Value) -> String {
+    if summary["ok"] != true {
+        return "MCPs · Skills".into();
+    }
+    let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
+    let on = n(&summary["mcps"]["on"]);
+    let total = n(&summary["mcps"]["total"]);
+    let sk = n(&summary["skills"]["on"]);
+    let down = summary["mcps"]["down"].as_array().map_or(0, Vec::len);
+    if down > 0 {
+        format!("{on}/{total} MCP ({down} off) · {sk} sk")
+    } else {
+        format!("{on}/{total} MCP · {sk} sk")
+    }
+}
+
+/// Entrega 1 (C · Pestañas): renders the split tabs row at the top of `#cv-head`.
+pub fn split_tabs_html(rows: &[PaneRow], active_pane: &str) -> String {
+    use comandos_web_view::escape::text as esc;
+    if rows.is_empty() {
+        return String::new();
+    }
+    rows.iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let on = r.pane == active_pane || (active_pane.is_empty() && i == 0);
+            let title = if r.title.is_empty() {
+                pane_label(r)
+            } else {
+                r.title.clone()
+            };
+            let st_cls = match r.status.as_str() {
+                "working" | "work" => "work",
+                "waiting" | "ask" | "limit" => "wait",
+                "done" => "done",
+                _ => "idle",
+            };
+            format!(
+                "<button type=\"button\" role=\"tab\" class=\"cv-tab{}\" data-cv-pane=\"{}\" aria-selected=\"{on}\" title=\"{}\">\
+                 <i class=\"cv-dot {st_cls}\" aria-hidden=\"true\"></i>{}\
+                 <span>{}</span></button>",
+                if on { " on" } else { "" },
+                esc(&r.pane),
+                esc(&chip_tooltip(r)),
+                comandos_web_view::command_sidebar::logo_mark(&r.agent),
+                esc(&title),
+            )
+        })
+        .collect()
+}
+
 pub fn acct_chip(row: &PaneRow, summary: &serde_json::Value) -> String {
     use comandos_web_view::escape::text as esc;
     let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
@@ -1601,7 +1967,7 @@ pub fn acct_chip(row: &PaneRow, summary: &serde_json::Value) -> String {
     } else {
         ("MCPs".into(), "Skills".into())
     };
-    let warn = if down > 0 { format!("<i class=\"down\">⚠{down}</i>") } else { String::new() };
+    let warn = if down > 0 { format!("<i class=\"down\">!{down}</i>") } else { String::new() };
     format!(
         "<button type=\"button\" class=\"cv-acct\" data-cv-ext=\"{}\" data-cv-h=\"{}\" title=\"Cuenta, MCPs y skills de este pane\"><span class=\"cv-pane-t\">{PLUG}<em>{top}{warn}</em>{SPARK}<small>{sub}</small></span></button>",
         esc(&row.pane),
@@ -2069,9 +2435,44 @@ mod tests {
         assert!(waiting.contains("data-cv-ext=\"%7\"") && waiting.contains("<em>MCPs</em>") && waiting.contains("</svg><small>Skills</small>"), "{waiting}");
         let s = serde_json::json!({"ok":true,"mcps":{"on":34,"total":40,"down":["a","b"]},"skills":{"on":136}});
         let html = acct_chip(&r, &s);
-        assert!(html.contains("<em>34/40 MCP<i class=\"down\">⚠2</i></em>"), "{html}");
+        assert!(html.contains("<em>34/40 MCP<i class=\"down\">!2</i></em>"), "{html}");
+        assert!(!html.contains('⚠'), "zero emojis");
         assert!(html.contains("</svg><small>136 skills</small>"), "{html}");
+        assert_eq!(mcp_short_summary(&s), "34/40 MCP (2 off) · 136 sk");
+        assert_eq!(mcp_short_summary(&serde_json::Value::Null), "MCPs · Skills");
         assert!(!ext_harness("") && ext_harness("codex"));
+    }
+    #[test]
+    fn split_tabs_render_c_pestanas_row_without_emojis() {
+        let mut r1 = row("%1", "claude", "claude-opus-5-5", true);
+        r1.title = "Grill UX".into();
+        r1.status = "working".into();
+        let mut r2 = row("%2", "codex", "gpt-6", false);
+        r2.status = "waiting".into();
+        let html = split_tabs_html(&[r1, r2], "%1");
+        assert!(html.contains("class=\"cv-tab on\""), "{html}");
+        assert!(html.contains("data-cv-pane=\"%1\""));
+        assert!(html.contains("data-cv-pane=\"%2\""));
+        assert!(html.contains("Grill UX"));
+        assert!(html.contains("Codex · gpt-6"));
+        assert!(html.contains("cv-dot work"));
+        assert!(html.contains("cv-dot wait"));
+    }
+    #[test]
+    fn markdown_five_style_switcher_defaults_to_lectura_and_is_emoji_free() {
+        assert_eq!(normalize_md_style(""), "lectura");
+        assert_eq!(normalize_md_style("unknown"), "lectura");
+        assert_eq!(normalize_md_style("DOCUMENTO"), "documento");
+        assert_eq!(normalize_md_style("terminal"), "terminal");
+        assert_eq!(normalize_md_style("tarjetas"), "tarjetas");
+        assert_eq!(normalize_md_style("denso"), "denso");
+        let sel = md_style_select_html("tarjetas");
+        assert!(sel.contains("data-cv-md-style=\"1\""), "{sel}");
+        assert!(sel.contains("<option value=\"lectura\">Lectura</option>"));
+        assert!(sel.contains("<option value=\"documento\">Documento</option>"));
+        assert!(sel.contains("<option value=\"terminal\">Terminal</option>"));
+        assert!(sel.contains("<option value=\"tarjetas\" selected>Tarjetas</option>"));
+        assert!(sel.contains("<option value=\"denso\">Denso</option>"));
     }
     #[test]
     fn a_pill_names_its_split_with_one_word() {

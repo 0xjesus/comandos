@@ -186,6 +186,91 @@
   #pane-chrome .pc-keys button:hover { color:var(--term-text); }
   #pane-chrome .pc-keys button:active { transform:translateY(2px); box-shadow:none; }
   #pane-chrome .pc-keys button[data-act="acct"] b { color:var(--term-text); font-weight:700; }
+  /* Entrega 2 (2B) en Web Terminal: chip derecho fusionado (escudo SVG + tokens/sleep | cuenta + MCPs) */
+  #pane-chrome .pc-keys { gap:6px; align-items:center; }
+  #pane-chrome .pc-keys button.pc-chip-2b { pointer-events:auto; height:22px; padding:0 8px 0 6px; border-radius:999px;
+    border:1px solid var(--term-line2); background:var(--term-panel2); color:var(--term-text); box-shadow:none;
+    display:inline-flex; align-items:center; gap:5px; font:600 11px var(--sans); white-space:nowrap; }
+  #pane-chrome .pc-keys button.pc-chip-2b:hover { border-color:var(--term-brand, #8b7cf6); }
+  #pane-chrome .pc-keys button.pc-chip-2b:active { transform:none; }
+  #pane-chrome .pc-keys button.pc-chip-2b.st-ok { border-color:rgba(63,185,80,.46); }
+  #pane-chrome .pc-keys button.pc-chip-2b.st-warn { border-color:rgba(251,191,36,.52); background:rgba(251,191,36,.10); }
+  #pane-chrome .pc-keys button.pc-chip-2b.st-danger { border-color:rgba(248,81,73,.58); background:rgba(248,81,73,.14); }
+  #pane-chrome .pc-ub-seg { display:inline-flex; align-items:center; gap:3px; font:700 10.5px var(--mono);
+    padding-right:6px; margin-right:1px; border-right:1px solid var(--term-line2); }
+  #pane-chrome .pc-ub-seg.ok { color:#3fb950; }
+  #pane-chrome .pc-ub-seg.warn { color:#fbbf24; }
+  #pane-chrome .pc-ub-seg.danger { color:#f85149; }
+  #pane-chrome .pc-chip-2b small { color:var(--term-dim, #8a98ab); font:600 10.5px var(--mono); }
+  /* Selector 5 estilos Vista tmux (Linear 4E default, Studio 4A, Editorial 4B, Bloques 4C, Zen 4D) */
+  #pane-chrome .pc-style-sel, #pc-style-float { pointer-events:auto; height:22px; padding:0 7px; border-radius:999px;
+    border:1px solid var(--term-line2); background:var(--term-panel2); color:var(--term-dim, #8a98ab);
+    font:600 10.5px var(--sans); cursor:pointer; outline:none; }
+  #pane-chrome .pc-style-sel:hover, #pc-style-float:hover { border-color:var(--term-brand, #8b7cf6); color:var(--term-text); }
+  #pane-chrome .pc-style-sel option, #pc-style-float option { background:var(--term-panel); color:var(--term-text); }
+  #pc-style-float { position:absolute; top:6px; right:8px; z-index:5; opacity:.75; transition:opacity .12s; }
+  #pc-style-float:hover, #pc-style-float:focus-visible { opacity:1; }
+  /* Popover 2B Guard + Cuenta + Acciones con micro-confirm */
+  #pane-chrome .pc-acct .pc-pop-tabs { display:flex; gap:4px; background:var(--term-bg); padding:3px; border-radius:8px;
+    border:1px solid var(--term-line); margin-bottom:8px; }
+  #pane-chrome .pc-acct .pc-pop-tabs button { flex:1; height:24px; border:0; border-radius:6px; background:transparent;
+    color:var(--term-dim); font:600 11.5px var(--sans); cursor:pointer; }
+  #pane-chrome .pc-acct .pc-pop-tabs button.on { background:var(--term-panel2); color:var(--term-text); }
+  #pane-chrome .pc-acct .pc-g-rows { display:flex; flex-direction:column; gap:5px; margin-bottom:8px; }
+  #pane-chrome .pc-acct .pc-g-row { display:flex; justify-content:space-between; align-items:center; gap:8px;
+    padding:5px 8px; border-radius:7px; background:var(--term-panel2); border:1px solid var(--term-line); font-size:12px; }
+  #pane-chrome .pc-acct .pc-g-row .k { color:var(--term-dim); }
+  #pane-chrome .pc-acct .pc-g-row .v { font:600 11.5px var(--mono); color:var(--term-text); }
+  #pane-chrome .pc-acct .pc-g-row .v.ok { color:#3fb950; }
+  #pane-chrome .pc-acct .pc-g-row .v.warn { color:#fbbf24; }
+  #pane-chrome .pc-acct .pc-g-row .v.danger { color:#f85149; }
+  #pane-chrome .pc-acct .pc-g-acts { display:flex; flex-direction:column; gap:5px; padding-top:8px; border-top:1px solid var(--term-line); }
+  #pane-chrome .pc-acct .pc-g-btn { width:100%; min-height:30px; padding:0 10px; border-radius:7px;
+    border:1px solid var(--term-line2); background:var(--term-panel2); color:var(--term-text);
+    font:600 12px var(--sans); display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; }
+  #pane-chrome .pc-acct .pc-g-btn:hover { border-color:var(--term-brand, #8b7cf6); }
+  #pane-chrome .pc-acct .pc-g-btn.pri { background:var(--term-brand, #8b7cf6); border-color:var(--term-brand, #8b7cf6); color:#0a0d13; font-weight:700; }
+  #pane-chrome .pc-acct .pc-g-btn.dng { color:#ff8f8f; border-color:rgba(248,81,73,.45); background:rgba(248,81,73,.10); }
+  #pane-chrome .pc-acct .pc-g-btn.arm { background:#f85149; border-color:#f85149; color:#0a0d13; font-weight:800; justify-content:center; }
+  #pane-chrome .pc-acct .pc-g-confirm { display:flex; gap:6px; }
+  #pane-chrome .pc-acct .pc-g-confirm .pc-g-btn { flex:1; justify-content:center; }
+  #pane-chrome .pc-acct .pc-g-status { margin-top:6px; padding:6px 8px; border-radius:7px; background:var(--term-panel2);
+    border:1px solid var(--term-line2); font:600 11.5px var(--mono); color:#3fb950; }
+  #pane-chrome .pc-acct .pc-g-status.err { border-color:rgba(248,81,73,.55); background:rgba(248,81,73,.13); color:#ff9a9a; }
+  /* 5 presets visuales Vista tmux (Linear 4E, Studio 4A, Editorial 4B, Bloques 4C, Zen 4D) */
+  html[data-term-style="linear"] #term { padding:10px 12px; }
+  html[data-term-style="linear"] #pane-chrome .pc-frame { border-radius:10px; border-color:rgba(36,44,63,.9); }
+  html[data-term-style="linear"] #pane-chrome .pc-frame.on { border-color:rgba(139,124,255,.65); box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 0 22px rgba(139,124,255,.10); }
+  html[data-term-style="linear"] #pane-chrome .pc-frame:not(.on) { background:rgba(6,9,15,.22); }
+  html[data-term-style="linear"] #pane-chrome .pc-head { background:linear-gradient(180deg, color-mix(in srgb, var(--term-panel2) 88%, #fff 5%), var(--term-panel)); border-bottom:1px solid var(--term-line2); }
+
+  html[data-term-style="studio"] #term-shell { background:#06080d; }
+  html[data-term-style="studio"] #term { padding:14px 18px; }
+  html[data-term-style="studio"] #pane-chrome .pc-frame { border-radius:12px; border-color:#232b3d; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+  html[data-term-style="studio"] #pane-chrome .pc-frame.on { border-color:rgba(139,124,255,.58); box-shadow:0 0 0 1px rgba(139,124,255,.18),0 12px 30px rgba(0,0,0,.45); }
+  html[data-term-style="studio"] #pane-chrome .pc-frame:not(.on) { background:rgba(6,8,13,.30); }
+  html[data-term-style="studio"] #pane-chrome .pc-head { border-radius:11px 11px 0 0; background:#141a27; border-bottom:1px solid #20283a; padding:0 12px; }
+
+  html[data-term-style="editorial"] #term-shell, html[data-term-style="editorial"] #term, html[data-term-style="editorial"] .xterm-viewport { background:#15161b !important; }
+  html[data-term-style="editorial"] #term { padding:16px 22px; }
+  html[data-term-style="editorial"] #pane-chrome .pc-frame { border-radius:10px; border-color:#262730; }
+  html[data-term-style="editorial"] #pane-chrome .pc-frame.on { border-color:#2c2d38; box-shadow:inset 0 2px 0 0 var(--term-brand, #8b7cf6); }
+  html[data-term-style="editorial"] #pane-chrome .pc-frame:not(.on) { background:rgba(12,13,18,.28); }
+  html[data-term-style="editorial"] #pane-chrome .pc-head { background:#17181f; border-bottom:1px solid #24262f; padding:0 14px; }
+
+  html[data-term-style="bloques"] #term-shell { background:#080b10; }
+  html[data-term-style="bloques"] #term { padding:10px 12px; }
+  html[data-term-style="bloques"] #pane-chrome .pc-frame { border-radius:10px; border-color:#222939; }
+  html[data-term-style="bloques"] #pane-chrome .pc-frame.on { border-color:#3a4460; box-shadow:inset 0 0 0 1px rgba(139,124,255,.22); }
+  html[data-term-style="bloques"] #pane-chrome .pc-frame:not(.on) { background:rgba(8,11,16,.24); }
+  html[data-term-style="bloques"] #pane-chrome .pc-head { background:#121722; border-bottom:1px solid #222939; }
+
+  html[data-term-style="zen"] #term-shell, html[data-term-style="zen"] #term { background:#0c1017; }
+  html[data-term-style="zen"] #term { padding:12px 16px; }
+  html[data-term-style="zen"] #pane-chrome .pc-frame { border-radius:8px; border-color:#181e2b; }
+  html[data-term-style="zen"] #pane-chrome .pc-frame.on { border-color:#232c40; box-shadow:none; }
+  html[data-term-style="zen"] #pane-chrome .pc-frame:not(.on) { background:rgba(6,8,12,.34); }
+  html[data-term-style="zen"] #pane-chrome .pc-head { background:transparent; border-bottom:1px solid #181e2b; }
   /* Menú «Cuenta» (grill 2-oct): cada cuenta con 5 h, semana y semana por modelo. */
   #pane-chrome .pc-acct { position:absolute; z-index:6; width:300px; max-width:calc(100% - 16px); box-sizing:border-box; pointer-events:auto;
     background:var(--term-panel); border:1px solid var(--term-line2); border-radius:12px; box-shadow:0 14px 40px rgba(0,0,0,.55); padding:8px; font:13px var(--sans); color:var(--term-text); }

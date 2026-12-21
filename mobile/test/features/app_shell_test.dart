@@ -182,10 +182,9 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
   });
 
-  testWidgets('AppShell shows preventive >=120k banner and re-triggers ContextLimitDialog on new eventId', (
+  testWidgets('AppShell uses 3E pane-scoped foldable guard instead of a global blocking dialog', (
     WidgetTester tester,
   ) async {
-    final List<Map<String, Object?>> snoozeCalls = <Map<String, Object?>>[];
     final List<Map<String, Object?>> handoffCalls = <Map<String, Object?>>[];
     final List<Map<String, Object?>> exitCalls = <Map<String, Object?>>[];
     int feedPhase = 0;
@@ -199,6 +198,7 @@ void main() {
               'now': 1000.0,
               'sessions': <Object?>[
                 <String, Object?>{'session': 'term-a', 'label': 'Pagos', 'state': 'idle', 'ts': 990.0, 'pane': '%1'},
+                <String, Object?>{'session': 'term-b', 'label': 'Docs', 'state': 'idle', 'ts': 985.0, 'pane': '%2'},
               ],
               'contextAlerts': <Object?>[
                 <String, Object?>{
@@ -231,11 +231,12 @@ void main() {
               ],
             });
           }
-          // Phase 1: user sent a second prompt -> fresh eventId p2 re-triggers dialog!
+          // Phase 1: new eventId p2 for term-a re-expands the folded pane guard veil!
           return _json(<String, Object?>{
             'now': 1005.0,
             'sessions': <Object?>[
               <String, Object?>{'session': 'term-a', 'label': 'Pagos', 'state': 'idle', 'ts': 995.0, 'pane': '%1'},
+              <String, Object?>{'session': 'term-b', 'label': 'Docs', 'state': 'idle', 'ts': 985.0, 'pane': '%2'},
             ],
             'contextAlerts': <Object?>[
               <String, Object?>{
@@ -256,32 +257,38 @@ void main() {
             ],
             'contextWarnings': <Object?>[
               <String, Object?>{
-                'session': 'term-a',
-                'pane': '%1',
-                'project': 'Pagos',
-                'tokens': 215000,
+                'session': 'term-b',
+                'pane': '%2',
+                'project': 'Docs',
+                'tokens': 145000,
                 'threshold': 200000,
-                'eventId': 'ctx-term-a-%1-p2',
-                'severity': 'high',
-                'ignoredCount': 1,
-                'costMultiplier': 2.2,
+                'eventId': 'ctx-term-b-%2-p0',
+                'severity': 'warn',
+                'costMultiplier': 1.5,
               },
             ],
           });
-        case '/api/session/context-snooze':
-          snoozeCalls.add(jsonDecode(r.body) as Map<String, Object?>);
-          feedPhase = 1;
-          return _json(<String, Object?>{'ok': true});
         case '/api/session/handoff-terminate':
           handoffCalls.add(jsonDecode(r.body) as Map<String, Object?>);
+          feedPhase = 1;
           return _json(<String, Object?>{'ok': true});
         case '/api/session/exit-pane':
           exitCalls.add(jsonDecode(r.body) as Map<String, Object?>);
           return _json(<String, Object?>{'ok': true, 'exited': true, 'closedPane': false, 'closedTab': false});
+        case '/state':
+          return _json(<Object?>[
+            <String, Object?>{'session': 'term-a', 'pane': '%1', 'agent': 'claude', 'model': 'opus-5', 'alive': true, 'paneActive': true},
+            <String, Object?>{'session': 'term-b', 'pane': '%2', 'agent': 'claude', 'model': 'opus-5', 'alive': true, 'paneActive': true},
+          ]);
+        case '/chat/transcript':
+          return _json(<String, Object?>{'ok': true, 'agent': 'claude', 'pane': '%1', 'token': 't', 'messages': <Object?>[]});
+        case '/session-seen':
+          return _json(<String, Object?>{'ok': true});
         case '/tabs':
           return _json(<Object?>[
             <String, Object?>{'session': 'local', 'label': '⌂ local', 'closable': false},
             <String, Object?>{'session': 'term-a', 'label': 'Pagos'},
+            <String, Object?>{'session': 'term-b', 'label': 'Docs'},
           ]);
         case '/prefs':
           return _json(<String, Object?>{'favorites': <Object?>[]});
@@ -318,53 +325,65 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    // Preventive banner is rendered in the shell AND popup p1 opened immediately!
-    expect(find.byKey(const ValueKey<String>('ctx-warning-banner')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('ctx-warning-handoff')), findsOneWidget);
-    expect(find.text('SESIÓN QUEMANDO CUOTA · 210k tokens'), findsOneWidget);
+    // No global blocking dialog and no shell-wide warning banner on the sessions panel!
+    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('ctx-warning-banner')), findsNothing);
 
-    // Wait 1s cooldown and tap «Ignorar SOLO este prompt»
-    await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-ignore')));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    // Open term-b (>=120k warning) -> starts FOLDED as the slim top bar inside the pane!
+    await tester.tap(find.descendant(of: find.byType(TabChip), matching: find.text('Docs')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing);
 
-    expect(snoozeCalls, hasLength(1));
-    expect(snoozeCalls.single['mode'], 'this_prompt');
+    // Switch freely to term-a (>=200k alert) -> translucent veil scoped ONLY to term-a's pane!
+    await tester.tap(find.descendant(of: find.byType(TabChip), matching: find.text('Pagos')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsOneWidget);
+    expect(find.text('Contexto en 210k tokens'), findsOneWidget);
+    expect(find.text('Ver chat (plegar arriba)'), findsOneWidget);
+    // Strictly zero emojis!
+    for (final String emoji in <String>['⚡', '⚠', '🔴', '✅']) {
+      expect(find.textContaining(emoji), findsNothing, reason: 'unexpected emoji $emoji');
+    }
 
-    // Feed poke fetched phase 1 (eventId p2) -> dialog IMMEDIATELY re-triggered with Ignorado 1 vez!
-    expect(find.text('SESIÓN QUEMANDO CUOTA · 215k tokens'), findsOneWidget);
-    expect(find.text('Ignorado 1 vez'), findsOneWidget);
+    // Fold via «Ver chat (plegar arriba)» -> collapses into slim top bar inside the pane!
+    await tester.ensureVisible(find.byKey(const ValueKey<String>('pane-guard-fold')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-fold')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsOneWidget);
 
-    // Close via primary Handoff button
-    await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-reopen')));
+    // Expand back and run Handoff + Terminar sesión + 2-tap Terminar y cerrar terminal!
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-expand')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const ValueKey<String>('pane-guard-handoff')));
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-handoff')));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
     await tester.pump();
     expect(handoffCalls, hasLength(1));
     expect(handoffCalls.single['reopen'], isTrue);
 
-    // Banner now exposes all 3 emoji-free buttons: Handoff ya, Terminar sesión, Terminar sesión y cerrar terminal
-    expect(find.byKey(const ValueKey<String>('ctx-warning-exit')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('ctx-warning-exit-close')), findsOneWidget);
-    for (final String emoji in <String>['⚡', '⚠', '🔴', '✅']) {
-      expect(find.textContaining(emoji), findsNothing, reason: 'unexpected emoji $emoji');
-    }
-
-    // 1-tap «Terminar sesión» calls exit-pane with closeTerminal: false
-    await tester.tap(find.byKey(const ValueKey<String>('ctx-warning-exit')));
+    await tester.ensureVisible(find.byKey(const ValueKey<String>('pane-guard-exit')));
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-exit')));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
     await tester.pump();
     expect(exitCalls, hasLength(1));
     expect(exitCalls.last['closeTerminal'], isFalse);
 
-    // 2-tap inline micro-confirm on «Terminar sesión y cerrar terminal»
-    await tester.tap(find.byKey(const ValueKey<String>('ctx-warning-exit-close')));
+    // 2-click inline micro-confirm on «Terminar y cerrar terminal»
+    await tester.ensureVisible(find.byKey(const ValueKey<String>('pane-guard-exit-close')));
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-exit-close')));
     await tester.pump();
     expect(exitCalls, hasLength(1), reason: '1st tap only arms micro-confirm');
     expect(find.text('¿Cerrar terminal? Confirmar'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey<String>('ctx-warning-exit-close')));
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-exit-close')));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
     await tester.pump();
     expect(exitCalls, hasLength(2));

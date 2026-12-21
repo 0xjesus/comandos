@@ -150,11 +150,30 @@ mod tests {
 
     #[test]
     fn the_page_has_its_hooks_and_no_remote_code() {
-        for hook in ["window.CV", "messageHandlers.chat", "\"attach\"", "\"image\"", "\"key\"", "id=\"ask\""] {
+        for hook in [
+            "window.CV",
+            "messageHandlers.chat",
+            "\"attach\"",
+            "\"image\"",
+            "\"key\"",
+            "id=\"ask\"",
+            "data-md-pick=\"lectura\"",
+            "data-md-pick=\"documento\"",
+            "data-md-pick=\"terminal\"",
+            "data-md-pick=\"tarjetas\"",
+            "data-md-pick=\"denso\"",
+            "mode: \"markdown\"",
+            "mode: \"rendered\"",
+            "nodeToMarkdown",
+            "MD copiado",
+        ] {
             assert!(DOCUMENT.contains(hook), "{hook}");
         }
         assert!(!DOCUMENT.contains("<script src"), "everything inline");
         assert!(DOCUMENT.contains("\"answer\""), "menu rows answer through /chat/answer");
         assert!(!DOCUMENT.contains("http://") && !DOCUMENT.contains("https://"), "no network");
+        for emoji in ["📄", "⚡", "⚠", "🔴", "✅"] {
+            assert!(!DOCUMENT.contains(emoji), "unexpected emoji {emoji} in chat_page.html");
+        }
     }
 }

@@ -123,18 +123,99 @@ impl GuardHealth {
             label,
         }
     }
+
+    /// Compact label for the 2B unified right-side chip (`42k`, `148k`, `218k`, `sleep`, `OK`).
+    pub fn short_label(&self) -> String {
+        if self.sleep_active {
+            "sleep".to_owned()
+        } else if self.tokens >= 1_000 {
+            format!("{}k", self.tokens / 1_000)
+        } else {
+            "OK".to_owned()
+        }
+    }
+
+    /// Effective visual severity (`ok`, `warn`, `danger`).
+    pub fn severity(&self) -> &'static str {
+        if self.sleep_active || self.status == "danger" || self.tokens >= 200_000 {
+            "danger"
+        } else if self.status == "warn" || self.tokens >= 120_000 {
+            "warn"
+        } else {
+            "ok"
+        }
+    }
+
+    /// Context saturation percentage relative to 200k tokens.
+    pub fn pct_of_200k(&self) -> u32 {
+        (((self.tokens as f64 / 200_000.0).clamp(0.0, 1.0)) * 100.0).round() as u32
+    }
+
+    /// Vector shield SVG icon for the guard status (zero emojis).
+    pub fn shield_svg(&self) -> &'static str {
+        match self.severity() {
+            "danger" => "<svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.3\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z\"/><path d=\"m9.5 9.5 5 5M14.5 9.5l-5 5\"/></svg>",
+            "warn" => "<svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.3\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z\"/><path d=\"M12 9v4M12 16h.01\"/></svg>",
+            _ => "<svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.3\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z\"/><path d=\"m9 12 2 2 4-4\"/></svg>",
+        }
+    }
+
+    /// Zero-emoji descriptive tooltip for the guard health.
+    pub fn tooltip(&self, en: bool) -> String {
+        let tok_k = self.tokens / 1_000;
+        if self.sleep_active {
+            if en {
+                "Guard alert · sleep process detected".to_owned()
+            } else {
+                "Alerta Guard · proceso sleep detectado".to_owned()
+            }
+        } else if self.severity() == "danger" {
+            if en {
+                format!("Guard alert · critical context ({tok_k}k / 200k tok)")
+            } else {
+                format!("Alerta Guard · contexto crítico ({tok_k}k / 200k tok)")
+            }
+        } else if self.severity() == "warn" {
+            if en {
+                format!("Guard active · high context ({tok_k}k / 200k tok)")
+            } else {
+                format!("Guard activo · contexto alto ({tok_k}k / 200k tok)")
+            }
+        } else if self.tokens >= 1_000 {
+            if en {
+                format!("Guard active · no sleep · {tok_k}k tok")
+            } else {
+                format!("Guard activo · sin sleep · {tok_k}k tok")
+            }
+        } else if en {
+            "Guard active · no sleep".to_owned()
+        } else {
+            "Guard activo · sin sleep".to_owned()
+        }
+    }
 }
 
-/// A split's account: its pane, full alias and the short name the tabs show
-/// (empty: its tool has a single account).
+/// A split's account: its pane, full alias, short name the tabs show
+/// (empty: its tool has a single account), and optional per-pane guard health.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PaneAccount {
     pub pane: String,
     pub alias: String,
     pub label: String,
+    pub guard_health: Option<GuardHealth>,
 }
 
 impl Entry {
+    /// Per-pane guard health when the feed reported it for `pane`, else the session's.
+    pub fn pane_guard_health(&self, pane: Option<&str>) -> &GuardHealth {
+        pane.and_then(|p| {
+            self.accounts
+                .iter()
+                .find(|a| a.pane == p)
+                .and_then(|a| a.guard_health.as_ref())
+        })
+        .unwrap_or(&self.guard_health)
+    }
     /// The account a tab shows after its model and its tooltip: the split `pane`'s
     /// when given and known, else every split's, each short name once
     /// («signara · main»). Empty when none names one.
@@ -299,6 +380,7 @@ pub fn parse(v: &Value) -> Option<Feed> {
                         pane: s(p, "pane"),
                         alias: s(p, "account"),
                         label: s(p, "accountLabel"),
+                        guard_health: p.get("guardHealth").map(|gh| GuardHealth::parse(Some(gh))),
                     })
                     .collect(),
                 guard_health: GuardHealth::parse(x.get("guardHealth")),
@@ -675,61 +757,30 @@ fn quote_text(e: &Entry) -> &str {
     }
 }
 
-/// Renders the compact vector SVG guard health pill (green check / amber / red, zero emojis).
+/// Renders the compact vector SVG guard health pill for sidebar feed rows (zero emojis).
 pub fn guard_pill_html(g: &GuardHealth, en: bool) -> String {
-    let tok_k = g.tokens / 1_000;
-    let (cls, color, bg, border, svg) = match g.status.as_str() {
+    let (cls, color, bg, border) = match g.severity() {
         "danger" => (
             "guard-danger",
             "#FF5C6C",
             "rgba(255,92,108,.16)",
             "rgba(255,92,108,.55)",
-            "<svg viewBox=\"0 0 16 16\" width=\"10\" height=\"10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\"/><line x1=\"8\" y1=\"5\" x2=\"8\" y2=\"8.5\"/><line x1=\"8\" y1=\"11\" x2=\"8.01\" y2=\"11\"/></svg>",
         ),
         "warn" => (
             "guard-warn",
             "#FFAE1A",
             "rgba(255,174,26,.14)",
             "rgba(255,174,26,.50)",
-            "<svg viewBox=\"0 0 16 16\" width=\"10\" height=\"10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2 14 13H2L8 2.2z\"/><line x1=\"8\" y1=\"6.2\" x2=\"8\" y2=\"9.2\"/><line x1=\"8\" y1=\"11.2\" x2=\"8.01\" y2=\"11.2\"/></svg>",
         ),
         _ => (
             "guard-ok",
             "#3fb950",
             "rgba(63,185,80,.14)",
             "rgba(63,185,80,.48)",
-            "<svg viewBox=\"0 0 16 16\" width=\"10\" height=\"10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><polyline points=\"3.2 8.4 6.4 11.4 12.8 4.6\"/></svg>",
         ),
     };
-    let tip = if g.sleep_active {
-        if en {
-            "Guard alert · sleep process detected".to_owned()
-        } else {
-            "Alerta Guard · proceso sleep detectado".to_owned()
-        }
-    } else if g.status == "danger" {
-        if en {
-            format!("Guard alert · critical context ({tok_k}k tok)")
-        } else {
-            format!("Alerta Guard · contexto crítico ({tok_k}k tok)")
-        }
-    } else if g.status == "warn" {
-        if en {
-            format!("Guard active · high context ({tok_k}k tok)")
-        } else {
-            format!("Guard activo · contexto alto ({tok_k}k tok)")
-        }
-    } else if g.tokens >= 1_000 {
-        if en {
-            format!("Guard active · no sleep · {tok_k}k tok")
-        } else {
-            format!("Guard activo · sin sleep · {tok_k}k tok")
-        }
-    } else if en {
-        "Guard active · no sleep".to_owned()
-    } else {
-        "Guard activo · sin sleep".to_owned()
-    };
+    let svg = g.shield_svg();
+    let tip = g.tooltip(en);
     format!(
         "<span class=\"cc-guard-pill {cls}\" title=\"{}\" \
          style=\"display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:999px;\
@@ -738,6 +789,178 @@ pub fn guard_pill_html(g: &GuardHealth, en: bool) -> String {
          white-space:nowrap\">{svg}<span>{}</span></span>",
         esc(&tip),
         esc(&g.label),
+    )
+}
+
+const USER_SVG_2B: &str = "<svg width=\"11\" height=\"11\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M4 21a8 8 0 0 1 16 0\"/></svg>";
+
+/// Entrega 2 (2B · Fusionado en el Chip Derecho): merges `guardHealth` (shield SVG + 42k/sleep)
+/// directly into the right-side account/MCP chip with a thin vertical divider and status-tinted border.
+pub fn unified_guard_chip_html(
+    g: &GuardHealth,
+    account: &str,
+    mcp_summary: &str,
+    pane: &str,
+    harness: &str,
+    open: bool,
+    en: bool,
+) -> String {
+    let st = g.severity();
+    let short = g.short_label();
+    let tip = g.tooltip(en);
+    let open_cls = if open { " open" } else { "" };
+    let acct_part = if account.is_empty() {
+        String::new()
+    } else {
+        format!("{USER_SVG_2B}<em>{}</em>", esc(account))
+    };
+    let mcp_part = if mcp_summary.is_empty() {
+        String::new()
+    } else if account.is_empty() {
+        format!("<small>{}</small>", esc(mcp_summary))
+    } else {
+        format!("<small>· {}</small>", esc(mcp_summary))
+    };
+    format!(
+        "<button type=\"button\" class=\"cv-chip-2b st-{st}{open_cls}\" data-cv-guard-pop=\"1\" \
+         data-pane=\"{}\" data-harness=\"{}\" aria-expanded=\"{open}\" title=\"{}\">\
+         <span class=\"cv-ub-seg {st}\">{}<span>{}</span></span>{acct_part}{mcp_part}</button>",
+        esc(pane),
+        esc(harness),
+        esc(&tip),
+        g.shield_svg(),
+        esc(&short),
+    )
+}
+
+/// Entrega 2 (2B Popover): detail panel opened by clicking the unified right-side chip.
+/// Shows Guard status (`sleep`, tokens `Xk/200k`, hook/hub) + emoji-free Terminar sesión (`/exit`)
+/// and Terminar sesión y cerrar terminal (2-click inline micro-confirm) + inline status feedback.
+#[allow(clippy::too_many_arguments)]
+pub fn guard_popover_html(
+    g: &GuardHealth,
+    session: &str,
+    pane: &str,
+    harness: &str,
+    account: &str,
+    mcp_detail: &str,
+    armed_close: bool,
+    status_msg: Option<(&str, bool)>,
+    en: bool,
+) -> String {
+    let st = g.severity();
+    let k = g.tokens / 1_000;
+    let pct = g.pct_of_200k();
+    let sleep_val = if g.sleep_active {
+        if en { "Detected" } else { "Detectado" }
+    } else if en {
+        "None"
+    } else {
+        "Ninguno"
+    };
+    let sleep_cls = if g.sleep_active { "danger" } else { "ok" };
+    let hook_val = if en { "Active" } else { "Activo" };
+    let hub_val = if !mcp_detail.is_empty() {
+        mcp_detail
+    } else if g.hub_active {
+        if en { "Active" } else { "Activo" }
+    } else if en {
+        "Inactive"
+    } else {
+        "Inactivo"
+    };
+    let hub_cls = if g.hub_active { "ok" } else { "warn" };
+    let k_sleep = if en { "Sleep processes" } else { "Procesos sleep" };
+    let k_ctx = if en { "Context" } else { "Contexto" };
+    let k_hook = "Hook context-guard";
+    let k_hub = "Hub MCP / Skills";
+    let acct_row = if account.is_empty() {
+        String::new()
+    } else {
+        let lbl = if en { "Account" } else { "Cuenta" };
+        format!(
+            "<div class=\"cv-pop-row\"><span class=\"k\">{lbl}</span><span class=\"v\">{}</span></div>",
+            esc(account)
+        )
+    };
+    let ext_btn = if !harness.is_empty() && !pane.is_empty() {
+        let lbl = if en { "Open MCPs & Skills" } else { "Ver MCPs y Skills" };
+        format!(
+            "<button type=\"button\" class=\"cv-pbtn\" data-cv-ext=\"{}\" data-cv-h=\"{}\"><span>{lbl}</span><span class=\"cv-pbtn-sub\">Panel</span></button>",
+            esc(pane),
+            esc(harness),
+        )
+    } else {
+        String::new()
+    };
+    let handoff_btn = if st != "ok" {
+        let lbl = if en { "Handoff & open clean session" } else { "Handoff y abrir sesión limpia" };
+        let sub = if en { "recommended" } else { "recomendado" };
+        format!(
+            "<button type=\"button\" class=\"cv-pbtn pri\" data-gp-action=\"reopen\" data-session=\"{}\" data-pane=\"{}\"><span>{lbl}</span><span class=\"cv-pbtn-sub\">{sub}</span></button>",
+            esc(session),
+            esc(pane),
+        )
+    } else {
+        String::new()
+    };
+    let exit_lbl = if en { "End session" } else { "Terminar sesión" };
+    let close_row = if armed_close {
+        let confirm = if en { "Close terminal? Confirm" } else { "¿Cerrar terminal? Confirmar" };
+        let cancel = if en { "Cancel" } else { "Cancelar" };
+        format!(
+            "<div class=\"cv-pop-confirm\">\
+             <button type=\"button\" class=\"cv-pbtn arm\" data-gp-action=\"confirm-close\" data-session=\"{}\" data-pane=\"{}\">{confirm}</button>\
+             <button type=\"button\" class=\"cv-pbtn\" data-gp-action=\"cancel-close\">{cancel}</button>\
+             </div>",
+            esc(session),
+            esc(pane),
+        )
+    } else {
+        let lbl = if en {
+            "End session & close terminal"
+        } else {
+            "Terminar sesión y cerrar terminal"
+        };
+        let hint = if en { "2 clicks" } else { "2 clics" };
+        format!(
+            "<button type=\"button\" class=\"cv-pbtn dng\" data-gp-action=\"arm-close\" data-session=\"{}\" data-pane=\"{}\"><span>{lbl}</span><span class=\"cv-pbtn-sub\">{hint}</span></button>",
+            esc(session),
+            esc(pane),
+        )
+    };
+    let status_html = match status_msg {
+        Some((msg, is_err)) if !msg.is_empty() => format!(
+            "<div class=\"cv-pop-status{}\" role=\"status\">{}</div>",
+            if is_err { " err" } else { "" },
+            esc(msg)
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "<div class=\"cv-guard-pop\" role=\"dialog\" aria-label=\"Guard\" data-cv-guard-dialog=\"1\">\
+         <div class=\"cv-pop-head\"><span>Guard</span><span class=\"cv-pop-badge {st}\">{}<span>{}</span></span></div>\
+         <div class=\"cv-pop-rows\">\
+           <div class=\"cv-pop-row\"><span class=\"k\">{k_sleep}</span><span class=\"v {sleep_cls}\">{sleep_val}</span></div>\
+           <div class=\"cv-pop-row\"><span class=\"k\">{k_ctx}</span><span class=\"v {st}\">{k}k / 200k ({pct}%)</span></div>\
+           <div class=\"cv-pop-row\"><span class=\"k\">{k_hook}</span><span class=\"v ok\">{hook_val}</span></div>\
+           <div class=\"cv-pop-row\"><span class=\"k\">{k_hub}</span><span class=\"v {hub_cls}\">{}</span></div>\
+           {acct_row}\
+         </div>\
+         <div class=\"cv-pop-sep\"></div>\
+         <div class=\"cv-pop-acts\">\
+           {handoff_btn}\
+           {ext_btn}\
+           <button type=\"button\" class=\"cv-pbtn\" data-gp-action=\"exit\" data-session=\"{}\" data-pane=\"{}\"><span>{exit_lbl}</span><span class=\"cv-pbtn-sub\">/exit</span></button>\
+           {close_row}\
+         </div>\
+         {status_html}\
+         </div>",
+        g.shield_svg(),
+        esc(&g.short_label()),
+        esc(&hub_val),
+        esc(session),
+        esc(pane),
     )
 }
 
@@ -1048,217 +1271,332 @@ pub fn feed_html(feed: &Feed, v: &View) -> String {
     )
 }
 
-/// Renders the incisive per-prompt `context_limit` modal for Web UI and Desktop WebView.
-/// NO `×` close button, NO Escape dismiss, NO backdrop dismiss, 3s anti-reflex cooldown on ignore.
-pub fn context_limit_modal_html(alert: &ContextAlert, en: bool) -> String {
-    let tokens_k = alert.tokens / 1_000;
-    let critical = alert.is_critical();
-    let mult = alert.effective_multiplier();
-    let sat_pct = alert.saturation_pct();
-    let cooldown = alert.effective_cooldown_secs();
-    let accent = if critical {
-        "#FF5C6C"
-    } else {
-        "var(--waiting,#FFAE1A)"
+/// Active pane-scoped guard alert for Entrega 3 (3E · Guardia de Pane Plegable).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PaneGuardAlert {
+    pub session: String,
+    pub pane: String,
+    pub project: String,
+    pub model: String,
+    pub tokens: u64,
+    pub threshold: u64,
+    pub event_id: String,
+    pub prompt_seq: u64,
+    pub ignored_count: u32,
+    pub cost_multiplier: f64,
+    pub sleep_active: bool,
+    /// `true` for `>=200k` or `sleep` (starts expanded as pane veil, foldable to 28px strip).
+    /// `false` for `>=120k` warn (starts folded as 28px top strip).
+    pub is_danger: bool,
+}
+
+impl PaneGuardAlert {
+    /// Stable per-prompt key so folding lasts only until the next prompt if still `>=200k`.
+    pub fn key(&self) -> String {
+        if !self.event_id.is_empty() {
+            self.event_id.clone()
+        } else if self.sleep_active {
+            format!("sleep|{}|{}|p{}", self.session, self.pane, self.prompt_seq)
+        } else {
+            format!("{}|{}|p{}", self.session, self.pane, self.prompt_seq)
+        }
+    }
+
+    pub fn from_context_alert(a: &ContextAlert, sleep_active: bool) -> Self {
+        let is_danger = sleep_active || a.is_high_or_critical();
+        Self {
+            session: a.session.clone(),
+            pane: a.pane.clone(),
+            project: a.project.clone(),
+            model: a.model.clone(),
+            tokens: a.tokens,
+            threshold: a.threshold.max(200_000),
+            event_id: a.event_id.clone(),
+            prompt_seq: a.prompt_seq,
+            ignored_count: a.ignored_count,
+            cost_multiplier: a.effective_multiplier(),
+            sleep_active,
+            is_danger,
+        }
+    }
+
+    pub fn from_guard_health(e: &Entry, pane: &str, g: &GuardHealth) -> Option<Self> {
+        let sev = g.severity();
+        if sev == "ok" {
+            return None;
+        }
+        let mult = ((g.tokens as f64 / 100_000.0).max(1.0) * 10.0).round() / 10.0;
+        Some(Self {
+            session: e.session.clone(),
+            pane: if pane.is_empty() {
+                e.pane.clone()
+            } else {
+                pane.to_owned()
+            },
+            project: e.label.clone(),
+            model: e.model.clone(),
+            tokens: g.tokens,
+            threshold: 200_000,
+            event_id: String::new(),
+            prompt_seq: 0,
+            ignored_count: 0,
+            cost_multiplier: mult,
+            sleep_active: g.sleep_active,
+            is_danger: sev == "danger",
+        })
+    }
+
+    pub fn saturation_pct(&self) -> u32 {
+        let denom = self.threshold.max(200_000) as f64;
+        (((self.tokens as f64 / denom).clamp(0.0, 1.0)) * 100.0).round() as u32
+    }
+
+    pub fn shield_svg(&self) -> &'static str {
+        let g = GuardHealth {
+            status: if self.is_danger { "danger" } else { "warn" }.into(),
+            sleep_active: self.sleep_active,
+            tokens: self.tokens,
+            hub_active: true,
+            label: String::new(),
+        };
+        g.shield_svg()
+    }
+}
+
+/// Resolves the highest-priority `PaneGuardAlert` for the currently active session/pane.
+pub fn active_pane_guard(
+    feed: &Feed,
+    session: &str,
+    pane: Option<&str>,
+) -> Option<PaneGuardAlert> {
+    if session.is_empty() {
+        return None;
+    }
+    let entry = feed.sessions.iter().find(|e| e.session == session);
+    let sleep_active = entry
+        .map(|e| e.pane_guard_health(pane).sleep_active)
+        .unwrap_or(false);
+    let matches_target = |a: &ContextAlert| {
+        a.session == session && pane.is_none_or(|p| p.is_empty() || a.pane == p)
     };
-    let shadow = if critical {
-        "0 18px 56px rgba(255,92,108,.30)"
-    } else {
-        "0 16px 48px rgba(0,0,0,.65)"
+    if let Some(a) = feed
+        .context_alerts
+        .iter()
+        .find(|a| matches_target(a))
+        .or_else(|| feed.context_alerts.iter().find(|a| a.session == session))
+    {
+        return Some(PaneGuardAlert::from_context_alert(a, sleep_active));
+    }
+    if let Some(e) = entry {
+        let gh = e.pane_guard_health(pane);
+        if gh.sleep_active || gh.severity() == "danger" {
+            return PaneGuardAlert::from_guard_health(e, pane.unwrap_or(&e.pane), gh);
+        }
+    }
+    if let Some(w) = feed
+        .context_warnings
+        .iter()
+        .find(|a| matches_target(a))
+        .or_else(|| feed.context_warnings.iter().find(|a| a.session == session))
+    {
+        return Some(PaneGuardAlert::from_context_alert(w, sleep_active));
+    }
+    entry.and_then(|e| {
+        let gh = e.pane_guard_health(pane);
+        PaneGuardAlert::from_guard_health(e, pane.unwrap_or(&e.pane), gh)
+    })
+}
+
+/// Entrega 3 (3E · Guardia de Pane Plegable):
+/// - Scoped ONLY to the affected pane/chat container (`#term-area`), NEVER full-screen.
+/// - `>=120k` starts folded as a slim 28px top strip.
+/// - `>=200k` or `sleep` renders a translucent pane veil with «Ver terminal (plegar arriba)»
+///   that folds into the 28px top strip (and re-expands on the next prompt if still `>=200k`).
+/// - Every action button shows immediate inline status feedback (zero emojis).
+pub fn pane_guard_html(
+    alert: &PaneGuardAlert,
+    folded: bool,
+    armed_close: bool,
+    status_msg: Option<(&str, bool)>,
+    en: bool,
+) -> String {
+    let sev = if alert.is_danger { "danger" } else { "warn" };
+    let tok_k = alert.tokens / 1_000;
+    let mult = alert.cost_multiplier.max(1.0);
+    let key_esc = esc(&alert.key());
+    let sess_esc = esc(&alert.session);
+    let pane_esc = esc(&alert.pane);
+    let svg = alert.shield_svg();
+    let status_html = match status_msg {
+        Some((msg, is_err)) if !msg.is_empty() => format!(
+            "<div class=\"cc-pg-status{}\" role=\"status\">{}</div>",
+            if is_err { " err" } else { "" },
+            esc(msg)
+        ),
+        _ => String::new(),
     };
-    let title = match (critical, en) {
-        (true, true) => format!("CRITICAL COST · {tokens_k}k tokens"),
-        (true, false) => format!("COSTO CRÍTICO · {tokens_k}k tokens"),
-        (false, true) => format!("BURNING QUOTA · {tokens_k}k tokens"),
-        (false, false) => format!("SESIÓN QUEMANDO CUOTA · {tokens_k}k tokens"),
-    };
-    let ignored_badge = if alert.ignored_count > 0 {
-        let label = if en {
-            format!("Ignored {}×", alert.ignored_count)
+
+    if folded || !alert.is_danger {
+        let summary = if alert.sleep_active {
+            if en {
+                format!("{} · active sleep process", esc(&alert.project))
+            } else {
+                format!("{} · proceso sleep activo", esc(&alert.project))
+            }
+        } else if alert.is_danger {
+            if en {
+                format!(
+                    "{} · {tok_k}k / 200k (~{mult:.1}×) · re-expands on next prompt",
+                    esc(&alert.project)
+                )
+            } else {
+                format!(
+                    "{} · {tok_k}k / 200k (~{mult:.1}×) · volverá en el siguiente prompt",
+                    esc(&alert.project)
+                )
+            }
+        } else if en {
+            format!(
+                "{} · {tok_k}k / 200k (~{mult:.1}×) · prepare Handoff",
+                esc(&alert.project)
+            )
         } else {
             format!(
-                "Ignorado {} {}",
-                alert.ignored_count,
-                if alert.ignored_count == 1 {
-                    "vez"
-                } else {
-                    "veces"
-                }
+                "{} · {tok_k}k / 200k (~{mult:.1}×) · prepara Handoff",
+                esc(&alert.project)
             )
         };
-        format!(
-            "<span class=\"cc-ctx-ignored\" style=\"background:rgba(255,92,108,.2);color:#FF808C;\
-             border:1px solid #FF5C6C;border-radius:999px;padding:2px 9px;font-size:11px;\
-             font-weight:700;white-space:nowrap\">{label}</span>"
-        )
+        let expand_btn = if alert.is_danger {
+            let lbl = if en { "Expand" } else { "Expandir" };
+            format!(
+                "<button type=\"button\" class=\"cc-pg-btn\" data-pg-action=\"unfold\">{lbl}</button>"
+            )
+        } else {
+            String::new()
+        };
+        let btn_handoff = if en { "Handoff" } else { "Handoff" };
+        let btn_exit = if en { "End session" } else { "Terminar sesión" };
+        let close_btns = if armed_close {
+            let ok_lbl = if en { "Confirm close" } else { "Confirmar cierre" };
+            let no_lbl = if en { "Cancel" } else { "No" };
+            format!(
+                "<button type=\"button\" class=\"cc-pg-btn arm\" data-pg-action=\"confirm-close\" data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\">{ok_lbl}</button>\
+                 <button type=\"button\" class=\"cc-pg-btn\" data-pg-action=\"cancel-close\">{no_lbl}</button>"
+            )
+        } else {
+            let lbl = if en { "Close terminal" } else { "Cerrar terminal" };
+            format!(
+                "<button type=\"button\" class=\"cc-pg-btn dng\" data-pg-action=\"arm-close\" data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\">{lbl}</button>"
+            )
+        };
+        return format!(
+            "<div class=\"cc-pg-strip {sev}\" role=\"status\" data-pg-key=\"{key_esc}\" data-pg-folded=\"1\">\
+               <div class=\"cc-pg-strip-row\">\
+                 <span class=\"cc-pg-ic {sev}\">{svg}</span>\
+                 <span class=\"cc-pg-txt\">{summary}</span>\
+                 <div class=\"cc-pg-acts\">\
+                   {expand_btn}\
+                   <button type=\"button\" class=\"cc-pg-btn pri\" data-pg-action=\"reopen\" data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\" title=\"{}\">{btn_handoff}</button>\
+                   <button type=\"button\" class=\"cc-pg-btn\" data-pg-action=\"exit\" data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\">{btn_exit}</button>\
+                   {close_btns}\
+                 </div>\
+               </div>\
+               {status_html}\
+             </div>",
+            if en {
+                "Handoff and open clean session"
+            } else {
+                "Handoff y abrir sesión limpia"
+            }
+        );
+    }
+
+    let badge_lbl = if alert.sleep_active {
+        if en { "ACTIVE SLEEP" } else { "SLEEP ACTIVO" }
+    } else if en {
+        "LIMIT >=200K"
     } else {
-        String::new()
+        "LÍMITE >=200K"
+    };
+    let fold_lbl = if en {
+        "View terminal (fold top)"
+    } else {
+        "Ver terminal (plegar arriba)"
     };
     let model_part = if alert.model.is_empty() {
         String::new()
     } else {
-        format!(" ({})", esc(&alert.model))
+        format!(" · {}", esc(&alert.model))
     };
-    let body = if en {
-        format!(
-            "{}{} resends {}k tokens on every turn (~{:.1}× more expensive). Do a Handoff now.",
-            esc(&alert.project),
-            model_part,
-            tokens_k,
-            mult,
-        )
-    } else {
-        format!(
-            "{}{} reenvía {}k tokens en cada turno (~{:.1}× más caro). Haz Handoff ahora.",
-            esc(&alert.project),
-            model_part,
-            tokens_k,
-            mult,
-        )
-    };
-    let btn_reopen = if en {
-        "Restart clean with Handoff (0k)"
-    } else {
-        "Reiniciar limpia con Handoff (0k)"
-    };
-    let btn_terminate = if en {
-        "Terminate only with Handoff"
-    } else {
-        "Solo terminar con Handoff"
-    };
-    let btn_exit_close = if en {
-        "End session & close terminal"
-    } else {
-        "Terminar sesión y cerrar terminal"
-    };
-    let btn_ignore_initial = if en {
-        format!("Ignore ONLY this prompt ({cooldown}s)")
-    } else {
-        format!("Ignorar SOLO este prompt ({cooldown}s)")
-    };
-    let ignore_sub = if en {
-        "Will reappear on your next prompt"
-    } else {
-        "Volverá a salir en el siguiente prompt"
-    };
-    let bar_caption = format!("{tokens_k}k / 250k tokens · ~{mult:.1}×");
-    let severity_cls = if critical { "critical" } else { "high" };
-    format!(
-        "<div class=\"cc-ctx-card {severity_cls}\" role=\"alertdialog\" aria-modal=\"true\" \
-          aria-label=\"{title}\" data-event-id=\"{}\" \
-          style=\"background:var(--panel2,#161C29);border:3px solid {accent};border-radius:14px;\
-          box-shadow:{shadow};max-width:460px;width:calc(100vw - 32px);padding:20px 22px;\
-          color:var(--text,#EAF0FB);font-family:var(--sans,sans-serif)\">\
-          <div style=\"display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px\">\
-            <strong style=\"color:{accent};font-size:14px;letter-spacing:.2px\">{title}</strong>\
-            {ignored_badge}\
-          </div>\
-          <div style=\"margin-bottom:12px\">\
-            <div style=\"height:8px;background:var(--bg,#0A0D13);border-radius:999px;overflow:hidden;border:1px solid var(--line,#222A3A)\">\
-              <div class=\"cc-ctx-bar\" style=\"width:{sat_pct}%;height:100%;background:{accent};border-radius:999px\"></div>\
-            </div>\
-            <div style=\"display:flex;justify-content:space-between;margin-top:4px;font-size:11px;color:var(--dim,#9AA6BF);font-family:var(--mono,monospace)\">\
-              <span>{} {}</span><span>{bar_caption}</span>\
-            </div>\
-          </div>\
-          <p style=\"margin:0 0 16px;font-size:13px;line-height:1.5;color:var(--text,#EAF0FB)\">{body}</p>\
-          <div style=\"display:flex;flex-direction:column;gap:8px\">\
-            <button type=\"button\" data-ctx-action=\"reopen\" \
-             style=\"background:var(--brand,#8B7CFF);color:var(--bg,#0A0D13);border:1px solid var(--brand,#8B7CFF);\
-             border-radius:9px;padding:10px 14px;font-weight:800;font-size:12.5px;cursor:pointer\">{btn_reopen}</button>\
-            <button type=\"button\" data-ctx-action=\"terminate\" \
-             style=\"background:transparent;color:var(--text,#EAF0FB);border:1px solid var(--line2,#2E3852);\
-             border-radius:9px;padding:8px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_terminate}</button>\
-            <button type=\"button\" data-ctx-action=\"exit-close\" \
-             style=\"background:transparent;color:#FF808C;border:1px solid #FF5C6C;\
-             border-radius:9px;padding:8px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_exit_close}</button>\
-            <button type=\"button\" data-ctx-action=\"snooze\" disabled \
-             style=\"background:transparent;color:var(--dim,#9AA6BF);border:1px dashed var(--line2,#2E3852);\
-             border-radius:9px;padding:7px 14px;font-weight:600;font-size:12px;cursor:not-allowed;opacity:.55\">{btn_ignore_initial}</button>\
-            <div class=\"cc-ctx-sub\" style=\"text-align:center;font-size:11px;color:var(--dim,#9AA6BF)\">{ignore_sub}</div>\
-          </div>\
-        </div>",
-        esc(&alert.event_id),
-        esc(&alert.session),
-        esc(&alert.pane),
-    )
-}
-
-/// Renders the persistent preventive top banner for `contextWarnings` (`≥120k` amber / `≥200k` red)
-/// with 3 emoji-free action buttons: «Handoff ya», «Terminar sesión», and
-/// «Terminar sesión y cerrar terminal» (2-click inline micro-confirm).
-pub fn context_warning_banner_html(warnings: &[ContextAlert], en: bool) -> String {
-    let Some(top) = warnings.first() else {
-        return String::new();
-    };
-    let urgent = top.is_high_or_critical();
-    let tok_k = top.tokens / 1_000;
-    let mult = top.effective_multiplier();
-    let extra = if warnings.len() > 1 {
+    let desc = if alert.sleep_active {
         if en {
-            format!(" (+{} more)", warnings.len() - 1)
+            "Active sleep process detected in this pane. Only this pane is guarded; other sessions remain free.".to_owned()
         } else {
-            format!(" (+{} más)", warnings.len() - 1)
+            "Proceso sleep activo detectado en este pane. Solo protege este pane; las demás sesiones siguen libres.".to_owned()
         }
+    } else if en {
+        format!(
+            "Context reached {tok_k}k / 200k tokens (~{mult:.1}× cost per turn). Only this pane is guarded; other sessions remain free."
+        )
     } else {
-        String::new()
+        format!(
+            "El contexto llegó a {tok_k}k / 200k tokens (~{mult:.1}× por turno). Solo protege este pane; las demás sesiones siguen libres."
+        )
     };
-    let (bg, border, fg) = if urgent {
-        ("rgba(48,14,20,.96)", "#FF5C6C", "#FFD6DB")
+    let sat_pct = alert.saturation_pct();
+    let btn_reopen = if en {
+        "Handoff & open clean session"
     } else {
-        ("rgba(44,32,10,.96)", "#FFAE1A", "#FFE8B8")
+        "Handoff y abrir sesión limpia"
     };
-    let dot = format!(
-        "<span aria-hidden=\"true\" style=\"display:inline-block;width:8px;height:8px;\
-         border-radius:999px;background:{border};margin-right:6px;flex-shrink:0\"></span>"
-    );
-    let text = match (urgent, en) {
-        (true, true) => format!(
-            "{} · {tok_k}k tok (~{mult:.1}×){extra} · popup will return on next prompt",
-            esc(&top.project)
-        ),
-        (true, false) => format!(
-            "{} · {tok_k}k tok (~{mult:.1}×){extra} · volverá en tu próximo prompt",
-            esc(&top.project)
-        ),
-        (false, true) => format!(
-            "{} · {tok_k}k tok (~{mult:.1}×){extra} · plan Handoff before 200k",
-            esc(&top.project)
-        ),
-        (false, false) => format!(
-            "{} · {tok_k}k tok (~{mult:.1}×){extra} · haz Handoff antes de 200k",
-            esc(&top.project)
-        ),
-    };
-    let btn_handoff = if en { "Handoff now" } else { "Handoff ya" };
-    let btn_exit = if en { "End session" } else { "Terminar sesión" };
-    let btn_exit_close = if en {
-        "End session & close terminal"
+    let btn_exit = if en {
+        "End session (/exit)"
     } else {
-        "Terminar sesión y cerrar terminal"
+        "Terminar sesión (/exit)"
     };
-    let cls = if urgent { "urgent" } else { "warn" };
-    let sess_esc = esc(&top.session);
-    let pane_esc = esc(&top.pane);
+    let close_btn = if armed_close {
+        let confirm = if en { "Close terminal? Confirm" } else { "¿Cerrar terminal? Confirmar" };
+        let cancel = if en { "Cancel" } else { "Cancelar" };
+        format!(
+            "<button type=\"button\" class=\"cc-pg-btn arm\" data-pg-action=\"confirm-close\" data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\">{confirm}</button>\
+             <button type=\"button\" class=\"cc-pg-btn\" data-pg-action=\"cancel-close\">{cancel}</button>"
+        )
+    } else {
+        let lbl = if en {
+            "End & close terminal"
+        } else {
+            "Terminar y cerrar terminal"
+        };
+        format!(
+            "<button type=\"button\" class=\"cc-pg-btn dng\" data-pg-action=\"arm-close\" data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\">{lbl}</button>"
+        )
+    };
     format!(
-        "<div class=\"cc-ctx-banner {cls}\" role=\"status\" \
-          style=\"display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;\
-          background:{bg};border:1.5px solid {border};border-radius:10px;padding:7px 12px;\
-          color:{fg};font-family:var(--mono,monospace);font-size:12px;font-weight:700;\
-          box-shadow:0 8px 24px rgba(0,0,0,.45);max-width:960px;width:calc(100vw - 24px)\">\
-          <span style=\"display:inline-flex;align-items:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">{dot}{text}</span>\
-          <div style=\"display:flex;flex-wrap:wrap;align-items:center;gap:6px\">\
-            <button type=\"button\" data-ctx-banner-handoff data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\" \
-             style=\"background:{border};color:#0A0D13;border:none;border-radius:7px;\
-             padding:5px 11px;font-weight:800;font-size:11.5px;cursor:pointer;white-space:nowrap\">{btn_handoff}</button>\
-            <button type=\"button\" data-ctx-banner-exit data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\" \
-             style=\"background:transparent;color:{fg};border:1px solid {border};border-radius:7px;\
-             padding:4px 10px;font-weight:700;font-size:11.5px;cursor:pointer;white-space:nowrap\">{btn_exit}</button>\
-            <button type=\"button\" data-ctx-banner-exit-close data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\" \
-             style=\"background:transparent;color:#FF808C;border:1px solid #FF5C6C;border-radius:7px;\
-             padding:4px 10px;font-weight:700;font-size:11.5px;cursor:pointer;white-space:nowrap\">{btn_exit_close}</button>\
-          </div>\
-        </div>",
+        "<div class=\"cc-pg-veil\" role=\"region\" aria-label=\"{badge_lbl}\" data-pg-key=\"{key_esc}\" data-pg-folded=\"0\">\
+           <div class=\"cc-pg-card {sev}\">\
+             <div class=\"cc-pg-card-hd\">\
+               <span class=\"cc-pg-badge {sev}\">{svg}<span>{badge_lbl}</span></span>\
+               <button type=\"button\" class=\"cc-pg-btn\" data-pg-action=\"fold\">{fold_lbl}</button>\
+             </div>\
+             <div class=\"cc-pg-title\"><b>{}</b><span>{model_part}</span></div>\
+             <div class=\"cc-pg-meter\">\
+               <div class=\"cc-pg-track\"><div class=\"cc-pg-fill {sev}\" style=\"width:{sat_pct}%\"></div></div>\
+               <div class=\"cc-pg-cap\"><span>{} {}</span><span>{tok_k}k / 200k · ~{mult:.1}×</span></div>\
+             </div>\
+             <p class=\"cc-pg-desc\">{desc}</p>\
+             <div class=\"cc-pg-card-acts\">\
+               <button type=\"button\" class=\"cc-pg-btn pri full\" data-pg-action=\"reopen\" data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\">{btn_reopen}</button>\
+               <div class=\"cc-pg-row-acts\">\
+                 <button type=\"button\" class=\"cc-pg-btn\" data-pg-action=\"exit\" data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\">{btn_exit}</button>\
+                 {close_btn}\
+               </div>\
+             </div>\
+             {status_html}\
+           </div>\
+         </div>",
+        esc(&alert.project),
+        sess_esc,
+        pane_esc,
     )
 }
 
@@ -1646,10 +1984,26 @@ mod tests {
     }
 
     #[test]
-    fn context_limit_alert_parses_event_id_cooldown_and_warnings_banner() {
+    fn pane_guard_3e_and_unified_chip_2b_render_cleanly_without_emojis() {
         let f = parse(&json!({
             "now": 10.0,
-            "sessions": [],
+            "sessions": [
+                {
+                    "session": "demo",
+                    "label": "Demo",
+                    "state": "work",
+                    "pane": "%9",
+                    "model": "claude-opus-5-5",
+                    "guardHealth": {"status": "danger", "sleepActive": false, "tokens": 212000, "hubActive": true, "label": "212k"}
+                },
+                {
+                    "session": "warm",
+                    "label": "WarmApp",
+                    "state": "idle",
+                    "pane": "%3",
+                    "guardHealth": {"status": "warn", "sleepActive": false, "tokens": 145000, "hubActive": true, "label": "145k"}
+                }
+            ],
             "contextAlerts": [{
                 "session": "demo",
                 "pane": "%9",
@@ -1680,46 +2034,55 @@ mod tests {
             }]
         }))
         .unwrap();
-        assert_eq!(f.context_alerts.len(), 1);
-        let a = &f.context_alerts[0];
-        assert_eq!(a.key(), "ctx-demo-%9-p2");
-        assert_eq!(a.prompt_seq, 2);
-        assert_eq!(a.ignored_count, 1);
-        assert!(!a.is_critical());
-        let html = context_limit_modal_html(a, false);
-        assert!(html.contains("SESIÓN QUEMANDO CUOTA"));
-        assert!(html.contains("Ignorado 1 vez"));
-        assert!(html.contains("~2.1×"));
-        assert!(html.contains("Reiniciar limpia con Handoff (0k)"));
-        assert!(html.contains("Solo terminar con Handoff"));
-        assert!(html.contains("Terminar sesión y cerrar terminal"));
-        assert!(html.contains("data-ctx-action=\"exit-close\""));
-        assert!(html.contains("Ignorar SOLO este prompt (3s)"));
-        assert!(html.contains("Volverá a salir en el siguiente prompt"));
-        assert!(html.contains("data-ctx-action=\"snooze\" disabled"));
-        assert!(!html.contains("data-ctx-action=\"dismiss\""), "modal must NOT have a close × button");
 
-        // Preventive amber warning banner (>= 120k) with 3 emoji-free buttons
-        assert_eq!(f.context_warnings.len(), 1);
-        let banner = context_warning_banner_html(&f.context_warnings, false);
-        assert!(banner.contains("cc-ctx-banner warn"));
-        assert!(banner.contains("WarmApp"));
-        assert!(banner.contains("145k tok"));
-        assert!(banner.contains("Handoff ya"));
-        assert!(banner.contains("Terminar sesión"));
-        assert!(banner.contains("Terminar sesión y cerrar terminal"));
-        assert!(banner.contains("data-ctx-banner-handoff"));
-        assert!(banner.contains("data-ctx-banner-exit"));
-        assert!(banner.contains("data-ctx-banner-exit-close"));
+        // 3E danger (>=200k): starts expanded as pane veil with fold button
+        let danger = active_pane_guard(&f, "demo", Some("%9")).unwrap();
+        assert!(danger.is_danger);
+        assert_eq!(danger.key(), "ctx-demo-%9-p2");
+        let veil = pane_guard_html(&danger, false, false, Some(("Ejecutando...", false)), false);
+        assert!(veil.contains("cc-pg-veil"));
+        assert!(veil.contains("Ver terminal (plegar arriba)"));
+        assert!(veil.contains("data-pg-action=\"fold\""));
+        assert!(veil.contains("Handoff y abrir sesión limpia"));
+        assert!(veil.contains("Terminar sesión (/exit)"));
+        assert!(veil.contains("Terminar y cerrar terminal"));
+        assert!(veil.contains("Ejecutando..."));
 
-        // Red urgent banner (>= 200k)
-        let red_banner = context_warning_banner_html(&f.context_alerts, false);
-        assert!(red_banner.contains("cc-ctx-banner urgent"));
-        assert!(red_banner.contains("volverá en tu próximo prompt"));
+        // 3E folded danger: 28px top strip with Expandir button
+        let folded_danger = pane_guard_html(&danger, true, true, Some(("Error HTTP 500", true)), false);
+        assert!(folded_danger.contains("cc-pg-strip danger"));
+        assert!(folded_danger.contains("Expandir"));
+        assert!(folded_danger.contains("Confirmar cierre"));
+        assert!(folded_danger.contains("Error HTTP 500"));
 
-        // Strictly zero emojis in modal, banners, and guard pills
-        for piece in [&html, &banner, &red_banner] {
-            for emoji in ["⚡", "⚠", "🔴", "✅"] {
+        // 3E warn (>=120k): always renders slim top strip (even when folded=false)
+        let warn = active_pane_guard(&f, "warm", Some("%3")).unwrap();
+        assert!(!warn.is_danger);
+        let strip = pane_guard_html(&warn, false, false, None, false);
+        assert!(strip.contains("cc-pg-strip warn"));
+        assert!(strip.contains("WarmApp"));
+        assert!(strip.contains("145k / 200k"));
+        assert!(!strip.contains("cc-pg-veil"));
+
+        // 2B unified right-side chip & popover
+        let g = &f.sessions[0].guard_health;
+        let chip = unified_guard_chip_html(g, "main", "41/57 MCP · 76 sk", "%9", "claude", false, false);
+        assert!(chip.contains("cv-chip-2b st-danger"));
+        assert!(chip.contains("cv-ub-seg danger"));
+        assert!(chip.contains("<span>212k</span>"));
+        assert!(chip.contains("<em>main</em>"));
+        assert!(chip.contains("41/57 MCP"));
+
+        let pop = guard_popover_html(g, "demo", "%9", "claude", "main", "41/57 · 76 skills", false, Some(("Ejecutando...", false)), false);
+        assert!(pop.contains("cv-guard-pop"));
+        assert!(pop.contains("212k / 200k (100%)"));
+        assert!(pop.contains("Terminar sesión"));
+        assert!(pop.contains("Terminar sesión y cerrar terminal"));
+        assert!(pop.contains("Ejecutando..."));
+
+        // Strictly zero emojis in all rendered outputs
+        for piece in [&veil, &folded_danger, &strip, &chip, &pop] {
+            for emoji in ["⚡", "⚠", "🔴", "✅", "🛡", "🟢", "🟡", "🔥"] {
                 assert!(!piece.contains(emoji), "unexpected emoji {emoji} in {piece}");
             }
         }

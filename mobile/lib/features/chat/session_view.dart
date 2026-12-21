@@ -16,10 +16,11 @@ import '../../core/outbox/drafts.dart';
 import '../../core/outbox/outbox.dart';
 import '../../core/outbox/outbox_item.dart';
 import '../../core/polling/app_visibility.dart';
+import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
-import '../../ui/widgets/guard_health_pill.dart';
 import '../car/car_mode.dart';
+import '../notifications/pane_guard.dart';
 import '../usage/usage_logos.dart';
 import '../voice/chat_voice.dart';
 import '../webpanel/terminal_pane.dart';
@@ -72,6 +73,9 @@ class SessionView extends StatefulWidget {
     this.agent = '',
     this.account = '',
     this.guardHealth = const GuardHealth(),
+    this.contextAlerts = const <ContextLimitAlert>[],
+    this.contextWarnings = const <ContextLimitAlert>[],
+    this.onGuardActionDone,
     required this.terminal,
     this.onPrev,
     this.onNext,
@@ -98,6 +102,15 @@ class SessionView extends StatefulWidget {
 
   /// Guard health of the active pane (from feed, updated by live PaneRow).
   final GuardHealth guardHealth;
+
+  /// Active `>=200k` context alerts from the feed (filtered to this session/pane).
+  final List<ContextLimitAlert> contextAlerts;
+
+  /// Active `>=120k` warnings from the feed (filtered to this session/pane).
+  final List<ContextLimitAlert> contextWarnings;
+
+  /// Called after a pane-guard action completes so the shell refreshes feed/tabs.
+  final VoidCallback? onGuardActionDone;
 
   /// false = chat feed, true = live terminal.
   final bool terminal;
@@ -171,6 +184,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   String? _pushedPane;
   int _seenVersion = 0;
   int _outboxCount = 0;
+  int _promptEpoch = 0;
   Offset? _swipeFrom;
   bool _swipeCancelled = false;
 
@@ -216,6 +230,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       _say('Enlace copiado: $url');
     };
     _syncVisible();
+    unawaited(StylePrefs.instance.load());
   }
 
   @override
@@ -264,12 +279,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   void didPushNext() {
     _covered = true;
     _syncVisible();
+    unawaited(StylePrefs.instance.load());
   }
 
   @override
   void didPopNext() {
     _covered = false;
     _syncVisible();
+    unawaited(StylePrefs.instance.load());
   }
 
   /// Polls only while shown: the transcript in chat mode, the pane rows in both.
@@ -290,12 +307,149 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (mounted) setState(() {});
   }
 
-  /// Cuenta · MCPs · Skills of [r] (the pane header's list on the desktop).
-  /// The pane being read: its MCP/skills in the header, after model and account.
-  Widget? _headExt() {
-    final PaneRow? r = _panes.rows.where((PaneRow r) => r.pane == (_pane ?? '')).firstOrNull;
-    if (r == null || !extHarness(r.agent)) return null;
-    return AcctChip(row: r, summary: _ext.summary(session, r.pane), onTap: () => _openAccount(r));
+  void _openChatStylePicker() {
+    unawaited(showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: Orbita.panel,
+      barrierColor: Colors.black54,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+        side: BorderSide(color: Orbita.line2),
+      ),
+      builder: (BuildContext ctx) => ValueListenableBuilder<ChatMarkdownStyle>(
+        valueListenable: StylePrefs.instance.chatStyle,
+        builder: (BuildContext _, ChatMarkdownStyle current, Widget? _) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const Text(
+                'ESTILO DE LECTURA',
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.2,
+                  color: Orbita.faint,
+                ),
+              ),
+              const SizedBox(height: 10),
+              for (final ChatMarkdownStyle s in ChatMarkdownStyle.values)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: GestureDetector(
+                    key: ValueKey<String>('chat-style-opt-${s.id}'),
+                    onTap: () {
+                      StylePrefs.instance.setChatStyle(s);
+                      Navigator.of(ctx).pop();
+                    },
+                    behavior: HitTestBehavior.opaque,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: s == current ? Orbita.brand.withValues(alpha: 0.14) : Orbita.panel2,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: s == current ? Orbita.brand : Orbita.line),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  s.label,
+                                  style: TextStyle(
+                                    fontFamily: Orbita.sans,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: s == current ? Orbita.brand : Orbita.text,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  s.subtitle,
+                                  style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.dim),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (s == current) const Icon(Icons.check_rounded, size: 18, color: Orbita.brand),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ));
+  }
+
+  Widget _headStyleChip() {
+    return ValueListenableBuilder<ChatMarkdownStyle>(
+      valueListenable: StylePrefs.instance.chatStyle,
+      builder: (BuildContext _, ChatMarkdownStyle current, Widget? _) => Tooltip(
+        message: 'Estilo de Markdown: ${current.label}',
+        child: Semantics(
+          button: true,
+          label: 'Cambiar estilo de lectura del chat',
+          child: GestureDetector(
+            key: const ValueKey<String>('chat-style-switcher'),
+            onTap: _openChatStylePicker,
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              height: 24,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: BoxDecoration(
+                color: Orbita.bg.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: Orbita.line2),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Icon(Icons.format_size_rounded, size: 12.5, color: Orbita.dim),
+                  const SizedBox(width: 4),
+                  Text(
+                    current.label,
+                    style: const TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 10.5,
+                      height: 1.2,
+                      fontWeight: FontWeight.w600,
+                      color: Orbita.text,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Unified 2B right chip: merges guard status (colored left segment + border tint)
+  /// directly into the account / MCP / skills chip (no duplicate floating pill).
+  Widget _headRightChip() {
+    final String paneId = _pane ?? '';
+    final PaneRow row = _panes.rows.where((PaneRow r) => r.pane == paneId).firstOrNull ??
+        PaneRow(
+          pane: paneId,
+          agent: _agent,
+          account: w.account,
+          guardHealth: _guardHealth,
+        );
+    return AcctChip(
+      row: row,
+      summary: _ext.summary(session, row.pane),
+      guardHealth: _guardHealth,
+      onTap: () => _openAccount(row),
+    );
   }
 
   /// «2 · Respuesta a Juna en Teams»: the whole title of the pane being read, in a split.
@@ -310,7 +464,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   void _openAccount(PaneRow r) {
     _ext.want(session, <PaneRow>[r], fresh: const Duration(minutes: 1));
-    unawaited(showPaneExtensions(context, r, _ext, session));
+    unawaited(showPaneExtensions(
+      context,
+      r,
+      _ext,
+      session,
+      guardHealth: _guardHealth,
+      onActionDone: () {
+        unawaited(_panes.refresh());
+        w.onGuardActionDone?.call();
+      },
+    ));
   }
 
   void _onPanes() {
@@ -621,6 +785,16 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   @override
   Widget build(BuildContext context) {
     final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final PaneGuardInfo? guardInfo = w.terminal
+        ? null
+        : PaneGuardInfo.resolve(
+            session: session,
+            pane: _pane,
+            project: w.title,
+            guardHealth: _guardHealth,
+            alerts: w.contextAlerts,
+            warnings: w.contextWarnings,
+          );
     return ColoredBox(
       color: Orbita.bg,
       child: Column(
@@ -632,21 +806,32 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               subtitle: w.subtitle,
               agent: _agent,
               account: w.account,
-              guardHealth: _guardHealth,
-              ext: _headExt(),
+              styleChip: _headStyleChip(),
+              rightChip: _headRightChip(),
               split: _headSplit(),
+              panes: _panes.rows,
+              activePane: _pane ?? '',
+              onSelectPane: _selectPane,
               onPrev: w.onPrev,
               onNext: w.onNext,
             ),
           Expanded(
             child: w.terminal
                 ? TerminalPane(session: session, pane: _pane, label: w.title)
-                : Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      ChatAutoReader(chat: _chat, session: session),
-                      _feed(),
-                    ],
+                : PaneGuardOverlay(
+                    info: guardInfo,
+                    promptEpoch: _promptEpoch,
+                    onActionDone: () {
+                      unawaited(_panes.refresh());
+                      w.onGuardActionDone?.call();
+                    },
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        ChatAutoReader(chat: _chat, session: session),
+                        _feed(),
+                      ],
+                    ),
                   ),
           ),
           _dock(keyboard),
@@ -718,14 +903,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     // Built whole (the window is 80 messages at most and folded to a few):
     // exact sizes are what keeps the end pinned and the reading place still.
     final List<Widget> column = <Widget>[];
-    void add(Widget child, {Key? key}) => column.add(
-          Padding(key: key, padding: EdgeInsets.only(top: column.isEmpty ? 0 : 12), child: child),
+    void add(Widget child, {Key? key, double gap = 12}) => column.add(
+          Padding(key: key, padding: EdgeInsets.only(top: column.isEmpty ? 0 : gap), child: child),
         );
     if (more) {
       add(_MorePill(label: moreLabel(folded, expanded: _expanded), onTap: _toggleMore), key: const ValueKey<String>('cv-more'));
     }
     for (int i = from; i < msgs.length; i++) {
-      add(_view(msgs[i]), key: ObjectKey(msgs[i]));
+      final bool dockedTool = i > from && msgs[i].role == ChatRole.tool && msgs[i - 1].role == ChatRole.assistant;
+      add(_view(msgs[i]), key: ObjectKey(msgs[i]), gap: dockedTool ? 4 : 12);
     }
     if (empty != null) {
       add(_EmptyNote(empty), key: const ValueKey<String>('cv-empty'));
@@ -793,13 +979,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           children: <Widget>[
             if (w.queue case final QueueBar bar)
               QueueBarView(bar: bar, onPrev: () => w.onPrev?.call(), onNext: () => w.onNext?.call()),
-            PaneChips(
-              rows: rows,
-              pane: pane,
-              onSelect: _selectPane,
-              summaryOf: (String p) => _ext.summary(session, p),
-              onAccount: _openAccount,
-            ),
+            if (w.terminal)
+              PaneChips(
+                rows: rows,
+                pane: pane,
+                onSelect: _selectPane,
+                summaryOf: (String p) => _ext.summary(session, p),
+                onAccount: _openAccount,
+              ),
             DockKeys(
               onKey: (DockKey k) => unawaited(_onKey(k)),
               ctrlArmed: _ctrlArmed,
@@ -856,7 +1043,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                   onEmptySend: () => unawaited(_sendEnter()),
                   onVoiceAway: w.queue == null ? null : w.onNext,
                   onSent: () {
-                    _stick = true;
+                    setState(() {
+                      _stick = true;
+                      _promptEpoch++;
+                    });
                     _jumpToBottomSoon();
                     _chat.poke();
                     w.onDone?.call();
@@ -870,37 +1060,46 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 }
 
-/// `#cv-head`: ‹ (40 px, radius 12) · centred bold title over the mono model
-/// line · ›, on `--panel` with a bottom rule.
+/// **C · Pestañas** chat header: compact split tab bar on top when multiple
+/// splits exist + sub-bar with `‹`, session/model/account, unified `2B`
+/// guard+account+MCP right chip, and `›`.
 class _Head extends StatelessWidget {
   const _Head({
     required this.title,
     this.subtitle,
     this.agent = '',
     this.account = '',
-    this.guardHealth = const GuardHealth(),
-    this.ext,
+    required this.styleChip,
+    required this.rightChip,
     this.split = '',
+    this.panes = const <PaneRow>[],
+    this.activePane = '',
+    this.onSelectPane,
     this.onPrev,
     this.onNext,
   });
 
-  /// In a split, «1 · the whole title» of the pane being read; its pill shows one word.
+  /// In a split, «1 · the whole title» of the pane being read.
   final String split;
   final String title;
 
-  /// MCP/skills of the pane being read, tappable; after the account.
-  final Widget? ext;
+  /// Compact 5-style Markdown reading switcher chip.
+  final Widget styleChip;
+
+  /// Unified 2B right chip (guard status merged into account/MCP/skills chip).
+  final Widget rightChip;
   final String? subtitle;
 
-  /// «signara»: after the model line, with a person mark (as the web's cv-head).
+  /// «signara»: after the model line, with a person mark.
   final String account;
-
-  /// Live guard health pill (green vector check / amber / red).
-  final GuardHealth guardHealth;
 
   /// Its discreet mark leads the model line (or stands alone without one).
   final String agent;
+
+  /// Live split panes for the top `C · Pestañas` tab strip.
+  final List<PaneRow> panes;
+  final String activePane;
+  final void Function(String pane)? onSelectPane;
   final VoidCallback? onPrev, onNext;
 
   @override
@@ -908,81 +1107,106 @@ class _Head extends StatelessWidget {
     Widget arrow(String glyph, String label, VoidCallback? onTap) => WebButton(
           onTap: onTap,
           tooltip: label,
-          size: 40,
-          radius: 12,
+          size: 38,
+          radius: 11,
           lip: 2,
           face: Colors.transparent,
           ink: Orbita.text,
           child: Text(glyph, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 22, height: 1, color: Orbita.text)),
         );
     final Widget? logo = agentMark(agent);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: const BoxDecoration(
-        color: Orbita.panel,
-        border: Border(bottom: BorderSide(color: Orbita.line)),
-      ),
-      child: Row(
-        children: <Widget>[
-          arrow('‹', 'Sesión anterior', onPrev),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w600, color: Orbita.text)),
-                if ((subtitle != null && subtitle!.isNotEmpty) || logo != null || account.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 1),
-                  // One line; the MCP part drops below only when it doesn't fit.
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    runSpacing: 5,
-                    children: <Widget>[
-                      ?logo,
-                      if (logo != null && subtitle != null && subtitle!.isNotEmpty) const SizedBox(width: 5),
-                      if (subtitle != null && subtitle!.isNotEmpty)
-                        Text(subtitle!,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                                fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim)),
-                      if (account.isNotEmpty) ...<Widget>[
-                        const SizedBox(width: 8),
-                        WebIcon(WebIcons.user, size: 11, color: Orbita.dim),
-                        const SizedBox(width: 3),
-                        Text(account,
-                            key: const ValueKey<String>('head-account'),
-                            maxLines: 1,
-                            style: const TextStyle(
-                                fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim)),
-                      ],
-                      if (ext case final Widget e) ...<Widget>[const SizedBox(width: 8), e],
-                      const SizedBox(width: 6),
-                      GuardHealthPill(health: guardHealth, compact: true),
-                    ],
-                  ),
-                ] else ...<Widget>[
-                  const SizedBox(height: 2),
-                  GuardHealthPill(health: guardHealth, compact: true),
-                ],
-                if (split.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 4),
-                  Text(split,
-                      key: const ValueKey<String>('head-split'),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: Orbita.text)),
-                ],
-              ],
-            ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (panes.length > 1 && onSelectPane != null)
+          PaneChips(
+            rows: panes,
+            pane: activePane,
+            onSelect: onSelectPane!,
+            variant: PaneChipsVariant.tabs,
           ),
-          const SizedBox(width: 6),
-          arrow('›', 'Sesión siguiente', onNext),
-        ],
-      ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: const BoxDecoration(
+            color: Orbita.panel,
+            border: Border(bottom: BorderSide(color: Orbita.line)),
+          ),
+          child: Row(
+            children: <Widget>[
+              arrow('‹', 'Sesión anterior', onPrev),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w600, color: Orbita.text),
+                    ),
+                    const SizedBox(height: 3),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 5,
+                      children: <Widget>[
+                        if ((subtitle != null && subtitle!.isNotEmpty) || logo != null || account.isNotEmpty)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              if (logo != null) ...<Widget>[
+                                logo,
+                                if (subtitle != null && subtitle!.isNotEmpty) const SizedBox(width: 5),
+                              ],
+                              if (subtitle != null && subtitle!.isNotEmpty)
+                                Text(
+                                  subtitle!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                      fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim),
+                                ),
+                              if (account.isNotEmpty) ...<Widget>[
+                                const SizedBox(width: 8),
+                                WebIcon(WebIcons.user, size: 11, color: Orbita.dim),
+                                const SizedBox(width: 3),
+                                Text(
+                                  account,
+                                  key: const ValueKey<String>('head-account'),
+                                  maxLines: 1,
+                                  style: const TextStyle(
+                                      fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim),
+                                ),
+                              ],
+                            ],
+                          ),
+                        styleChip,
+                        rightChip,
+                      ],
+                    ),
+                    if (split.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        split,
+                        key: const ValueKey<String>('head-split'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: Orbita.dim),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              arrow('›', 'Sesión siguiente', onNext),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
