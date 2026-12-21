@@ -135,6 +135,9 @@ void main() {
     expect(find.text('Sesiones'), findsOneWidget);
     expect(find.text('Consumos'), findsOneWidget);
     expect(find.byType(FeedRow), findsNWidgets(2));
+    // Every session card renders a green vector check guard pill (zero emojis).
+    expect(find.byKey(const ValueKey<String>('guard-pill-ok')), findsNWidgets(2));
+    expect(find.byIcon(Icons.check_circle_outline), findsNWidgets(2));
 
     await tester.tap(find.descendant(of: find.byType(TabChip), matching: find.text('Pagos')));
     await tester.pump();
@@ -143,6 +146,7 @@ void main() {
     expect(view.title, 'Pagos');
     expect(view.subtitle, 'fable-5-2 +1');
     expect(view.terminal, isFalse, reason: 'phones open in chat');
+    expect(find.byKey(const ValueKey<String>('guard-pill-ok')), findsOneWidget);
     expect(AppNavigator.visibleChat.value, 'term-a');
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     expect(seen, contains('term-a'));
@@ -183,6 +187,7 @@ void main() {
   ) async {
     final List<Map<String, Object?>> snoozeCalls = <Map<String, Object?>>[];
     final List<Map<String, Object?>> handoffCalls = <Map<String, Object?>>[];
+    final List<Map<String, Object?>> exitCalls = <Map<String, Object?>>[];
     int feedPhase = 0;
 
     sl.reset();
@@ -270,6 +275,9 @@ void main() {
         case '/api/session/handoff-terminate':
           handoffCalls.add(jsonDecode(r.body) as Map<String, Object?>);
           return _json(<String, Object?>{'ok': true});
+        case '/api/session/exit-pane':
+          exitCalls.add(jsonDecode(r.body) as Map<String, Object?>);
+          return _json(<String, Object?>{'ok': true, 'exited': true, 'closedPane': false, 'closedTab': false});
         case '/tabs':
           return _json(<Object?>[
             <String, Object?>{'session': 'local', 'label': '⌂ local', 'closable': false},
@@ -336,6 +344,31 @@ void main() {
     await tester.pump();
     expect(handoffCalls, hasLength(1));
     expect(handoffCalls.single['reopen'], isTrue);
+
+    // Banner now exposes all 3 emoji-free buttons: Handoff ya, Terminar sesión, Terminar sesión y cerrar terminal
+    expect(find.byKey(const ValueKey<String>('ctx-warning-exit')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('ctx-warning-exit-close')), findsOneWidget);
+    for (final String emoji in <String>['⚡', '⚠', '🔴', '✅']) {
+      expect(find.textContaining(emoji), findsNothing, reason: 'unexpected emoji $emoji');
+    }
+
+    // 1-tap «Terminar sesión» calls exit-pane with closeTerminal: false
+    await tester.tap(find.byKey(const ValueKey<String>('ctx-warning-exit')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+    await tester.pump();
+    expect(exitCalls, hasLength(1));
+    expect(exitCalls.last['closeTerminal'], isFalse);
+
+    // 2-tap inline micro-confirm on «Terminar sesión y cerrar terminal»
+    await tester.tap(find.byKey(const ValueKey<String>('ctx-warning-exit-close')));
+    await tester.pump();
+    expect(exitCalls, hasLength(1), reason: '1st tap only arms micro-confirm');
+    expect(find.text('¿Cerrar terminal? Confirmar'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('ctx-warning-exit-close')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+    await tester.pump();
+    expect(exitCalls, hasLength(2));
+    expect(exitCalls.last['closeTerminal'], isTrue);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 6));

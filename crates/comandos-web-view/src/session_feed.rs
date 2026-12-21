@@ -59,6 +59,70 @@ pub struct Entry {
     pub work_since: f64,
     /// Each split's account (`paneList`), in tmux order.
     pub accounts: Vec<PaneAccount>,
+    /// Live guard health for this session/pane (0 LLM tokens).
+    pub guard_health: GuardHealth,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardHealth {
+    pub status: String,
+    pub sleep_active: bool,
+    pub tokens: u64,
+    pub hub_active: bool,
+    pub label: String,
+}
+
+impl Default for GuardHealth {
+    fn default() -> Self {
+        Self {
+            status: "ok".into(),
+            sleep_active: false,
+            tokens: 0,
+            hub_active: true,
+            label: "OK".into(),
+        }
+    }
+}
+
+impl GuardHealth {
+    pub fn parse(v: Option<&Value>) -> Self {
+        let Some(m) = v.and_then(Value::as_object) else {
+            return Self::default();
+        };
+        let raw_status = m.get("status").and_then(Value::as_str).unwrap_or("ok");
+        let status = match raw_status {
+            "warn" | "danger" => raw_status.to_owned(),
+            _ => "ok".to_owned(),
+        };
+        let sleep_active = m
+            .get("sleepActive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let tokens = m.get("tokens").and_then(Value::as_u64).unwrap_or(0);
+        let hub_active = m.get("hubActive").and_then(Value::as_bool).unwrap_or(true);
+        let raw_label = m.get("label").and_then(Value::as_str).unwrap_or("");
+        let label = if !raw_label.is_empty() {
+            raw_label.to_owned()
+        } else if sleep_active {
+            "sleep".to_owned()
+        } else if tokens >= 1_000 {
+            let k = tokens / 1_000;
+            if status == "ok" {
+                format!("OK {k}k")
+            } else {
+                format!("{k}k")
+            }
+        } else {
+            "OK".to_owned()
+        };
+        Self {
+            status,
+            sleep_active,
+            tokens,
+            hub_active,
+            label,
+        }
+    }
 }
 
 /// A split's account: its pane, full alias and the short name the tabs show
@@ -237,6 +301,7 @@ pub fn parse(v: &Value) -> Option<Feed> {
                         label: s(p, "accountLabel"),
                     })
                     .collect(),
+                guard_health: GuardHealth::parse(x.get("guardHealth")),
             })
         })
         .collect();
@@ -610,6 +675,72 @@ fn quote_text(e: &Entry) -> &str {
     }
 }
 
+/// Renders the compact vector SVG guard health pill (green check / amber / red, zero emojis).
+pub fn guard_pill_html(g: &GuardHealth, en: bool) -> String {
+    let tok_k = g.tokens / 1_000;
+    let (cls, color, bg, border, svg) = match g.status.as_str() {
+        "danger" => (
+            "guard-danger",
+            "#FF5C6C",
+            "rgba(255,92,108,.16)",
+            "rgba(255,92,108,.55)",
+            "<svg viewBox=\"0 0 16 16\" width=\"10\" height=\"10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"6\"/><line x1=\"8\" y1=\"5\" x2=\"8\" y2=\"8.5\"/><line x1=\"8\" y1=\"11\" x2=\"8.01\" y2=\"11\"/></svg>",
+        ),
+        "warn" => (
+            "guard-warn",
+            "#FFAE1A",
+            "rgba(255,174,26,.14)",
+            "rgba(255,174,26,.50)",
+            "<svg viewBox=\"0 0 16 16\" width=\"10\" height=\"10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2 14 13H2L8 2.2z\"/><line x1=\"8\" y1=\"6.2\" x2=\"8\" y2=\"9.2\"/><line x1=\"8\" y1=\"11.2\" x2=\"8.01\" y2=\"11.2\"/></svg>",
+        ),
+        _ => (
+            "guard-ok",
+            "#3fb950",
+            "rgba(63,185,80,.14)",
+            "rgba(63,185,80,.48)",
+            "<svg viewBox=\"0 0 16 16\" width=\"10\" height=\"10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><polyline points=\"3.2 8.4 6.4 11.4 12.8 4.6\"/></svg>",
+        ),
+    };
+    let tip = if g.sleep_active {
+        if en {
+            "Guard alert · sleep process detected".to_owned()
+        } else {
+            "Alerta Guard · proceso sleep detectado".to_owned()
+        }
+    } else if g.status == "danger" {
+        if en {
+            format!("Guard alert · critical context ({tok_k}k tok)")
+        } else {
+            format!("Alerta Guard · contexto crítico ({tok_k}k tok)")
+        }
+    } else if g.status == "warn" {
+        if en {
+            format!("Guard active · high context ({tok_k}k tok)")
+        } else {
+            format!("Guard activo · contexto alto ({tok_k}k tok)")
+        }
+    } else if g.tokens >= 1_000 {
+        if en {
+            format!("Guard active · no sleep · {tok_k}k tok")
+        } else {
+            format!("Guard activo · sin sleep · {tok_k}k tok")
+        }
+    } else if en {
+        "Guard active · no sleep".to_owned()
+    } else {
+        "Guard activo · sin sleep".to_owned()
+    };
+    format!(
+        "<span class=\"cc-guard-pill {cls}\" title=\"{}\" \
+         style=\"display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:999px;\
+         background:{bg};border:1px solid {border};color:{color};font-family:var(--mono,monospace);\
+         font-size:10px;font-weight:700;line-height:1.1;vertical-align:middle;margin-left:5px;\
+         white-space:nowrap\">{svg}<span>{}</span></span>",
+        esc(&tip),
+        esc(&g.label),
+    )
+}
+
 fn head(e: &Entry, now: f64, en: bool) -> String {
     // Working: the ring and how long it has been working («F»), in the project colour.
     let worked = if e.state == State::Work { worked(now, e.work_since) } else { String::new() };
@@ -618,8 +749,9 @@ fn head(e: &Entry, now: f64, en: bool) -> String {
     } else {
         format!("<span class=\"fs-tm fs-tm-work\"><i class=\"fs-mk\" aria-hidden=\"true\"></i><span class=\"fs-el\">{}</span></span>", esc(&worked))
     };
+    let guard = guard_pill_html(&e.guard_health, en);
     format!(
-        "<div class=\"fs-l1\"><span class=\"fs-t\"><b>{}</b> <span class=\"fs-v\">{}</span></span>{time}</div>",
+        "<div class=\"fs-l1\"><span class=\"fs-t\"><b>{}</b> <span class=\"fs-v\">{}</span>{guard}</span>{time}</div>",
         esc(&e.label),
         verb(e, en),
     )
@@ -935,10 +1067,10 @@ pub fn context_limit_modal_html(alert: &ContextAlert, en: bool) -> String {
         "0 16px 48px rgba(0,0,0,.65)"
     };
     let title = match (critical, en) {
-        (true, true) => format!("🔴 CRITICAL COST · {tokens_k}k tokens"),
-        (true, false) => format!("🔴 COSTO CRÍTICO · {tokens_k}k tokens"),
-        (false, true) => format!("⚠ BURNING QUOTA · {tokens_k}k tokens"),
-        (false, false) => format!("⚠ SESIÓN QUEMANDO CUOTA · {tokens_k}k tokens"),
+        (true, true) => format!("CRITICAL COST · {tokens_k}k tokens"),
+        (true, false) => format!("COSTO CRÍTICO · {tokens_k}k tokens"),
+        (false, true) => format!("BURNING QUOTA · {tokens_k}k tokens"),
+        (false, false) => format!("SESIÓN QUEMANDO CUOTA · {tokens_k}k tokens"),
     };
     let ignored_badge = if alert.ignored_count > 0 {
         let label = if en {
@@ -985,14 +1117,19 @@ pub fn context_limit_modal_html(alert: &ContextAlert, en: bool) -> String {
         )
     };
     let btn_reopen = if en {
-        "⚡ Restart clean with Handoff (0k)"
+        "Restart clean with Handoff (0k)"
     } else {
-        "⚡ Reiniciar limpia con Handoff (0k)"
+        "Reiniciar limpia con Handoff (0k)"
     };
     let btn_terminate = if en {
         "Terminate only with Handoff"
     } else {
         "Solo terminar con Handoff"
+    };
+    let btn_exit_close = if en {
+        "End session & close terminal"
+    } else {
+        "Terminar sesión y cerrar terminal"
     };
     let btn_ignore_initial = if en {
         format!("Ignore ONLY this prompt ({cooldown}s)")
@@ -1032,6 +1169,9 @@ pub fn context_limit_modal_html(alert: &ContextAlert, en: bool) -> String {
             <button type=\"button\" data-ctx-action=\"terminate\" \
              style=\"background:transparent;color:var(--text,#EAF0FB);border:1px solid var(--line2,#2E3852);\
              border-radius:9px;padding:8px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_terminate}</button>\
+            <button type=\"button\" data-ctx-action=\"exit-close\" \
+             style=\"background:transparent;color:#FF808C;border:1px solid #FF5C6C;\
+             border-radius:9px;padding:8px 14px;font-weight:700;font-size:12.5px;cursor:pointer\">{btn_exit_close}</button>\
             <button type=\"button\" data-ctx-action=\"snooze\" disabled \
              style=\"background:transparent;color:var(--dim,#9AA6BF);border:1px dashed var(--line2,#2E3852);\
              border-radius:9px;padding:7px 14px;font-weight:600;font-size:12px;cursor:not-allowed;opacity:.55\">{btn_ignore_initial}</button>\
@@ -1045,7 +1185,8 @@ pub fn context_limit_modal_html(alert: &ContextAlert, en: bool) -> String {
 }
 
 /// Renders the persistent preventive top banner for `contextWarnings` (`≥120k` amber / `≥200k` red)
-/// with a 1-click «⚡ Handoff ya» action button. Returns empty string when there are no warnings.
+/// with 3 emoji-free action buttons: «Handoff ya», «Terminar sesión», and
+/// «Terminar sesión y cerrar terminal» (2-click inline micro-confirm).
 pub fn context_warning_banner_html(warnings: &[ContextAlert], en: bool) -> String {
     let Some(top) = warnings.first() else {
         return String::new();
@@ -1062,44 +1203,62 @@ pub fn context_warning_banner_html(warnings: &[ContextAlert], en: bool) -> Strin
     } else {
         String::new()
     };
-    let (bg, border, fg, icon) = if urgent {
-        ("rgba(48,14,20,.96)", "#FF5C6C", "#FFD6DB", "🔴")
+    let (bg, border, fg) = if urgent {
+        ("rgba(48,14,20,.96)", "#FF5C6C", "#FFD6DB")
     } else {
-        ("rgba(44,32,10,.96)", "#FFAE1A", "#FFE8B8", "⚠")
+        ("rgba(44,32,10,.96)", "#FFAE1A", "#FFE8B8")
     };
+    let dot = format!(
+        "<span aria-hidden=\"true\" style=\"display:inline-block;width:8px;height:8px;\
+         border-radius:999px;background:{border};margin-right:6px;flex-shrink:0\"></span>"
+    );
     let text = match (urgent, en) {
         (true, true) => format!(
-            "{icon} {} · {tok_k}k tok (~{mult:.1}×){extra} · popup will return on next prompt",
+            "{} · {tok_k}k tok (~{mult:.1}×){extra} · popup will return on next prompt",
             esc(&top.project)
         ),
         (true, false) => format!(
-            "{icon} {} · {tok_k}k tok (~{mult:.1}×){extra} · volverá en tu próximo prompt",
+            "{} · {tok_k}k tok (~{mult:.1}×){extra} · volverá en tu próximo prompt",
             esc(&top.project)
         ),
         (false, true) => format!(
-            "{icon} {} · {tok_k}k tok (~{mult:.1}×){extra} · plan Handoff before 200k",
+            "{} · {tok_k}k tok (~{mult:.1}×){extra} · plan Handoff before 200k",
             esc(&top.project)
         ),
         (false, false) => format!(
-            "{icon} {} · {tok_k}k tok (~{mult:.1}×){extra} · haz Handoff antes de 200k",
+            "{} · {tok_k}k tok (~{mult:.1}×){extra} · haz Handoff antes de 200k",
             esc(&top.project)
         ),
     };
-    let btn_label = if en { "⚡ Handoff now" } else { "⚡ Handoff ya" };
+    let btn_handoff = if en { "Handoff now" } else { "Handoff ya" };
+    let btn_exit = if en { "End session" } else { "Terminar sesión" };
+    let btn_exit_close = if en {
+        "End session & close terminal"
+    } else {
+        "Terminar sesión y cerrar terminal"
+    };
     let cls = if urgent { "urgent" } else { "warn" };
+    let sess_esc = esc(&top.session);
+    let pane_esc = esc(&top.pane);
     format!(
         "<div class=\"cc-ctx-banner {cls}\" role=\"status\" \
-          style=\"display:flex;align-items:center;justify-content:space-between;gap:12px;\
-          background:{bg};border:1.5px solid {border};border-radius:10px;padding:6px 12px;\
+          style=\"display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;\
+          background:{bg};border:1.5px solid {border};border-radius:10px;padding:7px 12px;\
           color:{fg};font-family:var(--mono,monospace);font-size:12px;font-weight:700;\
-          box-shadow:0 8px 24px rgba(0,0,0,.45);max-width:760px;width:calc(100vw - 24px)\">\
-          <span style=\"overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">{text}</span>\
-          <button type=\"button\" data-ctx-banner-handoff data-session=\"{}\" data-pane=\"{}\" \
-           style=\"background:{border};color:#0A0D13;border:none;border-radius:7px;\
-           padding:5px 11px;font-weight:800;font-size:11.5px;cursor:pointer;white-space:nowrap\">{btn_label}</button>\
+          box-shadow:0 8px 24px rgba(0,0,0,.45);max-width:960px;width:calc(100vw - 24px)\">\
+          <span style=\"display:inline-flex;align-items:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">{dot}{text}</span>\
+          <div style=\"display:flex;flex-wrap:wrap;align-items:center;gap:6px\">\
+            <button type=\"button\" data-ctx-banner-handoff data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\" \
+             style=\"background:{border};color:#0A0D13;border:none;border-radius:7px;\
+             padding:5px 11px;font-weight:800;font-size:11.5px;cursor:pointer;white-space:nowrap\">{btn_handoff}</button>\
+            <button type=\"button\" data-ctx-banner-exit data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\" \
+             style=\"background:transparent;color:{fg};border:1px solid {border};border-radius:7px;\
+             padding:4px 10px;font-weight:700;font-size:11.5px;cursor:pointer;white-space:nowrap\">{btn_exit}</button>\
+            <button type=\"button\" data-ctx-banner-exit-close data-session=\"{sess_esc}\" data-pane=\"{pane_esc}\" \
+             style=\"background:transparent;color:#FF808C;border:1px solid #FF5C6C;border-radius:7px;\
+             padding:4px 10px;font-weight:700;font-size:11.5px;cursor:pointer;white-space:nowrap\">{btn_exit_close}</button>\
+          </div>\
         </div>",
-        esc(&top.session),
-        esc(&top.pane),
     )
 }
 
@@ -1531,26 +1690,80 @@ mod tests {
         assert!(html.contains("SESIÓN QUEMANDO CUOTA"));
         assert!(html.contains("Ignorado 1 vez"));
         assert!(html.contains("~2.1×"));
-        assert!(html.contains("⚡ Reiniciar limpia con Handoff (0k)"));
+        assert!(html.contains("Reiniciar limpia con Handoff (0k)"));
         assert!(html.contains("Solo terminar con Handoff"));
+        assert!(html.contains("Terminar sesión y cerrar terminal"));
+        assert!(html.contains("data-ctx-action=\"exit-close\""));
         assert!(html.contains("Ignorar SOLO este prompt (3s)"));
         assert!(html.contains("Volverá a salir en el siguiente prompt"));
         assert!(html.contains("data-ctx-action=\"snooze\" disabled"));
         assert!(!html.contains("data-ctx-action=\"dismiss\""), "modal must NOT have a close × button");
 
-        // Preventive amber warning banner (>= 120k)
+        // Preventive amber warning banner (>= 120k) with 3 emoji-free buttons
         assert_eq!(f.context_warnings.len(), 1);
         let banner = context_warning_banner_html(&f.context_warnings, false);
         assert!(banner.contains("cc-ctx-banner warn"));
         assert!(banner.contains("WarmApp"));
         assert!(banner.contains("145k tok"));
-        assert!(banner.contains("⚡ Handoff ya"));
+        assert!(banner.contains("Handoff ya"));
+        assert!(banner.contains("Terminar sesión"));
+        assert!(banner.contains("Terminar sesión y cerrar terminal"));
         assert!(banner.contains("data-ctx-banner-handoff"));
+        assert!(banner.contains("data-ctx-banner-exit"));
+        assert!(banner.contains("data-ctx-banner-exit-close"));
 
         // Red urgent banner (>= 200k)
         let red_banner = context_warning_banner_html(&f.context_alerts, false);
         assert!(red_banner.contains("cc-ctx-banner urgent"));
         assert!(red_banner.contains("volverá en tu próximo prompt"));
+
+        // Strictly zero emojis in modal, banners, and guard pills
+        for piece in [&html, &banner, &red_banner] {
+            for emoji in ["⚡", "⚠", "🔴", "✅"] {
+                assert!(!piece.contains(emoji), "unexpected emoji {emoji} in {piece}");
+            }
+        }
+    }
+
+    #[test]
+    fn guard_health_parses_and_renders_green_svg_check_on_every_card() {
+        let f = parse(&json!({
+            "now": 100.0,
+            "sessions": [
+                {
+                    "session": "s-ok",
+                    "label": "Healthy",
+                    "state": "idle",
+                    "ts": 90.0,
+                    "guardHealth": {"status": "ok", "sleepActive": false, "tokens": 42000, "hubActive": true, "label": "OK 42k"}
+                },
+                {
+                    "session": "s-sleep",
+                    "label": "Sleepy",
+                    "state": "work",
+                    "ts": 95.0,
+                    "guardHealth": {"status": "danger", "sleepActive": true, "tokens": 12000, "hubActive": true, "label": "sleep"}
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(f.sessions[0].guard_health.status, "ok");
+        assert_eq!(f.sessions[0].guard_health.label, "OK 42k");
+        let card_ok = card_html(&f.sessions[0], f.now, false, false);
+        assert!(card_ok.contains("cc-guard-pill guard-ok"), "{card_ok}");
+        assert!(card_ok.contains("#3fb950"), "{card_ok}");
+        assert!(card_ok.contains("<svg"), "{card_ok}");
+        assert!(card_ok.contains("OK 42k"), "{card_ok}");
+
+        assert_eq!(f.sessions[1].guard_health.status, "danger");
+        assert!(f.sessions[1].guard_health.sleep_active);
+        let card_bad = card_html(&f.sessions[1], f.now, false, false);
+        assert!(card_bad.contains("cc-guard-pill guard-danger"), "{card_bad}");
+        assert!(card_bad.contains("sleep"), "{card_bad}");
+        for emoji in ["⚡", "⚠", "🔴", "✅"] {
+            assert!(!card_ok.contains(emoji));
+            assert!(!card_bad.contains(emoji));
+        }
     }
 
     /// Static page to eyeball the real CSS (no browser needed to produce it):

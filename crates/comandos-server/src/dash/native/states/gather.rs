@@ -328,13 +328,28 @@ async fn steps(native: &Native, phase: &mut &'static str) -> Result<States, Stat
     // 6. Orden final y proyección de modelos.
     *phase = "orden y modelos de pestaña";
     cards::sort_items(&mut items)?;
-    let models = tab_models::tab_models(&items, &registry, &motor, &scanned.tiers, now)?;
-    // Each live Claude pane's conversation title (`agentTitle`), for the chat chips.
+    let mut models = tab_models::tab_models(&items, &registry, &motor, &scanned.tiers, now)?;
+    // Each live Claude pane's conversation title (`agentTitle`), for the chat chips,
+    // plus per-pane `guardHealth` (0 LLM tokens: /proc sleep scan + observed tokens).
     *phase = "títulos de conversación";
     let home = opts.home.clone();
-    let items = tokio::task::spawn_blocking(move || {
+    let proc_root = opts.proc_root.clone();
+    let pane_pids: HashMap<(String, String), i64> = inputs
+        .panes
+        .iter()
+        .map(|p| ((p.session.clone(), p.pane.clone()), p.pane_pid))
+        .collect();
+    let tokens_map = native.context_guard.tokens_snapshot();
+    let (items, models) = tokio::task::spawn_blocking(move || {
         super::add_titles(&mut items, &home);
-        items
+        crate::dash::native::context_guard::annotate_guard_health(
+            &mut items,
+            &mut models,
+            &proc_root,
+            &pane_pids,
+            &tokens_map,
+        );
+        (items, models)
     })
     .await
     .map_err(|_| StateFault::Failure)?;

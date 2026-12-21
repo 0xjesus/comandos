@@ -10,6 +10,7 @@ import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/ask_prompt.dart';
+import '../../core/models/session_feed.dart';
 import '../../core/models/transcript.dart';
 import '../../core/outbox/drafts.dart';
 import '../../core/outbox/outbox.dart';
@@ -17,6 +18,7 @@ import '../../core/outbox/outbox_item.dart';
 import '../../core/polling/app_visibility.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import '../../ui/widgets/guard_health_pill.dart';
 import '../car/car_mode.dart';
 import '../usage/usage_logos.dart';
 import '../voice/chat_voice.dart';
@@ -69,6 +71,7 @@ class SessionView extends StatefulWidget {
     this.subtitle,
     this.agent = '',
     this.account = '',
+    this.guardHealth = const GuardHealth(),
     required this.terminal,
     this.onPrev,
     this.onNext,
@@ -92,6 +95,9 @@ class SessionView extends StatefulWidget {
   /// The account of that split as the tabs name it («signara»), after the model
   /// line with a person mark. Empty: not shown.
   final String account;
+
+  /// Guard health of the active pane (from feed, updated by live PaneRow).
+  final GuardHealth guardHealth;
 
   /// false = chat feed, true = live terminal.
   final bool terminal;
@@ -181,6 +187,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       if (r.pane == p) return r.agent;
     }
     return w.agent;
+  }
+
+  GuardHealth get _guardHealth {
+    final String? p = _pane;
+    for (final PaneRow r in _panes.rows) {
+      if (r.pane == p) return r.guardHealth;
+    }
+    return w.guardHealth;
   }
 
   @override
@@ -613,7 +627,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (!w.terminal)
-            _Head(title: w.title, subtitle: w.subtitle, agent: _agent, account: w.account, ext: _headExt(), split: _headSplit(), onPrev: w.onPrev, onNext: w.onNext),
+            _Head(
+              title: w.title,
+              subtitle: w.subtitle,
+              agent: _agent,
+              account: w.account,
+              guardHealth: _guardHealth,
+              ext: _headExt(),
+              split: _headSplit(),
+              onPrev: w.onPrev,
+              onNext: w.onNext,
+            ),
           Expanded(
             child: w.terminal
                 ? TerminalPane(session: session, pane: _pane, label: w.title)
@@ -849,7 +873,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 /// `#cv-head`: ‹ (40 px, radius 12) · centred bold title over the mono model
 /// line · ›, on `--panel` with a bottom rule.
 class _Head extends StatelessWidget {
-  const _Head({required this.title, this.subtitle, this.agent = '', this.account = '', this.ext, this.split = '', this.onPrev, this.onNext});
+  const _Head({
+    required this.title,
+    this.subtitle,
+    this.agent = '',
+    this.account = '',
+    this.guardHealth = const GuardHealth(),
+    this.ext,
+    this.split = '',
+    this.onPrev,
+    this.onNext,
+  });
 
   /// In a split, «1 · the whole title» of the pane being read; its pill shows one word.
   final String split;
@@ -861,6 +895,9 @@ class _Head extends StatelessWidget {
 
   /// «signara»: after the model line, with a person mark (as the web's cv-head).
   final String account;
+
+  /// Live guard health pill (green vector check / amber / red).
+  final GuardHealth guardHealth;
 
   /// Its discreet mark leads the model line (or stands alone without one).
   final String agent;
@@ -924,8 +961,13 @@ class _Head extends StatelessWidget {
                                 fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim)),
                       ],
                       if (ext case final Widget e) ...<Widget>[const SizedBox(width: 8), e],
+                      const SizedBox(width: 6),
+                      GuardHealthPill(health: guardHealth, compact: true),
                     ],
                   ),
+                ] else ...<Widget>[
+                  const SizedBox(height: 2),
+                  GuardHealthPill(health: guardHealth, compact: true),
                 ],
                 if (split.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 4),

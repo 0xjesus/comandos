@@ -37,6 +37,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub type OpenAction = Box<dyn Fn(&str, &str)>;
 /// Acción «Reiniciar limpia con Handoff» / «Solo terminar con Handoff».
 pub type HandoffAction = Box<dyn Fn(&str, &str, bool)>;
+/// Acción «Terminar sesión» / «Terminar sesión y cerrar terminal».
+pub type ExitPaneAction = Box<dyn Fn(&str, &str, bool)>;
 /// Acción «Posponer +50k».
 pub type SnoozeAction = Box<dyn Fn(&str, &str, u64)>;
 
@@ -53,6 +55,7 @@ pub struct Context {
     pub prefs_source: PrefsSource,
     pub on_open: OpenAction,
     pub on_handoff: HandoffAction,
+    pub on_exit_pane: ExitPaneAction,
     pub on_snooze: SnoozeAction,
 }
 
@@ -514,6 +517,15 @@ fn handoff_and_close(id: u64, session: String, pane: String, reopen: bool) {
     });
 }
 
+fn exit_pane_and_close(id: u64, session: String, pane: String, close_terminal: bool) {
+    with_stack(|shared| {
+        if let Ok(stack) = shared.try_borrow() {
+            (stack.ctx.on_exit_pane)(&session, &pane, close_terminal);
+        }
+        close_popup(shared, id);
+    });
+}
+
 fn snooze_and_close(id: u64, session: String, pane: String, delta_tokens: u64) {
     with_stack(|shared| {
         if let Ok(stack) = shared.try_borrow() {
@@ -872,6 +884,47 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
             });
         }
         ctx_actions.pack_start(&terminate_btn, false, false, 0);
+
+        // «Terminar sesión y cerrar terminal» con micro-confirm inline de 2 clics (5s).
+        let exit_close_btn = gtk::Button::with_label(model.exit_close_label);
+        exit_close_btn.style_context().add_class("btn");
+        exit_close_btn.style_context().add_class("ctx-danger-btn");
+        {
+            let (session, pane) = (model.session.clone(), model.pane.clone());
+            let base_label = model.exit_close_label;
+            let confirm_label = model.confirm_close_label;
+            let armed = Rc::new(Cell::new(false));
+            let reset_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            exit_close_btn.connect_clicked(move |btn| {
+                if armed.get() {
+                    if let Some(tid) = reset_timer.borrow_mut().take() {
+                        tid.remove();
+                    }
+                    armed.set(false);
+                    exit_pane_and_close(id, session.clone(), pane.clone(), true);
+                    return;
+                }
+                armed.set(true);
+                btn.set_label(confirm_label);
+                btn.style_context().add_class("armed");
+                if let Some(old) = reset_timer.borrow_mut().take() {
+                    old.remove();
+                }
+                let btn_weak = btn.downgrade();
+                let armed_c = Rc::clone(&armed);
+                let timer_c = Rc::clone(&reset_timer);
+                let tid = glib::timeout_add_seconds_local_once(5, move || {
+                    timer_c.borrow_mut().take();
+                    armed_c.set(false);
+                    if let Some(b) = btn_weak.upgrade() {
+                        b.set_label(base_label);
+                        b.style_context().remove_class("armed");
+                    }
+                });
+                *reset_timer.borrow_mut() = Some(tid);
+            });
+        }
+        ctx_actions.pack_start(&exit_close_btn, false, false, 0);
 
         let cooldown = model.ignore_cooldown_secs.max(1);
         let ignore_base = model.ignore_prompt_label;

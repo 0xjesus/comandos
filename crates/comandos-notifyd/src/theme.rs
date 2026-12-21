@@ -172,6 +172,8 @@ pub fn context_limit_css(t: &Tokens) -> String {
 .ctx-progress progress {{ background-color: {waiting}; border-radius: 6px; min-height: 16px; }}
 .ctx-progress.critical progress {{ background-color: #FF5C6C; }}
 .ctx-ignore-sub {{ color: {dim}; font-size: 10.5px; }}
+.ctx-danger-btn {{ border: 1px solid #FF5C6C; color: #FF808C; }}
+.ctx-danger-btn.armed {{ background-color: #FF5C6C; color: #0A0D13; font-weight: 800; }}
 "
     )
 }

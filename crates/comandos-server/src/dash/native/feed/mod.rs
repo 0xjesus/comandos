@@ -95,6 +95,8 @@ pub struct Draft {
     /// Its account as the tabs show it («signara»); empty: not worth showing.
     pub account_label: String,
     pub sid: String,
+    /// Worst guard health across panes of this session (`ok` | `warn` | `danger`).
+    pub guard_health: Value,
     /// Every agent pane of the session, in tmux order (the desktop focus shelf).
     pub pane_list: Vec<PaneDraft>,
 }
@@ -111,6 +113,8 @@ pub struct PaneDraft {
     /// Its account as the tabs show it («signara»); empty: not worth showing.
     pub account_label: String,
     pub reply: String,
+    /// Guard health for this pane (`{ status, sleepActive, tokens, hubActive, label }`).
+    pub guard_health: Value,
 }
 
 /// Estado del feed en el frente: el último cálculo y su vuelo único.
@@ -260,7 +264,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
         .into_iter()
         .filter_map(|(session, panes)| {
             let count = panes.len();
-            let pane_list = panes
+            let pane_list: Vec<PaneDraft> = panes
                 .iter()
                 .map(|(item, state, _, ts)| PaneDraft {
                     pane: text(item, "pane").to_owned(),
@@ -271,8 +275,25 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                     account: text(item, "account").to_owned(),
                     account_label: String::new(),
                     reply: plain(said_of(item), MAX_PANE_REPLY),
+                    guard_health: item
+                        .get("guardHealth")
+                        .cloned()
+                        .unwrap_or_else(super::context_guard::default_guard_health_json),
                 })
                 .collect();
+            let guard_health = pane_list
+                .iter()
+                .max_by_key(|p| {
+                    (
+                        super::context_guard::guard_health_rank(&p.guard_health),
+                        p.guard_health
+                            .get("tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                })
+                .map(|p| p.guard_health.clone())
+                .unwrap_or_else(super::context_guard::default_guard_health_json);
             let (item, state, ask, ts) = panes.into_iter().max_by(|a, b| {
                 a.1.cmp(&b.1)
                     .then(a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal))
@@ -293,6 +314,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                 account: text(item, "account").to_owned(),
                 account_label: String::new(),
                 sid: text(item, "agentSessionId").to_owned(),
+                guard_health,
                 pane_list,
             })
         })
@@ -343,6 +365,7 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
                 "account": p.account,
                 "accountLabel": p.account_label,
                 "reply": p.reply,
+                "guardHealth": p.guard_health,
             })).collect();
             json!({
                 "session": d.session,
@@ -360,6 +383,7 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
                 "ask": d.ask,
                 "workSince": since,
                 "accountLabel": d.account_label,
+                "guardHealth": d.guard_health,
                 "paneList": panes,
             })
         })
@@ -618,7 +642,71 @@ async fn feed(native: &Native) -> Answer {
         .unwrap_or_default();
     let now = (native.options().clock_seconds)();
     super::context_guard::poll_if_due(native).await;
+    let tokens_map = native.context_guard.tokens_snapshot();
     let mut body = feed_json(now, &drafts, &seen);
+    if !tokens_map.is_empty()
+        && let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut)
+    {
+        for sess_val in sessions.iter_mut() {
+            let Some(sobj) = sess_val.as_object_mut() else {
+                continue;
+            };
+            let sname = sobj
+                .get("session")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let mut worst: Option<Value> = None;
+            if let Some(panes) = sobj.get_mut("paneList").and_then(Value::as_array_mut) {
+                for pval in panes.iter_mut() {
+                    let Some(pobj) = pval.as_object_mut() else {
+                        continue;
+                    };
+                    let pid = pobj
+                        .get("pane")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let sleep_active = pobj
+                        .get("guardHealth")
+                        .and_then(|g| g.get("sleepActive"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(&(tokens, warn_t, popup_t)) = tokens_map.get(&(sname.clone(), pid)) {
+                        let updated = super::context_guard::GuardHealth::compute_with_thresholds(
+                            tokens,
+                            warn_t,
+                            popup_t,
+                            sleep_active,
+                            true,
+                        )
+                        .to_json();
+                        pobj.insert("guardHealth".into(), updated);
+                    }
+                    if let Some(gh) = pobj.get("guardHealth") {
+                        let take = match &worst {
+                            None => true,
+                            Some(cur) => {
+                                (
+                                    super::context_guard::guard_health_rank(gh),
+                                    gh.get("tokens").and_then(Value::as_u64).unwrap_or(0),
+                                ) > (
+                                    super::context_guard::guard_health_rank(cur),
+                                    cur.get("tokens").and_then(Value::as_u64).unwrap_or(0),
+                                )
+                            }
+                        };
+                        if take {
+                            worst = Some(gh.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(gh) = worst {
+                sobj.insert("guardHealth".into(), gh);
+            }
+        }
+    }
     let context_alerts = native.context_guard.active_alerts_json();
     let context_warnings = native.context_guard.active_warnings_json();
     if let Some(obj) = body.as_object_mut() {
@@ -812,13 +900,17 @@ mod tests {
             keys,
             [
                 "session", "label", "state", "unread", "ts", "seen", "pane", "panes", "agent",
-                "model", "prompt", "reply", "ask", "workSince", "accountLabel", "paneList"
+                "model", "prompt", "reply", "ask", "workSince", "accountLabel", "guardHealth",
+                "paneList"
             ]
         );
+        assert_eq!(entry["guardHealth"]["status"], "ok");
+        assert_eq!(entry["guardHealth"]["label"], "OK");
         let panes = entry["paneList"].as_array().unwrap();
         assert_eq!(panes.len(), 1);
         assert_eq!(panes[0]["pane"], "%1");
         assert_eq!(panes[0]["state"], "ask");
+        assert_eq!(panes[0]["guardHealth"]["status"], "ok");
     }
 
     #[test]

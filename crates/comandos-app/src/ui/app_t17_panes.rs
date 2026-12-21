@@ -776,6 +776,7 @@ impl App {
                 }
             });
             pill.pack_start(&button, false, false, 0);
+            pill.pack_start(&guard_badge_widget(None, self.english.get()), false, false, 0);
             owner.widget.add_overlay(&pill);
             pill.show_all();
             owner.pills.borrow_mut().push(PaneWidget {
@@ -1044,6 +1045,9 @@ fn svg_image(name: &str, size: i32, color: &str) -> gtk::Widget {
         "grok" => include_str!("../../../../dash/icons/grok.svg"),
         "omp" => include_str!("../../../../dash/icons/omp.svg"),
         "muse" => include_str!("../../../../dash/icons/muse.svg"),
+        "check" => include_str!("../../../../dash/icons/check.svg"),
+        "guard-warn" => "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z\"/><line x1=\"12\" y1=\"9\" x2=\"12\" y2=\"13\"/><line x1=\"12\" y1=\"17\" x2=\"12.01\" y2=\"17\"/></svg>",
+        "guard-danger" => "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"12\" y1=\"8\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"16\" x2=\"12.01\" y2=\"16\"/></svg>",
         _ => return gtk::Label::new(Some("⬤")).upcast(),
     };
     if let Ok(loader) = gdk_pixbuf::PixbufLoader::with_type("svg") {
@@ -1057,6 +1061,108 @@ fn svg_image(name: &str, size: i32, color: &str) -> gtk::Widget {
         }
     }
     gtk::Label::new(Some("⬤")).upcast()
+}
+
+/// Pure presentation spec for the per-terminal guard health badge (zero emojis).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GuardBadgeSpec {
+    css_class: &'static str,
+    icon_name: &'static str,
+    color: &'static str,
+    label: String,
+    tooltip: String,
+}
+
+fn guard_badge_spec(guard: Option<&Value>, en: bool) -> GuardBadgeSpec {
+    let status = guard
+        .and_then(|g| g.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("ok");
+    let sleep_active = guard
+        .and_then(|g| g.get("sleepActive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let tokens = guard
+        .and_then(|g| g.get("tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let raw_label = guard
+        .and_then(|g| g.get("label"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let tok_k = tokens / 1_000;
+    let label = if !raw_label.is_empty() {
+        raw_label.to_owned()
+    } else if sleep_active {
+        "sleep".to_owned()
+    } else if tokens >= 1_000 {
+        if status == "ok" {
+            format!("OK {tok_k}k")
+        } else {
+            format!("{tok_k}k")
+        }
+    } else {
+        "OK".to_owned()
+    };
+    let (css_class, icon_name, color) = match status {
+        "danger" => ("guard-danger", "guard-danger", "#f85149"),
+        "warn" => ("guard-warn", "guard-warn", "#fbbf24"),
+        _ => ("guard-ok", "check", "#3fb950"),
+    };
+    let tooltip = if sleep_active {
+        if en {
+            "Guard alert · active sleep process detected in this terminal".to_owned()
+        } else {
+            "Alerta Guard · proceso sleep detectado en esta terminal".to_owned()
+        }
+    } else if status == "danger" {
+        if en {
+            format!("Guard alert · critical context ({tok_k}k tok) · run Handoff")
+        } else {
+            format!("Alerta Guard · contexto crítico ({tok_k}k tok) · haz Handoff")
+        }
+    } else if status == "warn" {
+        if en {
+            format!("Guard active · high context ({tok_k}k tok) · plan Handoff before 200k")
+        } else {
+            format!("Guard activo · contexto alto ({tok_k}k tok) · haz Handoff antes de 200k")
+        }
+    } else if tokens >= 1_000 {
+        if en {
+            format!("Guard active · no sleep · {tok_k}k tok")
+        } else {
+            format!("Guard activo · sin sleep · {tok_k}k tok")
+        }
+    } else if en {
+        "Guard active · no sleep".to_owned()
+    } else {
+        "Guard activo · sin sleep".to_owned()
+    };
+    GuardBadgeSpec {
+        css_class,
+        icon_name,
+        color,
+        label,
+        tooltip,
+    }
+}
+
+fn guard_badge_widget(guard: Option<&Value>, en: bool) -> gtk::Box {
+    let spec = guard_badge_spec(guard, en);
+    let badge = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    badge.style_context().add_class("guard-badge");
+    badge.style_context().add_class(spec.css_class);
+    badge.set_valign(gtk::Align::Center);
+    badge.pack_start(&svg_image(spec.icon_name, 11, spec.color), false, false, 0);
+    let lbl = gtk::Label::new(None);
+    lbl.set_markup(&format!(
+        "<span foreground=\"{}\" weight=\"bold\" size=\"x-small\">{}</span>",
+        spec.color,
+        glib::markup_escape_text(&spec.label)
+    ));
+    badge.pack_start(&lbl, false, false, 0);
+    badge.set_tooltip_text(Some(&spec.tooltip));
+    badge
 }
 /// A pane header as the app draws it, `width` px wide, for the `header_shot` bench:
 /// the same card, the same buttons and the same fitting as `place_pane_pills`.
@@ -1196,6 +1302,8 @@ fn pane_card(p: &Value, title: &str, fg: &str) -> gtk::Box {
         "<span foreground=\"{state_color}\" weight=\"bold\">{symbol}</span>"
     ));
     card.pack_start(&label, false, false, 0);
+    let guard_spec = guard_badge_spec(p.get("guardHealth"), false);
+    card.pack_start(&guard_badge_widget(p.get("guardHealth"), false), false, false, 0);
     let mut tooltip = format!(
         "{harness} → {motor} · {}",
         if text("model").is_empty() {
@@ -1233,6 +1341,7 @@ fn pane_card(p: &Value, title: &str, fg: &str) -> gtk::Box {
         "detecting" => " · detectando, aun sin confirmar",
         _ => "",
     });
+    tooltip.push_str(&format!(" · {}", guard_spec.tooltip));
     card.set_tooltip_text(Some(&tooltip));
     card
 }
@@ -1617,7 +1726,7 @@ impl App {
                 }
             }
         }
-        let mcp_title = if down > 0 { format!("MCPs ⚠{down}") } else { "MCPs".into() };
+        let mcp_title = if down > 0 { format!("MCPs ({down})") } else { "MCPs".into() };
         stack.add_titled(&mcps, "mcp", &mcp_title);
         // Skills
         let skills = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -1668,6 +1777,90 @@ impl App {
             }
         }
         stack.add_titled(&skills, "sk", "Skills");
+
+        // Session exit actions: «Terminar sesión» (1 click) + «Terminar sesión y cerrar terminal» (2-click micro-confirm).
+        let exit_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+        exit_sep.set_margin_top(6);
+        exit_sep.set_margin_bottom(4);
+        outer.pack_start(&exit_sep, false, false, 0);
+
+        let exit_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let exit_only_btn = gtk::Button::with_label(if en {
+            "End session"
+        } else {
+            "Terminar sesión"
+        });
+        exit_only_btn.style_context().add_class("acct-row");
+        exit_only_btn.style_context().add_class("guard-exit-btn");
+        {
+            let weak = Rc::downgrade(self);
+            let p = pop.clone();
+            let s = session.clone();
+            let pn = pane.to_string();
+            exit_only_btn.connect_clicked(move |_| {
+                p.popdown();
+                if let Some(app) = weak.upgrade() {
+                    app.request_exit_pane(&s, &pn, false);
+                }
+            });
+        }
+        exit_box.pack_start(&exit_only_btn, false, false, 0);
+
+        let close_base_lbl = if en {
+            "End session & close terminal"
+        } else {
+            "Terminar sesión y cerrar terminal"
+        };
+        let close_confirm_lbl = if en {
+            "Close terminal? Confirm"
+        } else {
+            "¿Cerrar terminal? Confirmar"
+        };
+        let exit_close_btn = gtk::Button::with_label(close_base_lbl);
+        exit_close_btn.style_context().add_class("acct-row");
+        exit_close_btn.style_context().add_class("guard-close-btn");
+        {
+            let weak = Rc::downgrade(self);
+            let p = pop.clone();
+            let s = session.clone();
+            let pn = pane.to_string();
+            let armed = Rc::new(Cell::new(false));
+            let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            exit_close_btn.connect_clicked(move |btn| {
+                if armed.get() {
+                    if let Some(tid) = timer.borrow_mut().take() {
+                        tid.remove();
+                    }
+                    armed.set(false);
+                    p.popdown();
+                    if let Some(app) = weak.upgrade() {
+                        app.request_exit_pane(&s, &pn, true);
+                    }
+                    return;
+                }
+                armed.set(true);
+                btn.set_label(close_confirm_lbl);
+                btn.style_context().add_class("guard-confirm-armed");
+                if let Some(old) = timer.borrow_mut().take() {
+                    old.remove();
+                }
+                let btn_w = btn.downgrade();
+                let armed_c = Rc::clone(&armed);
+                let timer_c = Rc::clone(&timer);
+                let tid = glib::timeout_add_seconds_local_once(5, move || {
+                    timer_c.borrow_mut().take();
+                    armed_c.set(false);
+                    if let Some(b) = btn_w.upgrade() {
+                        b.set_label(close_base_lbl);
+                        b.style_context().remove_class("guard-confirm-armed");
+                    }
+                });
+                *timer.borrow_mut() = Some(tid);
+            });
+        }
+        exit_box.pack_start(&exit_close_btn, false, false, 0);
+        outer.pack_start(&exit_box, false, false, 0);
+
         pop.add(&outer);
         outer.show_all();
         stack.set_visible_child_name(if down > 0 || alias.is_empty() { "mcp" } else { "acct" });
@@ -1679,5 +1872,92 @@ impl App {
         });
         *self.t17.chip_open.borrow_mut() = Some(pop.clone());
         pop.popup();
+    }
+
+    fn request_exit_pane(self: &Rc<Self>, session: &str, pane: &str, close_terminal: bool) {
+        let dash = self.dash.clone();
+        let sess = session.to_string();
+        let pn = pane.to_string();
+        let en = self.english.get();
+        let weak = Rc::downgrade(self);
+        self.jobs.spawn(
+            move || {
+                dash.post(
+                    "/api/session/exit-pane",
+                    &json!({"session": sess, "pane": pn, "closeTerminal": close_terminal}),
+                    Duration::from_secs(15),
+                )
+            },
+            move |result| {
+                let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
+                    return;
+                };
+                match result {
+                    Ok((200, _)) => {
+                        app.status.set_text(if close_terminal {
+                            if en {
+                                "Session ended and terminal closed"
+                            } else {
+                                "Sesión terminada y terminal cerrada"
+                            }
+                        } else if en {
+                            "Session ended · terminal open"
+                        } else {
+                            "Sesión terminada · terminal libre"
+                        });
+                        app.refresh_pane_models();
+                    }
+                    _ => {
+                        app.status.set_text(if en {
+                            "Could not end session"
+                        } else {
+                            "No se pudo terminar la sesión"
+                        });
+                    }
+                }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod guard_badge_tests {
+    use super::*;
+
+    #[test]
+    fn guard_badge_spec_renders_green_amber_red_with_zero_emojis() {
+        let ok = guard_badge_spec(
+            Some(&json!({"status": "ok", "sleepActive": false, "tokens": 42_000, "label": "OK 42k"})),
+            false,
+        );
+        assert_eq!(ok.css_class, "guard-ok");
+        assert_eq!(ok.icon_name, "check");
+        assert_eq!(ok.color, "#3fb950");
+        assert_eq!(ok.label, "OK 42k");
+        assert!(ok.tooltip.contains("sin sleep"));
+        assert!(ok.tooltip.contains("42k tok"));
+
+        let warn = guard_badge_spec(
+            Some(&json!({"status": "warn", "sleepActive": false, "tokens": 145_000, "label": "145k"})),
+            false,
+        );
+        assert_eq!(warn.css_class, "guard-warn");
+        assert_eq!(warn.color, "#fbbf24");
+        assert_eq!(warn.label, "145k");
+
+        let danger = guard_badge_spec(
+            Some(&json!({"status": "danger", "sleepActive": true, "tokens": 10_000, "label": "sleep"})),
+            false,
+        );
+        assert_eq!(danger.css_class, "guard-danger");
+        assert_eq!(danger.color, "#f85149");
+        assert_eq!(danger.label, "sleep");
+
+        for spec in [&ok, &warn, &danger] {
+            for emoji in ["⚡", "⚠", "🔴", "✅"] {
+                assert!(!spec.label.contains(emoji));
+                assert!(!spec.tooltip.contains(emoji));
+            }
+        }
     }
 }

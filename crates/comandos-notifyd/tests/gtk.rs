@@ -107,6 +107,7 @@ fn install(hooks: &Path, opened: Rc<RefCell<Vec<(String, String)>>>) {
                 opened.borrow_mut().push((s.to_string(), p.to_string()))
             }),
             on_handoff: Box::new(|_, _, _| {}),
+            on_exit_pane: Box::new(|_, _, _| {}),
             on_snooze: Box::new(|_, _, _| {}),
         },
         None,

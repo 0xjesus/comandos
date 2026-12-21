@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import '../../ui/widgets/guard_health_pill.dart';
 import '../projects/project_badge.dart';
 import '../projects/project_icons.dart';
 import 'sections.dart';
@@ -85,6 +86,9 @@ class FeedRow extends StatelessWidget {
             style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, height: 1.35, color: Orbita.dim),
           ),
         ),
+        // Guard health check pill (vector icon, zero emojis).
+        const SizedBox(width: 6),
+        GuardHealthPill(health: e.guardHealth, compact: true),
         // At work, «cuánto lleva» takes the place of the age: ring + time,
         // one group 6 px after the name that never shrinks.
         if (working == null) ...<Widget>[

@@ -187,6 +187,8 @@ class SessionsController extends ChangeNotifier {
       prompt: e.prompt,
       reply: e.reply,
       ask: e.ask,
+      workSince: e.workSince,
+      guardHealth: e.guardHealth,
       paneList: e.paneList,
     );
     _feed = SessionFeed(
@@ -205,7 +207,7 @@ class SessionsController extends ChangeNotifier {
 
   /// Everything the feed row, the tab chip and the cv-head draw from an entry.
   static String feedSignature(SessionSummary s) => '${s.signature}\u0001${s.prompt}\u0001${s.seen}'
-      '\u0001${s.panes}\u0001${s.paneList.map((PaneSummary p) => '${p.model}/${p.workSince}').join(',')}';
+      '\u0001${s.panes}\u0001${s.paneList.map((PaneSummary p) => '${p.model}/${p.workSince}/${p.guardHealth.signature}').join(',')}';
 
   @override
   void dispose() {

@@ -19,6 +19,7 @@ class PaneRow {
     this.active = false,
     this.title = '',
     this.account = '',
+    this.guardHealth = const GuardHealth(),
   });
 
   final String pane;
@@ -37,6 +38,9 @@ class PaneRow {
   /// The agent account the pane runs on (`account`: «main», «relotto-jesus»).
   final String account;
 
+  /// Live guard health for this pane (`ok` | `warn` | `danger`).
+  final GuardHealth guardHealth;
+
   @override
   bool operator ==(Object other) =>
       other is PaneRow &&
@@ -46,10 +50,11 @@ class PaneRow {
       other.status == status &&
       other.title == title &&
       other.account == account &&
-      other.active == active;
+      other.active == active &&
+      other.guardHealth == guardHealth;
 
   @override
-  int get hashCode => Object.hash(pane, agent, model, status, active, title, account);
+  int get hashCode => Object.hash(pane, agent, model, status, active, title, account, guardHealth);
 }
 
 int paneNumber(String pane) => int.tryParse(pane.startsWith('%') ? pane.substring(1) : pane) ?? 1 << 62;
@@ -74,6 +79,7 @@ List<PaneRow> paneRowsFor(Object? json, String session) {
       active: it['paneActive'] == true,
       title: str('agentTitle'),
       account: str('account') == 'unknown' ? '' : str('account'),
+      guardHealth: GuardHealth.tryParse(it['guardHealth']),
     ));
   }
   out.sort((PaneRow a, PaneRow b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
@@ -195,6 +201,15 @@ String splitAccount(SessionSummary e, String? pane) {
   final List<PaneSummary> panes = <PaneSummary>[...e.paneList]
     ..sort((PaneSummary a, PaneSummary b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
   return panes[i].accountLabel;
+}
+
+/// The guard health of the split [pane] of [e], else the session's overall guard health.
+GuardHealth splitGuardHealth(SessionSummary e, String? pane) {
+  final (int i, int n, _, _) = _splitPane(e, pane);
+  if (n == 0) return e.guardHealth;
+  final List<PaneSummary> panes = <PaneSummary>[...e.paneList]
+    ..sort((PaneSummary a, PaneSummary b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
+  return panes[i].guardHealth;
 }
 
 /// Since when the split [pane] of [e] (the one [splitLabel] names) has been
