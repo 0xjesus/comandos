@@ -126,6 +126,7 @@ pub fn run(_args: &[String]) -> i32 {
         volume: 60,
         voice: None,
         desktop: None,
+        context_prompt: None,
     });
     0
 }

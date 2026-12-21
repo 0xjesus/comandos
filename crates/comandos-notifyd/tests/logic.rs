@@ -454,6 +454,7 @@ fn notice(kind: &str, body: &str, full: &str, project: &str, pane: &str) -> Noti
         options: "Sí\u{1f}No\u{1f}Quizá".into(),
         full: full.into(),
         pane: pane.into(),
+        ..Notice::default()
     }
 }
 

@@ -106,8 +106,13 @@ class SessionsController extends ChangeNotifier {
     return <Object>[
       _error?.runtimeType ?? '',
       _error?.userMessage ?? '',
-      if (f != null)
+      if (f != null) ...<Object>[
         for (final SessionSummary s in f.sessions) ...<Object>[s, feedAgo(f.now, s.ts)],
+        for (final ContextLimitAlert a in f.contextAlerts)
+          'a:${a.key}:${a.tokens}:${a.severity}:${a.ignoredCount}',
+        for (final ContextLimitAlert w in f.contextWarnings)
+          'w:${w.session}:${w.pane}:${w.tokens}:${w.severity}:${w.ignoredCount}',
+      ],
     ];
   }
 
@@ -135,6 +140,8 @@ class SessionsController extends ChangeNotifier {
           else
             s,
       ],
+      contextAlerts: fresh.contextAlerts,
+      contextWarnings: fresh.contextWarnings,
     );
   }
 
@@ -185,6 +192,8 @@ class SessionsController extends ChangeNotifier {
     _feed = SessionFeed(
       now: f.now,
       sessions: <SessionSummary>[...f.sessions]..[i] = next,
+      contextAlerts: f.contextAlerts,
+      contextWarnings: f.contextWarnings,
     );
     unawaited(api.sessionSeen(session).then((_) {}, onError: (Object _) {}));
     final List<Object> shown = _viewKey();

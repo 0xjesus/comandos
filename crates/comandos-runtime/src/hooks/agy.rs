@@ -49,6 +49,8 @@ pub fn run(args: &[String]) -> i32 {
         cwd = pwd();
     }
     // El bash lo lanzaba en segundo plano y callado; aquí corre en proceso.
+    // Cuando `event == "working"`, `notify` -> `claude::run` entra en `UserPromptSubmit`
+    // y envía en segundo plano `POST /api/session/context-prompt` al tablero local.
     let mut notify_args = vec![
         arg("--agent"),
         arg("agy"),

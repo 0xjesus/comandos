@@ -154,6 +154,28 @@ button:hover {{ background-color: {text}; }}"
     )
 }
 
+/// CSS adicional para los popups incisivos de sesión cara (`context_limit`):
+/// separado de `build_css` para preservar la paridad byte a byte de `build_css`.
+pub fn context_limit_css(t: &Tokens) -> String {
+    let waiting = token(t, "waiting");
+    let dim = token(t, "dim");
+    let bg = token(t, "bg");
+    format!(
+        "
+.card.ctx-high {{ border: 3px solid {waiting}; box-shadow: 0 12px 36px rgba(0,0,0,0.65); }}
+.card.ctx-critical {{ border: 3px solid #FF5C6C; box-shadow: 0 12px 40px rgba(255,92,108,0.28); }}
+.ctx-title {{ color: {waiting}; font-family: 'JetBrainsMono Nerd Font', monospace; font-weight: 800; font-size: 12.5px; }}
+.ctx-title.critical {{ color: #FF5C6C; }}
+.ctx-ignored-pill {{ background-color: rgba(255,92,108,0.2); color: #FF808C; border: 1px solid #FF5C6C;
+  border-radius: 999px; padding: 1px 8px; font-family: 'JetBrainsMono Nerd Font', monospace; font-size: 10.5px; font-weight: 700; }}
+.ctx-progress trough {{ background-color: {bg}; border-radius: 6px; min-height: 16px; }}
+.ctx-progress progress {{ background-color: {waiting}; border-radius: 6px; min-height: 16px; }}
+.ctx-progress.critical progress {{ background-color: #FF5C6C; }}
+.ctx-ignore-sub {{ color: {dim}; font-size: 10.5px; }}
+"
+    )
+}
+
 /// Icono y color del distintivo de estado: `bell` con `waiting` o `check` con
 /// `done` (`tk.get(...) or "#…"`). Color `None` si el token no es texto: en el
 /// Python `color.encode()` falla y el icono cae a la viñeta `•`.

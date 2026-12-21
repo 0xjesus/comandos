@@ -3,6 +3,8 @@
 
 /// Ancho de cada popup y márgenes de la pila (`WIDTH`, `MARGIN`, `TOP`).
 pub const WIDTH: i32 = 320;
+/// Ancho ampliado para popups incisivos de sesión cara (`context_limit`).
+pub const CONTEXT_LIMIT_WIDTH: i32 = 420;
 pub const MARGIN: i64 = 14;
 pub const TOP: i64 = 48;
 /// Tope anti spam de pantalla: entra el nuevo y sale el más viejo.
@@ -65,5 +67,38 @@ pub fn popup_key(session: &str, pane: &str) -> String {
         format!("{session}|{pane}")
     } else {
         session.to_string()
+    }
+}
+
+/// Si un popup puede cerrarse con «Cerrar todas» (`close_all_popups`) o con `×`.
+/// Los avisos `context_limit` son inmunes y exigen decisión explícita.
+pub fn is_closable_by_clear_all(kind: &str) -> bool {
+    kind != "context_limit"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_limit_survives_clear_all_and_eviction() {
+        assert!(!is_closable_by_clear_all("context_limit"));
+        assert!(is_closable_by_clear_all("waiting"));
+        assert!(is_closable_by_clear_all("done"));
+        let wins = vec![
+            PopupMeta {
+                kind: "context_limit".into(),
+                session: "s1".into(),
+                pane: "%1".into(),
+                born: 1.0,
+            },
+            PopupMeta {
+                kind: "done".into(),
+                session: "s2".into(),
+                pane: "%2".into(),
+                born: 5.0,
+            },
+        ];
+        assert_eq!(evict_candidate(&wins), Some(1));
     }
 }

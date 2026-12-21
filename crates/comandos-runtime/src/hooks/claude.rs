@@ -39,6 +39,7 @@ struct Hook {
     usage: Vec<Value>,
     voice: Option<Voice>,
     desktop: Option<Desktop>,
+    context_prompt: Option<(String, String)>,
 }
 
 impl Hook {
@@ -155,6 +156,7 @@ impl Hook {
             volume: self.conf.volume,
             voice: self.voice,
             desktop: self.desktop,
+            context_prompt: self.context_prompt,
         });
         0
     }
@@ -234,6 +236,7 @@ pub fn run(args: &[String]) -> i32 {
         usage: Vec::new(),
         voice: None,
         desktop: None,
+        context_prompt: None,
     };
     dispatch(&mut hook);
     hook.finish()
@@ -260,6 +263,9 @@ fn dispatch(h: &mut Hook) {
             h.write_state("working", b"", b"", &last);
             h.event_v2(&name, b"");
             h.reply(Signal::Prompt);
+            if !h.session.is_empty() && h.pane.starts_with('%') {
+                h.context_prompt = Some((jq_lossy(&h.session), h.pane.clone()));
+            }
             return;
         }
         b"GrokIdle" => {

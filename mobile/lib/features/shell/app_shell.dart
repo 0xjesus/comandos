@@ -117,6 +117,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
   void didPopNext() {
     _covered = false;
     _syncVisible();
+    _checkContextLimitAlerts();
   }
 
   void _syncVisible() {
@@ -172,15 +173,18 @@ class _AppShellState extends State<AppShell> with RouteAware {
         case ContextLimitChoice.terminateWithHandoff:
           await api.handoffTerminate(session: alert.session, pane: alert.pane, reopen: false);
           if (mounted) showWebToast(context, 'Handoff guardado y agente terminado');
-        case ContextLimitChoice.snooze50k:
-          await api.contextSnooze(session: alert.session, pane: alert.pane, deltaTokens: 50000);
-          if (mounted) showWebToast(context, 'Aviso pospuesto +50k tokens');
+        case ContextLimitChoice.ignoreThisPrompt:
+          await api.contextSnooze(session: alert.session, pane: alert.pane, mode: 'this_prompt');
+          if (mounted) showWebToast(context, 'Ignorado solo este prompt · volverá en el siguiente');
       }
       _feed.poke();
     } catch (_) {
       if (mounted) showWebToast(context, 'No se pudo completar la acción de handoff', error: true);
     } finally {
       _contextDialogOpen = false;
+      if (mounted) {
+        scheduleMicrotask(_checkContextLimitAlerts);
+      }
     }
   }
 
@@ -475,8 +479,109 @@ class _StatusStrip extends StatelessWidget {
             return BannerStrip(text: e.userMessage, color: Orbita.waiting, onTap: feed.refresh);
           },
         ),
+        _ContextWarningBanner(feed: feed),
         OutboxIndicator(outbox: sl.get<Outbox>(), onOpen: onOpen),
       ],
+    );
+  }
+}
+
+/// Persistent preventive banner shown at the top of the shell whenever any
+/// session has `>= 120k` tokens (amber) or `>= 200k` tokens (red, including
+/// after ignoring 1 prompt), with a 1-tap «Handoff ya» action.
+class _ContextWarningBanner extends StatefulWidget {
+  const _ContextWarningBanner({required this.feed});
+
+  final SessionsController feed;
+
+  @override
+  State<_ContextWarningBanner> createState() => _ContextWarningBannerState();
+}
+
+class _ContextWarningBannerState extends State<_ContextWarningBanner> {
+  bool _busy = false;
+
+  Future<void> _runHandoff(ContextLimitAlert warning) async {
+    if (_busy) return;
+    final api = sl.get<Connection>().api;
+    if (api == null) return;
+    setState(() => _busy = true);
+    try {
+      await api.handoffTerminate(session: warning.session, pane: warning.pane, reopen: true);
+      if (mounted) {
+        showWebToast(context, 'Handoff guardado y sesión reiniciada limpia');
+        widget.feed.poke();
+      }
+    } catch (_) {
+      if (mounted) showWebToast(context, 'No se pudo completar el handoff', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.feed,
+      builder: (BuildContext context, Widget? _) {
+        final List<ContextLimitAlert> warnings =
+            widget.feed.feed?.contextWarnings ?? const <ContextLimitAlert>[];
+        if (warnings.isEmpty) return const SizedBox.shrink();
+        final ContextLimitAlert top = warnings.first;
+        final bool urgent = top.isHighOrCritical;
+        final Color accent = urgent ? Orbita.err : Orbita.waiting;
+        final int tokK = top.tokens ~/ 1000;
+        final double mult = top.effectiveMultiplier;
+        final String extra = warnings.length > 1 ? ' (+${warnings.length - 1})' : '';
+        final String msg = urgent
+            ? '${top.project} · ${tokK}k tok (~${mult.toStringAsFixed(1)}×)$extra · volverá en tu próximo prompt'
+            : '${top.project} · ${tokK}k tok (~${mult.toStringAsFixed(1)}×)$extra · haz Handoff antes de 200k';
+        return Container(
+          key: const ValueKey<String>('ctx-warning-banner'),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: 0.14),
+            border: Border(bottom: BorderSide(color: accent, width: 1.5)),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  msg,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              WebButton(
+                key: const ValueKey<String>('ctx-warning-handoff'),
+                radius: 7,
+                lip: 1,
+                minHeight: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                face: accent,
+                ink: Orbita.bg,
+                onTap: _busy ? null : () => unawaited(_runHandoff(top)),
+                child: Text(
+                  _busy ? '…' : 'Handoff ya',
+                  style: const TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: Orbita.bg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

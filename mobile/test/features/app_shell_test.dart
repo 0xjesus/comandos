@@ -177,4 +177,167 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 6));
   });
+
+  testWidgets('AppShell shows preventive >=120k banner and re-triggers ContextLimitDialog on new eventId', (
+    WidgetTester tester,
+  ) async {
+    final List<Map<String, Object?>> snoozeCalls = <Map<String, Object?>>[];
+    final List<Map<String, Object?>> handoffCalls = <Map<String, Object?>>[];
+    int feedPhase = 0;
+
+    sl.reset();
+    final MockClient client = MockClient((http.Request r) async {
+      switch (r.url.path) {
+        case '/session-feed':
+          if (feedPhase == 0) {
+            return _json(<String, Object?>{
+              'now': 1000.0,
+              'sessions': <Object?>[
+                <String, Object?>{'session': 'term-a', 'label': 'Pagos', 'state': 'idle', 'ts': 990.0, 'pane': '%1'},
+              ],
+              'contextAlerts': <Object?>[
+                <String, Object?>{
+                  'session': 'term-a',
+                  'pane': '%1',
+                  'project': 'Pagos',
+                  'harness': 'claude',
+                  'model': 'opus-5',
+                  'tokens': 210000,
+                  'threshold': 200000,
+                  'eventId': 'ctx-term-a-%1-p1',
+                  'severity': 'high',
+                  'promptSeq': 1,
+                  'ignoredCount': 0,
+                  'costMultiplier': 2.1,
+                  'ignoreCooldownSecs': 1,
+                },
+              ],
+              'contextWarnings': <Object?>[
+                <String, Object?>{
+                  'session': 'term-b',
+                  'pane': '%2',
+                  'project': 'Docs',
+                  'tokens': 145000,
+                  'threshold': 200000,
+                  'eventId': 'ctx-term-b-%2-p0',
+                  'severity': 'warn',
+                  'costMultiplier': 1.5,
+                },
+              ],
+            });
+          }
+          // Phase 1: user sent a second prompt -> fresh eventId p2 re-triggers dialog!
+          return _json(<String, Object?>{
+            'now': 1005.0,
+            'sessions': <Object?>[
+              <String, Object?>{'session': 'term-a', 'label': 'Pagos', 'state': 'idle', 'ts': 995.0, 'pane': '%1'},
+            ],
+            'contextAlerts': <Object?>[
+              <String, Object?>{
+                'session': 'term-a',
+                'pane': '%1',
+                'project': 'Pagos',
+                'harness': 'claude',
+                'model': 'opus-5',
+                'tokens': 215000,
+                'threshold': 200000,
+                'eventId': 'ctx-term-a-%1-p2',
+                'severity': 'high',
+                'promptSeq': 2,
+                'ignoredCount': 1,
+                'costMultiplier': 2.2,
+                'ignoreCooldownSecs': 1,
+              },
+            ],
+            'contextWarnings': <Object?>[
+              <String, Object?>{
+                'session': 'term-a',
+                'pane': '%1',
+                'project': 'Pagos',
+                'tokens': 215000,
+                'threshold': 200000,
+                'eventId': 'ctx-term-a-%1-p2',
+                'severity': 'high',
+                'ignoredCount': 1,
+                'costMultiplier': 2.2,
+              },
+            ],
+          });
+        case '/api/session/context-snooze':
+          snoozeCalls.add(jsonDecode(r.body) as Map<String, Object?>);
+          feedPhase = 1;
+          return _json(<String, Object?>{'ok': true});
+        case '/api/session/handoff-terminate':
+          handoffCalls.add(jsonDecode(r.body) as Map<String, Object?>);
+          return _json(<String, Object?>{'ok': true});
+        case '/tabs':
+          return _json(<Object?>[
+            <String, Object?>{'session': 'local', 'label': '⌂ local', 'closable': false},
+            <String, Object?>{'session': 'term-a', 'label': 'Pagos'},
+          ]);
+        case '/prefs':
+          return _json(<String, Object?>{'favorites': <Object?>[]});
+        case '/remote-state':
+          return _json(<String, Object?>{'remoteOn': true});
+      }
+      return http.Response('{"error":"Not found"}', 404);
+    });
+    final MemoryCredentialStore creds = MemoryCredentialStore()
+      ..value = const PairedServer(host: 'mi-equipo.mi-red.ts.net', token: 'TOKEN');
+    final Connection connection =
+        Connection(creds, apiFactory: (PairedServer s) => ComandosApi(s, client: client));
+    await connection.load();
+    final Outbox outbox = Outbox(
+      store: MemoryOutboxStore(),
+      transport: ApiMessageTransport(() => connection.api),
+      timer: (Duration d, void Function() cb) => _NoTimer(),
+    );
+    await outbox.load();
+    sl
+      ..register<ErrorReporter>(ErrorReporter())
+      ..register<AppVisibility>(AppVisibility())
+      ..register<Connection>(connection)
+      ..register<Outbox>(outbox)
+      ..register<DraftStore>(DraftStore('${dir.path}/drafts-ctx.json'));
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildTheme(),
+      navigatorKey: AppNavigator.key,
+      navigatorObservers: <NavigatorObserver>[AppNavigator.routes],
+      home: AppShell(store: _MemoryStore()),
+    ));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+    await tester.pump();
+    await tester.pump();
+
+    // Preventive banner is rendered in the shell AND popup p1 opened immediately!
+    expect(find.byKey(const ValueKey<String>('ctx-warning-banner')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('ctx-warning-handoff')), findsOneWidget);
+    expect(find.text('SESIÓN QUEMANDO CUOTA · 210k tokens'), findsOneWidget);
+
+    // Wait 1s cooldown and tap «Ignorar SOLO este prompt»
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-ignore')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(snoozeCalls, hasLength(1));
+    expect(snoozeCalls.single['mode'], 'this_prompt');
+
+    // Feed poke fetched phase 1 (eventId p2) -> dialog IMMEDIATELY re-triggered with Ignorado 1 vez!
+    expect(find.text('SESIÓN QUEMANDO CUOTA · 215k tokens'), findsOneWidget);
+    expect(find.text('Ignorado 1 vez'), findsOneWidget);
+
+    // Close via primary Handoff button
+    await tester.tap(find.byKey(const ValueKey<String>('ctx-limit-reopen')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+    await tester.pump();
+    expect(handoffCalls, hasLength(1));
+    expect(handoffCalls.single['reopen'], isTrue);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 6));
+  });
 }

@@ -64,6 +64,7 @@ fn notice(kind: &str, session: &str, pane: &str, full: &str) -> Notice {
         options: "Sí\u{1f}No\u{1f}Siempre".into(),
         full: full.into(),
         pane: pane.into(),
+        ..Notice::default()
     }
 }
 

@@ -620,8 +620,10 @@ async fn feed(native: &Native) -> Answer {
     super::context_guard::poll_if_due(native).await;
     let mut body = feed_json(now, &drafts, &seen);
     let context_alerts = native.context_guard.active_alerts_json();
+    let context_warnings = native.context_guard.active_warnings_json();
     if let Some(obj) = body.as_object_mut() {
         obj.insert("contextAlerts".into(), Value::Array(context_alerts));
+        obj.insert("contextWarnings".into(), Value::Array(context_warnings));
     }
     reply(StatusCode::OK, &body)
 }

@@ -316,15 +316,15 @@ pub fn handoff_terminate(fx: &Effects, target: &Target, reopen: bool) -> bool {
     fx.dash("/api/session/handoff-terminate", &payload)
 }
 
-/// `POST /api/session/context-snooze` (`deltaTokens`, por omisión +50,000).
-pub fn context_snooze(fx: &Effects, target: &Target, delta_tokens: u64) -> bool {
+/// `POST /api/session/context-snooze` (`mode: "this_prompt"`, ignora SOLO este prompt).
+pub fn context_snooze(fx: &Effects, target: &Target, _delta_tokens: u64) -> bool {
     if !valid_session(&target.session) || !valid_pane(&target.pane) {
         return false;
     }
     let payload = serde_json::json!({
         "session": target.session,
         "pane": target.pane,
-        "deltaTokens": delta_tokens,
+        "mode": "this_prompt",
     });
     fx.dash("/api/session/context-snooze", &payload)
 }
@@ -380,6 +380,6 @@ mod tests {
         assert!(seen[1].starts_with("POST /api/session/handoff-terminate "));
         assert!(seen[1].contains("\"reopen\": false"));
         assert!(seen[2].starts_with("POST /api/session/context-snooze "));
-        assert!(seen[2].contains("\"deltaTokens\": 50000"));
+        assert!(seen[2].contains("\"mode\": \"this_prompt\""));
     }
 }
