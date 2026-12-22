@@ -259,8 +259,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   void didUpdateWidget(_SessionBody old) {
     super.didUpdateWidget(old);
     if (old.view.terminal != w.terminal) {
-      // Back from the terminal: the chat opens on its latest message.
-      if (!w.terminal) _stick = true;
+      // Back from the terminal: open on the latest message and force a fresh
+      // transcript poll so any turns or delivered outbox bubbles from tmux mode
+      // reconcile in exact chronological order.
+      if (!w.terminal) {
+        _stick = true;
+        _chat.refreshFromTerminal();
+        _jumpToBottomSoon();
+      }
       _syncVisible();
     }
   }
@@ -963,15 +969,23 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     // Built whole (the window is 80 messages at most and folded to a few):
     // exact sizes are what keeps the end pinned and the reading place still.
     final List<Widget> column = <Widget>[];
-    void add(Widget child, {Key? key, double gap = 12}) => column.add(
-          Padding(key: key, padding: EdgeInsets.only(top: column.isEmpty ? 0 : gap), child: child),
-        );
+    final Map<Key, int> keyIndex = <Key, int>{};
+    void add(Widget child, {required Key key, double gap = 12, bool alreadyBounded = false}) {
+      keyIndex[key] = column.length;
+      column.add(
+        Padding(
+          key: key,
+          padding: EdgeInsets.only(top: column.isEmpty ? 0 : gap),
+          child: alreadyBounded ? child : RepaintBoundary(child: child),
+        ),
+      );
+    }
     if (more) {
       add(_MorePill(label: moreLabel(folded, expanded: _expanded), onTap: _toggleMore), key: const ValueKey<String>('cv-more'));
     }
     for (int i = from; i < msgs.length; i++) {
       final bool dockedTool = i > from && msgs[i].role == ChatRole.tool && msgs[i - 1].role == ChatRole.assistant;
-      add(_view(msgs[i]), key: ObjectKey(msgs[i]), gap: dockedTool ? 4 : 12);
+      add(_view(msgs[i]), key: ObjectKey(msgs[i]), gap: dockedTool ? 4 : 12, alreadyBounded: true);
     }
     if (empty != null) {
       add(_EmptyNote(empty), key: const ValueKey<String>('cv-empty'));
@@ -1017,9 +1031,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       slivers: <Widget>[
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(12, 14, 12, 20),
-          sliver: SliverList.builder(
-            itemCount: column.length,
-            itemBuilder: (_, int index) => RepaintBoundary(child: column[index]),
+          sliver: SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (_, int index) => column[index],
+              childCount: column.length,
+              addRepaintBoundaries: false,
+              findChildIndexCallback: (Key key) => keyIndex[key],
+            ),
           ),
         ),
       ],

@@ -60,6 +60,7 @@ class ChatController extends ChangeNotifier {
   bool _visible = false;
   bool _seenSent = false;
   bool _lastWorking = false;
+  bool _reconcileDelivered = false;
 
   /// Bumps when the target pane changes: an answer for the old pane is dropped.
   int _gen = 0;
@@ -105,6 +106,15 @@ class ChatController extends ChangeNotifier {
 
   /// Fetch right now (after sending, after answering a prompt).
   void poke() => _poller.poke();
+
+  /// Called when switching back from tmux/terminal view into rendered chat:
+  /// forces a full transcript fetch (never `unchanged`) and reconciles any
+  /// delivered outbox items sent while in terminal mode.
+  void refreshFromTerminal() {
+    _token = '';
+    _reconcileDelivered = true;
+    if (_visible && !_gone) _poller.poke();
+  }
 
   /// Reads another pane of the session as chat (the dock's pane chips). Null
   /// or the same pane: nothing changes.
@@ -201,10 +211,17 @@ class ChatController extends ChangeNotifier {
           listVersion.value++;
           notify = true;
         }
-        _outbox.observeTranscript(session, <String>[
-          for (final ChatMessage msg in _messages)
-            if (msg.role == ChatRole.user) msg.text,
-        ], pane: _pane);
+        final bool reconcile = _reconcileDelivered;
+        _reconcileDelivered = false;
+        _outbox.observeTranscript(
+          session,
+          <String>[
+            for (final ChatMessage msg in _messages)
+              if (msg.role == ChatRole.user) msg.text,
+          ],
+          pane: _pane,
+          reconcileDelivered: reconcile,
+        );
       }
     }
     if (working != _lastWorking) {

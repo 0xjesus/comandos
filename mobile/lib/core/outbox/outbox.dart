@@ -392,12 +392,15 @@ class Outbox extends ChangeNotifier {
   /// [pane] is the pane whose transcript this is: an item sent to another
   /// pane of the session is left alone, so the same words typed in two
   /// panes do not hide each other's bubble.
-  void observeTranscript(String session, List<String> userTexts, {String? pane}) {
+  void observeTranscript(
+    String session,
+    List<String> userTexts, {
+    String? pane,
+    bool reconcileDelivered = false,
+  }) {
     bool changed = false;
     final Set<String> remove = <String>{};
     final List<OutboxItem> updated = <OutboxItem>[];
-    final List<String> lastThree =
-        userTexts.length <= 3 ? userTexts : userTexts.sublist(userTexts.length - 3);
     for (final OutboxItem i in _items) {
       final String? ip = i.pane;
       final bool otherPane = pane != null && pane.isNotEmpty && ip != null && ip.isNotEmpty && ip != pane;
@@ -409,14 +412,17 @@ class Outbox extends ChangeNotifier {
       }
       final int? base = i.transcriptBaseline;
       bool seen;
-      if (base != null) {
+      if (i.state == OutboxState.delivered && (base == null || reconcileDelivered)) {
+        // Server already confirmed delivery. Match anywhere in the current
+        // transcript window (not just the last 3 user messages) so items sent
+        // while in tmux mode never dangle below newer assistant replies.
+        seen = userTexts.any((String t) => transcriptTextMatches(t, i.text));
+      } else if (base != null) {
         final int count = userTexts.where((String t) => transcriptTextMatches(t, i.text)).length;
         seen = count > base;
       } else {
-        // Without a baseline only a delivered item may be hidden (the server
-        // already confirmed it); an uncertain one stays for the person.
-        seen = i.state == OutboxState.delivered &&
-            lastThree.any((String t) => transcriptTextMatches(t, i.text));
+        // Uncertain without a baseline: stay visible for the person to decide.
+        seen = false;
       }
       if (seen) {
         remove.add(i.id);

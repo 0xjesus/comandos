@@ -66,6 +66,8 @@ void main() {
             : answer;
       } else if (r.url.path == '/state') {
         body = <Object?>[];
+      } else if (r.url.path == '/session/message') {
+        body = <String, Object?>{'ok': true, 'status': 'delivered'};
       }
       return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
           headers: <String, String>{'content-type': 'application/json; charset=utf-8'});
@@ -211,6 +213,53 @@ void main() {
     await poll(tester, window('t2', w(9)));
     expect(p.pixels, reading);
     expect(drawn(tester).last, contains('Bash · paso 8'));
+    await close(tester);
+  });
+
+  testWidgets('expanded feed preserves strict message order across polls and reconciles delivered outbox items',
+      (WidgetTester tester) async {
+    // 5 turns that happened while the user was in tmux mode.
+    final List<Map<String, Object?>> turns = <Map<String, Object?>>[
+      for (int i = 1; i <= 5; i++) ...<Map<String, Object?>>[
+        m('u', 'Mensaje tmux $i'),
+        m('a', 'Respuesta tmux $i\n\nDetalle del turno $i.'),
+      ],
+    ];
+    answer = window('t-tmux-1', turns.sublist(0, 6));
+    await open(tester);
+    await poll(tester, window('t-tmux-1', turns.sublist(0, 6)));
+
+    // Expand all messages, then receive 2 more turns (simulating fresh poll after returning from tmux).
+    final Finder moreBtn = find.textContaining('Ver ');
+    if (moreBtn.evaluate().isNotEmpty) {
+      await tester.tap(moreBtn);
+      await tester.pump();
+      await tester.pump();
+    }
+    await poll(tester, window('t-tmux-2', turns));
+
+    final List<String> shown = drawn(tester);
+    expect(shown.length, greaterThanOrEqualTo(2));
+    int prevIdx = -1;
+    for (final String text in shown) {
+      final int idx = turns.indexWhere((Map<String, Object?> row) => row['t'] == text);
+      expect(idx, greaterThan(prevIdx), reason: 'out-of-order message: $text in $shown');
+      prevIdx = idx;
+    }
+
+    // Outbox delivered items sent while in tmux (more than 3 user turns ago) reconcile cleanly.
+    final Outbox outbox = sl.get<Outbox>();
+    outbox.setHost('mi-equipo.mi-red.ts.net');
+    await outbox.enqueue(session: 'term-r1', pane: '%1', text: 'Mensaje tmux 1');
+    await outbox.pump();
+    outbox.observeTranscript(
+      'term-r1',
+      <String>[for (int i = 1; i <= 5; i++) 'Mensaje tmux $i'],
+      pane: '%1',
+      reconcileDelivered: true,
+    );
+    expect(outbox.itemsFor('term-r1'), isEmpty);
+
     await close(tester);
   });
 }
