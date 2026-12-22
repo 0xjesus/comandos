@@ -1346,8 +1346,8 @@ impl PaneGuardAlert {
             prompt_seq: 0,
             ignored_count: 0,
             cost_multiplier: mult,
-            sleep_active: g.sleep_active,
-            is_danger: sev == "danger",
+            sleep_active: false,
+            is_danger: false,
         })
     }
 

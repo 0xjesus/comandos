@@ -436,13 +436,15 @@ impl Chat {
             .map(|(i, r)| {
                 let on = r.pane == pane;
                 format!(
-                    "<button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\" title=\"{}\"><i class=\"{}\"></i><b>{}</b>{}{}</button>",
+                    "<span class=\"cv-pane-wrap{}\"><button type=\"button\" class=\"cv-pane\" data-cv-pane=\"{}\" aria-pressed=\"{on}\" title=\"{}\"><i class=\"{}\"></i><b>{}</b>{}{}</button><button type=\"button\" class=\"cv-pane-x\" data-cv-close-pane=\"{}\" title=\"Cerrar split\" aria-label=\"Cerrar split\">×</button></span>",
+                    if on { " on" } else { "" },
                     esc(&r.pane),
                     esc(&chip_tooltip(r)),
                     esc(&r.status),
                     i + 1,
                     comandos_web_view::command_sidebar::logo_mark(&r.agent),
-                    pill_text(r)
+                    pill_text(r),
+                    esc(&r.pane),
                 )
             })
             .collect();
