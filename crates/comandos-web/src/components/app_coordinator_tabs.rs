@@ -493,6 +493,7 @@ fn show_view(key: JsValue, reveal_tab: bool) -> Result<(), JsValue> {
         reveal(id("tabbar"))?;
     }
     crate::components::session_feed::viewed();
+    crate::components::chat_view::on_tab_switch();
     Ok(())
 }
 fn add(sess: JsValue, label: JsValue, mirrored: bool) -> Result<(), JsValue> {

@@ -164,6 +164,13 @@ paned separator { background: @LINE@; min-width: 2px; }
 .cv-head { padding: 0; border-bottom: 1px solid @LINE@; background-color: @PANEL@; }
 .cv-tabs-scroll, .cv-tabs-scroll viewport { background-color: @BAR@; border: 0; }
 .cv-tabs { padding: 5px 10px 0 10px; border-bottom: 1px solid @LINE@; background-color: @BAR@; }
+.cv-tab-wrap { border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background-color: transparent; }
+.cv-tab-wrap.on { background-color: @PANEL@; border-color: @LINE@; margin-bottom: -1px; }
+.cv-tab-wrap .cv-tab { border: 0; margin-bottom: 0; background-color: transparent; }
+button.cv-tab-x { background-image: none; background-color: transparent; color: @FAINT@; border: 0; border-radius: 6px; padding: 0 5px; margin-right: 4px; min-width: 20px; min-height: 20px; font-size: 13px; font-weight: 700; box-shadow: none; }
+button.cv-tab-x:hover { color: #f85149; background-color: rgba(248, 81, 73, 0.14); }
+button.pane-split-close { background-image: none; background-color: @PANEL2@; color: @DIM@; border: 1px solid @LINE2@; border-radius: 7px; padding: 0 6px; min-width: 22px; min-height: 22px; font-size: 13px; font-weight: 700; box-shadow: none; }
+button.pane-split-close:hover { color: #f85149; border-color: rgba(248, 81, 73, 0.55); background-color: rgba(248, 81, 73, 0.14); }
 .cv-tab { background-image: none; background-color: transparent; color: @DIM@; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; padding: 5px 12px; min-height: 28px; box-shadow: none; }
 .cv-tab:hover { color: @TEXT@; background-color: alpha(@LINE2@, 0.30); }
 .cv-tab.on { background-color: @PANEL@; border-color: @LINE@; color: @TEXT@; margin-bottom: -1px; }

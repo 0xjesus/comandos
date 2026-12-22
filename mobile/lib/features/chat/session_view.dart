@@ -512,6 +512,50 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     setState(() {});
   }
 
+  Future<void> _confirmClosePane(PaneRow row) async {
+    final String label = paneWord(row);
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: Orbita.panel,
+        title: Text(
+          '¿Cerrar split «$label»?',
+          style: const TextStyle(fontFamily: Orbita.sans, color: Orbita.text, fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        content: const Text(
+          'Termina el proceso de este panel. Los demás splits siguen abiertos.',
+          style: TextStyle(fontFamily: Orbita.sans, color: Orbita.dim, fontSize: 13.5),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar', style: TextStyle(color: Orbita.dim)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Cerrar split', style: TextStyle(color: Color(0xFFF85149), fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final ComandosApi? api = sl.maybe<Connection>()?.api;
+    if (api == null) return;
+    final Map<String, Object?>? res = await api.exitPane(
+      session: session,
+      pane: row.pane,
+      closeTerminal: true,
+    );
+    if (!mounted) return;
+    if (res != null && res['ok'] == true) {
+      showWebToast(context, 'Split cerrado');
+      unawaited(_panes.refresh());
+      w.onGuardActionDone?.call();
+    } else {
+      showWebToast(context, 'No se pudo cerrar el split');
+    }
+  }
+
   // ---- Scroll: stick to the bottom only when already there -----------------
 
   bool get _atBottom {
@@ -812,6 +856,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               panes: _panes.rows,
               activePane: _pane ?? '',
               onSelectPane: _selectPane,
+              onClosePane: (PaneRow r) => unawaited(_confirmClosePane(r)),
               onPrev: w.onPrev,
               onNext: w.onNext,
             ),
@@ -986,6 +1031,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                 onSelect: _selectPane,
                 summaryOf: (String p) => _ext.summary(session, p),
                 onAccount: _openAccount,
+                onClosePane: (PaneRow r) => unawaited(_confirmClosePane(r)),
               ),
             DockKeys(
               onKey: (DockKey k) => unawaited(_onKey(k)),
@@ -1075,6 +1121,7 @@ class _Head extends StatelessWidget {
     this.panes = const <PaneRow>[],
     this.activePane = '',
     this.onSelectPane,
+    this.onClosePane,
     this.onPrev,
     this.onNext,
   });
@@ -1100,6 +1147,7 @@ class _Head extends StatelessWidget {
   final List<PaneRow> panes;
   final String activePane;
   final void Function(String pane)? onSelectPane;
+  final void Function(PaneRow row)? onClosePane;
   final VoidCallback? onPrev, onNext;
 
   @override
@@ -1124,6 +1172,7 @@ class _Head extends StatelessWidget {
             rows: panes,
             pane: activePane,
             onSelect: onSelectPane!,
+            onClosePane: onClosePane,
             variant: PaneChipsVariant.tabs,
           ),
         Container(

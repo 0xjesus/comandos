@@ -641,8 +641,9 @@ impl App {
             .and_then(Value::as_str)
             .unwrap_or(&owner.session)
             .to_string();
+        let split = owner.panes.borrow().len() > 1;
         let signature = format!(
-            "{title}|{chips}|{guards_sig}|{}|{:?}|{fg}|{brand}",
+            "{title}|{split}|{chips}|{guards_sig}|{}|{:?}|{fg}|{brand}",
             panes
                 .iter()
                 .take(6)
@@ -736,6 +737,33 @@ impl App {
                 }
             });
             keys.pack_start(&button, false, false, 0);
+            if split {
+                let close_btn = gtk::Button::new();
+                let x_lbl = gtk::Label::new(Some("×"));
+                x_lbl.set_widget_name("tier-FSD");
+                close_btn.add(&x_lbl);
+                close_btn.set_relief(gtk::ReliefStyle::None);
+                close_btn.set_can_focus(false);
+                close_btn.set_valign(gtk::Align::Center);
+                close_btn.style_context().add_class("pane-split-close");
+                close_btn.set_sensitive(self.writable());
+                close_btn.set_tooltip_text(Some(if self.english.get() {
+                    "Close this split pane"
+                } else {
+                    "Cerrar este split"
+                }));
+                let weak = Rc::downgrade(self);
+                let d = Rc::downgrade(owner);
+                let close_pane_id = id.to_string();
+                close_btn.connect_clicked(move |_| {
+                    if let (Some(app), Some(owner)) = (weak.upgrade(), d.upgrade())
+                        && app.pane_current(&owner)
+                    {
+                        app.close_split(&owner.session, &close_pane_id);
+                    }
+                });
+                keys.pack_start(&close_btn, false, false, 0);
+            }
             keys.set_halign(gtk::Align::Start);
             keys.set_valign(gtk::Align::Start);
             owner.widget.add_overlay(&keys);
@@ -824,6 +852,33 @@ impl App {
                 }
             });
             shell_keys.pack_start(&chip, false, false, 0);
+            if split {
+                let close_btn = gtk::Button::new();
+                let x_lbl = gtk::Label::new(Some("×"));
+                x_lbl.set_widget_name("tier-FSD");
+                close_btn.add(&x_lbl);
+                close_btn.set_relief(gtk::ReliefStyle::None);
+                close_btn.set_can_focus(false);
+                close_btn.set_valign(gtk::Align::Center);
+                close_btn.style_context().add_class("pane-split-close");
+                close_btn.set_sensitive(self.writable());
+                close_btn.set_tooltip_text(Some(if self.english.get() {
+                    "Close this split pane"
+                } else {
+                    "Cerrar este split"
+                }));
+                let weak = Rc::downgrade(self);
+                let d = Rc::downgrade(owner);
+                let close_pane_id = record.geometry.id.clone();
+                close_btn.connect_clicked(move |_| {
+                    if let (Some(app), Some(owner)) = (weak.upgrade(), d.upgrade())
+                        && app.pane_current(&owner)
+                    {
+                        app.close_split(&owner.session, &close_pane_id);
+                    }
+                });
+                shell_keys.pack_start(&close_btn, false, false, 0);
+            }
             shell_keys.set_halign(gtk::Align::Start);
             shell_keys.set_valign(gtk::Align::Start);
             owner.widget.add_overlay(&shell_keys);
