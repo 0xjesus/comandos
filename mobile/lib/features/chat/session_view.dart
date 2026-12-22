@@ -241,10 +241,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
       if (mounted) _say('Ruta copiada: $pathTarget');
     };
-    markdownLinkCopy = (String value, {required bool isFile}) {
-      unawaited(Clipboard.setData(ClipboardData(text: value)));
-      if (mounted) _say(isFile ? 'Ruta copiada: $value' : 'Enlace copiado: $value');
-    };
     _syncVisible();
     unawaited(StylePrefs.instance.load());
   }

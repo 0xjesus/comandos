@@ -17,8 +17,8 @@ import 'code_tokens.dart';
 ///   code/tables/quotes inside `<li>`, backslash escapes, `<br>` in tables,
 ///   footnotes `[^1]`, reference links, empty & checked task lists (strikethrough),
 ///   5 GitHub callouts (`NOTE|TIP|IMPORTANT|WARNING|CAUTION`), LaTeX math (`$...$`
-///   and `$$...$$`), and web (`http/https/mailto`) + file (`file://`, `/path:line`)
-///   links with 1-tap open AND 1-tap inline copy.
+///   and `$$...$$`), and clickable web (`http/https/mailto`) + file (`file://`,
+///   `/path:line`) links (clean anchors like tmux, no extra inline buttons).
 /// - Per-block Copy (`Copiar` + `MD`) on EVERY distinct block: code (+ Wrap toggle
 ///   + line numbers), table (bounded widths, zebra in `tarjetas`), quote/callout
 ///   (preserving `[!KIND]`), top-level list block, and full message.
@@ -784,11 +784,6 @@ void Function(String pathTarget) markdownFileTap = (String pathTarget) {
   unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
 };
 
-/// Called when the user taps the inline copy icon beside any web or file link.
-void Function(String value, {required bool isFile}) markdownLinkCopy = (String value, {required bool isFile}) {
-  unawaited(Clipboard.setData(ClipboardData(text: value)));
-};
-
 (String, String) _trimUrl(String raw) {
   int end = raw.length;
   while (end > 0) {
@@ -842,56 +837,10 @@ class MdInk {
   int get hashCode => Object.hash(codeFg, codeBg, link, fileLink, marker);
 }
 
-class _InlineLinkCopyBtn extends StatefulWidget {
-  const _InlineLinkCopyBtn({required this.value, required this.isFile, required this.color});
-  final String value;
-  final bool isFile;
-  final Color color;
-
-  @override
-  State<_InlineLinkCopyBtn> createState() => _InlineLinkCopyBtnState();
-}
-
-class _InlineLinkCopyBtnState extends State<_InlineLinkCopyBtn> {
-  bool _copied = false;
-  Timer? _timer;
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  void _tap() {
-    markdownLinkCopy(widget.value, isFile: widget.isFile);
-    setState(() => _copied = true);
-    _timer?.cancel();
-    _timer = Timer(const Duration(milliseconds: 1300), () {
-      if (mounted) setState(() => _copied = false);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      key: ValueKey<String>('link-copy-${widget.value}'),
-      onTap: _tap,
-      behavior: HitTestBehavior.opaque,
-      child: Padding(
-        padding: const EdgeInsets.only(left: 3, right: 2),
-        child: Icon(
-          _copied ? Icons.check_rounded : Icons.content_copy_rounded,
-          size: 13,
-          color: _copied ? Orbita.done : widget.color.withValues(alpha: 0.78),
-        ),
-      ),
-    );
-  }
-}
-
 /// Builds inline `InlineSpan`s (bold, italic, strike, code chip, math, footnote ref,
-/// clickable web/file links + inline copy icon). Collects any created
-/// `TapGestureRecognizer`s into [disposables] so callers can dispose them cleanly.
+/// clickable web/file links — clean clickable spans like tmux, no inline buttons).
+/// Collects any created `TapGestureRecognizer`s into [disposables] so callers can
+/// dispose them cleanly.
 List<InlineSpan> inlineSpans(
   String text,
   TextStyle base,
@@ -909,10 +858,6 @@ List<InlineSpan> inlineSpans(
       recognizer: rec,
       style: base.copyWith(color: ink.link, decoration: TextDecoration.underline, decorationColor: ink.link),
     ));
-    spans.add(WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
-      child: _InlineLinkCopyBtn(value: url, isFile: false, color: ink.link),
-    ));
   }
 
   void addFileLink(String label, FileRef f) {
@@ -929,10 +874,6 @@ List<InlineSpan> inlineSpans(
         decorationStyle: TextDecorationStyle.dotted,
         decorationColor: ink.fileLink,
       ),
-    ));
-    spans.add(WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
-      child: _InlineLinkCopyBtn(value: f.copyTarget, isFile: true, color: ink.fileLink),
     ));
   }
 

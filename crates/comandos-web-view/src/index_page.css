@@ -1988,7 +1988,7 @@ body.app.chat-on #term-area.on~#cv-head{display:flex}
 #chat-view .cv-cp-btn:hover{background:var(--panel2);color:var(--text)}
 #chat-view .cv-cp-btn.cv-cp-md{font-family:var(--mono);font-size:10.5px;color:color-mix(in srgb,var(--brand) 75%,var(--text))}
 #chat-view .cv-cp-btn.cv-cp-wrap.on{background:color-mix(in srgb,var(--brand) 20%,transparent);color:var(--brand)}
-#chat-view .cv-cp-btn.done,#chat-view .cv-act.done,#chat-view .cv-link-copy.done{background:rgba(63,185,80,.16);color:#3fb950;border-color:rgba(63,185,80,.5)}
+#chat-view .cv-cp-btn.done,#chat-view .cv-act.done{background:rgba(63,185,80,.16);color:#3fb950;border-color:rgba(63,185,80,.5)}
 #chat-view .cv-code{border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--bg) 88%,var(--panel));overflow:hidden}
 #chat-view .cv-code-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;padding:4px 8px 4px 14px;border-bottom:1px solid var(--line);background:var(--panel);-webkit-user-select:none;user-select:none}
 #chat-view .cv-code-head::before{content:attr(data-lang);font:600 11.5px var(--mono);color:var(--dim)}
@@ -2007,12 +2007,9 @@ body.app.chat-on #term-area.on~#cv-head{display:flex}
 #chat-view .cv-list-blk > :is(ul,ol){margin:0;padding:10px 14px 10px 30px}
 /* Task list completed items: strikethrough + dimmed */
 #chat-view .cv-body li.cv-task-done,#chat-view .cv-body li:has(>input.cv-cb-done),#chat-view .cv-body li:has(>p:first-child>input.cv-cb-done){color:var(--dim);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--dim) 65%,transparent)}
-/* Inline Web & File Links with 1-click Copy button */
-#chat-view .cv-link-wrap{display:inline;white-space:normal}
+/* Inline Web & File Links (clean clickable anchors like tmux) */
 #chat-view .cv-file-link{font-family:var(--mono);font-size:.88em;color:color-mix(in srgb,var(--working) 82%,var(--text));text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px;cursor:pointer}
 #chat-view .cv-file-link:hover{color:var(--brand);text-decoration-style:solid}
-#chat-view .cv-link-copy{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:3px;padding:0;vertical-align:-3px;border:1px solid color-mix(in srgb,var(--line2) 70%,transparent);border-radius:4px;background:color-mix(in srgb,var(--panel) 85%,transparent);color:var(--dim);cursor:pointer;opacity:.72;transition:opacity .12s,color .12s,border-color .12s;-webkit-user-select:none;user-select:none}
-#chat-view .cv-link-copy:hover,#chat-view .cv-link-wrap:hover .cv-link-copy{opacity:1;color:var(--text);border-color:var(--brand)}
 #chat-view .cv-img-ico{vertical-align:-2px;margin-right:4px;opacity:.75}
 /* LaTeX Math blocks */
 #chat-view .cv-math-block{padding:10px 14px;border-radius:9px;background:color-mix(in srgb,var(--panel) 65%,transparent);border:1px solid var(--line);overflow-x:auto;text-align:center}

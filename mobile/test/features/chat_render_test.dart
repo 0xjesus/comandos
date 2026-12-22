@@ -319,9 +319,9 @@ return <Card ok={true} />;
       // Code block has Wrap toggle + Copy/MD
       expect(find.byKey(const ValueKey<String>('code-wrap-toggle')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('copy-plain-code')), findsOneWidget);
-      // Both web and file links have inline 1-tap copy buttons
-      expect(find.byKey(const ValueKey<String>('link-copy-https://example.com/docs')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('link-copy-crates/comandos-core/src/chat_markdown.rs:42')), findsOneWidget);
+      // Both web and file links are clean clickable text spans (no inline copy buttons)
+      expect(find.byKey(const ValueKey<String>('link-copy-https://example.com/docs')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('link-copy-crates/comandos-core/src/chat_markdown.rs:42')), findsNothing);
     });
   });
 }

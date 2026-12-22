@@ -303,18 +303,6 @@ fn bare_tokens(text: &str) -> Vec<(usize, usize, BareKind)> {
     found
 }
 
-fn link_copy_btn(copy_target: &str, is_file: bool) -> String {
-    let title = if is_file {
-        "Copiar ruta"
-    } else {
-        "Copiar enlace"
-    };
-    format!(
-        "<button type=\"button\" class=\"cv-link-copy\" contenteditable=\"false\" data-cv-copy-href=\"{}\" title=\"{title}\" aria-label=\"{title}\">{COPY_ICO_SVG}</button>",
-        escape(copy_target)
-    )
-}
-
 fn anchor_web(href: &str, title: &str) -> String {
     let title_attr = if title.is_empty() {
         String::new()
@@ -322,7 +310,7 @@ fn anchor_web(href: &str, title: &str) -> String {
         format!(" title=\"{}\"", escape(title))
     };
     format!(
-        "<span class=\"cv-link-wrap\"><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"{title_attr}>",
+        "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"{title_attr}>",
         escape(href)
     )
 }
@@ -339,7 +327,7 @@ fn anchor_file(f: &FileRef, title: &str) -> String {
         f.copy_target.clone()
     };
     format!(
-        "<span class=\"cv-link-wrap\"><a class=\"cv-file-link\" href=\"{}\" data-file-path=\"{}\" data-file-line=\"{}\"{title_attr}>",
+        "<a class=\"cv-file-link\" href=\"{}\" data-file-path=\"{}\" data-file-line=\"{}\"{title_attr}>",
         escape(&href),
         escape(&f.path),
         escape(&f.line)
@@ -356,8 +344,6 @@ fn linkify(text: &str, out: &mut String) {
                 out.push_str(&anchor_web(token, ""));
                 out.push_str(&escape(token));
                 out.push_str("</a>");
-                out.push_str(&link_copy_btn(token, false));
-                out.push_str("</span>");
                 if let Some(mk) = media_of(token) {
                     media_html(mk, token, "", out);
                 }
@@ -367,8 +353,6 @@ fn linkify(text: &str, out: &mut String) {
                     out.push_str(&anchor_file(&f, ""));
                     out.push_str(&escape(token));
                     out.push_str("</a>");
-                    out.push_str(&link_copy_btn(&f.copy_target, true));
-                    out.push_str("</span>");
                 } else {
                     out.push_str(&escape(token));
                 }
@@ -561,8 +545,7 @@ struct Table {
 }
 
 enum OpenLink {
-    Web { href: String },
-    File { copy_target: String },
+    Anchor,
     Inert,
     ImageFallback { tag: &'static str },
 }
@@ -690,14 +673,12 @@ pub fn to_html(text: &str) -> String {
                 } => {
                     if let Some(href) = safe_href(&dest_url, link_type) {
                         out.push_str(&anchor_web(&href, &title));
-                        link_media.push(media_of(&href).map(|m| (m, href.clone())));
-                        links.push(OpenLink::Web { href });
+                        link_media.push(media_of(&href).map(|m| (m, href)));
+                        links.push(OpenLink::Anchor);
                     } else if let Some(f) = parse_file_ref(&dest_url) {
                         out.push_str(&anchor_file(&f, &title));
                         link_media.push(None);
-                        links.push(OpenLink::File {
-                            copy_target: f.copy_target,
-                        });
+                        links.push(OpenLink::Anchor);
                     } else {
                         out.push_str(&format!(
                             "<span class=\"cv-link\" title=\"{}\">",
@@ -776,16 +757,7 @@ pub fn to_html(text: &str) -> String {
                 TagEnd::Subscript => out.push_str("</sub>"),
                 TagEnd::Link => {
                     match links.pop().unwrap_or(OpenLink::Inert) {
-                        OpenLink::Web { href } => {
-                            out.push_str("</a>");
-                            out.push_str(&link_copy_btn(&href, false));
-                            out.push_str("</span>");
-                        }
-                        OpenLink::File { copy_target } => {
-                            out.push_str("</a>");
-                            out.push_str(&link_copy_btn(&copy_target, true));
-                            out.push_str("</span>");
-                        }
+                        OpenLink::Anchor => out.push_str("</a>"),
                         OpenLink::Inert => out.push_str("</span>"),
                         OpenLink::ImageFallback { tag } => out.push_str(&format!("</{tag}>")),
                     }
@@ -1811,19 +1783,20 @@ mod tests {
     }
 
     #[test]
-    fn web_and_file_links_have_clickable_anchors_and_copy_buttons() {
+    fn web_and_file_links_are_clean_clickable_anchors_without_inline_buttons() {
         let web = to_html("ver https://example.com/docs y [guía](https://x.io/g)");
         assert!(web.contains("<a href=\"https://example.com/docs\""), "{web}");
-        assert!(web.contains("data-cv-copy-href=\"https://example.com/docs\""), "{web}");
-        assert!(web.contains("data-cv-copy-href=\"https://x.io/g\""), "{web}");
+        assert!(web.contains("<a href=\"https://x.io/g\""), "{web}");
+        assert!(!web.contains("cv-link-copy"), "{web}");
+        assert!(!web.contains("<button"), "{web}");
 
         let file = to_html("Mira crates/comandos-core/src/chat_markdown.rs:42 y [notas](file:///tmp/notas.md#L12)");
         assert!(file.contains("class=\"cv-file-link\""), "{file}");
         assert!(file.contains("data-file-path=\"crates/comandos-core/src/chat_markdown.rs\""), "{file}");
         assert!(file.contains("data-file-line=\"42\""), "{file}");
-        assert!(file.contains("data-cv-copy-href=\"crates/comandos-core/src/chat_markdown.rs:42\""), "{file}");
         assert!(file.contains("data-file-path=\"/tmp/notas.md\""), "{file}");
-        assert!(file.contains("data-cv-copy-href=\"/tmp/notas.md:12\""), "{file}");
+        assert!(!file.contains("cv-link-copy"), "{file}");
+        assert!(!file.contains("<button"), "{file}");
     }
 
     #[test]
