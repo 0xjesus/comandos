@@ -15,6 +15,7 @@ import '../../core/models/transcript.dart';
 import '../../core/outbox/drafts.dart';
 import '../../core/outbox/outbox.dart';
 import '../../core/outbox/outbox_item.dart';
+import '../../core/platform/native_channel.dart';
 import '../../core/polling/app_visibility.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
@@ -226,8 +227,22 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _outboxCount = _outboxHere();
     _scroll.addListener(_onScroll);
     markdownLinkTap = (String url) {
-      unawaited(Clipboard.setData(ClipboardData(text: url)));
-      _say('Enlace copiado: $url');
+      unawaited(
+        NativeChannel.instance.openUrl(url).then((bool opened) {
+          if (!opened) {
+            unawaited(Clipboard.setData(ClipboardData(text: url)));
+            if (mounted) _say('Enlace copiado: $url');
+          }
+        }),
+      );
+    };
+    markdownFileTap = (String pathTarget) {
+      unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
+      if (mounted) _say('Ruta copiada: $pathTarget');
+    };
+    markdownLinkCopy = (String value, {required bool isFile}) {
+      unawaited(Clipboard.setData(ClipboardData(text: value)));
+      if (mounted) _say(isFile ? 'Ruta copiada: $value' : 'Enlace copiado: $value');
     };
     _syncVisible();
     unawaited(StylePrefs.instance.load());
@@ -995,15 +1010,19 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (empty != null && column.length == 1) {
       return Center(child: Padding(padding: const EdgeInsets.all(24), child: _EmptyNote(empty)));
     }
-    return SingleChildScrollView(
+    return CustomScrollView(
       key: const ValueKey<String>('cv-feed'),
       controller: _scroll,
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 20),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: column,
-      ),
+      cacheExtent: 1200,
+      slivers: <Widget>[
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(12, 14, 12, 20),
+          sliver: SliverList.builder(
+            itemCount: column.length,
+            itemBuilder: (_, int index) => RepaintBoundary(child: column[index]),
+          ),
+        ),
+      ],
     );
   }
 

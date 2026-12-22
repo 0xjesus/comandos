@@ -13,6 +13,7 @@ pub mod catalogs;
 pub mod census;
 pub mod chat;
 pub mod context_guard;
+mod system_health;
 pub mod events;
 pub mod feed;
 pub mod files;
@@ -117,6 +118,8 @@ pub enum NativeRoute {
     Retired,
     Sidebar,
     Chat,
+    ChatMedia,
+    ChatOpenFile,
     Feed(feed::FeedRoute),
     /// `/tts`: la voz de Edge para el Modo auto del teléfono (solo nativa).
     Tts,
@@ -207,6 +210,8 @@ impl NativeRoute {
             | NativeRoute::Retired
             | NativeRoute::Sidebar
             | NativeRoute::Chat
+            | NativeRoute::ChatMedia
+            | NativeRoute::ChatOpenFile
             | NativeRoute::Feed(_)
             | NativeRoute::Tts
             | NativeRoute::Stt
@@ -1098,6 +1103,8 @@ impl Native {
         match route {
             NativeRoute::Sidebar => sidebar::answer(self, request).await,
             NativeRoute::Chat => chat::answer(self, request).await,
+            NativeRoute::ChatMedia => chat::media_answer(request).await,
+            NativeRoute::ChatOpenFile => chat::open_file_answer(request).await,
             NativeRoute::Tts => tts::answer(self, request).await,
             NativeRoute::Stt => stt::answer(self, request).await,
             NativeRoute::ChatAnswer => ask::answer(self, request).await,

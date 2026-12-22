@@ -200,6 +200,24 @@ impl App {
             "Ícono del proyecto",
         )
     }
+    /// «Ajustes» directo en la ventana del centro (`?panel=settings`), sin
+    /// pasar por el tablero lateral ni disparar el rebote del MutationObserver.
+    pub(in crate::ui) fn open_settings_window(self: &Rc<Self>) -> Result<(), CommandError> {
+        let base = self
+            .cfg
+            .dash_url()
+            .ok_or_else(|| CommandError::Refused("dashboard unavailable".into()))?
+            .to_string();
+        self.open_window_page(
+            &format!(
+                "{}/?panel=settings&v={}&session=&pane=",
+                base.trim_end_matches('/'),
+                env!("CARGO_PKG_VERSION")
+            ),
+            ui::modals::CENTER,
+            if self.english.get() { "Settings" } else { "Ajustes" },
+        )
+    }
     /// «Nueva sesión» en la ventana del centro (`?panel=chains&open=newsess`):
     /// el tablero toma el contexto que dejó la barra lateral en
     /// `cc-center-panel` (un pane para «IA aquí», la carpeta, el borrador).

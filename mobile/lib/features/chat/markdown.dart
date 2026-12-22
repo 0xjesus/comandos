@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:markdown/markdown.dart' as md;
 
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
@@ -10,16 +12,18 @@ import '../../ui/web_kit.dart';
 import 'chat_media.dart';
 import 'code_tokens.dart';
 
-/// Agent markdown as the web chat draws it (`comandos_core::chat_markdown`
-/// rendered with the `#chat-view .cv-body` rules of `index_page.css`):
-/// headings h1–h6, paragraphs, **bold**, *italic*, ~~strike~~, `code` chips,
-/// links (http/https/mailto only; other targets stay text with a dotted
-/// underline), bare addresses, bullet/numbered/task lists with brand markers,
-/// quotes, `> [!NOTE]` alerts, rules, fenced code with its language and a
-/// Copiar button and coloured code, and pipe tables that scroll sideways.
-/// Internet images (GIFs move) are drawn under the text that names them;
-/// videos, PDFs and Mermaid diagrams are cards that open them full screen.
-/// Parsing is pure and cached per message; no HTML, no WebView in the feed.
+/// Full CommonMark + GFM + Math + File-link Markdown engine for ComandOS Mobile:
+/// - Parsed with `package:markdown` (`ExtensionSet.gitHubWeb`): nested lists with
+///   code/tables/quotes inside `<li>`, backslash escapes, `<br>` in tables,
+///   footnotes `[^1]`, reference links, empty & checked task lists (strikethrough),
+///   5 GitHub callouts (`NOTE|TIP|IMPORTANT|WARNING|CAUTION`), LaTeX math (`$...$`
+///   and `$$...$$`), and web (`http/https/mailto`) + file (`file://`, `/path:line`)
+///   links with 1-tap open AND 1-tap inline copy.
+/// - Per-block Copy (`Copiar` + `MD`) on EVERY distinct block: code (+ Wrap toggle
+///   + line numbers), table (bounded widths, zebra in `tarjetas`), quote/callout
+///   (preserving `[!KIND]`), top-level list block, and full message.
+/// - Zero `TapGestureRecognizer` leaks via `_RichMdText` lifecycle management and
+///   per-message/style memoization.
 
 sealed class MdBlock {
   const MdBlock();
@@ -37,14 +41,10 @@ class MdQuote extends MdBlock {
 
   /// `note` | `tip` | `important` | `warning` | `caution`, or null.
   final String? alert;
-
-  /// Exact raw Markdown lines of this blockquote (including `> ` prefixes).
   final String rawMarkdown;
 
-  /// Clean rendered plain text of the quote (without `> ` prefixes or markdown syntax).
   String get plainText => markdownPlain(blocks);
 
-  /// Raw Markdown syntax of the quote.
   String get markdownSource {
     if (rawMarkdown.isNotEmpty) return rawMarkdown;
     final List<String> lines = <String>[
@@ -59,23 +59,26 @@ class MdCode extends MdBlock {
   const MdCode(this.code, {this.lang = '', this.rawMarkdown = ''});
   final String code;
   final String lang;
-
-  /// Exact fenced Markdown source (including opening/closing fence and language).
   final String rawMarkdown;
 
   String get markdownSource => rawMarkdown.isNotEmpty ? rawMarkdown : '```$lang\n$code\n```';
 }
 
 class MdListItem extends MdBlock {
-  const MdListItem(this.text, {required this.marker, this.indent = 0, this.checked});
+  const MdListItem(
+    this.text, {
+    required this.marker,
+    this.indent = 0,
+    this.checked,
+    this.children = const <MdBlock>[],
+  });
   final String text;
-
-  /// "•" or "3."
   final String marker;
   final int indent;
-
-  /// Task list box: true ☑, false ☐, null none.
   final bool? checked;
+
+  /// Nested block children inside this `<li>` (code blocks, tables, blockquotes, etc.).
+  final List<MdBlock> children;
 }
 
 enum MdAlign { left, center, right }
@@ -85,16 +88,12 @@ class MdTable extends MdBlock {
   final List<String> header;
   final List<List<String>> rows;
   final List<MdAlign> align;
-
-  /// Exact raw Markdown pipe-table syntax.
   final String rawMarkdown;
 
-  /// Clean tab-separated rendered plain text of the table.
   String get plainText => <List<String>>[header, ...rows]
       .map((List<String> r) => r.map(inlinePlain).join('\t'))
       .join('\n');
 
-  /// Raw Markdown pipe-table source.
   String get markdownSource {
     if (rawMarkdown.isNotEmpty) return rawMarkdown;
     String rowLine(List<String> cells) => '| ${cells.join(' | ')} |';
@@ -114,20 +113,19 @@ class MdTable extends MdBlock {
   }
 }
 
+class MdMath extends MdBlock {
+  const MdMath(this.tex, {this.rawMarkdown = ''});
+  final String tex;
+  final String rawMarkdown;
+
+  String get markdownSource => rawMarkdown.isNotEmpty ? rawMarkdown : '\$\$\n$tex\n\$\$';
+}
+
 class MdRule extends MdBlock {
   const MdRule();
 }
 
-final RegExp _fence = RegExp(r'^\s{0,3}(```+|~~~+)\s*([^`\s]*)');
-final RegExp _heading = RegExp(r'^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$');
-final RegExp _bullet = RegExp(r'^(\s*)[-*+]\s+(.*)$');
-final RegExp _ordered = RegExp(r'^(\s*)(\d{1,9})[.)]\s+(.*)$');
-final RegExp _rule = RegExp(r'^\s{0,3}([-*_])(\s*\1){2,}\s*$');
-final RegExp _task = RegExp(r'^\[([ xX])\]\s+(.*)$');
-final RegExp _alert = RegExp(r'^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$', caseSensitive: false);
-final RegExp _tableSep = RegExp(r'^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$');
-
-/// Language of a fence info string: «rust» from «Rust title="x"» (≤24 chars).
+/// Language of a fence info string: «rust» from «Rust title="x"» (<=24 chars).
 String codeLang(String info) {
   String first = info.split(RegExp(r'\s+')).first.split(',').first;
   first = first.replaceAll(RegExp(r'[{}.]'), '');
@@ -135,434 +133,978 @@ String codeLang(String info) {
   return clean.length > 24 ? clean.substring(0, 24) : clean;
 }
 
-List<String> _cells(String row) {
-  String r = row.trim();
-  if (r.startsWith('|')) r = r.substring(1);
-  if (r.endsWith('|') && !r.endsWith(r'\|')) r = r.substring(0, r.length - 1);
+final RegExp _alertRe = RegExp(r'^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*', caseSensitive: false);
+final RegExp _footnoteDefRe = RegExp(r'^\[\^([^\]]+)\]:\s*(.*)$');
+final RegExp _displayMathBlockRe = RegExp(r'^\s*\$\$\s*$');
+final RegExp _singleLineMathRe = RegExp(r'^\s*\$\$(.+?)\$\$\s*$');
+
+String _preprocessSource(String raw, List<(String, String)> footnotes) {
+  final List<String> lines = raw.replaceAll('\r\n', '\n').split('\n');
   final List<String> out = <String>[];
-  final StringBuffer cur = StringBuffer();
-  bool inCode = false;
-  for (int i = 0; i < r.length; i++) {
-    final String c = r[i];
-    if (c == '\\' && i + 1 < r.length && r[i + 1] == '|') {
-      cur.write('|');
-      i++;
-    } else if (c == '`') {
-      inCode = !inCode;
-      cur.write(c);
-    } else if (c == '|' && !inCode) {
-      out.add(cur.toString().trim());
-      cur.clear();
-    } else {
-      cur.write(c);
-    }
-  }
-  out.add(cur.toString().trim());
-  return out;
-}
-
-/// Splits markdown into blocks.
-List<MdBlock> parseMarkdown(String src) {
-  final List<String> lines = src.replaceAll('\r\n', '\n').split('\n');
-  return _parseLines(lines, 0);
-}
-
-List<MdBlock> _parseLines(List<String> lines, int depth) {
-  final List<MdBlock> out = <MdBlock>[];
-  final List<String> para = <String>[];
-
-  void flushPara() {
-    if (para.isEmpty) return;
-    out.add(MdParagraph(para.join('\n')));
-    para.clear();
-  }
-
+  bool inFence = false;
+  String fenceMark = '';
   int i = 0;
   while (i < lines.length) {
     final String line = lines[i];
-    final RegExpMatch? f = _fence.firstMatch(line);
-    if (f != null) {
-      flushPara();
-      final String fence = f.group(1)!;
-      final String lang = codeLang(line.trim().substring(fence.length));
-      final List<String> code = <String>[];
-      final List<String> rawLines = <String>[line];
+    final RegExpMatch? fm = RegExp(r'^\s{0,3}(```+|~~~+)').firstMatch(line);
+    if (fm != null) {
+      final String m = fm.group(1)!;
+      if (!inFence) {
+        inFence = true;
+        fenceMark = m[0] * m.length;
+      } else if (m[0] == fenceMark[0] && m.length >= fenceMark.length) {
+        inFence = false;
+        fenceMark = '';
+      }
+      out.add(line);
       i++;
-      while (i < lines.length && !lines[i].trimLeft().startsWith(fence)) {
-        code.add(lines[i]);
-        rawLines.add(lines[i]);
-        i++;
-      }
-      if (i < lines.length) {
-        rawLines.add(lines[i]);
-      } else {
-        rawLines.add(fence);
-      }
-      i++; // closing fence (or end)
-      out.add(MdCode(code.join('\n'), lang: lang, rawMarkdown: rawLines.join('\n')));
       continue;
     }
-    if (line.trimLeft().startsWith('>') && depth < 4) {
-      flushPara();
-      final List<String> inner = <String>[];
-      final List<String> rawLines = <String>[];
-      while (i < lines.length && lines[i].trimLeft().startsWith('>')) {
-        rawLines.add(lines[i]);
-        String l = lines[i].trimLeft().substring(1);
-        if (l.startsWith(' ')) l = l.substring(1);
-        inner.add(l);
+    if (!inFence) {
+      // Collect GFM footnote definitions `[^id]: text` so they render cleanly at the bottom.
+      final RegExpMatch? fn = _footnoteDefRe.firstMatch(line);
+      if (fn != null) {
+        final String id = fn.group(1)!.trim();
+        final StringBuffer body = StringBuffer(fn.group(2)!.trim());
         i++;
-      }
-      String? alert;
-      if (inner.isNotEmpty) {
-        final RegExpMatch? a = _alert.firstMatch(inner.first.trim());
-        if (a != null) {
-          alert = a.group(1)!.toLowerCase();
-          inner.removeAt(0);
+        while (i < lines.length && (lines[i].startsWith('    ') || lines[i].startsWith('\t'))) {
+          body.write(' ${lines[i].trim()}');
+          i++;
         }
+        footnotes.add((id, body.toString().trim()));
+        continue;
       }
-      out.add(MdQuote(_parseLines(inner, depth + 1), alert: alert, rawMarkdown: rawLines.join('\n')));
-      continue;
-    }
-    if (line.contains('|') &&
-        i + 1 < lines.length &&
-        _tableSep.hasMatch(lines[i + 1]) &&
-        lines[i + 1].contains('-')) {
-      flushPara();
-      final List<String> rawLines = <String>[line, lines[i + 1]];
-      final List<String> header = _cells(line);
-      final List<MdAlign> align = <MdAlign>[
-        for (final String c in _cells(lines[i + 1]))
-          c.startsWith(':') && c.endsWith(':')
-              ? MdAlign.center
-              : c.endsWith(':')
-                  ? MdAlign.right
-                  : MdAlign.left,
-      ];
-      i += 2;
-      final List<List<String>> rows = <List<String>>[];
-      while (i < lines.length && lines[i].contains('|') && lines[i].trim().isNotEmpty) {
-        rawLines.add(lines[i]);
-        rows.add(_cells(lines[i]));
+      // Convert display math `$$ ... $$` into a fenced `math` code block for the AST parser.
+      final RegExpMatch? slm = _singleLineMathRe.firstMatch(line);
+      if (slm != null) {
+        out.add('```__cv_math__');
+        out.add(slm.group(1)!.trim());
+        out.add('```');
         i++;
+        continue;
       }
-      out.add(MdTable(header, rows, align, rawMarkdown: rawLines.join('\n')));
-      continue;
-    }
-    if (line.trim().isEmpty) {
-      flushPara();
-      i++;
-      continue;
-    }
-    final RegExpMatch? h = _heading.firstMatch(line);
-    if (h != null) {
-      flushPara();
-      out.add(MdParagraph(h.group(2)!, heading: h.group(1)!.length));
-      i++;
-      continue;
-    }
-    if (_rule.hasMatch(line)) {
-      flushPara();
-      out.add(const MdRule());
-      i++;
-      continue;
-    }
-    final RegExpMatch? b = _bullet.firstMatch(line);
-    final RegExpMatch? o = b == null ? _ordered.firstMatch(line) : null;
-    if (b != null || o != null) {
-      flushPara();
-      final String lead = (b ?? o)!.group(1)!;
-      String text = b != null ? b.group(2)! : o!.group(3)!;
-      final int contentAt = line.length - text.length;
-      // Lazy continuation lines indented under the item belong to it.
-      i++;
-      while (i < lines.length &&
-          lines[i].trim().isNotEmpty &&
-          lines[i].length - lines[i].trimLeft().length >= contentAt &&
-          !_bullet.hasMatch(lines[i]) &&
-          !_ordered.hasMatch(lines[i]) &&
-          _fence.firstMatch(lines[i]) == null) {
-        text = '$text\n${lines[i].trim()}';
+      if (_displayMathBlockRe.hasMatch(line)) {
+        final List<String> texLines = <String>[];
         i++;
+        while (i < lines.length && !_displayMathBlockRe.hasMatch(lines[i])) {
+          texLines.add(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        out.add('```__cv_math__');
+        out.addAll(texLines);
+        out.add('```');
+        continue;
       }
-      bool? checked;
-      final RegExpMatch? t = _task.firstMatch(text);
-      if (t != null) {
-        checked = t.group(1) != ' ';
-        text = t.group(2)!;
-      }
-      out.add(MdListItem(
-        text,
-        marker: b != null ? '•' : '${o!.group(2)}.',
-        indent: (lead.replaceAll('\t', '    ').length / 2).floor().clamp(0, 5),
-        checked: checked,
-      ));
-      continue;
     }
-    para.add(line);
+    out.add(line);
     i++;
   }
-  flushPara();
+  return out.join('\n');
+}
+
+String _unescapeHtml(String s) => s
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&#x27;', "'");
+
+/// Reconstructs inline markdown text from `package:markdown` AST inline nodes so
+/// escapes (`\*`), reference links, `<br>`, emphasis, strike, inline code, images
+/// and task markers are faithfully preserved for rich span rendering.
+String _inlineNodesToMd(List<md.Node>? nodes) {
+  if (nodes == null || nodes.isEmpty) return '';
+  final StringBuffer out = StringBuffer();
+  for (final md.Node n in nodes) {
+    if (n is md.Text) {
+      out.write(_unescapeHtml(n.text));
+    } else if (n is md.Element) {
+      switch (n.tag) {
+        case 'br':
+          out.write('\n');
+        case 'strong':
+          out.write('**${_inlineNodesToMd(n.children)}**');
+        case 'em':
+          out.write('*${_inlineNodesToMd(n.children)}*');
+        case 'del':
+          out.write('~~${_inlineNodesToMd(n.children)}~~');
+        case 'code':
+          final String c = _unescapeHtml(n.textContent);
+          final int ticks = RegExp(r'`+').allMatches(c).fold<int>(0, (int m, RegExpMatch x) => math.max(m, x.group(0)!.length));
+          final String f = '`' * (ticks + 1);
+          final String pad = c.startsWith('`') || c.endsWith('`') ? ' ' : '';
+          out.write('$f$pad$c$pad$f');
+        case 'a':
+          final String href = _unescapeHtml(n.attributes['href'] ?? '');
+          final String label = _inlineNodesToMd(n.children);
+          out.write(href.isNotEmpty ? '[$label]($href)' : label);
+        case 'img':
+          final String src = _unescapeHtml(n.attributes['src'] ?? '');
+          final String alt = _unescapeHtml(n.attributes['alt'] ?? '');
+          out.write('![$alt]($src)');
+        case 'input':
+          // Checkbox handled on the enclosing `<li>`.
+          break;
+        default:
+          out.write(_inlineNodesToMd(n.children));
+      }
+    }
+  }
+  return out.toString();
+}
+
+void _extractList(md.Element listEl, int indent, List<MdBlock> out) {
+  final bool ordered = listEl.tag == 'ol';
+  int num = int.tryParse(listEl.attributes['start'] ?? '1') ?? 1;
+  for (final md.Node child in listEl.children ?? const <md.Node>[]) {
+    if (child is! md.Element || child.tag != 'li') continue;
+    final String marker = ordered ? '${num++}.' : '•';
+    bool? checked;
+    final List<md.Node> inlineBuf = <md.Node>[];
+    final List<MdBlock> nestedBlocks = <MdBlock>[];
+    final List<md.Element> nestedLists = <md.Element>[];
+
+    void inspectCheckbox(md.Element el) {
+      if (el.tag == 'input' && el.attributes['type'] == 'checkbox') {
+        checked = el.attributes.containsKey('checked');
+      }
+    }
+
+    for (final md.Node sub in child.children ?? const <md.Node>[]) {
+      if (sub is md.Element) {
+        if (sub.tag == 'input') {
+          inspectCheckbox(sub);
+          continue;
+        }
+        if (sub.tag == 'ul' || sub.tag == 'ol') {
+          nestedLists.add(sub);
+          continue;
+        }
+        if (sub.tag == 'p') {
+          final List<md.Node> pKids = <md.Node>[];
+          for (final md.Node pk in sub.children ?? const <md.Node>[]) {
+            if (pk is md.Element && pk.tag == 'input') {
+              inspectCheckbox(pk);
+            } else {
+              pKids.add(pk);
+            }
+          }
+          if (inlineBuf.isEmpty) {
+            inlineBuf.addAll(pKids);
+          } else {
+            nestedBlocks.add(MdParagraph(_inlineNodesToMd(pKids).trim()));
+          }
+          continue;
+        }
+        if (sub.tag == 'pre' || sub.tag == 'blockquote' || sub.tag == 'table' || sub.tag == 'hr') {
+          _convertNode(sub, nestedBlocks);
+          continue;
+        }
+      }
+      inlineBuf.add(sub);
+    }
+
+    String itemText = _inlineNodesToMd(inlineBuf).trim();
+    // Handle empty or inline task syntax `- [ ]` / `- [x]` if markdown package left it as text.
+    if (checked == null) {
+      final RegExpMatch? tm = RegExp(r'^\[([ xX])\](?:\s+(.*))?$').firstMatch(itemText);
+      if (tm != null) {
+        checked = tm.group(1)!.toLowerCase() == 'x';
+        itemText = (tm.group(2) ?? '').trim();
+      }
+    }
+
+    out.add(MdListItem(
+      itemText,
+      marker: marker,
+      indent: indent.clamp(0, 5),
+      checked: checked,
+      children: nestedBlocks,
+    ));
+    for (final md.Element nl in nestedLists) {
+      _extractList(nl, indent + 1, out);
+    }
+  }
+}
+
+MdAlign _alignFromAttr(String? align) => switch ((align ?? '').toLowerCase()) {
+      'center' => MdAlign.center,
+      'right' => MdAlign.right,
+      _ => MdAlign.left,
+    };
+
+String _blocksToMarkdown(List<MdBlock> blocks) {
+  final List<String> out = <String>[];
+  for (final MdBlock b in blocks) {
+    switch (b) {
+      case MdParagraph(:final String text, :final int heading):
+        out.add(heading > 0 ? '${'#' * heading} $text' : text);
+      case MdRule():
+        out.add('---');
+      case MdCode():
+        out.add(b.markdownSource);
+      case MdMath():
+        out.add(b.markdownSource);
+      case MdQuote():
+        out.add(b.markdownSource);
+      case MdTable():
+        out.add(b.markdownSource);
+      case MdListItem():
+        out.add(_listItemsToMarkdown(<MdListItem>[b]));
+    }
+  }
+  return out.join('\n\n');
+}
+
+void _convertNode(md.Node node, List<MdBlock> out) {
+  if (node is md.Text) {
+    final String t = _unescapeHtml(node.text).trim();
+    if (t.isNotEmpty) out.add(MdParagraph(t));
+    return;
+  }
+  if (node is! md.Element) return;
+  switch (node.tag) {
+    case 'div':
+      final String cls = node.attributes['class'] ?? '';
+      final RegExpMatch? am = RegExp(r'markdown-alert-(note|tip|important|warning|caution)').firstMatch(cls);
+      if (am != null) {
+        final String kind = am.group(1)!;
+        final List<MdBlock> inner = <MdBlock>[];
+        for (final md.Node ch in node.children ?? const <md.Node>[]) {
+          if (ch is md.Element && (ch.attributes['class'] ?? '').contains('markdown-alert-title')) continue;
+          _convertNode(ch, inner);
+        }
+        final List<String> mdLines = <String>[
+          '> [!${kind.toUpperCase()}]',
+          for (final String l in _blocksToMarkdown(inner).split('\n')) if (l.isNotEmpty) '> $l',
+        ];
+        out.add(MdQuote(inner, alert: kind, rawMarkdown: mdLines.join('\n')));
+        return;
+      }
+      for (final md.Node ch in node.children ?? const <md.Node>[]) {
+        _convertNode(ch, out);
+      }
+    case 'h1' || 'h2' || 'h3' || 'h4' || 'h5' || 'h6':
+      final int lvl = int.parse(node.tag.substring(1));
+      out.add(MdParagraph(_inlineNodesToMd(node.children).trim(), heading: lvl));
+    case 'p':
+      final String t = _inlineNodesToMd(node.children).trim();
+      if (t.isNotEmpty) out.add(MdParagraph(t));
+    case 'hr':
+      out.add(const MdRule());
+    case 'pre':
+      String lang = '';
+      String code = '';
+      final md.Node? first = (node.children?.isNotEmpty ?? false) ? node.children!.first : null;
+      if (first is md.Element && first.tag == 'code') {
+        final String cls = first.attributes['class'] ?? '';
+        if (cls.startsWith('language-')) {
+          lang = cls.substring('language-'.length);
+        }
+        code = _unescapeHtml(first.textContent);
+      } else {
+        code = _unescapeHtml(node.textContent);
+      }
+      if (code.endsWith('\n')) code = code.substring(0, code.length - 1);
+      if (lang == '__cv_math__') {
+        out.add(MdMath(code.trim()));
+      } else {
+        final String cleanLang = codeLang(lang);
+        final String fence = code.contains('```') ? '````' : '```';
+        out.add(MdCode(code, lang: cleanLang, rawMarkdown: '$fence$cleanLang\n$code\n$fence'));
+      }
+    case 'blockquote':
+      final List<MdBlock> inner = <MdBlock>[];
+      for (final md.Node ch in node.children ?? const <md.Node>[]) {
+        _convertNode(ch, inner);
+      }
+      String? alertKind;
+      if (inner.isNotEmpty && inner.first is MdParagraph) {
+        final MdParagraph p = inner.first as MdParagraph;
+        final RegExpMatch? m = _alertRe.firstMatch(p.text);
+        if (m != null) {
+          alertKind = m.group(1)!.toLowerCase();
+          final String rest = p.text.substring(m.end).trim();
+          if (rest.isEmpty) {
+            inner.removeAt(0);
+          } else {
+            inner[0] = MdParagraph(rest);
+          }
+        }
+      }
+      final List<String> mdLines = <String>[
+        if (alertKind != null) '> [!${alertKind.toUpperCase()}]',
+        for (final String l in _blocksToMarkdown(inner).split('\n')) if (l.isNotEmpty) '> $l',
+      ];
+      out.add(MdQuote(inner, alert: alertKind, rawMarkdown: mdLines.join('\n')));
+    case 'ul' || 'ol':
+      _extractList(node, 0, out);
+    case 'table':
+      final List<String> header = <String>[];
+      final List<MdAlign> align = <MdAlign>[];
+      final List<List<String>> rows = <List<String>>[];
+      for (final md.Node sec in node.children ?? const <md.Node>[]) {
+        if (sec is! md.Element) continue;
+        if (sec.tag == 'thead') {
+          for (final md.Node tr in sec.children ?? const <md.Node>[]) {
+            if (tr is! md.Element) continue;
+            for (final md.Node th in tr.children ?? const <md.Node>[]) {
+              if (th is! md.Element) continue;
+              header.add(_inlineNodesToMd(th.children).trim());
+              align.add(_alignFromAttr(th.attributes['align']));
+            }
+          }
+        } else if (sec.tag == 'tbody') {
+          for (final md.Node tr in sec.children ?? const <md.Node>[]) {
+            if (tr is! md.Element) continue;
+            final List<String> row = <String>[];
+            for (final md.Node td in tr.children ?? const <md.Node>[]) {
+              if (td is! md.Element) continue;
+              row.add(_inlineNodesToMd(td.children).trim());
+            }
+            if (row.isNotEmpty) {
+              while (row.length < header.length) {
+                row.add('');
+              }
+              rows.add(row.take(header.length).toList());
+            }
+          }
+        }
+      }
+      if (header.isNotEmpty) {
+        out.add(MdTable(header, rows, align));
+      }
+    default:
+      for (final md.Node ch in node.children ?? const <md.Node>[]) {
+        _convertNode(ch, out);
+      }
+  }
+}
+
+/// Parses CommonMark + GFM + Math + Footnotes into strongly typed [MdBlock]s.
+List<MdBlock> parseMarkdown(String raw) {
+  final List<(String, String)> footnotes = <(String, String)>[];
+  final String source = _preprocessSource(raw, footnotes);
+  final md.Document doc = md.Document(
+    extensionSet: md.ExtensionSet.gitHubWeb,
+    encodeHtml: false,
+  );
+  final List<md.Node> ast = doc.parse(source);
+  final List<MdBlock> out = <MdBlock>[];
+  for (final md.Node node in ast) {
+    _convertNode(node, out);
+  }
+  if (footnotes.isNotEmpty) {
+    out.add(const MdRule());
+    for (final (String id, String body) in footnotes) {
+      out.add(MdParagraph('[$id] $body'));
+    }
+  }
   return out;
 }
 
-/// Plain text of the blocks, for a clipboard (`chat_markdown::to_plain`):
-/// no `**`, bullets as «•», tables as tab-separated rows.
+/// Clean plain text for the clipboard (`comandos_core::chat_markdown::to_plain`).
 String markdownPlain(List<MdBlock> blocks) {
-  final List<String> parts = <String>[];
-  for (final MdBlock b in blocks) {
+  final StringBuffer out = StringBuffer();
+  void sep() {
+    if (out.isNotEmpty) out.write('\n\n');
+  }
+
+  for (int i = 0; i < blocks.length; i++) {
+    final MdBlock b = blocks[i];
     switch (b) {
       case MdParagraph(:final String text):
-        parts.add(inlinePlain(text));
-      case MdListItem(:final String text, :final String marker, :final int indent, :final bool? checked):
-        final String box = checked == null ? '$marker ' : (checked ? '☑ ' : '☐ ');
-        parts.add('${'  ' * indent}$box${inlinePlain(text)}');
-      case MdQuote(:final List<MdBlock> blocks):
-        parts.add(markdownPlain(blocks).split('\n').map((String l) => '> $l').join('\n'));
-      case MdCode(:final String code):
-        parts.add(code);
-      case MdTable(:final List<String> header, :final List<List<String>> rows):
-        parts.add(<List<String>>[header, ...rows]
-            .map((List<String> r) => r.map(inlinePlain).join('\t'))
-            .join('\n'));
+        sep();
+        out.write(inlinePlain(text));
       case MdRule():
-        parts.add('———');
+        sep();
+        out.write('---');
+      case MdCode(:final String code):
+        sep();
+        out.write(code);
+      case MdMath(:final String tex):
+        sep();
+        out.write(tex);
+      case MdQuote(:final List<MdBlock> blocks, :final String? alert):
+        sep();
+        final List<String> lines = <String>[
+          if (alert != null) _alertTitle(alert),
+          ...markdownPlain(blocks).split('\n'),
+        ];
+        out.write(lines.map((String l) => l.isEmpty ? '>' : '> $l').join('\n'));
+      case MdTable(:final List<String> header, :final List<List<String>> rows):
+        sep();
+        out.write(<List<String>>[header, ...rows].map((List<String> r) => r.map(inlinePlain).join('\t')).join('\n'));
+      case MdListItem(:final String text, :final String marker, :final int indent, :final bool? checked, :final List<MdBlock> children):
+        if (i > 0 && blocks[i - 1] is MdListItem) {
+          out.write('\n');
+        } else {
+          sep();
+        }
+        final String m = checked != null ? (checked ? '☑' : '☐') : marker;
+        out.write('${'  ' * indent}$m ${inlinePlain(text)}');
+        if (children.isNotEmpty) {
+          out.write('\n');
+          out.write(markdownPlain(children));
+        }
     }
   }
-  // Consecutive list items sit on adjacent lines.
-  final StringBuffer sb = StringBuffer();
-  MdBlock? prev;
-  int k = 0;
-  for (final MdBlock b in blocks) {
-    if (k > 0) sb.write(prev is MdListItem && b is MdListItem ? '\n' : '\n\n');
-    sb.write(parts[k]);
-    prev = b;
-    k++;
-  }
-  return sb.toString();
+  return out.toString();
 }
 
-final RegExp _inline = RegExp(
-  r'(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)' // 1,2 code
-  r'|\*\*([\s\S]+?)\*\*' // 3 bold
-  r'|__([\s\S]+?)__' // 4 bold
-  r'|~~([\s\S]+?)~~' // 5 strike
-  r'|\*(?=\S)([\s\S]*?\S)\*' // 6 italic
-  r'|(?<![A-Za-z0-9])_(?=\S)([\s\S]*?\S)_(?![A-Za-z0-9])' // 7 italic
-  r'|!?\[([^\]\n]*)\]\(\s*<?([^)\s>]*)>?(?:\s+"[^"]*")?\s*\)' // 8 text, 9 url
-  r'|<((?:https?://|mailto:)[^>\s]+)>' // 10 autolink
-  r'|(https?://[^\s<>"`]+)', // 11 bare
-);
+String _listItemsToMarkdown(List<MdListItem> items) {
+  final List<String> lines = <String>[];
+  for (final MdListItem item in items) {
+    final String pad = '  ' * item.indent;
+    final String prefix = item.checked != null
+        ? (item.checked! ? '- [x] ' : '- [ ] ')
+        : (item.marker == '•' ? '- ' : '${item.marker} ');
+    lines.add('$pad$prefix${item.text}');
+    for (final MdBlock ch in item.children) {
+      final String sub = switch (ch) {
+        MdCode c => c.markdownSource,
+        MdTable t => t.markdownSource,
+        MdQuote q => q.markdownSource,
+        MdMath m => m.markdownSource,
+        _ => markdownPlain(<MdBlock>[ch]),
+      };
+      for (final String l in sub.split('\n')) {
+        lines.add('$pad  $l');
+      }
+    }
+  }
+  return lines.join('\n');
+}
 
+/// Safe external web/mail link (`http(s)://` or `mailto:`); null for hostile schemes.
 String? safeHref(String url) {
   final String u = url.trim();
-  final String l = u.toLowerCase();
-  if ((l.startsWith('http://') && l.length > 7) || (l.startsWith('https://') && l.length > 8) || l.startsWith('mailto:')) {
-    return u;
-  }
-  return null;
-}
-
-/// A bare address without the punctuation that ends a sentence.
-String _trimBare(String url) {
-  String u = url;
-  while (u.isNotEmpty && '.,;:!?)]\'*_'.contains(u[u.length - 1])) {
-    if (u.endsWith(')') && '('.allMatches(u).length >= ')'.allMatches(u).length) break;
-    u = u.substring(0, u.length - 1);
+  final String low = u.toLowerCase();
+  final bool ok = (low.startsWith('https://') && u.length > 8) ||
+      (low.startsWith('http://') && u.length > 7) ||
+      (low.startsWith('mailto:') && u.length > 7);
+  if (!ok) return null;
+  for (final int r in u.runes) {
+    if (r < 0x20 || r == 0x7f) return null;
   }
   return u;
 }
 
-String inlinePlain(String text) {
-  return text.replaceAllMapped(_inline, (Match m) {
-    if (m.group(2) != null) return m.group(2)!;
-    final String? inner = m.group(3) ?? m.group(4) ?? m.group(5) ?? m.group(6) ?? m.group(7);
-    if (inner != null) return inlinePlain(inner);
-    if (m.group(8) != null) {
-      final String? href = safeHref(m.group(9)!);
-      return href == null || href == m.group(8) ? m.group(8)! : '${m.group(8)} ($href)';
-    }
-    return m.group(0)!;
-  });
+class FileRef {
+  const FileRef({required this.path, required this.line, required this.copyTarget});
+  final String path;
+  final String line;
+  final String copyTarget;
 }
 
-/// Internet media named in [text] (images, links and bare addresses to an
-/// image, a video or a PDF), each once, in order. Cached per block.
+bool _hasFileExt(String path) {
+  final String name = path.split('/').last;
+  final int dot = name.lastIndexOf('.');
+  if (dot <= 0 || dot >= name.length - 1) return false;
+  final String ext = name.substring(dot + 1);
+  return ext.length <= 10 && RegExp(r'^[A-Za-z0-9]+$').hasMatch(ext);
+}
+
+(String, String) _splitPathLine(String raw) {
+  final int hash = raw.indexOf('#');
+  if (hash > 0) {
+    final String frag = raw.substring(hash + 1).replaceFirst(RegExp(r'^[Ll]+'), '');
+    if (frag.isNotEmpty && RegExp(r'^[0-9L l-]+$').hasMatch(frag)) {
+      return (raw.substring(0, hash), frag.replaceAll(RegExp(r'[Ll ]'), ''));
+    }
+  }
+  final RegExpMatch? m = RegExp(r'^(.+?):(\d+(?:[:\-]\d+)?)$').firstMatch(raw);
+  if (m != null) return (m.group(1)!, m.group(2)!);
+  return (raw, '');
+}
+
+/// Parses `file://...`, `/abs/path/file.ext:line`, `~/...`, or `dir/file.ext:line`.
+FileRef? parseFileRef(String raw) {
+  final String s = raw.trim();
+  if (s.isEmpty || s.contains(' ')) return null;
+  final String low = s.toLowerCase();
+  if (low.startsWith('javascript:') ||
+      low.startsWith('vbscript:') ||
+      low.startsWith('data:') ||
+      low.startsWith('http://') ||
+      low.startsWith('https://') ||
+      low.startsWith('mailto:')) {
+    return null;
+  }
+  if (s.startsWith('file://')) {
+    String rest = s.substring(7);
+    if (rest.startsWith('localhost')) rest = rest.substring(9);
+    final (String p, String l) = _splitPathLine(rest);
+    if (!p.startsWith('/') || p.length < 2) return null;
+    return FileRef(path: p, line: l, copyTarget: l.isEmpty ? p : '$p:$l');
+  }
+  if (s.contains('://')) return null;
+  final (String p, String l) = _splitPathLine(s);
+  final bool isAbs = p.startsWith('/') && p.length > 2 && '/'.allMatches(p).length >= 2;
+  final bool isHome = p.startsWith('~/') && p.length > 3;
+  final bool isRel = (p.startsWith('./') || p.contains('/')) && !p.startsWith('//') && (_hasFileExt(p) || l.isNotEmpty);
+  final bool isSimple = l.isNotEmpty && _hasFileExt(p);
+  if (!(isAbs || isHome || isRel || isSimple)) return null;
+  return FileRef(path: p, line: l, copyTarget: l.isEmpty ? p : '$p:$l');
+}
+
+/// Pretty-formats simple LaTeX math into clean Unicode for fast native display.
+String formatMathText(String tex) {
+  String s = tex.trim();
+  const Map<String, String> sym = <String, String>{
+    r'\alpha': 'α', r'\beta': 'β', r'\gamma': 'γ', r'\delta': 'δ', r'\epsilon': 'ε',
+    r'\theta': 'θ', r'\lambda': 'λ', r'\mu': 'μ', r'\pi': 'π', r'\sigma': 'σ', r'\omega': 'ω',
+    r'\Sigma': 'Σ', r'\Delta': 'Δ', r'\Omega': 'Ω', r'\sum': '∑', r'\prod': '∏', r'\int': '∫',
+    r'\infty': '∞', r'\le': '≤', r'\leq': '≤', r'\ge': '≥', r'\geq': '≥', r'\neq': '≠',
+    r'\approx': '≈', r'\times': '×', r'\cdot': '·', r'\pm': '±', r'\to': '→', r'\rightarrow': '→',
+    r'\leftarrow': '←', r'\Rightarrow': '⇒', r'\sqrt': '√', r'\partial': '∂', r'\in': '∈',
+  };
+  sym.forEach((String k, String v) => s = s.replaceAll(k, v));
+  s = s.replaceAllMapped(RegExp(r'\\frac\{([^}]+)\}\{([^}]+)\}'), (Match m) => '(${m[1]})/(${m[2]})');
+  return s;
+}
+
+final RegExp _inline = RegExp(
+  r'\\([\\`*_{}\[\]()#+\-.!|])' // 1: backslash escape
+  r'|`([^`\n]+)`' // 2: inline code
+  r'|\$([^\$\n]+)\$' // 3: inline LaTeX math
+  r'|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__' // 4,5: bold
+  r'|~~([^~\n]+?)~~' // 6: strike
+  r'|\*([^*\n]+?)\*|(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])' // 7,8: italic
+  r'|(!?)\[([^\]]*)\]\(([^)\s]+)\)' // 9,10,11: image or link
+  r'|\[\^([^\]]+)\]' // 12: footnote ref
+  r'|<((?:https?://|mailto:)[^>\s]+)>' // 13: autolink
+  r'|(https?://[^\s<>`"]+)' // 14: bare URL
+  r'|(file://[^\s<>`"]+)' // 15: bare file:// link
+  r'|(?<![A-Za-z0-9_./:-])((?:/[A-Za-z0-9._-]+/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10}|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}):\d+(?:[:\-]\d+)?|/(?:home|tmp|etc|var|usr|opt|srv)/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10})', // 16: bare local path(:line)
+);
+
+/// Strips markdown markers from inline text for the clipboard.
+String inlinePlain(String text) {
+  final StringBuffer out = StringBuffer();
+  int at = 0;
+  for (final RegExpMatch m in _inline.allMatches(text)) {
+    if (m.start > at) out.write(text.substring(at, m.start));
+    if (m.group(1) != null) {
+      out.write(m.group(1));
+    } else if (m.group(2) != null) {
+      out.write(m.group(2));
+    } else if (m.group(3) != null) {
+      out.write(m.group(3));
+    } else if (m.group(4) != null || m.group(5) != null) {
+      out.write(inlinePlain((m.group(4) ?? m.group(5))!));
+    } else if (m.group(6) != null) {
+      out.write(inlinePlain(m.group(6)!));
+    } else if (m.group(7) != null || m.group(8) != null) {
+      out.write(inlinePlain((m.group(7) ?? m.group(8))!));
+    } else if (m.group(10) != null) {
+      final String label = inlinePlain(m.group(10)!);
+      final String target = m.group(11)!;
+      final String? href = safeHref(target);
+      final FileRef? fref = href == null ? parseFileRef(target) : null;
+      final String? shown = href ?? fref?.copyTarget;
+      out.write(shown != null && label.isNotEmpty && label != shown ? '$label ($shown)' : (label.isNotEmpty ? label : (shown ?? target)));
+    } else if (m.group(12) != null) {
+      out.write('[${m.group(12)}]');
+    } else if (m.group(13) != null) {
+      out.write(m.group(13));
+    } else if (m.group(14) != null) {
+      out.write(m.group(14));
+    } else if (m.group(15) != null) {
+      out.write(m.group(15));
+    } else if (m.group(16) != null) {
+      out.write(m.group(16));
+    }
+    at = m.end;
+  }
+  if (at < text.length) out.write(text.substring(at));
+  return out.toString();
+}
+
+/// Internet media (images, videos, PDFs) named inside inline text.
 List<MediaRef> mediaIn(String text) {
   final List<MediaRef> out = <MediaRef>[];
   final Set<String> seen = <String>{};
   void add(String url, String alt) {
-    final MediaKind? kind = mediaOf(url);
-    if (kind != null && seen.add(url)) out.add(MediaRef(kind, url, alt));
+    final String? href = safeHref(url);
+    if (href == null) return;
+    final MediaKind? kind = mediaOf(href);
+    if (kind == null || !seen.add(href)) return;
+    out.add(MediaRef(kind, href, alt));
   }
 
   for (final RegExpMatch m in _inline.allMatches(text)) {
-    if (m.group(2) != null) continue; // code
-    final String? inner = m.group(3) ?? m.group(4) ?? m.group(5) ?? m.group(6) ?? m.group(7);
-    if (inner != null) {
-      for (final MediaRef r in mediaIn(inner)) {
-        if (seen.add(r.url)) out.add(r);
-      }
-    } else if (m.group(8) != null) {
-      final String? href = safeHref(m.group(9)!);
-      if (href != null) add(href, m.group(8)!);
-    } else if (m.group(10) != null) {
-      add(m.group(10)!, '');
-    } else if (m.group(11) != null) {
-      add(_trimBare(m.group(11)!), '');
+    if (m.group(11) != null) {
+      add(m.group(11)!, m.group(10) ?? '');
+    } else if (m.group(13) != null) {
+      add(m.group(13)!, '');
+    } else if (m.group(14) != null) {
+      add(_trimUrl(m.group(14)!).$1, '');
     }
   }
   return out;
 }
 
-final Expando<List<MediaRef>> _mediaCache = Expando<List<MediaRef>>('media');
-
-List<MediaRef> _mediaOf(MdBlock b, String text) => _mediaCache[b] ??= mediaIn(text);
-
-/// Text left once its internet images are taken out (they are drawn below).
-bool _onlyImages(String text) =>
-    text.replaceAllMapped(_inline, (Match m) {
-      final bool drawn = m.group(0)!.startsWith('!') &&
-          m.group(9) != null &&
-          safeHref(m.group(9)!) != null &&
-          mediaOf(m.group(9)!) == MediaKind.image;
-      return drawn ? '' : m.group(0)!;
-    }).trim().isEmpty;
-
-/// [text] followed by the media it names.
-Widget _withMedia(MdBlock b, String source, Widget text) {
-  final List<MediaRef> media = _mediaOf(b, source);
-  if (media.isEmpty) return text;
+Widget _withMedia(MdBlock b, String text, Widget child) {
+  final List<MediaRef> refs = mediaIn(text);
+  if (refs.isEmpty) return child;
+  final bool onlyImages = text.replaceAll(RegExp(r'!\[[^\]]*\]\([^)\s]+\)'), '').trim().isEmpty;
+  if (onlyImages) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (final (int i, MediaRef m) in refs.indexed) ...<Widget>[
+          if (i > 0) const SizedBox(height: 8),
+          MediaPreview(m),
+        ],
+      ],
+    );
+  }
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
-      if (!_onlyImages(source)) ...<Widget>[text, const SizedBox(height: 8)],
-      for (final (int i, MediaRef r) in media.indexed) ...<Widget>[
-        if (i > 0) const SizedBox(height: 8),
-        MediaPreview(r),
-      ],
+      child,
+      for (final MediaRef m in refs) ...<Widget>[const SizedBox(height: 8), MediaPreview(m)],
     ],
   );
 }
 
-/// Called when a link is tapped. The app has no browser hand-off yet, so the
-/// view copies the address and says so; replaceable for tests.
+/// Called when the user taps an `http(s)://` or `mailto:` link.
+/// Wired by `session_view.dart` to open via Android `Intent.ACTION_VIEW`.
 void Function(String url) markdownLinkTap = (String url) {
-  Clipboard.setData(ClipboardData(text: url));
+  unawaited(Clipboard.setData(ClipboardData(text: url)));
 };
 
-/// Colours of the text around the inline marks (agent card vs. own bubble).
-class MdInk {
-  const MdInk({required this.text, required this.link, required this.codeBg, required this.marker, required this.dotted});
+/// Called when the user taps a local file link (`file://` or `/path:line`).
+void Function(String pathTarget) markdownFileTap = (String pathTarget) {
+  unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
+};
 
-  final Color text;
-  final Color link;
-  final Color codeBg;
-  final Color marker;
-  final Color dotted;
+/// Called when the user taps the inline copy icon beside any web or file link.
+void Function(String value, {required bool isFile}) markdownLinkCopy = (String value, {required bool isFile}) {
+  unawaited(Clipboard.setData(ClipboardData(text: value)));
+};
 
-  /// `.cv-ai`: links and list markers in `--brand`.
-  static final MdInk ai = MdInk(
-    text: Orbita.text,
-    link: Orbita.brand,
-    codeBg: Orbita.line2.withValues(alpha: .55),
-    marker: Orbita.brand,
-    dotted: Orbita.faint,
-  );
-
-  /// `.cv-me`: white on the brand bubble.
-  static final MdInk me = MdInk(
-    text: Colors.white,
-    link: Colors.white,
-    codeBg: Colors.black.withValues(alpha: .22),
-    marker: Colors.white,
-    dotted: Colors.white70,
-  );
+(String, String) _trimUrl(String raw) {
+  int end = raw.length;
+  while (end > 0) {
+    final String c = raw[end - 1];
+    if (!const <String>{'.', ',', ';', ':', '!', '?', ')', ']', "'", '*', '_'}.contains(c)) break;
+    if (c == ')' && '('.allMatches(raw.substring(0, end)).length >= ')'.allMatches(raw.substring(0, end)).length) break;
+    end--;
+  }
+  return (raw.substring(0, end), raw.substring(end));
 }
 
-/// Inline spans for one block of text.
-List<InlineSpan> inlineSpans(String text, TextStyle base, [MdInk? ink]) {
-  final MdInk k = ink ?? MdInk.ai;
+class MdInk {
+  const MdInk({
+    required this.codeFg,
+    required this.codeBg,
+    required this.link,
+    required this.fileLink,
+    required this.marker,
+  });
+  final Color codeFg;
+  final Color codeBg;
+  final Color link;
+  final Color fileLink;
+  final Color marker;
+
+  static const MdInk ai = MdInk(
+    codeFg: Color(0xFFB7ADFF),
+    codeBg: Color(0x218B7CFF),
+    link: Orbita.brand,
+    fileLink: Orbita.working,
+    marker: Orbita.brand,
+  );
+  static const MdInk me = MdInk(
+    codeFg: Colors.white,
+    codeBg: Color(0x33FFFFFF),
+    link: Colors.white,
+    fileLink: Colors.white,
+    marker: Color(0xCCFFFFFF),
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is MdInk &&
+      codeFg == other.codeFg &&
+      codeBg == other.codeBg &&
+      link == other.link &&
+      fileLink == other.fileLink &&
+      marker == other.marker;
+
+  @override
+  int get hashCode => Object.hash(codeFg, codeBg, link, fileLink, marker);
+}
+
+class _InlineLinkCopyBtn extends StatefulWidget {
+  const _InlineLinkCopyBtn({required this.value, required this.isFile, required this.color});
+  final String value;
+  final bool isFile;
+  final Color color;
+
+  @override
+  State<_InlineLinkCopyBtn> createState() => _InlineLinkCopyBtnState();
+}
+
+class _InlineLinkCopyBtnState extends State<_InlineLinkCopyBtn> {
+  bool _copied = false;
+  Timer? _timer;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _tap() {
+    markdownLinkCopy(widget.value, isFile: widget.isFile);
+    setState(() => _copied = true);
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 1300), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      key: ValueKey<String>('link-copy-${widget.value}'),
+      onTap: _tap,
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 3, right: 2),
+        child: Icon(
+          _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+          size: 13,
+          color: _copied ? Orbita.done : widget.color.withValues(alpha: 0.78),
+        ),
+      ),
+    );
+  }
+}
+
+/// Builds inline `InlineSpan`s (bold, italic, strike, code chip, math, footnote ref,
+/// clickable web/file links + inline copy icon). Collects any created
+/// `TapGestureRecognizer`s into [disposables] so callers can dispose them cleanly.
+List<InlineSpan> inlineSpans(
+  String text,
+  TextStyle base,
+  MdInk ink, {
+  List<GestureRecognizer>? disposables,
+}) {
   final List<InlineSpan> spans = <InlineSpan>[];
-  int last = 0;
-  void plain(String s) {
-    if (s.isNotEmpty) spans.add(TextSpan(text: s));
+  int at = 0;
+
+  void addWebLink(String label, String url) {
+    final TapGestureRecognizer rec = TapGestureRecognizer()..onTap = () => markdownLinkTap(url);
+    disposables?.add(rec);
+    spans.add(TextSpan(
+      text: label,
+      recognizer: rec,
+      style: base.copyWith(color: ink.link, decoration: TextDecoration.underline, decorationColor: ink.link),
+    ));
+    spans.add(WidgetSpan(
+      alignment: PlaceholderAlignment.middle,
+      child: _InlineLinkCopyBtn(value: url, isFile: false, color: ink.link),
+    ));
+  }
+
+  void addFileLink(String label, FileRef f) {
+    final TapGestureRecognizer rec = TapGestureRecognizer()..onTap = () => markdownFileTap(f.copyTarget);
+    disposables?.add(rec);
+    spans.add(TextSpan(
+      text: label,
+      recognizer: rec,
+      style: base.copyWith(
+        fontFamily: Orbita.mono,
+        fontSize: (base.fontSize ?? 14) * 0.9,
+        color: ink.fileLink,
+        decoration: TextDecoration.underline,
+        decorationStyle: TextDecorationStyle.dotted,
+        decorationColor: ink.fileLink,
+      ),
+    ));
+    spans.add(WidgetSpan(
+      alignment: PlaceholderAlignment.middle,
+      child: _InlineLinkCopyBtn(value: f.copyTarget, isFile: true, color: ink.fileLink),
+    ));
   }
 
   for (final RegExpMatch m in _inline.allMatches(text)) {
-    if (m.start < last) continue;
-    plain(text.substring(last, m.start));
-    if (m.group(2) != null) {
-      // `:not(pre)>code`: .86em mono, padding 1×5, radius 5, a subtle face.
-      spans.add(WidgetSpan(
-        alignment: PlaceholderAlignment.baseline,
-        baseline: TextBaseline.alphabetic,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-          decoration: BoxDecoration(color: k.codeBg, borderRadius: BorderRadius.circular(5)),
-          child: Text(
-            m.group(2)!.trim(),
-            style: base.copyWith(
-              fontFamily: Orbita.mono,
-              fontSize: (base.fontSize ?? 15) * .86,
-              height: 1.25,
-              decoration: TextDecoration.none,
-            ),
-          ),
-        ),
-      ));
-    } else if (m.group(3) != null || m.group(4) != null) {
-      final TextStyle s = base.copyWith(fontWeight: FontWeight.w700);
-      spans.add(TextSpan(style: const TextStyle(fontWeight: FontWeight.w700), children: inlineSpans(m.group(3) ?? m.group(4)!, s, k)));
-    } else if (m.group(5) != null) {
-      spans.add(TextSpan(
-          style: const TextStyle(decoration: TextDecoration.lineThrough),
-          children: inlineSpans(m.group(5)!, base, k)));
-    } else if (m.group(6) != null || m.group(7) != null) {
-      spans.add(TextSpan(
-          style: const TextStyle(fontStyle: FontStyle.italic), children: inlineSpans(m.group(6) ?? m.group(7)!, base, k)));
-    } else if (m.group(8) != null) {
-      final String label = m.group(8)!.isEmpty ? m.group(9)! : m.group(8)!;
-      final String? href = safeHref(m.group(9)!);
-      final bool image = m.group(0)!.startsWith('!');
-      // An internet image is drawn under the text (`MediaPreview`).
-      if (!(image && href != null && mediaOf(href) == MediaKind.image)) {
-        spans.add(_link(image ? '[Imagen: $label]' : label, href, k));
-      }
+    if (m.start > at) spans.add(TextSpan(text: text.substring(at, m.start)));
+    if (m.group(1) != null) {
+      spans.add(TextSpan(text: m.group(1)));
+    } else if (m.group(2) != null) {
+      spans.add(_codeChip(m.group(2)!, base, ink));
+    } else if (m.group(3) != null) {
+      spans.add(_mathChip(formatMathText(m.group(3)!), base, ink));
+    } else if (m.group(4) != null || m.group(5) != null) {
+      final TextStyle bold = base.copyWith(fontWeight: FontWeight.w700);
+      spans.add(TextSpan(style: bold, children: inlineSpans((m.group(4) ?? m.group(5))!, bold, ink, disposables: disposables)));
+    } else if (m.group(6) != null) {
+      final TextStyle del = base.copyWith(decoration: TextDecoration.lineThrough);
+      spans.add(TextSpan(style: del, children: inlineSpans(m.group(6)!, del, ink, disposables: disposables)));
+    } else if (m.group(7) != null || m.group(8) != null) {
+      final TextStyle it = base.copyWith(fontStyle: FontStyle.italic);
+      spans.add(TextSpan(style: it, children: inlineSpans((m.group(7) ?? m.group(8))!, it, ink, disposables: disposables)));
     } else if (m.group(10) != null) {
-      spans.add(_link(m.group(10)!, m.group(10), k));
-    } else {
-      final String raw = m.group(11)!;
-      final String url = _trimBare(raw);
-      spans.add(_link(url, url, k));
-      plain(raw.substring(url.length));
+      final bool img = m.group(9) == '!';
+      final String label = m.group(10)!.isEmpty ? m.group(11)! : m.group(10)!;
+      final String target = m.group(11)!;
+      final String? href = safeHref(target);
+      final FileRef? fref = href == null ? parseFileRef(target) : null;
+      if (img && href != null && mediaOf(href) != null) {
+        // Rendered by `_withMedia` below.
+      } else if (href != null) {
+        addWebLink(label, href);
+      } else if (fref != null) {
+        addFileLink(label, fref);
+      } else {
+        spans.add(TextSpan(
+          text: label,
+          style: base.copyWith(decoration: TextDecoration.underline, decorationStyle: TextDecorationStyle.dotted),
+        ));
+      }
+    } else if (m.group(12) != null) {
+      spans.add(TextSpan(
+        text: '[${m.group(12)}]',
+        style: base.copyWith(fontSize: (base.fontSize ?? 14) * 0.78, color: Orbita.dim, fontWeight: FontWeight.w600),
+      ));
+    } else if (m.group(13) != null) {
+      final String? href = safeHref(m.group(13)!);
+      if (href != null) {
+        addWebLink(m.group(13)!, href);
+      } else {
+        spans.add(TextSpan(text: m.group(0)));
+      }
+    } else if (m.group(14) != null) {
+      final (String url, String tail) = _trimUrl(m.group(14)!);
+      final String? href = safeHref(url);
+      if (href != null) {
+        addWebLink(url, href);
+      } else {
+        spans.add(TextSpan(text: url));
+      }
+      if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
+    } else if (m.group(15) != null || m.group(16) != null) {
+      final String raw = (m.group(15) ?? m.group(16))!;
+      final (String tok, String tail) = _trimUrl(raw);
+      final FileRef? f = parseFileRef(tok);
+      if (f != null) {
+        addFileLink(tok, f);
+      } else {
+        spans.add(TextSpan(text: tok));
+      }
+      if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
     }
-    last = m.end;
+    at = m.end;
   }
-  plain(text.substring(last));
+  if (at < text.length) spans.add(TextSpan(text: text.substring(at)));
   return spans;
 }
 
-TextSpan _link(String label, String? href, MdInk k) {
-  if (href == null) {
-    // `.cv-link`: not an address that opens anything; dotted underline.
-    return TextSpan(
-      text: label,
-      style: TextStyle(decoration: TextDecoration.underline, decorationStyle: TextDecorationStyle.dotted, decorationColor: k.dotted),
+WidgetSpan _codeChip(String text, TextStyle base, MdInk ink) => WidgetSpan(
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(color: ink.codeBg, borderRadius: BorderRadius.circular(5)),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontFamily: Orbita.mono,
+            fontSize: (base.fontSize ?? 14) * .88,
+            height: 1.25,
+            color: ink.codeFg,
+          ),
+        ),
+      ),
     );
-  }
-  return TextSpan(
-    text: label,
-    style: TextStyle(color: k.link, decoration: TextDecoration.underline, decorationColor: k.link),
-    recognizer: TapGestureRecognizer()..onTap = () => markdownLinkTap(href),
-  );
+
+WidgetSpan _mathChip(String text, TextStyle base, MdInk ink) => WidgetSpan(
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(color: Orbita.panel2, borderRadius: BorderRadius.circular(5), border: Border.all(color: Orbita.line)),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontFamily: Orbita.serif,
+            fontFamilyFallback: Orbita.serifFallback,
+            fontStyle: FontStyle.italic,
+            fontSize: (base.fontSize ?? 14) * .96,
+            height: 1.25,
+            color: Orbita.text,
+          ),
+        ),
+      ),
+    );
+
+/// Stateful rich text widget that memoizes `InlineSpan`s and properly disposes
+/// every `TapGestureRecognizer` on rebuild and widget disposal (zero memory leaks).
+class _RichMdText extends StatefulWidget {
+  const _RichMdText(this.text, {required this.style, required this.ink, this.textAlign});
+  final String text;
+  final TextStyle style;
+  final MdInk ink;
+  final TextAlign? textAlign;
+
+  @override
+  State<_RichMdText> createState() => _RichMdTextState();
 }
 
-/// Renders parsed blocks according to the active [ChatMarkdownStyle]
-/// (default: `Lectura` 1D editorial serif at 16.5px / 1.7 line height;
-/// also supports `Documento`, `Terminal`, `Tarjetas`, and `Denso`), with
-/// per-block Copiar + MD controls on every quote, code block, and table.
+class _RichMdTextState extends State<_RichMdText> {
+  final List<GestureRecognizer> _recs = <GestureRecognizer>[];
+  late List<InlineSpan> _spans;
+
+  void _rebuild() {
+    for (final GestureRecognizer r in _recs) {
+      r.dispose();
+    }
+    _recs.clear();
+    _spans = inlineSpans(widget.text, widget.style, widget.ink, disposables: _recs);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuild();
+  }
+
+  @override
+  void didUpdateWidget(_RichMdText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text || old.style != widget.style || old.ink != widget.ink) {
+      _rebuild();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final GestureRecognizer r in _recs) {
+      r.dispose();
+    }
+    _recs.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text.rich(
+      TextSpan(style: widget.style, children: _spans),
+      textAlign: widget.textAlign,
+    );
+  }
+}
+
+/// Renders parsed [MdBlock]s using the active [ChatMarkdownStyle] (1D Lectura default).
 class MarkdownView extends StatelessWidget {
   const MarkdownView(
     this.blocks, {
@@ -570,136 +1112,324 @@ class MarkdownView extends StatelessWidget {
     this.fontSize,
     this.lineHeight,
     this.me = false,
-    this.style = ChatMarkdownStyle.lectura,
+    this.style,
   });
-
   final List<MdBlock> blocks;
   final double? fontSize;
   final double? lineHeight;
-
-  /// Inside the user's own brand bubble.
   final bool me;
-
-  /// Active Markdown reading preset (ignored for user's own [me] bubble).
-  final ChatMarkdownStyle style;
+  final ChatMarkdownStyle? style;
 
   @override
   Widget build(BuildContext context) {
-    final MdInk ink = me ? MdInk.me : MdInk.ai;
-    final double size = fontSize ?? (me ? 14 : style.fontSize);
-    final double height = lineHeight ?? (me ? 1.5 : style.lineHeight);
+    final ChatMarkdownStyle s = style ?? StylePrefs.instance.chatStyle.value;
     final TextStyle base = TextStyle(
-      color: ink.text,
-      fontFamily: me ? Orbita.sans : style.fontFamily,
-      fontFamilyFallback: me ? null : style.fontFamilyFallback,
-      fontSize: size,
-      height: height,
+      fontFamily: me ? (s == ChatMarkdownStyle.terminal ? Orbita.mono : Orbita.sans) : s.fontFamily,
+      fontFamilyFallback: me ? null : s.fontFamilyFallback,
+      fontSize: fontSize ?? s.fontSize,
+      height: lineHeight ?? s.lineHeight,
+      color: me && s == ChatMarkdownStyle.tarjetas ? Colors.white : (me && s == ChatMarkdownStyle.lectura ? Orbita.dim : (me ? Colors.white : Orbita.text)),
     );
-    return _blocks(blocks, base, ink, gap: me ? 8 : style.blockGap, me: me);
+    final MdInk ink = me && (s == ChatMarkdownStyle.tarjetas || s == ChatMarkdownStyle.documento) ? MdInk.me : MdInk.ai;
+    return _blockColumn(blocks, base, ink, gap: me ? 8 : s.blockGap, me: me, style: s);
   }
 }
 
-/// Room for an ordered marker: 26 px holds «9.»; each digit more adds one.
-double _numberWidth(int chars, double fontSize) => 26 + (chars > 2 ? (chars - 2) * fontSize * .62 : 0);
+const List<double> _headingSize = <double>[21, 18.5, 16, 15, 14.2, 13.4];
 
-const List<double> _headingSize = <double>[21.5, 19, 17.5, 16.5, 15.5, 14.5];
+double _numberWidth(int chars, double fontSize) => (chars * fontSize * .62 + 12).clamp(26, 56);
 
-Widget _blocks(List<MdBlock> blocks, TextStyle base, MdInk ink, {double gap = 12, bool me = false}) {
+Widget _blockColumn(
+  List<MdBlock> blocks,
+  TextStyle base,
+  MdInk ink, {
+  double gap = 10,
+  bool me = false,
+  required ChatMarkdownStyle style,
+}) {
   final List<Widget> children = <Widget>[];
-  // Widest number of each run of list items (per depth), so «9.» and «10.»
-  // keep their text in one column and «10.» never wraps.
-  final List<int> numberChars = List<int>.filled(blocks.length, 0);
-  for (int i = 0; i < blocks.length;) {
-    int j = i;
-    final Map<int, int> widest = <int, int>{};
-    while (j < blocks.length && blocks[j] is MdListItem) {
-      final MdListItem l = blocks[j] as MdListItem;
-      if (l.marker != '•' && l.marker.length > (widest[l.indent] ?? 0)) widest[l.indent] = l.marker.length;
-      j++;
+  int i = 0;
+  while (i < blocks.length) {
+    if (children.isNotEmpty) children.add(SizedBox(height: gap));
+    final MdBlock b = blocks[i];
+    if (b is MdListItem) {
+      // Group consecutive list items into a distinct list block with visible Copy/MD buttons!
+      final List<MdListItem> group = <MdListItem>[];
+      while (i < blocks.length && blocks[i] is MdListItem) {
+        group.add(blocks[i] as MdListItem);
+        i++;
+      }
+      children.add(_ListBlockView(items: group, base: base, ink: ink, showCopy: !me, style: style));
+      continue;
     }
-    for (int k = i; k < j; k++) {
-      numberChars[k] = widest[(blocks[k] as MdListItem).indent] ?? 0;
-    }
-    i = j > i ? j : i + 1;
-  }
-  MdBlock? prev;
-  for (final (int n, MdBlock b) in blocks.indexed) {
-    if (children.isNotEmpty) {
-      // List items of one list are 6 px apart (`ul{gap:6px}`).
-      children.add(SizedBox(height: prev is MdListItem && b is MdListItem ? 6 : gap));
-    }
-    children.add(_block(b, base, ink, numberChars: numberChars[n], me: me));
-    prev = b;
+    children.add(_block(b, base, ink, me: me, style: style));
+    i++;
   }
   return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: children);
 }
 
-Widget _block(MdBlock b, TextStyle base, MdInk ink, {int numberChars = 0, bool me = false}) {
+Widget _block(MdBlock b, TextStyle base, MdInk ink, {bool me = false, required ChatMarkdownStyle style}) {
   switch (b) {
     case MdParagraph(:final String text, :final int heading):
-      if (heading == 0) return _withMedia(b, text, Text.rich(TextSpan(style: base, children: inlineSpans(text, base, ink))));
-      final TextStyle s = base.copyWith(
-        fontFamily: Orbita.sans,
-        fontSize: _headingSize[heading - 1],
+      if (heading == 0) {
+        return _withMedia(b, text, _RichMdText(text, style: base, ink: ink));
+      }
+      final bool isTerminal = style == ChatMarkdownStyle.terminal;
+      final bool isDenso = style == ChatMarkdownStyle.denso;
+      final double sz = isTerminal
+          ? 14.5
+          : (isDenso ? (_headingSize[heading - 1] * 0.86) : _headingSize[heading - 1]);
+      final TextStyle hs = base.copyWith(
+        fontFamily: isTerminal ? Orbita.mono : Orbita.sans,
+        fontSize: sz,
         fontWeight: FontWeight.w700,
         height: 1.3,
-        letterSpacing: -0.2,
-        color: heading == 6 ? Orbita.dim : base.color,
+        letterSpacing: isTerminal ? 0.5 : -0.2,
+        color: isTerminal ? Orbita.brand : (heading == 6 ? Orbita.dim : base.color),
       );
-      return Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: Text.rich(TextSpan(style: s, children: inlineSpans(text, s, ink))),
+      final Widget title = _RichMdText(isTerminal ? text.toUpperCase() : text, style: hs, ink: ink);
+      return Container(
+        padding: EdgeInsets.only(top: isDenso ? 4 : 6, bottom: (style == ChatMarkdownStyle.documento && heading == 2) ? 6 : 0),
+        decoration: (style == ChatMarkdownStyle.documento && heading == 2)
+            ? const BoxDecoration(border: Border(bottom: BorderSide(color: Orbita.line)))
+            : null,
+        child: title,
       );
-    case MdListItem(:final String text, :final String marker, :final int indent, :final bool? checked):
-      final bool bullet = marker == '•';
-      final Widget mark = checked != null
-          ? Padding(
-              padding: EdgeInsets.only(top: (base.fontSize! * base.height! - 17) / 2),
-              child: _CheckBox(checked: checked),
-            )
-          : bullet
-              ? SizedBox(
-                  height: base.fontSize! * base.height!,
-                  child: Center(
-                    child: Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(color: ink.marker, shape: BoxShape.circle),
-                    ),
-                  ),
-                )
-              : Text(marker, style: base.copyWith(fontFamily: Orbita.sans, color: ink.marker), textAlign: TextAlign.right, maxLines: 1, softWrap: false);
-      return Padding(
-        padding: EdgeInsets.only(left: indent * 24.0),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            SizedBox(width: checked != null || bullet ? 24 : _numberWidth(numberChars, base.fontSize!), child: Align(alignment: Alignment.topRight, child: Padding(padding: const EdgeInsets.only(right: 8), child: mark))),
-            Expanded(child: _withMedia(b, text, Text.rich(TextSpan(style: base, children: inlineSpans(text, base, ink))))),
-          ],
-        ),
-      );
+    case MdListItem():
+      return _ListBlockView(items: <MdListItem>[b], base: base, ink: ink, showCopy: !me, style: style);
     case MdQuote():
-      if (b.alert != null) return _Alert(quote: b, base: base, ink: ink, showCopy: !me);
-      return _QuoteView(quote: b, base: base, ink: ink, showCopy: !me);
+      if (b.alert != null) return _Alert(quote: b, base: base, ink: ink, showCopy: !me, style: style);
+      return _QuoteView(quote: b, base: base, ink: ink, showCopy: !me, style: style);
     case MdCode():
+      final bool lineNums = style == ChatMarkdownStyle.tarjetas || style == ChatMarkdownStyle.denso;
       if (b.lang == 'mermaid') {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
-          children: <Widget>[MermaidCard(b.code), const SizedBox(height: 8), CodeBlockView(code: b.code, lang: b.lang, rawMarkdown: b.markdownSource)],
+          children: <Widget>[
+            MermaidCard(b.code),
+            const SizedBox(height: 8),
+            CodeBlockView(code: b.code, lang: b.lang, rawMarkdown: b.markdownSource, showLineNumbers: lineNums),
+          ],
         );
       }
-      return CodeBlockView(code: b.code, lang: b.lang, rawMarkdown: b.markdownSource);
+      return CodeBlockView(code: b.code, lang: b.lang, rawMarkdown: b.markdownSource, showLineNumbers: lineNums);
     case MdTable():
-      return _TableView(b, base: base, ink: ink, showCopy: !me);
+      return _TableView(
+        b,
+        base,
+        ink,
+        showCopy: !me,
+        zebra: style == ChatMarkdownStyle.tarjetas,
+        compact: style == ChatMarkdownStyle.denso,
+      );
+    case MdMath(:final String tex):
+      return _MathBlockView(mathBlock: b, tex: tex, showCopy: !me);
     case MdRule():
       return Container(height: 1, color: Orbita.line);
   }
 }
 
+/// Distinct top-level list block with visible `Copiar` + `MD` buttons + nested block support
+/// + real strikethrough on completed task items.
+class _ListBlockView extends StatelessWidget {
+  const _ListBlockView({
+    required this.items,
+    required this.base,
+    required this.ink,
+    required this.showCopy,
+    required this.style,
+  });
+
+  final List<MdListItem> items;
+  final TextStyle base;
+  final MdInk ink;
+  final bool showCopy;
+  final ChatMarkdownStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final Map<int, int> widest = <int, int>{};
+    for (final MdListItem l in items) {
+      if (l.marker != '•' && l.marker.length > (widest[l.indent] ?? 0)) {
+        widest[l.indent] = l.marker.length;
+      }
+    }
+    final bool ordered = items.isNotEmpty && items.first.marker != '•';
+    final String title = '${ordered ? 'Lista numerada' : 'Lista'} · ${items.length}';
+
+    final Widget rows = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (final (int idx, MdListItem item) in items.indexed) ...<Widget>[
+          if (idx > 0) SizedBox(height: style == ChatMarkdownStyle.denso ? 4 : 6),
+          _buildItem(item, widest[item.indent] ?? 0),
+        ],
+      ],
+    );
+
+    if (!showCopy) return rows;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Orbita.panel.withValues(alpha: 0.35),
+        border: Border.all(color: Orbita.line.withValues(alpha: 0.8)),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+            decoration: BoxDecoration(
+              color: Orbita.panel2.withValues(alpha: 0.6),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
+              border: const Border(bottom: BorderSide(color: Orbita.line)),
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: Orbita.dim),
+                  ),
+                ),
+                BlockCopyActions(
+                  kind: 'list',
+                  plainText: () => markdownPlain(items),
+                  markdownText: () => _listItemsToMarkdown(items),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(8, style == ChatMarkdownStyle.denso ? 6 : 8, 10, style == ChatMarkdownStyle.denso ? 6 : 8),
+            child: rows,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildItem(MdListItem item, int numberChars) {
+    final bool bullet = item.marker == '•';
+    final bool done = item.checked == true;
+    final TextStyle itemStyle = done
+        ? base.copyWith(color: Orbita.dim, decoration: TextDecoration.lineThrough, decorationColor: Orbita.dim)
+        : base;
+    final Widget mark = item.checked != null
+        ? Padding(
+            padding: EdgeInsets.only(top: ((base.fontSize ?? 14) * (base.height ?? 1.5) - 17) / 2),
+            child: _CheckBox(checked: item.checked!),
+          )
+        : bullet
+            ? SizedBox(
+                height: (base.fontSize ?? 14) * (base.height ?? 1.5),
+                child: Center(
+                  child: Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(color: ink.marker, shape: BoxShape.circle),
+                  ),
+                ),
+              )
+            : Text(
+                item.marker,
+                style: base.copyWith(fontFamily: Orbita.sans, color: ink.marker),
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                softWrap: false,
+              );
+    return Padding(
+      padding: EdgeInsets.only(left: item.indent * 20.0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(
+            width: item.checked != null || bullet ? 24 : _numberWidth(numberChars, base.fontSize ?? 14),
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Padding(padding: const EdgeInsets.only(right: 8), child: mark),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (item.text.isNotEmpty) _withMedia(item, item.text, _RichMdText(item.text, style: itemStyle, ink: ink)),
+                if (item.children.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 6),
+                  _blockColumn(item.children, base, ink, gap: 6, style: style),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MathBlockView extends StatelessWidget {
+  const _MathBlockView({required this.mathBlock, required this.tex, required this.showCopy});
+  final MdMath mathBlock;
+  final String tex;
+  final bool showCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Orbita.panel2,
+        border: Border.all(color: Orbita.line),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (showCopy)
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+              decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Orbita.line))),
+              child: Row(
+                children: <Widget>[
+                  const Expanded(
+                    child: Text('Fórmula', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: Orbita.dim)),
+                  ),
+                  BlockCopyActions(
+                    kind: 'math',
+                    plainText: () => formatMathText(tex),
+                    markdownText: () => mathBlock.markdownSource,
+                  ),
+                ],
+              ),
+            ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Text(
+              formatMathText(tex),
+              style: const TextStyle(
+                fontFamily: Orbita.serif,
+                fontFamilyFallback: Orbita.serifFallback,
+                fontStyle: FontStyle.italic,
+                fontSize: 16.5,
+                color: Orbita.text,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Subtle per-block «Copiar» (clean plain/rendered text) and «MD» (raw Markdown)
-/// buttons shared by blockquotes, code blocks, and tables. Strictly emoji-free.
+/// buttons shared by blockquotes, code blocks, tables, lists, and math blocks.
 class BlockCopyActions extends StatefulWidget {
   const BlockCopyActions({
     super.key,
@@ -753,7 +1483,6 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
     required VoidCallback onTap,
   }) {
     final Color ink = active ? Orbita.done : Orbita.dim;
-    final Color border = active ? Orbita.done.withValues(alpha: 0.55) : Orbita.line2.withValues(alpha: 0.85);
     return Tooltip(
       message: tooltip,
       child: GestureDetector(
@@ -764,22 +1493,21 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
           constraints: const BoxConstraints(minHeight: 28),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
-            color: active ? Orbita.done.withValues(alpha: 0.12) : Orbita.bg.withValues(alpha: 0.72),
-            borderRadius: BorderRadius.circular(7),
-            border: Border.all(color: border),
+            color: active ? Orbita.done.withValues(alpha: 0.14) : Orbita.bg.withValues(alpha: 0.55),
+            border: Border.all(color: active ? Orbita.done.withValues(alpha: 0.55) : Orbita.line2),
+            borderRadius: BorderRadius.circular(6),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(active ? Icons.check_rounded : icon, size: 12.5, color: ink),
+              Icon(active ? Icons.check_rounded : icon, size: 13, color: ink),
               const SizedBox(width: 4),
               Text(
                 label,
                 style: TextStyle(
-                  fontFamily: Orbita.mono,
+                  fontFamily: Orbita.sans,
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
-                  height: 1.1,
                   color: ink,
                 ),
               ),
@@ -792,27 +1520,25 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
 
   @override
   Widget build(BuildContext context) {
-    final bool plainOk = _copied == 'plain';
-    final bool mdOk = _copied == 'md';
     return SelectionContainer.disabled(
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           _btn(
             key: ValueKey<String>('copy-plain-${widget.kind}'),
-            label: plainOk ? 'Copiado' : 'Copiar',
+            label: _copied == 'plain' ? 'Copiado' : 'Copiar',
             icon: Icons.content_copy_rounded,
-            active: plainOk,
+            active: _copied == 'plain',
             tooltip: 'Copiar texto limpio',
             onTap: () => unawaited(_copy(markdown: false)),
           ),
           const SizedBox(width: 5),
           _btn(
             key: ValueKey<String>('copy-md-${widget.kind}'),
-            label: mdOk ? 'MD copiado' : 'MD',
+            label: _copied == 'md' ? 'MD listo' : 'MD',
             icon: Icons.code_rounded,
-            active: mdOk,
-            tooltip: 'Copiar en Markdown',
+            active: _copied == 'md',
+            tooltip: 'Copiar como Markdown',
             onTap: () => unawaited(_copy(markdown: true)),
           ),
         ],
@@ -822,47 +1548,45 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
 }
 
 class _QuoteView extends StatelessWidget {
-  const _QuoteView({required this.quote, required this.base, required this.ink, this.showCopy = true});
+  const _QuoteView({
+    required this.quote,
+    required this.base,
+    required this.ink,
+    required this.showCopy,
+    required this.style,
+  });
   final MdQuote quote;
   final TextStyle base;
   final MdInk ink;
   final bool showCopy;
+  final ChatMarkdownStyle style;
 
   @override
   Widget build(BuildContext context) {
-    final TextStyle s = base.copyWith(color: Orbita.dim, fontStyle: FontStyle.italic);
-    return ClipRRect(
-      borderRadius: const BorderRadius.only(
-        topRight: Radius.circular(10),
-        bottomRight: Radius.circular(10),
-        topLeft: Radius.circular(2),
-        bottomLeft: Radius.circular(2),
+    final TextStyle qStyle = base.copyWith(
+      color: Orbita.dim,
+      fontStyle: style == ChatMarkdownStyle.lectura || style == ChatMarkdownStyle.tarjetas ? FontStyle.italic : FontStyle.normal,
+    );
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 10, 10),
+      decoration: BoxDecoration(
+        color: Orbita.panel2.withValues(alpha: 0.45),
+        borderRadius: const BorderRadius.only(topRight: Radius.circular(10), bottomRight: Radius.circular(10)),
+        border: const Border(left: BorderSide(color: Orbita.brand, width: 3)),
       ),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Orbita.panel2.withValues(alpha: 0.55),
-          border: const Border(left: BorderSide(color: Orbita.brand, width: 3)),
-        ),
-        padding: const EdgeInsets.fromLTRB(12, 8, 10, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (showCopy) ...<Widget>[
-              Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (showCopy)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
                 children: <Widget>[
                   const Expanded(
-                    child: SelectionContainer.disabled(
-                      child: Text(
-                        'Cita',
-                        style: TextStyle(
-                          fontFamily: Orbita.mono,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.4,
-                          color: Orbita.faint,
-                        ),
-                      ),
+                    child: Text(
+                      'Cita',
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: Orbita.faint),
                     ),
                   ),
                   BlockCopyActions(
@@ -872,11 +1596,9 @@ class _QuoteView extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
-            ],
-            _blocks(quote.blocks, s, ink, gap: 8),
-          ],
-        ),
+            ),
+          _blockColumn(quote.blocks, qStyle, ink, gap: 6, style: style),
+        ],
       ),
     );
   }
@@ -887,71 +1609,102 @@ class _CheckBox extends StatelessWidget {
   final bool checked;
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: 17,
-        height: 17,
-        decoration: BoxDecoration(
-          color: checked ? Orbita.brand : Colors.transparent,
-          borderRadius: BorderRadius.circular(3),
-          border: Border.all(color: checked ? Orbita.brand : Orbita.dim, width: 1.5),
-        ),
-        child: checked ? const Icon(Icons.check, size: 13, color: Colors.white) : null,
-      );
+  Widget build(BuildContext context) {
+    return Container(
+      width: 17,
+      height: 17,
+      decoration: BoxDecoration(
+        color: checked ? Orbita.brand : Colors.transparent,
+        border: Border.all(color: checked ? Orbita.brand : Orbita.line2, width: 1.5),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: checked ? const Icon(Icons.check_rounded, size: 13, color: Orbita.onBrand) : null,
+    );
+  }
 }
 
+String _alertTitle(String kind) => switch (kind) {
+      'tip' => 'Consejo',
+      'important' => 'Importante',
+      'warning' => 'Advertencia',
+      'caution' => 'Precaución',
+      _ => 'Nota',
+    };
+
+IconData _alertIcon(String kind) => switch (kind) {
+      'tip' => Icons.lightbulb_outline_rounded,
+      'important' => Icons.priority_high_rounded,
+      'warning' => Icons.warning_amber_rounded,
+      'caution' => Icons.report_outlined,
+      _ => Icons.info_outline_rounded,
+    };
+
+Color _alertColor(String kind) => switch (kind) {
+      'tip' => Orbita.done,
+      'important' => Orbita.brand,
+      'warning' => Orbita.waiting,
+      'caution' => Orbita.err,
+      _ => Orbita.working,
+    };
+
 class _Alert extends StatelessWidget {
-  const _Alert({required this.quote, required this.base, required this.ink, this.showCopy = true});
+  const _Alert({
+    required this.quote,
+    required this.base,
+    required this.ink,
+    required this.showCopy,
+    required this.style,
+  });
   final MdQuote quote;
   final TextStyle base;
   final MdInk ink;
   final bool showCopy;
+  final ChatMarkdownStyle style;
 
   @override
   Widget build(BuildContext context) {
     final String kind = quote.alert ?? 'note';
-    final (Color c, String title, double mix) = switch (kind) {
-      'warning' => (Orbita.waiting, 'Advertencia', .09),
-      'caution' => (Orbita.waiting, 'Precaución', .09),
-      'tip' => (Orbita.done, 'Consejo', .08),
-      'important' => (Orbita.working, 'Importante', .08),
-      _ => (Orbita.working, 'Nota', .08),
-    };
-    final TextStyle s = base.copyWith(color: Orbita.text);
+    final Color bar = _alertColor(kind);
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(11),
         border: Border.all(color: Orbita.line),
-        color: c.withValues(alpha: mix),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10),
-        child: DecoratedBox(
-          decoration: BoxDecoration(border: Border(left: BorderSide(color: c, width: 4))),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: s.copyWith(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w700, color: c),
-                      ),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 9, 10, 11),
+          decoration: BoxDecoration(
+            color: bar.withValues(alpha: .09),
+            border: Border(left: BorderSide(color: bar, width: 4)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Icon(_alertIcon(kind), size: 15, color: bar),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _alertTitle(kind),
+                      style: base.copyWith(fontFamily: Orbita.sans, fontWeight: FontWeight.w700, color: bar),
                     ),
-                    if (showCopy)
-                      BlockCopyActions(
-                        kind: 'quote',
-                        plainText: () => quote.blocks.isEmpty ? title : '$title\n${quote.plainText}',
-                        markdownText: () => quote.markdownSource,
-                      ),
-                  ],
-                ),
-                if (quote.blocks.isNotEmpty) const SizedBox(height: 8),
-                if (quote.blocks.isNotEmpty) _blocks(quote.blocks, s, ink, gap: 8),
+                  ),
+                  if (showCopy)
+                    BlockCopyActions(
+                      kind: 'quote',
+                      plainText: () => quote.plainText,
+                      markdownText: () => quote.markdownSource,
+                    ),
+                ],
+              ),
+              if (quote.blocks.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 6),
+                _blockColumn(quote.blocks, base.copyWith(fontFamily: Orbita.sans), ink, gap: 6, style: style),
               ],
-            ),
+            ],
           ),
         ),
       ),
@@ -959,165 +1712,303 @@ class _Alert extends StatelessWidget {
   }
 }
 
-/// `.cv-code`: language, Copiar and MD on top, the code scrolls sideways.
+/// Fenced code block: fixed header with language, Wrap toggle, Copiar & MD buttons,
+/// optional line numbers (`tarjetas`/`denso`), and horizontally scrollable highlighted code.
 class CodeBlockView extends StatefulWidget {
-  const CodeBlockView({super.key, required this.code, this.lang = '', this.rawMarkdown = ''});
+  const CodeBlockView({
+    super.key,
+    required this.code,
+    this.lang = '',
+    this.rawMarkdown = '',
+    this.showLineNumbers = false,
+  });
   final String code;
   final String lang;
   final String rawMarkdown;
-
-  String get markdownSource => rawMarkdown.isNotEmpty ? rawMarkdown : '```$lang\n$code\n```';
+  final bool showLineNumbers;
 
   @override
   State<CodeBlockView> createState() => _CodeBlockViewState();
 }
 
 class _CodeBlockViewState extends State<CodeBlockView> {
-  late List<TextSpan> _spans = codeSpans(widget.lang, widget.code);
-
-  @override
-  void didUpdateWidget(CodeBlockView old) {
-    super.didUpdateWidget(old);
-    if (old.code != widget.code || old.lang != widget.lang) _spans = codeSpans(widget.lang, widget.code);
-  }
+  bool _wrap = false;
 
   @override
   Widget build(BuildContext context) {
+    final String label = widget.lang.isEmpty ? 'código' : widget.lang;
+    final String mdSource =
+        widget.rawMarkdown.isNotEmpty ? widget.rawMarkdown : '```${widget.lang}\n${widget.code}\n```';
+    const TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 13, height: 1.55, color: Orbita.text);
+    final List<InlineSpan> spans = codeSpans(widget.lang, widget.code, mono);
+    final Widget codeWidget = widget.showLineNumbers
+        ? _numberedCode(mono)
+        : Text.rich(TextSpan(style: mono, children: spans), softWrap: _wrap);
+
     return Container(
       decoration: BoxDecoration(
         color: Orbita.bg,
-        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Orbita.line),
+        borderRadius: BorderRadius.circular(10),
       ),
-      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Container(
-            constraints: const BoxConstraints(minHeight: 40),
-            padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
-            decoration: BoxDecoration(
-              color: webMix(Orbita.panel, .55, Orbita.bg),
-              border: const Border(bottom: BorderSide(color: Orbita.line)),
+            padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
+            decoration: const BoxDecoration(
+              color: Orbita.panel2,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
+              border: Border(bottom: BorderSide(color: Orbita.line)),
             ),
             child: Row(
               children: <Widget>[
                 Expanded(
-                  child: SelectionContainer.disabled(
-                    child: Text(
-                      widget.lang.isEmpty ? 'código' : widget.lang,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w600, color: Orbita.faint),
+                  child: Text(
+                    label,
+                    style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w600, color: Orbita.dim),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                SelectionContainer.disabled(
+                  child: GestureDetector(
+                    key: const ValueKey<String>('code-wrap-toggle'),
+                    onTap: () => setState(() => _wrap = !_wrap),
+                    behavior: HitTestBehavior.opaque,
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 28),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                      margin: const EdgeInsets.only(right: 5),
+                      decoration: BoxDecoration(
+                        color: _wrap ? Orbita.brand.withValues(alpha: 0.2) : Orbita.bg.withValues(alpha: 0.55),
+                        border: Border.all(color: _wrap ? Orbita.brand : Orbita.line2),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'Wrap',
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: _wrap ? Orbita.brand : Orbita.dim,
+                        ),
+                      ),
                     ),
                   ),
                 ),
                 BlockCopyActions(
                   kind: 'code',
                   plainText: () => widget.code,
-                  markdownText: () => widget.markdownSource,
+                  markdownText: () => mdSource,
                 ),
               ],
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            dragStartBehavior: DragStartBehavior.down,
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-            child: Text.rich(
-              TextSpan(children: _spans),
-              softWrap: false,
-              style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.55, color: Orbita.text),
+          if (_wrap)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+              child: codeWidget,
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+              child: codeWidget,
             ),
-          ),
         ],
       ),
     );
   }
+
+  Widget _numberedCode(TextStyle mono) {
+    final List<String> lines = widget.code.split('\n');
+    final int digits = lines.length.toString().length;
+    final double gutterW = (digits * 8.5 + 14).clamp(24, 52);
+    final List<List<InlineSpan>> perLine = <List<InlineSpan>>[<InlineSpan>[]];
+    if (widget.code.length > kHighlightLimit) {
+      for (final (int idx, String l) in lines.indexed) {
+        if (idx > 0) perLine.add(<InlineSpan>[]);
+        perLine.last.add(TextSpan(text: l, style: mono));
+      }
+    } else {
+      for (final (Tok kind, String piece) in codeTokens(widget.lang, widget.code)) {
+        final TextStyle st = codeTokenStyle(kind, mono);
+        final List<String> parts = piece.split('\n');
+        for (int p = 0; p < parts.length; p++) {
+          if (p > 0) perLine.add(<InlineSpan>[]);
+          if (parts[p].isNotEmpty) perLine.last.add(TextSpan(text: parts[p], style: st));
+        }
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (int i = 0; i < perLine.length; i++)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: _wrap ? MainAxisSize.max : MainAxisSize.min,
+            children: <Widget>[
+              SelectionContainer.disabled(
+                child: SizedBox(
+                  width: gutterW,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: Text(
+                      '${i + 1}',
+                      textAlign: TextAlign.right,
+                      style: mono.copyWith(color: Orbita.faint),
+                    ),
+                  ),
+                ),
+              ),
+              if (_wrap)
+                Expanded(child: Text.rich(TextSpan(style: mono, children: perLine[i]), softWrap: true))
+              else
+                Text.rich(TextSpan(style: mono, children: perLine[i]), softWrap: false),
+            ],
+          ),
+      ],
+    );
+  }
 }
 
+/// Pipe table with fixed header (Copiar + MD never disappear on horizontal scroll),
+/// bounded O(R*C) column widths (no `IntrinsicColumnWidth` jank!), and zebra stripes in `tarjetas`.
 class _TableView extends StatelessWidget {
-  const _TableView(this.t, {required this.base, required this.ink, this.showCopy = true});
-  final MdTable t;
+  const _TableView(
+    this.table,
+    this.base,
+    this.ink, {
+    this.showCopy = true,
+    this.zebra = false,
+    this.compact = false,
+  });
+  final MdTable table;
   final TextStyle base;
   final MdInk ink;
   final bool showCopy;
+  final bool zebra;
+  final bool compact;
+
+  Map<int, TableColumnWidth> _columnWidths(double availableWidth) {
+    final int cols = table.header.length;
+    if (cols == 0) return const <int, TableColumnWidth>{};
+    final List<int> maxChars = List<int>.filled(cols, 6);
+    for (int c = 0; c < cols; c++) {
+      maxChars[c] = math.max(maxChars[c], inlinePlain(table.header[c]).length);
+    }
+    for (final List<String> r in table.rows) {
+      for (int c = 0; c < cols && c < r.length; c++) {
+        final String longestLine = inlinePlain(r[c]).split('\n').fold<String>('', (String a, String b) => b.length > a.length ? b : a);
+        maxChars[c] = math.max(maxChars[c], longestLine.length);
+      }
+    }
+    final List<double> widths = <double>[
+      for (int c = 0; c < cols; c++) (maxChars[c] * 8.2 + 28).clamp(88.0, 240.0),
+    ];
+    final double sum = widths.fold<double>(0, (double a, double b) => a + b);
+    if (sum < availableWidth && availableWidth.isFinite && availableWidth > 0) {
+      final double scale = availableWidth / sum;
+      for (int c = 0; c < cols; c++) {
+        widths[c] = widths[c] * scale;
+      }
+    }
+    return <int, TableColumnWidth>{
+      for (int c = 0; c < cols; c++) c: FixedColumnWidth(widths[c]),
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
-    final int cols = <int>[t.header.length, for (final List<String> r in t.rows) r.length].reduce((int a, int b) => a > b ? a : b);
-    final TextStyle s = base.copyWith(fontFamily: Orbita.sans, fontSize: 13.5, height: 1.4);
-    TableCell cell(String text, int c, {bool head = false}) {
-      final MdAlign a = c < t.align.length ? t.align[c] : MdAlign.left;
-      final TextStyle st = head ? s.copyWith(fontWeight: FontWeight.w600) : s;
-      return TableCell(
-        child: Container(
-          constraints: const BoxConstraints(minWidth: 94),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          color: head ? Orbita.line2.withValues(alpha: .35) : null,
-          child: Text.rich(
-            TextSpan(style: st, children: inlineSpans(text, st, ink)),
-            textAlign: switch (a) { MdAlign.center => TextAlign.center, MdAlign.right => TextAlign.right, MdAlign.left => TextAlign.left },
-          ),
+    final TextStyle cellStyle = base.copyWith(fontFamily: Orbita.sans, fontSize: compact ? 12.5 : 13.5, height: 1.4);
+    final TextStyle headStyle = cellStyle.copyWith(fontWeight: FontWeight.w700);
+    final EdgeInsets cellPad = compact ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6) : const EdgeInsets.symmetric(horizontal: 11, vertical: 8);
+    final String rowLabel = table.rows.length == 1 ? 'Tabla · 1 fila' : 'Tabla · ${table.rows.length} filas';
+
+    Widget cell(String text, int col, TextStyle style) {
+      final MdAlign align = col < table.align.length ? table.align[col] : MdAlign.left;
+      final TextAlign ta = switch (align) {
+        MdAlign.center => TextAlign.center,
+        MdAlign.right => TextAlign.right,
+        MdAlign.left => TextAlign.left,
+      };
+      return Padding(
+        padding: cellPad,
+        child: Align(
+          alignment: switch (align) {
+            MdAlign.center => Alignment.topCenter,
+            MdAlign.right => Alignment.topRight,
+            MdAlign.left => Alignment.topLeft,
+          },
+          child: _RichMdText(text, style: style, ink: ink, textAlign: ta),
         ),
       );
     }
 
-    List<String> pad(List<String> r) => <String>[...r, for (int i = r.length; i < cols; i++) ''];
     return Container(
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(10), border: Border.all(color: Orbita.line)),
-      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Orbita.bg,
+        border: Border.all(color: Orbita.line),
+        borderRadius: BorderRadius.circular(10),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           if (showCopy)
             Container(
-              constraints: const BoxConstraints(minHeight: 36),
-              padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
-              decoration: BoxDecoration(
-                color: webMix(Orbita.panel, .55, Orbita.bg),
-                border: const Border(bottom: BorderSide(color: Orbita.line)),
+              padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
+              decoration: const BoxDecoration(
+                color: Orbita.panel2,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
+                border: Border(bottom: BorderSide(color: Orbita.line)),
               ),
               child: Row(
                 children: <Widget>[
-                  const Expanded(
-                    child: SelectionContainer.disabled(
-                      child: Text(
-                        'Tabla',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w600, color: Orbita.faint),
-                      ),
+                  Expanded(
+                    child: Text(
+                      rowLabel,
+                      style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: Orbita.dim),
                     ),
                   ),
                   BlockCopyActions(
                     kind: 'table',
-                    plainText: () => t.plainText,
-                    markdownText: () => t.markdownSource,
+                    plainText: () => table.plainText,
+                    markdownText: () => table.markdownSource,
                   ),
                 ],
               ),
             ),
-          // `table{min-width:100%}`: a narrow table still fills the frame, so the
-          // header row and the lines reach its right edge.
-          LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints box) => SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              dragStartBehavior: DragStartBehavior.down,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minWidth: box.maxWidth.isFinite ? box.maxWidth : 0),
+          ClipRRect(
+            borderRadius: BorderRadius.vertical(
+              top: showCopy ? Radius.zero : const Radius.circular(9),
+              bottom: const Radius.circular(9),
+            ),
+            child: LayoutBuilder(
+              builder: (_, BoxConstraints box) => SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
                 child: Table(
-                  defaultColumnWidth: const IntrinsicColumnWidth(),
+                  columnWidths: _columnWidths(box.maxWidth),
                   border: const TableBorder(
                     horizontalInside: BorderSide(color: Orbita.line),
                     verticalInside: BorderSide(color: Orbita.line),
                   ),
                   children: <TableRow>[
-                    TableRow(children: <Widget>[for (final (int c, String h) in pad(t.header).indexed) cell(h, c, head: true)]),
-                    for (final List<String> r in t.rows)
-                      TableRow(children: <Widget>[for (final (int c, String v) in pad(r).indexed) cell(v, c)]),
+                    TableRow(
+                      decoration: const BoxDecoration(color: Orbita.panel),
+                      children: <Widget>[
+                        for (int c = 0; c < table.header.length; c++) cell(table.header[c], c, headStyle),
+                      ],
+                    ),
+                    for (final (int rIdx, List<String> r) in table.rows.indexed)
+                      TableRow(
+                        decoration: (zebra && rIdx.isOdd) ? BoxDecoration(color: Orbita.panel2.withValues(alpha: 0.55)) : null,
+                        children: <Widget>[
+                          for (int c = 0; c < table.header.length; c++) cell(c < r.length ? r[c] : '', c, cellStyle),
+                        ],
+                      ),
                   ],
                 ),
               ),

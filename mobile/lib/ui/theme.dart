@@ -21,10 +21,10 @@ abstract final class Orbita {
   static const Color glow = Color(0xFF141B2E);
   static const Color code = Color(0xFFA3C0FF);
 
-  /// Same faces as the web dashboard: `--sans`, `--mono` (bundled) and editorial `--serif` (1D · Lectura).
+  /// Same faces as the web dashboard: `--sans`, `--mono` and `--serif` (all bundled).
   static const String sans = 'Inter';
   static const String mono = 'UbuntuSansMono';
-  static const String serif = 'serif';
+  static const String serif = 'SourceSerif4';
   static const List<String> serifFallback = <String>['Georgia', 'Noto Serif', 'Droid Serif', 'Times New Roman'];
 }
 

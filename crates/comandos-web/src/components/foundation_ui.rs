@@ -154,6 +154,32 @@ mod web {
             &id("btn-settings"),
             "click",
             function(|_| {
+                let in_app = invoke(&global("inApp"), &[]).is_ok_and(|v| truthy(&v));
+                if in_app && !truthy(&global("ONLY_PANEL")) {
+                    let el = id("settings");
+                    let tab = if truthy(&el) {
+                        let v = get(&get(&query(&el, ".mtab.active"), "dataset"), "mtab");
+                        if truthy(&v) { v } else { "".into() }
+                    } else {
+                        "".into()
+                    };
+                    let req = object();
+                    let _ = set(&req, "panel", &"settings".into());
+                    let _ = set(&req, "tab", &tab);
+                    let _ = set(&req, "at", &js_sys::Date::now().into());
+                    if let Ok(raw) = js_sys::JSON::stringify(&req)
+                        && call(
+                            &global("localStorage"),
+                            "setItem",
+                            &["cc-center-panel".into(), raw.into()],
+                        )
+                        .is_ok()
+                        && let Ok(msg) = from_json(&serde_json::json!({"headerAction":"chains"}))
+                    {
+                        let _ = invoke(&global("nativeMessage"), &[msg]);
+                        return Ok(JsValue::UNDEFINED);
+                    }
+                }
                 let el = id("settings");
                 classes(&el, "open", !contains(&el, "open")?);
                 for name in ["servers", "remote"] {

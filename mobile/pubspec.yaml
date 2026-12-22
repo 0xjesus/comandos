@@ -3,7 +3,7 @@ description: "ComandOS for Android: sessions, chat and a never-lose-a-message ou
 publish_to: 'none'
 
 # versionName+versionCode for Android.
-version: 2.4.52+70
+version: 2.4.53+71
 
 environment:
   sdk: ^3.10.3
@@ -34,6 +34,8 @@ dependencies:
   flutter_tts: 4.2.5
   # Project icons (favicon.svg / logo.svg) in tabs and the «Sesiones» rows.
   flutter_svg: 2.3.0
+  # Full CommonMark + GFM AST parser (pure Dart, zero native plugins).
+  markdown: ^7.2.2
 
 dev_dependencies:
   flutter_test:
@@ -57,3 +59,14 @@ flutter:
     - family: UbuntuSansMono
       fonts:
         - asset: assets/fonts/UbuntuSansMono.ttf
+    - family: SourceSerif4
+      fonts:
+        - asset: assets/fonts/SourceSerif4-Regular.otf
+          weight: 400
+        - asset: assets/fonts/SourceSerif4-It.otf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/SourceSerif4-Semibold.otf
+          weight: 600
+        - asset: assets/fonts/SourceSerif4-Bold.otf
+          weight: 700

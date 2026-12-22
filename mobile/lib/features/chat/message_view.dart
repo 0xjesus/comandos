@@ -218,39 +218,141 @@ class _MeBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final List<MdBlock> blocks = _render(message).blocks;
-    return Align(
-      alignment: Alignment.centerRight,
-      child: FractionallySizedBox(
-        widthFactor: .85,
-        alignment: Alignment.centerRight,
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: IntrinsicWidth(
-            child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+    return ListenableBuilder(
+      listenable: StylePrefs.instance.chatStyle,
+      builder: (BuildContext context, Widget? _) {
+        final ChatMarkdownStyle style = StylePrefs.instance.chatStyle.value;
+        final List<MdBlock> blocks = _render(message).blocks;
+
+        if (style == ChatMarkdownStyle.lectura) {
+          return Container(
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
             decoration: const BoxDecoration(
-              color: Orbita.brand,
-              borderRadius: BorderRadius.only(
-                topLeft: Radius.circular(18),
-                topRight: Radius.circular(18),
-                bottomLeft: Radius.circular(18),
-                bottomRight: Radius.circular(4),
-              ),
+              border: Border(left: BorderSide(color: Orbita.brand, width: 2.5)),
             ),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
+              crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                MarkdownView(blocks, fontSize: 14, lineHeight: 1.5, me: true),
-                const SizedBox(height: 8),
-                CopyAct(text: () => plainOf(message), me: true),
+                MarkdownView(blocks, fontSize: 15, lineHeight: 1.55, me: true, style: style),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: <Widget>[
+                    CopyAct(text: () => plainOf(message), label: 'Copiar'),
+                    CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                  ],
+                ),
               ],
             ),
+          );
+        }
+
+        if (style == ChatMarkdownStyle.terminal) {
+          return Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            decoration: BoxDecoration(
+              color: Orbita.panel,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Orbita.line),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                MarkdownView(blocks, fontSize: 13.5, lineHeight: 1.5, me: true, style: style),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: <Widget>[
+                    CopyAct(text: () => plainOf(message), label: 'Copiar'),
+                    CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                  ],
+                ),
+              ],
+            ),
+          );
+        }
+
+        if (style == ChatMarkdownStyle.denso) {
+          return Container(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Orbita.line))),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const SizedBox(
+                  width: 50,
+                  child: Padding(
+                    padding: EdgeInsets.only(top: 2),
+                    child: Text(
+                      'TÚ',
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: Orbita.dim),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      MarkdownView(blocks, fontSize: 13, lineHeight: 1.45, me: true, style: style),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 6,
+                        children: <Widget>[
+                          CopyAct(text: () => plainOf(message), label: 'Copiar'),
+                          CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        return Align(
+          alignment: Alignment.centerRight,
+          child: FractionallySizedBox(
+            widthFactor: .85,
+            alignment: Alignment.centerRight,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: IntrinsicWidth(
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+                  decoration: const BoxDecoration(
+                    color: Orbita.brand,
+                    borderRadius: BorderRadius.only(
+                      topLeft: Radius.circular(18),
+                      topRight: Radius.circular(18),
+                      bottomLeft: Radius.circular(18),
+                      bottomRight: Radius.circular(4),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      MarkdownView(blocks, fontSize: 14, lineHeight: 1.5, me: true, style: style),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        children: <Widget>[
+                          CopyAct(text: () => plainOf(message), me: true),
+                          CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded, me: true),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
-          ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -579,17 +681,15 @@ class _ToolLinesState extends State<_ToolLines> {
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     for (final (int i, String l) in lines.indexed) ...<Widget>[
-                      if (i > 0) const SizedBox(height: 3),
+                      if (i > 0) const SizedBox(height: 4),
                       Text(
                         l,
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
                         style: const TextStyle(
                           fontFamily: Orbita.mono,
                           fontSize: 11.5,
-                          color: Orbita.faint,
-                          height: 1.35,
+                          color: Orbita.dim,
+                          height: 1.4,
                         ),
                       ),
                     ],

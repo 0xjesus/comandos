@@ -270,5 +270,58 @@ void main() {
       final Container chip = t.widget<Container>(find.ancestor(of: find.text('cargo'), matching: find.byType(Container)).first);
       expect((chip.decoration! as BoxDecoration).borderRadius, BorderRadius.circular(5));
     });
+
+    testWidgets('FULL Markdown: list Copy/MD, inline link copy, file links, wrap toggle, callouts, math & extended tokens',
+        (WidgetTester t) async {
+      const String rich = r'''
+> [!TIP]
+> Consejo útil
+
+- [x] Tarea hecha
+- [ ] Tarea pendiente
+  - Subpunto con \*escape\*
+
+Mira https://example.com/docs y crates/comandos-core/src/chat_markdown.rs:42
+
+$$E = mc^2$$
+
+```tsx
+const re = /abc+/gi;
+return <Card ok={true} />;
+```
+''';
+      final List<MdBlock> blocks = parseMarkdown(rich);
+      expect(blocks.whereType<MdQuote>().first.alert, 'tip');
+      expect(blocks.whereType<MdQuote>().first.markdownSource, contains('[!TIP]'));
+      expect(blocks.whereType<MdMath>().length, 1);
+
+      // Extended syntax tokens cover YAML, TOML, JSX, Rust lifetimes, GraphQL, Ruby
+      for (final (String lang, String src) in const <(String, String)>[
+        ('yaml', '---\nkey: &a val\nref: *a # c'),
+        ('toml', '[pkg]\nname = "x"'),
+        ('tsx', 'const r = /a+/g;\n<Box />'),
+        ('rust', "#[inline]\nfn f<'a>(x: &'a str) {}"),
+        ('graphql', 'query Q(\$id: ID!) @live { me { id } }'),
+        ('ruby', 'def hi; @a = :ok; end'),
+      ]) {
+        final List<(Tok, String)> toks = codeTokens(lang, src);
+        expect(toks.map(((Tok, String) p) => p.$2).join(), src, reason: lang);
+        expect(toks.any(((Tok, String) p) => p.$1 != Tok.plain), isTrue, reason: lang);
+      }
+
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: SizedBox(width: 380, child: MarkdownView(blocks)))),
+      ));
+      expect(t.takeException(), isNull);
+      // Distinct list block has visible Copy & MD buttons
+      expect(find.byKey(const ValueKey<String>('copy-plain-list')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('copy-md-list')), findsOneWidget);
+      // Code block has Wrap toggle + Copy/MD
+      expect(find.byKey(const ValueKey<String>('code-wrap-toggle')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('copy-plain-code')), findsOneWidget);
+      // Both web and file links have inline 1-tap copy buttons
+      expect(find.byKey(const ValueKey<String>('link-copy-https://example.com/docs')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('link-copy-crates/comandos-core/src/chat_markdown.rs:42')), findsOneWidget);
+    });
   });
 }

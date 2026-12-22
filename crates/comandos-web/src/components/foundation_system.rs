@@ -397,13 +397,19 @@ mod web {
             "sovereignty" => click("#btn-sov")?,
             "remote" => click("#btn-remote")?,
             _ => {
-                click("#btn-settings")?;
                 let tab = get(&request, "tab");
                 if truthy(&tab) {
-                    invoke(
+                    let _ = invoke(
                         &global("activateMtab"),
                         &[query_node("#settings .modal-panel"), tab],
-                    )?;
+                    );
+                }
+                classes(&el, "open", true);
+                for other in ["servers", "remote"] {
+                    let o = id(other);
+                    if truthy(&o) {
+                        classes(&o, "open", false);
+                    }
                 }
             }
         }

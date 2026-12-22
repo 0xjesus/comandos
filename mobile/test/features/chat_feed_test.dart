@@ -123,11 +123,11 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   }
 
-  /// Texts of the messages on screen, top to bottom.
+  /// Texts of the messages mounted in the virtualized feed, top to bottom.
   List<String> drawn(WidgetTester tester) {
     final List<(double, String)> rows = <(double, String)>[
-      for (final Element e in find.byType(MessageView).evaluate())
-        (tester.getTopLeft(find.byElementPredicate((Element x) => identical(x, e))).dy, (e.widget as MessageView).message.text),
+      for (final Element e in find.byType(MessageView, skipOffstage: false).evaluate())
+        (tester.getTopLeft(find.byElementPredicate((Element x) => identical(x, e), skipOffstage: false)).dy, (e.widget as MessageView).message.text),
     ]..sort(((double, String) a, (double, String) b) => a.$1.compareTo(b.$1));
     return <String>[for (final (double, String) r in rows) r.$2];
   }

@@ -1255,8 +1255,9 @@ mod web {
         Ok(())
     }
     pub fn mount_tabs() -> Result<(), JsValue> {
-        // Ajustes › Consumos vive en las pestañas de Ajustes: se monta con ellas.
+        // Ajustes › Consumos y Salud · Auditores viven en las pestañas de Ajustes.
         crate::components::usage_board_web::mount()?;
+        crate::components::system_health_web::mount()?;
         crate::components::project_icons::mount()?;
         publish("activateMtab", |a| {
             activate(a.get(0), a.get(1))?;
@@ -1325,6 +1326,7 @@ mod web {
     }
     pub fn attach_tabs() -> Result<(), JsValue> {
         crate::components::usage_board_web::attach()?;
+        crate::components::system_health_web::attach()?;
         crate::components::project_icons::attach()?;
         wire_tabs(doc())
     }

@@ -42,8 +42,8 @@ button{font:inherit;color:inherit}
 #note{margin:12vh auto 0;color:var(--dim);text-align:center;max-width:42ch}
 
 /* Base message containers */
-.cv-ai,.cv-me{display:flex;flex-direction:column;gap:6px;min-width:0}
-.cv-me{align-self:flex-end;align-items:flex-end;max-width:min(82%,640px)}
+.cv-ai,.cv-me{display:flex;flex-direction:column;gap:6px;min-width:0;content-visibility:auto;contain-intrinsic-size:auto 120px}
+.cv-me{align-self:flex-end;align-items:flex-end;max-width:min(82%,640px);contain-intrinsic-size:auto 64px}
 .cv-me .cv-body{background:var(--panel2);border:1px solid var(--line);border-radius:16px 16px 6px 16px;padding:10px 16px;white-space:normal;font:15px/1.6 var(--sans)}
 .cv-me.pending .cv-body{opacity:.6;white-space:pre-wrap}
 .cv-body{display:flex;flex-direction:column;gap:12px;min-width:0;overflow-wrap:break-word;cursor:text}
@@ -58,30 +58,63 @@ button{font:inherit;color:inherit}
 .cv-body li>:is(ul,ol){margin-top:6px}
 .cv-body li::marker{color:var(--dim)}
 .cv-body li:has(>input[type=checkbox]:first-child),.cv-body li:has(>p:first-child>input[type=checkbox]:first-child){list-style:none}
+.cv-body li.cv-task-done,.cv-body li:has(>input.cv-cb-done),.cv-body li:has(>p:first-child>input.cv-cb-done){color:var(--dim);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--dim) 65%,transparent)}
 .cv-body input[type=checkbox]{width:16px;height:16px;margin:0 8px 0 -22px;vertical-align:-3px;accent-color:var(--brand)}
 .cv-body a{color:var(--brand);text-underline-offset:3px;overflow-wrap:anywhere;cursor:pointer}
-.cv-body .cv-alert{padding:12px 14px;border-radius:12px;border:1px solid var(--line);border-left:4px solid var(--working);background:color-mix(in srgb,var(--working) 8%,transparent);color:var(--text)}
-.cv-body :is(.cv-alert-warning,.cv-alert-caution){border-left-color:var(--warn);background:color-mix(in srgb,var(--warn) 9%,transparent)}
-.cv-body .cv-alert-tip{border-left-color:var(--ok);background:color-mix(in srgb,var(--ok) 8%,transparent)}
-.cv-body .cv-alert-t{font-weight:700}
+.cv-link-wrap{display:inline;white-space:normal}
+.cv-file-link{font-family:var(--mono);font-size:.88em;color:color-mix(in srgb,var(--working) 82%,var(--text));text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px;cursor:pointer}
+.cv-file-link:hover{color:var(--brand);text-decoration-style:solid}
+.cv-link-copy{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:3px;padding:0;vertical-align:-3px;border:1px solid color-mix(in srgb,var(--line2) 70%,transparent);border-radius:4px;background:color-mix(in srgb,var(--panel) 85%,transparent);color:var(--dim);cursor:pointer;opacity:.72;transition:opacity .12s,color .12s,border-color .12s;-webkit-user-select:none;user-select:none}
+.cv-link-copy:hover,.cv-link-wrap:hover .cv-link-copy{opacity:1;color:var(--text);border-color:var(--brand)}
+.cv-link-copy.done{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 50%,transparent);background:color-mix(in srgb,var(--ok) 15%,transparent)}
+.cv-img-ico{vertical-align:-2px;margin-right:4px;opacity:.75}
+/* 5 GFM Callouts with distinct colors & inline SVG */
+.cv-body .cv-alert{position:relative;padding:12px 132px 12px 16px;border-radius:10px;border:1px solid var(--line);border-left-width:4px;font-style:normal;font-family:var(--sans);font-size:15px;color:var(--text)}
+.cv-body .cv-alert-t{display:flex;align-items:center;gap:7px;font-weight:700;margin:0 0 4px}
+.cv-body .cv-alert-ico{flex:none}
+.cv-body .cv-alert-note{border-left-color:#3b82f6;background:color-mix(in srgb,#3b82f6 9%,transparent)}
+.cv-body .cv-alert-note .cv-alert-t{color:#60a5fa}
+.cv-body .cv-alert-tip{border-left-color:#22c55e;background:color-mix(in srgb,#22c55e 9%,transparent)}
+.cv-body .cv-alert-tip .cv-alert-t{color:#4ade80}
+.cv-body .cv-alert-important{border-left-color:#a855f7;background:color-mix(in srgb,#a855f7 10%,transparent)}
+.cv-body .cv-alert-important .cv-alert-t{color:#c084fc}
+.cv-body .cv-alert-warning{border-left-color:#f59e0b;background:color-mix(in srgb,#f59e0b 10%,transparent)}
+.cv-body .cv-alert-warning .cv-alert-t{color:#fbbf24}
+.cv-body .cv-alert-caution{border-left-color:#ef4444;background:color-mix(in srgb,#ef4444 10%,transparent)}
+.cv-body .cv-alert-caution .cv-alert-t{color:#f87171}
+.cv-math-block{padding:10px 14px;border-radius:9px;background:color-mix(in srgb,var(--panel) 65%,transparent);border:1px solid var(--line);overflow-x:auto;text-align:center}
+.cv-math-inline{display:inline-block;vertical-align:baseline}
+.cv-lightbox{position:fixed;inset:0;z-index:90;background:rgba(6,8,14,.9);display:flex;flex-direction:column;opacity:0;transition:opacity .14s ease}
+.cv-lightbox.open{opacity:1}
+.cv-lightbox[hidden]{display:none}
+.cv-lb-bar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-bottom:1px solid rgba(255,255,255,.1);color:#eef2ff;font:600 13px var(--sans)}
+.cv-lb-acts{display:flex;gap:8px}
+.cv-lb-btn{height:30px;padding:0 12px;border:1px solid rgba(255,255,255,.22);border-radius:8px;background:rgba(255,255,255,.08);color:#fff;font:600 12.5px var(--sans);cursor:pointer}
+.cv-lb-btn:hover{background:rgba(255,255,255,.18)}
+.cv-lb-stage{flex:1;min-height:0;overflow:auto;display:grid;place-items:center;padding:20px}
+.cv-lb-img{max-width:92vw;max-height:84vh;border-radius:10px;cursor:zoom-in;transition:transform .16s ease}
+.cv-lightbox.zoomed .cv-lb-img{max-width:none;max-height:none;transform:scale(1.35);cursor:zoom-out}
 .cv-body hr{width:100%;border:0;border-top:1px solid var(--line)}
 .cv-body :is(.cv-fn,.cv-fnref){font-size:12.5px;color:var(--dim)}
 .cv-body .cv-raw{font:12.5px/1.5 var(--mono);white-space:pre-wrap;color:var(--dim)}
 .cv-body img{display:block;max-width:100%;max-height:520px;border-radius:12px;border:1px solid var(--line);margin:6px 0;background:var(--panel2)}
 
-/* Per-block Copy Bar (quotes, code, tables) */
-.cv-blk-wrap{position:relative;border-radius:10px}
-.cv-blk-bar{position:absolute;top:7px;right:8px;display:inline-flex;align-items:center;gap:3px;padding:2px;border-radius:7px;background:color-mix(in srgb,var(--bg) 92%,transparent);border:1px solid var(--line2);opacity:.78;transition:opacity .12s,border-color .12s;z-index:4;-webkit-user-select:none;user-select:none;font-family:var(--sans)}
-.cv-blk-wrap:hover .cv-blk-bar,.cv-blk-bar:focus-within{opacity:1;border-color:color-mix(in srgb,var(--brand) 55%,var(--line2))}
-.cv-cp-group{display:inline-flex;align-items:center;gap:4px;-webkit-user-select:none;user-select:none}
-.cv-cp{height:22px;padding:0 7px;border:1px solid transparent;border-radius:5px;background:none;color:var(--dim);font:600 11px var(--sans);cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-.cv-cp:hover{background:var(--panel2);color:var(--text);border-color:var(--line)}
-.cv-cp.md{font-family:var(--mono);font-size:10.5px;color:color-mix(in srgb,var(--brand) 75%,var(--text))}
-.cv-cp.ok{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
-.cv-cp svg{width:11px;height:11px;flex:none}
+/* Unified Per-block Copy Bar (quotes, code, tables, top-level lists via chat_enhance.js) */
+.cv-copy-bar{position:absolute;top:7px;right:8px;display:inline-flex;align-items:center;gap:4px;padding:2px;border-radius:7px;background:color-mix(in srgb,var(--bg) 92%,transparent);border:1px solid var(--line2);opacity:.82;transition:opacity .12s,border-color .12s;z-index:4;-webkit-user-select:none;user-select:none;font-family:var(--sans);font-style:normal}
+.cv-blk-copy:hover .cv-copy-bar,.cv-copy-bar:focus-within{opacity:1;border-color:color-mix(in srgb,var(--brand) 55%,var(--line2))}
+.cv-code-acts,.cv-tbl-acts,.cv-list-acts{display:inline-flex;align-items:center;gap:4px;margin-left:auto;-webkit-user-select:none;user-select:none}
+.cv-cp-btn{height:22px;padding:0 7px;border:1px solid transparent;border-radius:5px;background:none;color:var(--dim);font:600 11px var(--sans);cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.cv-cp-btn:hover{background:var(--panel2);color:var(--text);border-color:var(--line)}
+.cv-cp-btn.cv-cp-md{font-family:var(--mono);font-size:10.5px;color:color-mix(in srgb,var(--brand) 75%,var(--text))}
+.cv-cp-btn.cv-cp-wrap.on{background:color-mix(in srgb,var(--brand) 20%,transparent);color:var(--brand);border-color:color-mix(in srgb,var(--brand) 45%,transparent)}
+.cv-cp-btn.done{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+.cv-cp-btn svg{width:11px;height:11px;flex:none}
+.cv-list-blk{border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:10px;background:color-mix(in srgb,var(--panel) 40%,transparent);overflow:hidden}
+.cv-list-head{display:flex;align-items:center;justify-content:space-between;gap:8px;height:30px;padding:0 8px 0 12px;border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent);background:color-mix(in srgb,var(--panel2) 60%,transparent);font:600 10.5px var(--sans);color:var(--dim);-webkit-user-select:none;user-select:none}
+.cv-list-blk > :is(ul,ol){margin:0;padding:10px 14px 10px 30px}
 
 /* Blockquote */
-.cv-body blockquote{display:flex;flex-direction:column;gap:8px;margin:0;padding:12px 128px 12px 18px;border-left:3px solid var(--brand);background:color-mix(in srgb,var(--brand) 7%,transparent);border-radius:0 10px 10px 0;color:color-mix(in srgb,var(--brand) 24%,var(--text));font-style:italic}
+.cv-body blockquote{position:relative;display:flex;flex-direction:column;gap:8px;margin:0;padding:12px 132px 12px 18px;border-left:3px solid var(--brand);background:color-mix(in srgb,var(--brand) 7%,transparent);border-radius:0 10px 10px 0;color:color-mix(in srgb,var(--brand) 24%,var(--text));font-style:italic}
 
 /* Code */
 .cv-code{border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden}
@@ -89,6 +122,9 @@ button{font:inherit;color:inherit}
 .cv-code-head::before{content:attr(data-lang);font:600 11.5px var(--mono);color:var(--dim)}
 .cv-code-head > .cv-copy{display:none}
 .cv-code pre{margin:0;padding:12px 16px;overflow-x:auto;white-space:pre;font:13px/1.6 var(--mono);tab-size:4;color:var(--text)}
+.cv-code.cv-wrap pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.cv-code pre code.cv-numbered{display:block;counter-reset:cvline}
+.cv-code pre code.cv-numbered .cv-ln{display:block}
 .cv-code pre::-webkit-scrollbar{height:8px}
 .cv-code pre::-webkit-scrollbar-thumb{background:var(--line2);border-radius:8px}
 .cv-code code{font:inherit;background:none;padding:0}
@@ -159,6 +195,8 @@ html[data-md="denso"] .cv-ai .tools,html[data-md="denso"] .cv-ai .cv-acts,html[d
 html[data-md="denso"] .cv-body h1{font-size:17px}html[data-md="denso"] .cv-body h2{font-size:15.5px}html[data-md="denso"] .cv-body h3{font-size:14px}
 html[data-md="denso"] .cv-body blockquote{padding:6px 120px 6px 12px;font-size:13.5px}
 html[data-md="denso"] .cv-table :is(th,td){padding:5px 8px;font-size:12.5px}
+html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln{padding-left:2.8em;position:relative}
+html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln::before{counter-increment:cvline;content:counter(cvline);position:absolute;left:0;width:2.1em;text-align:right;color:var(--faint);-webkit-user-select:none;user-select:none}
 
 /* Full-message Actions bar */
 .cv-acts{display:flex;flex-wrap:wrap;align-items:center;gap:5px;-webkit-user-select:none;user-select:none;opacity:.62;transition:opacity .12s;font-family:var(--sans)}
@@ -406,189 +444,13 @@ html[data-md="denso"] .cv-table :is(th,td){padding:5px 8px;font-size:12.5px}
     if (b) applyMdStyle(b.dataset.mdPick, true);
   });
 
-  // Clean DOM -> Markdown serializer for quotes, tables, code blocks and edited answers.
-  function inlineToMd(node) {
-    if (node.nodeType === 3) return node.nodeValue || "";
-    if (node.nodeType !== 1) return "";
-    const tag = node.tagName.toLowerCase();
-    if (node.classList.contains("cv-blk-bar") || node.classList.contains("cv-code-head") || node.classList.contains("cv-tbl-head")) return "";
-    if (tag === "br") return "\n";
-    if (tag === "code") return "`" + (node.textContent || "").replace(/`/g, "\\`") + "`";
-    const inner = [...node.childNodes].map(inlineToMd).join("");
-    if (tag === "strong" || tag === "b") return "**" + inner + "**";
-    if (tag === "em" || tag === "i") return "*" + inner + "*";
-    if (tag === "del" || tag === "s") return "~~" + inner + "~~";
-    if (tag === "a") {
-      const href = node.getAttribute("href") || "";
-      return href ? "[" + (inner || href) + "](" + href + ")" : inner;
-    }
-    if (tag === "img") return "![" + (node.getAttribute("alt") || "") + "](" + (node.getAttribute("src") || "") + ")";
-    return inner;
-  }
-
-  function tableToMd(table) {
-    const rows = [...table.querySelectorAll("tr")].map((tr) =>
-      [...tr.children].map((cell) => inlineToMd(cell).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim())
-    ).filter((r) => r.length > 0);
-    if (!rows.length) return "";
-    const cols = Math.max(...rows.map((r) => r.length));
-    const pad = (r) => { const c = r.slice(); while (c.length < cols) c.push(""); return c; };
-    const head = pad(rows[0]);
-    const sep = head.map(() => "---");
-    const lines = [
-      "| " + head.join(" | ") + " |",
-      "| " + sep.join(" | ") + " |",
-      ...rows.slice(1).map((r) => "| " + pad(r).join(" | ") + " |")
-    ];
-    return lines.join("\n");
-  }
-
-  function tableToRenderedText(table) {
-    return [...table.querySelectorAll("tr")]
-      .map((tr) => [...tr.children].map((c) => c.innerText.replace(/\s+/g, " ").trim()).join("\t"))
-      .filter(Boolean)
-      .join("\n");
-  }
-
-  function codeToMd(codeBox) {
-    const head = codeBox.querySelector(".cv-code-head");
-    const rawLang = (head && head.dataset.lang) || "";
-    const lang = rawLang && rawLang !== "código" && rawLang !== "codigo" ? rawLang : "";
-    const pre = codeBox.querySelector("pre");
-    const txt = pre ? pre.innerText.replace(/\n$/, "") : "";
-    const fence = txt.includes("```") ? "````" : "```";
-    return fence + lang + "\n" + txt + "\n" + fence;
-  }
-
-  function nodeToMarkdown(node) {
-    if (!node) return "";
-    if (node.nodeType === 3) return node.nodeValue || "";
-    if (node.nodeType !== 1) return "";
-    if (node.classList.contains("cv-blk-bar") || node.classList.contains("cv-code-head") || node.classList.contains("cv-tbl-head")) return "";
-    if (node.classList.contains("cv-blk-wrap")) {
-      const inner = node.querySelector("blockquote,.cv-code,.cv-table");
-      return inner ? nodeToMarkdown(inner) : "";
-    }
-    if (node.classList.contains("cv-code")) return codeToMd(node);
-    if (node.classList.contains("cv-table")) {
-      const tbl = node.querySelector("table");
-      return tbl ? tableToMd(tbl) : node.innerText.trim();
-    }
-    const tag = node.tagName.toLowerCase();
-    if (tag === "table") return tableToMd(node);
-    if (tag === "blockquote") {
-      const parts = [...node.childNodes].map(nodeToMarkdown).filter((s) => s.trim()).join("\n\n");
-      return parts.split("\n").map((l) => (l.length ? "> " + l : ">")).join("\n");
-    }
-    if (/^h[1-6]$/.test(tag)) return "#".repeat(+tag[1]) + " " + inlineToMd(node).trim();
-    if (tag === "p") return inlineToMd(node).trim();
-    if (tag === "hr") return "---";
-    if (tag === "ul" || tag === "ol") {
-      return [...node.children].filter((c) => c.tagName.toLowerCase() === "li").map((li, idx) => {
-        const cb = li.querySelector(":scope > input[type=checkbox], :scope > p:first-child > input[type=checkbox]");
-        const prefix = cb ? (cb.checked ? "- [x] " : "- [ ] ") : (tag === "ol" ? (idx + 1) + ". " : "- ");
-        const body = [...li.childNodes].filter((c) => !(c.nodeType === 1 && c.tagName.toLowerCase() === "input")).map(inlineToMd).join("").trim();
-        return prefix + body;
-      }).join("\n");
-    }
-    if (tag === "pre") return "```\n" + node.innerText.replace(/\n$/, "") + "\n```";
-    return [...node.childNodes].map(nodeToMarkdown).filter((s) => s.trim()).join("\n\n");
-  }
-
-  function makeCopyGroup(kind) {
-    const g = document.createElement("div");
-    g.className = "cv-cp-group";
-    const b1 = document.createElement("button");
-    b1.type = "button";
-    b1.className = "cv-cp";
-    b1.dataset.cvAct = "copy-blk";
-    b1.dataset.fmt = "rendered";
-    b1.dataset.blk = kind;
-    b1.title = "Copiar texto renderizado limpio";
-    b1.innerHTML = COPY_SVG + "<span>Copiar</span>";
-    const b2 = document.createElement("button");
-    b2.type = "button";
-    b2.className = "cv-cp md";
-    b2.dataset.cvAct = "copy-blk";
-    b2.dataset.fmt = "markdown";
-    b2.dataset.blk = kind;
-    b2.title = "Copiar en Markdown";
-    b2.textContent = "MD";
-    g.append(b1, b2);
-    return g;
-  }
-
-  function numberCodeLines(pre) {
-    const code = pre.querySelector("code");
-    if (!code || code.classList.contains("cv-numbered")) return;
-    const html = code.innerHTML.replace(/\n$/, "");
-    const lines = html.split("\n");
-    code.innerHTML = lines.map((l) => '<span class="cv-ln">' + (l || " ") + "</span>").join("\n");
-    code.classList.add("cv-numbered");
-  }
-
-  // Inject per-block Copy (Copiar + MD) into every blockquote, code block, table and AI actions bar.
-  function enhanceBlocks(el) {
-    const body = el.querySelector(".cv-body");
-    if (!body) return;
-    // Blockquotes (citas)
-    body.querySelectorAll("blockquote").forEach((bq) => {
-      if (bq.parentElement && bq.parentElement.classList.contains("cv-blk-wrap")) return;
-      if (bq.closest("blockquote") && bq.closest("blockquote") !== bq) return;
-      const wrap = document.createElement("div");
-      wrap.className = "cv-blk-wrap";
-      const bar = document.createElement("div");
-      bar.className = "cv-blk-bar";
-      bar.appendChild(makeCopyGroup("quote"));
-      bq.parentNode.insertBefore(wrap, bq);
-      wrap.append(bar, bq);
-    });
-    // Code blocks
-    body.querySelectorAll(".cv-code").forEach((codeBox) => {
-      let head = codeBox.querySelector(".cv-code-head");
-      if (!head) {
-        head = document.createElement("div");
-        head.className = "cv-code-head";
-        head.dataset.lang = "código";
-        codeBox.insertBefore(head, codeBox.firstChild);
-      }
-      if (!head.querySelector(".cv-cp-group")) {
-        head.appendChild(makeCopyGroup("code"));
-      }
-      const pre = codeBox.querySelector("pre");
-      if (pre) numberCodeLines(pre);
-    });
-    // Tables
-    body.querySelectorAll(".cv-table").forEach((tblBox) => {
-      if (tblBox.querySelector(".cv-tbl-head")) return;
-      const tbl = tblBox.querySelector("table");
-      if (!tbl) return;
-      const rows = tbl.querySelectorAll("tbody tr").length || Math.max(0, tbl.querySelectorAll("tr").length - 1);
-      const hd = document.createElement("div");
-      hd.className = "cv-tbl-head";
-      const lbl = document.createElement("span");
-      lbl.textContent = rows === 1 ? "Tabla · 1 fila" : "Tabla · " + rows + " filas";
-      hd.append(lbl, makeCopyGroup("table"));
-      const scroll = document.createElement("div");
-      scroll.className = "cv-tbl-scroll";
-      tblBox.insertBefore(hd, tbl);
-      tblBox.insertBefore(scroll, tbl);
-      scroll.appendChild(tbl);
-    });
-    // Full AI answer: add MD button right beside Copiar in .cv-acts
-    const acts = el.querySelector(":scope > .cv-acts");
-    if (acts && !acts.querySelector('[data-cv-act="copy-md"]')) {
-      const mdBtn = document.createElement("button");
-      mdBtn.type = "button";
-      mdBtn.className = "cv-act";
-      mdBtn.dataset.cvAct = "copy-md";
-      mdBtn.setAttribute("aria-label", "Copiar como Markdown");
-      mdBtn.title = "Copiar respuesta en Markdown";
-      const copyBtn = acts.querySelector('[data-cv-act="copy"]');
-      if (copyBtn && copyBtn.nextSibling) acts.insertBefore(mdBtn, copyBtn.nextSibling);
-      else acts.appendChild(mdBtn);
-    }
-  }
+  // Unified chat_enhance.js hooks: route clipboard & local file opens to native GTK bridge.
+  window.__cvCopyCallback = (payload) => {
+    post({ type: "copy", mode: payload.mode || "rendered", plain: payload.plain || "", html: payload.html || undefined });
+  };
+  window.__cvOpenFileCallback = (path, line) => {
+    post({ type: "open-file", path: path || "", line: line || "" });
+  };
 
   function toolNode(lines) {
     const d = document.createElement("details");
@@ -641,7 +503,6 @@ html[data-md="denso"] .cv-table :is(th,td){padding:5px 8px;font-size:12.5px}
     t.innerHTML = g.h;
     const el = t.content.firstElementChild || document.createElement("div");
     el.dataset.raw = g.t;
-    enhanceBlocks(el);
     if (g.r === "a" && g.tools && g.tools.length) {
       const tn = toolNode(g.tools);
       const acts = el.querySelector(":scope > .cv-acts");
@@ -668,10 +529,20 @@ html[data-md="denso"] .cv-table :is(th,td){padding:5px 8px;font-size:12.5px}
     if (list.children.length - list.querySelectorAll(".pending").length === shown.length)
       while (keep < shown.length && keep < keys.length && shown[keep] === keys[keep]) keep++;
     list.querySelectorAll(".pending").forEach((e) => e.remove());
-    while (list.children.length > keep) list.lastElementChild.remove();
-    for (const g of grouped.slice(keep)) list.appendChild(renderItem(g));
+    let startAppend = keep;
+    if (keep < list.children.length && keep < grouped.length) {
+      const g = grouped[keep];
+      const existing = list.children[keep];
+      if ((g.r === "a" || g.r === "u") && window.__cvMorphMessage && window.__cvMorphMessage(existing, g.h)) {
+        existing.dataset.raw = g.t;
+        startAppend = keep + 1;
+      }
+    }
+    while (list.children.length > startAppend) list.lastElementChild.remove();
+    for (const g of grouped.slice(startAppend)) list.appendChild(renderItem(g));
     shown = keys;
     markLast();
+    if (window.__cvEnhance) window.__cvEnhance(list);
     if (window.__cvMedia) window.__cvMedia(list);
     more.hidden = !(s.folded > 0);
     more.textContent = s.expanded ? "Ocultar mensajes anteriores" : (s.folded === 1 ? "Ver 1 mensaje anterior" : "Ver " + s.folded + " mensajes anteriores");
@@ -762,92 +633,25 @@ html[data-md="denso"] .cv-table :is(th,td){padding:5px 8px;font-size:12.5px}
     if (pinned) toBottom();
   }
 
-  // Clean rendered HTML + plain text extraction (strips all copy toolbars).
-  function cleanClone(root) {
-    const clone = root.cloneNode(true);
-    clone.querySelectorAll(".cv-code-head,.cv-tbl-head,.cv-blk-bar").forEach((h) => h.remove());
-    return clone;
-  }
   function exportOf(body) {
-    const clone = cleanClone(body);
-    return { plain: clone.innerText.trim() || body.innerText.trim(), html: clone.innerHTML };
+    if (window.__cvCleanPlainText && window.__cvCleanCloneHtml) {
+      return { plain: window.__cvCleanPlainText(body), html: window.__cvCleanCloneHtml(body) };
+    }
+    return { plain: body.innerText.trim(), html: body.innerHTML };
   }
   function flashAct(b) {
     b.classList.add("ok");
     clearTimeout(b._t);
     b._t = setTimeout(() => b.classList.remove("ok"), 1400);
   }
-  function flashBlk(b, label) {
-    if (!b.dataset.origHtml) b.dataset.origHtml = b.innerHTML;
-    b.classList.add("ok");
-    b.textContent = label;
-    clearTimeout(b._t);
-    b._t = setTimeout(() => {
-      b.classList.remove("ok");
-      if (b.dataset.origHtml) b.innerHTML = b.dataset.origHtml;
-    }, 1400);
-  }
 
   list.addEventListener("click", (e) => {
+    if (e.target.closest("[data-cv-copy-href],[data-cv-wrap],[data-cv-blk-copy],a.cv-file-link,a.cv-img[data-lightbox-src]")) return;
     const link = e.target.closest("a[href]");
     if (link) { e.preventDefault(); post({ type: "open", url: link.getAttribute("href") }); return; }
     const b = e.target.closest("[data-cv-act]");
     if (!b) return;
     const act = b.dataset.cvAct;
-
-    if (act === "copy-blk") {
-      const fmt = b.dataset.fmt || "rendered";
-      const blk = b.dataset.blk || "";
-      if (blk === "quote") {
-        const wrap = b.closest(".cv-blk-wrap");
-        const bq = wrap && wrap.querySelector("blockquote");
-        if (!bq) return;
-        if (fmt === "markdown") {
-          post({ type: "copy", mode: "markdown", plain: nodeToMarkdown(bq) });
-          flashBlk(b, "MD copiado");
-        } else {
-          const c = cleanClone(bq);
-          post({ type: "copy", mode: "rendered", plain: bq.innerText.trim(), html: c.outerHTML });
-          flashBlk(b, "Copiado");
-        }
-        return;
-      }
-      if (blk === "code") {
-        const codeBox = b.closest(".cv-code");
-        const pre = codeBox && codeBox.querySelector("pre");
-        if (!codeBox || !pre) return;
-        if (fmt === "markdown") {
-          post({ type: "copy", mode: "markdown", plain: codeToMd(codeBox) });
-          flashBlk(b, "MD copiado");
-        } else {
-          const plain = pre.innerText.replace(/\n$/, "");
-          post({ type: "copy", mode: "rendered", plain, html: pre.outerHTML });
-          flashBlk(b, "Copiado");
-        }
-        return;
-      }
-      if (blk === "table") {
-        const tblBox = b.closest(".cv-table");
-        const tbl = tblBox && tblBox.querySelector("table");
-        if (!tbl) return;
-        if (fmt === "markdown") {
-          post({ type: "copy", mode: "markdown", plain: tableToMd(tbl) });
-          flashBlk(b, "MD copiado");
-        } else {
-          post({ type: "copy", mode: "rendered", plain: tableToRenderedText(tbl), html: tbl.outerHTML });
-          flashBlk(b, "Copiado");
-        }
-        return;
-      }
-      return;
-    }
-
-    if (act === "copy-code") {
-      const pre = b.closest(".cv-code").querySelector("pre");
-      post({ type: "copy", mode: "rendered", plain: pre.innerText.replace(/\n$/, ""), html: pre.outerHTML });
-      flashAct(b);
-      return;
-    }
 
     const msg = b.closest(".cv-ai,.cv-me");
     const body = msg && msg.querySelector(".cv-body");
@@ -855,10 +659,6 @@ html[data-md="denso"] .cv-table :is(th,td){padding:5px 8px;font-size:12.5px}
     if (act === "copy") {
       const x = exportOf(body);
       post({ type: "copy", mode: "rendered", plain: x.plain, html: x.html });
-      flashAct(b);
-    } else if (act === "copy-md") {
-      const md = (!msg.classList.contains("edited") && msg.dataset.raw) ? msg.dataset.raw : nodeToMarkdown(body);
-      post({ type: "copy", mode: "markdown", plain: md });
       flashAct(b);
     } else if (act === "read") {
       if (window.__cvSpeech) __cvSpeech.toggle(b, body);
@@ -978,6 +778,7 @@ html[data-md="denso"] .cv-table :is(th,td){padding:5px 8px;font-size:12.5px}
     ask: setAsk,
     busy: setBusy,
     queue: setQueue,
+    assetBase(url) { window.__cvAssetBase = typeof url === "string" ? url : ""; },
     mdStyle(style) { applyMdStyle(style, false); },
     theme(vars) { for (const [k, v] of Object.entries(vars)) if (v) document.documentElement.style.setProperty("--" + k, v); },
     files(list) {

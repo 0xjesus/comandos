@@ -305,24 +305,49 @@ mod web {
         }
         if truthy(&global("ONLY_PANEL")) {
             classes(&body, "only-panel", true);
-            later(
-                function(|_| {
-                    let only = string(&global("ONLY_PANEL"));
-                    if only == "appearance" {
-                        classes(&query(&doc(), "#settings"), "open", true);
-                        exported(
+            let only = string(&global("ONLY_PANEL"));
+            if only == "appearance" {
+                let settings = query(&doc(), "#settings");
+                let _ = exported(
+                    "activateMtab",
+                    &[query(&doc(), "#settings .modal-panel"), "appearance".into()],
+                );
+                classes(&settings, "open", true);
+                let _ = exported("renderThemeGallery", &[]);
+                let _ = exported("renderButtonStyleGallery", &[]);
+                let req = from_json(&json!({"panel": "settings", "tab": "appearance"}))?;
+                let _ = exported("openCenterPanel", &[req]);
+            } else if only == "settings" {
+                let tab = query_arg("tab")
+                    .ok()
+                    .and_then(|v| v.as_string())
+                    .filter(|s| !s.is_empty());
+                let req = match tab {
+                    Some(t) => from_json(&json!({"panel": "settings", "tab": t}))?,
+                    None => from_json(&json!({"panel": "settings"}))?,
+                };
+                if let Some(t) = get(&req, "tab").as_string().filter(|s| !s.is_empty()) {
+                    let _ = exported(
+                        "activateMtab",
+                        &[query(&doc(), "#settings .modal-panel"), t.into()],
+                    );
+                }
+                classes(&query(&doc(), "#settings"), "open", true);
+                let _ = exported("openCenterPanel", &[req]);
+            } else if truthy(&global("CENTER_REQ")) {
+                let req = global("CENTER_REQ");
+                if string(&get(&req, "panel")) == "settings" {
+                    let tab = get(&req, "tab");
+                    if truthy(&tab) {
+                        let _ = exported(
                             "activateMtab",
-                            &[query(&doc(), "#settings .modal-panel"), "appearance".into()],
-                        )?;
-                        exported("renderThemeGallery", &[])?;
-                        exported("renderButtonStyleGallery", &[])?;
-                    } else if truthy(&global("CENTER_REQ")) {
-                        exported("openCenterPanel", &[global("CENTER_REQ")])?;
+                            &[query(&doc(), "#settings .modal-panel"), tab],
+                        );
                     }
-                    Ok(JsValue::UNDEFINED)
-                }),
-                300.0,
-            );
+                    classes(&query(&doc(), "#settings"), "open", true);
+                }
+                let _ = exported("openCenterPanel", &[req]);
+            }
         }
         Ok(())
     }

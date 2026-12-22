@@ -57,6 +57,8 @@ pub enum ContextGuardRoute {
     HubApprovalRequest,
     HubApprovalStatus,
     HubApprovalDecide,
+    SystemHealth,
+    RunDoctor,
 }
 
 pub const ROUTES: &[Entry] = &[
@@ -104,6 +106,16 @@ pub const ROUTES: &[Entry] = &[
         verb: Verb::Post,
         key: Key::Path("/api/hub/approval-decide"),
         route: NativeRoute::ContextGuard(ContextGuardRoute::HubApprovalDecide),
+    },
+    Entry {
+        verb: Verb::Get,
+        key: Key::Path("/api/system-health"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::SystemHealth),
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/system-health/run-doctor"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::RunDoctor),
     },
 ];
 
@@ -1610,7 +1622,45 @@ pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Re
         ContextGuardRoute::HubApprovalRequest => hub_approval_request(native, request).await,
         ContextGuardRoute::HubApprovalStatus => hub_approval_status(request).await,
         ContextGuardRoute::HubApprovalDecide => hub_approval_decide(request).await,
+        ContextGuardRoute::SystemHealth => super::system_health::get_health().await,
+        ContextGuardRoute::RunDoctor => super::system_health::run_doctor().await,
     }
+}
+
+pub(super) fn sleep_guard_enabled_pub() -> bool {
+    sleep_guard_enabled()
+}
+
+static HUB_APPROVAL_HISTORY: LazyLock<Mutex<Vec<Value>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn push_hub_history(entry: Value) {
+    let mut ring = HUB_APPROVAL_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    ring.insert(0, entry);
+    ring.truncate(30);
+}
+
+pub(super) fn hub_approvals_snapshot() -> Value {
+    let now = now_epoch_secs();
+    let pending: Vec<Value> = {
+        let mut map = HUB_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+        prune_expired_approvals(&mut map, now);
+        map.values()
+            .map(|v| {
+                json!({
+                    "id": v.id,
+                    "server": v.server,
+                    "tool": v.tool,
+                    "status": v.status,
+                    "expiresAtSecs": v.expires_at_secs,
+                })
+            })
+            .collect()
+    };
+    let history = HUB_APPROVAL_HISTORY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    json!({ "pending": pending, "history": history })
 }
 
 #[derive(Debug, Clone)]
@@ -1829,6 +1879,13 @@ async fn hub_approval_decide(request: &Request) -> Answer {
     } else {
         "denied".into()
     };
+    push_hub_history(json!({
+        "id": entry.id,
+        "server": entry.server,
+        "tool": entry.tool,
+        "status": entry.status,
+        "decidedAtSecs": now,
+    }));
     reply(
         StatusCode::OK,
         &json!({

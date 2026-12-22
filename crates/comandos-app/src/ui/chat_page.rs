@@ -12,9 +12,11 @@ use webkit2gtk::{
 use gtk::prelude::*;
 
 pub const DOCUMENT: &str = include_str!("chat_page.html");
-/// Draws Mermaid diagrams and PDF previews in the messages (shared with the web chat).
-/// Its two libraries load from cdnjs only when needed, pinned with SRI.
+/// Draws KaTeX math, Mermaid diagrams, PDF previews and lightbox zoom (shared with the web chat).
+/// Loads offline from `/assets/chat-vendor/...` first, with SRI-pinned cdnjs fallback.
 pub const MEDIA: &str = include_str!("../../../comandos-web-view/src/chat_media.js");
+/// Unified per-block Copy/MD, file/web link copy, wrap toggle, and streaming morpher (shared with Web).
+pub const ENHANCE: &str = include_str!("../../../comandos-web-view/src/chat_enhance.js");
 /// «Leer» on an answer (shared with the web chat): asks the app for the audio.
 pub const SPEECH: &str = include_str!("../../../comandos-web-view/src/chat_speech.js");
 /// Dictation in the box (shared with the web chat): the page records, the app asks
@@ -51,6 +53,13 @@ pub fn view(on_message: impl Fn(Value) + 'static) -> webkit2gtk::WebView {
     let content = webkit2gtk::UserContentManager::new();
     content.add_script(&webkit2gtk::UserScript::new(
         MEDIA,
+        webkit2gtk::UserContentInjectedFrames::TopFrame,
+        webkit2gtk::UserScriptInjectionTime::End,
+        &[],
+        &[],
+    ));
+    content.add_script(&webkit2gtk::UserScript::new(
+        ENHANCE,
         webkit2gtk::UserContentInjectedFrames::TopFrame,
         webkit2gtk::UserScriptInjectionTime::End,
         &[],
@@ -126,14 +135,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn media_libraries_load_only_from_cdnjs_pinned_with_integrity() {
+    fn media_libraries_load_offline_first_with_sri_cdnjs_fallback() {
+        assert!(MEDIA.contains("/assets/chat-vendor/katex.min.js"));
+        assert!(MEDIA.contains("/assets/chat-vendor/mermaid.min.js"));
+        assert!(MEDIA.contains("/assets/chat-vendor/pdf.min.js"));
         let urls: Vec<&str> = MEDIA.match_indices("https://").map(|(i, _)| &MEDIA[i..]).collect();
         assert!(!urls.is_empty());
         for u in urls {
             assert!(u.starts_with("https://cdnjs.cloudflare.com/ajax/libs/"), "{}", &u[..60.min(u.len())]);
         }
-        assert_eq!(MEDIA.matches("\"sha384-").count(), 3, "every library and the worker carry their hash");
+        assert!(MEDIA.matches("\"sha384-").count() >= 4, "every remote library and worker carry their hash");
         assert!(MEDIA.contains("securityLevel: \"strict\""));
+        assert!(ENHANCE.contains("__cvEnhance") && ENHANCE.contains("__cvMorphMessage"));
     }
 
     #[test]
@@ -162,10 +175,9 @@ mod tests {
             "data-md-pick=\"terminal\"",
             "data-md-pick=\"tarjetas\"",
             "data-md-pick=\"denso\"",
-            "mode: \"markdown\"",
-            "mode: \"rendered\"",
-            "nodeToMarkdown",
-            "MD copiado",
+            "__cvEnhance",
+            "__cvCopyCallback",
+            "__cvOpenFileCallback",
         ] {
             assert!(DOCUMENT.contains(hook), "{hook}");
         }

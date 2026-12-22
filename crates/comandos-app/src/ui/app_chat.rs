@@ -217,9 +217,35 @@ fn copy_to_clipboard(plain: &str, html: Option<&str>) {
     clipboard.store();
 }
 
+fn open_local_file(raw: &str) {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return;
+    }
+    let path = if let Some(rest) = raw.strip_prefix("file://") {
+        std::path::PathBuf::from(rest.strip_prefix("localhost").unwrap_or(rest))
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(rest))
+            .unwrap_or_else(|| std::path::PathBuf::from(raw))
+    } else {
+        std::path::PathBuf::from(raw)
+    };
+    if let Ok(canon) = std::fs::canonicalize(&path) {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&canon)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 fn open_url(url: &str) {
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
         let _ = gtk::show_uri_on_window(None::<&gtk::Window>, url, gtk::current_event_time());
+    } else if url.starts_with("file://") || url.starts_with('/') || url.starts_with("~/") {
+        open_local_file(url);
     }
 }
 
@@ -441,6 +467,9 @@ impl App {
         match message["type"].as_str().unwrap_or("") {
             "ready" => {
                 self.chat.ready.set(true);
+                if let Some(base) = self.cfg.dash_url() {
+                    self.chat_js("assetBase", &json!(base));
+                }
                 let theme = chat_page::theme_vars(self.applied_theme.borrow().as_ref());
                 self.chat_js("theme", &theme);
                 self.chat_js("mdStyle", &json!(load_md_style()));
@@ -502,6 +531,7 @@ impl App {
                 }
             }
             "open" => open_url(message["url"].as_str().unwrap_or("")),
+            "open-file" => open_local_file(message["path"].as_str().unwrap_or("")),
             "attach" => self.chat_attach(),
             // Dictation: the server transcribes the page's recording with Whisper.
             "stt" => {

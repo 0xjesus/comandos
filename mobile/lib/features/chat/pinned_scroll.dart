@@ -53,7 +53,10 @@ class _PinnedPosition extends ScrollPositionWithSingleContext {
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
     if (hasPixels) {
       final double? target = _owner._target(minScrollExtent, maxScrollExtent);
-      if (target != null && (target - pixels).abs() > 0.01) correctPixels(target);
+      if (target != null && (target - pixels).abs() > 0.01) {
+        correctPixels(target);
+        return false;
+      }
     }
     return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
   }

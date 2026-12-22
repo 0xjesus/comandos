@@ -47,7 +47,11 @@ impl App {
                     .filter(|a| !a.closed.load(Ordering::Acquire) && a.writable())
                 {
                     match key {
-                        "settings" => app.dashboard_click("btn-settings"),
+                        "settings" => {
+                            if app.open_settings_window().is_err() {
+                                app.dashboard_click("btn-settings");
+                            }
+                        }
                         _ => {
                             if let Err(error) = app
                                 .handlers

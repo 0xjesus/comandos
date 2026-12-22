@@ -918,10 +918,37 @@ impl Chat {
             };
             let _ = set(&list, "innerHTML", &html.into());
         } else {
-            for i in (keep..count).rev() {
+            let mut start_append = keep;
+            // Streaming morph: if the trailing rendered message updated in-place,
+            // morph its `.cv-body` block by block so Mermaid SVGs, KaTeX, horizontal scroll
+            // and text selection survive with zero flicker.
+            if keep < count
+                && keep < slice.len()
+                && let Some((_, new_html)) = slice.get(keep)
+            {
+                let existing = get(&children, &keep.to_string());
+                if truthy(&existing)
+                    && invoke(&global("__cvMorphMessage"), &[existing, new_html.clone().into()])
+                        .is_ok_and(|v| truthy(&v))
+                {
+                    start_append = keep + 1;
+                }
+            }
+            for i in (start_append..count).rev() {
                 let _ = call(&get(&children, &i.to_string()), "remove", &[]);
             }
-            let _ = call(&list, "insertAdjacentHTML", &["beforeend".into(), slice[keep..].iter().map(|(_, h)| h.as_str()).collect::<String>().into()]);
+            if let Some(tail) = slice.get(start_append..)
+                && !tail.is_empty()
+            {
+                let _ = call(
+                    &list,
+                    "insertAdjacentHTML",
+                    &[
+                        "beforeend".into(),
+                        tail.iter().map(|(_, h)| h.as_str()).collect::<String>().into(),
+                    ],
+                );
+            }
         }
         // Diagrams, PDF previews (`chat_media.js`) and 1D per-block Copy/MD + tool collapse (`chat_enhance.js`).
         let _ = invoke(&global("__cvMedia"), &[list.clone()]);

@@ -365,6 +365,24 @@ class NativeBridge :
                     }
                 }
             }
+            "openUrl" -> {
+                val raw = call.argument<String>("url")?.trim().orEmpty()
+                val lower = raw.lowercase()
+                val allowed = lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:")
+                if (!allowed || raw.any { it.isISOControl() }) {
+                    result.success(false)
+                } else {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(raw)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+            }
             "openSettings" -> {
                 val notif = call.argument<Boolean>("notifications") ?: false
                 val intent = if (notif) {

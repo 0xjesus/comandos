@@ -141,6 +141,9 @@ pub const API_GET: &[&str] = &[
     "/credits/openrouter",
     // Feed de respuestas y permisos del Modo auto del teléfono (`/replies`).
     "/replies",
+    // Endpoints nativos `/api/...` (salud, aprobaciones MCP) y media local de chat.
+    "/api/",
+    "/chat/media",
     // La llave de la voz de la app de Android: nunca sin token desde fuera.
     "/voice/",
 ];

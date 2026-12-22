@@ -247,6 +247,10 @@ class NativeChannel implements NotificationPlatform {
   /// Drops the take (its file is deleted); it completes as cancelled.
   Future<void> cancelTake() => _call<void>('takeCancel');
 
+  /// Opens an `http(s)://` or `mailto:` URL in Android's browser / mail app via `Intent.ACTION_VIEW`.
+  Future<bool> openUrl(String url) async =>
+      await _call<bool>('openUrl', <String, Object?>{'url': url}) ?? false;
+
   /// Asks for the car's microphone over Bluetooth (Android 12+).
   Future<bool> requestBluetooth() async => await _call<bool>('requestBluetooth') ?? false;
 

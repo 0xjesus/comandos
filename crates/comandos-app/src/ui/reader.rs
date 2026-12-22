@@ -27,7 +27,7 @@ pub fn message_owned(current: &str, owned: &str, base: &str, kind: &str) -> bool
     // icon editor (`appearance`): its X has to reach the app in both.
     let panels: &[&str] = match kind {
         "reader" => &["news"],
-        super::modals::CENTER => &["chains", "appearance"],
+        super::modals::CENTER => &["chains", "appearance", "settings"],
         _ => return false,
     };
     let root = base.trim_end_matches('/');

@@ -11,18 +11,33 @@ use http::StatusCode;
 use comandos_core::chat_markdown::{escape, to_html};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque, hash_map::DefaultHasher},
     fs::File,
+    hash::{Hash, Hasher},
     io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
-pub const ROUTES: &[Entry] = &[Entry {
-    verb: Verb::Post,
-    key: Key::Path("/chat/transcript"),
-    route: NativeRoute::Chat,
-}];
+pub const ROUTES: &[Entry] = &[
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/chat/transcript"),
+        route: NativeRoute::Chat,
+    },
+    Entry {
+        verb: Verb::Get,
+        key: Key::Path("/chat/media"),
+        route: NativeRoute::ChatMedia,
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/chat/open-file"),
+        route: NativeRoute::ChatOpenFile,
+    },
+];
 const TAIL: u64 = 1536 * 1024;
 /// A screenshot or a pasted image is one record of a megabyte or more, so a few of
 /// them fill [`TAIL`] and the chat showed one answer for as long as the agent kept
@@ -281,12 +296,45 @@ fn recent(path: &str) -> Vec<(&'static str, String)> {
     }
 }
 
+const BUBBLE_CACHE_CAP: usize = 512;
+const MAX_MEDIA_BYTES: u64 = 25 * 1024 * 1024;
+
+struct BubbleCache {
+    map: HashMap<(u64, u8, usize), String>,
+    order: VecDeque<(u64, u8, usize)>,
+}
+
+fn bubble_cache() -> &'static Mutex<BubbleCache> {
+    static CACHE: OnceLock<Mutex<BubbleCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(BubbleCache {
+            map: HashMap::with_capacity(BUBBLE_CACHE_CAP),
+            order: VecDeque::with_capacity(BUBBLE_CACHE_CAP),
+        })
+    })
+}
+
+fn bubble_cache_key(role: &str, text: &str) -> (u64, u8, usize) {
+    let mut h = DefaultHasher::new();
+    role.hash(&mut h);
+    text.hash(&mut h);
+    let r = role.as_bytes().first().copied().unwrap_or(0);
+    (h.finish(), r, text.len())
+}
+
 /// One message as the phone draws it. Agent answers and prompts carry their markdown as
 /// HTML in `.cv-body` and big buttons below (labels come from the CSS, so copying the
 /// bubble's text never picks them up); tool calls are slim lines.
+/// Cached in a bounded LRU so unchanged messages cost 0 µs per poll.
 pub fn bubble(role: &str, text: &str) -> String {
+    let key = bubble_cache_key(role, text);
+    if let Ok(guard) = bubble_cache().lock()
+        && let Some(hit) = guard.map.get(&key)
+    {
+        return hit.clone();
+    }
     const COPY: &str = "<button type=\"button\" class=\"cv-act\" data-cv-act=\"copy\" aria-label=\"Copiar\"></button>";
-    match role {
+    let rendered = match role {
         "a" => format!(
             "<div class=\"cv-ai\"><div class=\"cv-body\">{}</div><div class=\"cv-acts\" contenteditable=\"false\">{COPY}<button type=\"button\" class=\"cv-act\" data-cv-act=\"read\" aria-label=\"Leer en voz alta\"></button><button type=\"button\" class=\"cv-act\" data-cv-act=\"edit\" aria-label=\"Editar para copiar\"></button><button type=\"button\" class=\"cv-act\" data-cv-act=\"done\" aria-label=\"Listo\"></button><button type=\"button\" class=\"cv-act\" data-cv-act=\"undo\" aria-label=\"Deshacer cambios\"></button></div></div>",
             to_html(text)
@@ -296,7 +344,19 @@ pub fn bubble(role: &str, text: &str) -> String {
             let lines: String = text.lines().map(|l| format!("<span>{}</span>", escape(l))).collect();
             format!("<div class=\"cv-tool\">{lines}</div>")
         }
+    };
+    if let Ok(mut guard) = bubble_cache().lock() {
+        if guard.map.len() >= BUBBLE_CACHE_CAP
+            && let Some(oldest) = guard.order.pop_front()
+        {
+            guard.map.remove(&oldest);
+        }
+        if !guard.map.contains_key(&key) {
+            guard.order.push_back(key);
+        }
+        guard.map.insert(key, rendered.clone());
     }
+    rendered
 }
 
 /// The choice an agent is waiting on, read from its screen (`ask.rs`): what every
@@ -504,6 +564,138 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         result["ask"] = ask(&screen.stdout).unwrap_or(Value::Null);
     }
     reply(StatusCode::OK, &result)
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(val) = u8::from_str_radix(hex, 16)
+            {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn media_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        "bmp" => Some("image/bmp"),
+        "pdf" => Some("application/pdf"),
+        _ => None,
+    }
+}
+
+/// `GET /chat/media?path=/abs/path/image.png`: authenticated local image/PDF preview for chat.
+pub async fn media_answer(request: &Request) -> Answer {
+    let raw = request
+        .target
+        .split_once('?')
+        .and_then(|(_, q)| {
+            q.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                (k == "path").then(|| percent_decode(v))
+            })
+        })
+        .unwrap_or_default();
+    if raw.is_empty() || raw.contains('\0') {
+        return error(StatusCode::BAD_REQUEST, "path requerido");
+    }
+    let path = expand_home(&raw);
+    if !path.is_absolute() {
+        return error(StatusCode::BAD_REQUEST, "ruta absoluta requerida");
+    }
+    let Some(mime) = media_mime(&path) else {
+        return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "tipo de archivo no permitido");
+    };
+    let Ok(canon) = std::fs::canonicalize(&path) else {
+        return error(StatusCode::NOT_FOUND, "archivo no encontrado");
+    };
+    let Ok(meta) = std::fs::metadata(&canon) else {
+        return error(StatusCode::NOT_FOUND, "archivo no encontrado");
+    };
+    if !meta.is_file() || meta.len() > MAX_MEDIA_BYTES {
+        return error(StatusCode::BAD_REQUEST, "archivo inválido o demasiado grande");
+    }
+    let Ok(bytes) = tokio::fs::read(&canon).await else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "no se pudo leer el archivo");
+    };
+    let mut r = crate::Reply::bytes(StatusCode::OK, mime, bytes);
+    r.headers.insert(
+        http::header::X_CONTENT_TYPE_OPTIONS,
+        http::HeaderValue::from_static("nosniff"),
+    );
+    r.headers.insert(
+        http::header::CACHE_CONTROL,
+        http::HeaderValue::from_static("private, max-age=300"),
+    );
+    Ok(r)
+}
+
+/// `POST /chat/open-file`: opens a referenced local file on the desktop with `xdg-open`.
+pub async fn open_file_answer(request: &Request) -> Answer {
+    let data = super::light::data(request)?;
+    let raw = data
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if raw.is_empty() || raw.contains('\0') {
+        return error(StatusCode::BAD_REQUEST, "path requerido");
+    }
+    let mut candidate = expand_home(raw);
+    if !candidate.is_absolute()
+        && let Ok(cwd) = std::env::current_dir()
+    {
+        candidate = cwd.join(&candidate);
+    }
+    let Ok(canon) = std::fs::canonicalize(&candidate) else {
+        return reply(StatusCode::OK, &json!({"ok": false, "error": "archivo no encontrado"}));
+    };
+    let spawned = Command::new("xdg-open")
+        .arg(&canon)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(_) => reply(
+            StatusCode::OK,
+            &json!({"ok": true, "opened": canon.display().to_string()}),
+        ),
+        Err(e) => reply(
+            StatusCode::OK,
+            &json!({"ok": false, "error": e.to_string()}),
+        ),
+    }
 }
 
 #[cfg(test)]

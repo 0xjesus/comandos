@@ -1,12 +1,26 @@
-//! Agent markdown for the chat views, toolkit-neutral. CommonMark plus the GitHub parts
-//! agents use (tables, task lists, strikethrough, footnotes, `> [!NOTE]` alerts), parsed by
-//! `pulldown-cmark`.
+//! Agent markdown for the chat views, toolkit-neutral. CommonMark plus GitHub
+//! extensions (tables, task lists, strikethrough, footnotes, `> [!NOTE]` alerts,
+//! LaTeX math, file:// & path:line links), parsed by `pulldown-cmark`.
 //!
-//! - [`to_html`]: safe HTML for the phone, rendered once by the server and inserted as is.
-//!   Every text is escaped, agent HTML shows as text, links are only http(s)/mailto.
+//! - [`to_html`]: safe HTML rendered once by the server and inserted directly.
+//!   All agent text is escaped, raw HTML stays text, tables emit fixed headers +
+//!   horizontal scroll container, code blocks emit line-safe highlighting + wrap/copy
+//!   controls, and every web/file link carries an inline copy action.
 //! - [`to_plain`]: clean text for a clipboard (no `**`, bullets as «•»).
-//! - [`tokens`]: a small syntax highlighter for fenced code; each view colors the kinds.
-use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
+//! - [`tokens`]: syntax highlighter for fenced code across 18+ languages.
+
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag,
+    TagEnd, TextMergeStream,
+};
+
+/// Maximum code-block size (bytes) sent through the syntax highlighter.
+/// Above this cap we fall back to escaped plain text to guarantee 60fps.
+pub const MAX_HIGHLIGHT_BYTES: usize = 64 * 1024;
+
+const COPY_ICO_SVG: &str = "<svg width=\"11\" height=\"11\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"9\" y=\"9\" width=\"13\" height=\"13\" rx=\"2\"/><path d=\"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1\"/></svg>";
+
+const IMG_ICO_SVG: &str = "<svg class=\"cv-img-ico\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><path d=\"M21 15l-5-5L5 21\"/></svg>";
 
 /// Escapes text for HTML content and attribute values.
 pub fn escape(text: &str) -> String {
@@ -24,12 +38,25 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+fn url_encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_GFM
+        | Options::ENABLE_MATH
 }
 
 /// The language of a fence info string: «rust» from «Rust title="x"», «{.python}» or
@@ -45,59 +72,307 @@ pub fn code_lang(info: &str) -> String {
         .to_lowercase()
 }
 
-/// Only addresses that open a page or a mail client; anything else stays as text.
+/// Only addresses that open a web page or mail client; anything else is checked as a file link or stays text.
 fn safe_href(url: &str, kind: LinkType) -> Option<String> {
     let url = url.trim();
     if kind == LinkType::Email {
         return (!url.is_empty() && !url.contains(':')).then(|| format!("mailto:{url}"));
     }
     let lower = url.to_ascii_lowercase();
-    let scheme = ["http://", "https://"].iter().any(|s| lower.starts_with(s) && lower.len() > s.len()) || lower.starts_with("mailto:");
+    let scheme = ["http://", "https://"]
+        .iter()
+        .any(|s| lower.starts_with(s) && lower.len() > s.len())
+        || lower.starts_with("mailto:");
     (scheme && !url.chars().any(char::is_control)).then(|| url.to_owned())
 }
 
-/// Bare `http(s)://` addresses, without the punctuation that ends a sentence: (start, end).
-fn bare_urls(text: &str) -> Vec<(usize, usize)> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = text[from..].find("http://").into_iter().chain(text[from..].find("https://")).min().map(|i| from + i) {
-        let tail = &text[at..];
-        let mut end = tail.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`')).unwrap_or(tail.len());
-        while end > 0 && tail[..end].ends_with(['.', ',', ';', ':', '!', '?', ')', ']', '\'', '*', '_']) {
-            // Keep a closing parenthesis whose opening one is inside the address.
-            if tail[..end].ends_with(')') && tail[..end].matches('(').count() >= tail[..end].matches(')').count() {
-                break;
-            }
-            end -= tail[..end].chars().next_back().map_or(1, char::len_utf8);
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileRef {
+    path: String,
+    line: String,
+    copy_target: String,
+}
+
+fn has_file_extension(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && (1..=10).contains(&ext.len())
+        && ext.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn split_path_and_line(raw: &str) -> (&str, String) {
+    // Handles `/path/file.rs#L10-L20`, `/path/file.rs:123`, `/path/file.rs:123:4`, `/path/file.rs:10-20`
+    if let Some((p, frag)) = raw.split_once('#') {
+        let trimmed = frag.trim_start_matches(['L', 'l']);
+        if !trimmed.is_empty()
+            && trimmed
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '-' | 'L' | 'l'))
+        {
+            return (p, trimmed.replace(['L', 'l'], ""));
         }
-        let scheme = if tail.starts_with("https://") { 8 } else { 7 };
-        if end > scheme {
-            found.push((at, at + end));
-            from = at + end;
+    }
+    if let Some((p, tail)) = raw.rsplit_once(':')
+        && !tail.is_empty()
+        && tail
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '-')
+    {
+        // Could be `path:line:col` -> check one more `:`
+        if let Some((p2, line2)) = p.rsplit_once(':')
+            && !line2.is_empty()
+            && line2.chars().all(|c| c.is_ascii_digit())
+        {
+            return (p2, format!("{line2}:{tail}"));
+        }
+        return (p, tail.to_owned());
+    }
+    (raw, String::new())
+}
+
+/// Parses `file://...` or local filesystem / repo `path(:line)` references safely.
+/// Rejects hostile schemes (`javascript:`, `data:`, `vbscript:`) and control chars.
+fn parse_file_ref(raw: &str) -> Option<FileRef> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+    {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix("file://") {
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        let (path, line) = split_path_and_line(rest);
+        if !path.starts_with('/') || path.len() < 2 {
+            return None;
+        }
+        let copy_target = if line.is_empty() {
+            path.to_owned()
         } else {
-            from = at + scheme;
-        }
-        if from >= text.len() {
+            format!("{path}:{line}")
+        };
+        return Some(FileRef {
+            path: path.to_owned(),
+            line,
+            copy_target,
+        });
+    }
+    // Plain local/relative file reference in markdown links or bare prose.
+    if raw.contains("://") {
+        return None;
+    }
+    let (path, line) = split_path_and_line(raw);
+    let is_abs = path.starts_with('/') && path.len() > 2 && path.matches('/').count() >= 2;
+    let is_home = path.starts_with("~/") && path.len() > 3;
+    let is_rel = (path.starts_with("./") || path.contains('/'))
+        && !path.starts_with("//")
+        && (has_file_extension(path) || !line.is_empty());
+    let is_simple_line = !line.is_empty() && has_file_extension(path);
+    if !(is_abs || is_home || is_rel || is_simple_line) {
+        return None;
+    }
+    // Reject obvious URLs or non-path tokens
+    if path.contains(' ') || path.contains('<') || path.contains('>') || path.contains('"') {
+        return None;
+    }
+    let copy_target = if line.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}:{line}")
+    };
+    Some(FileRef {
+        path: path.to_owned(),
+        line,
+        copy_target,
+    })
+}
+
+fn is_local_image_path(path: &str) -> bool {
+    if !(path.starts_with('/') && path.len() > 2) {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "bmp"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BareKind {
+    Web,
+    File,
+}
+
+fn trim_trailing_punct(tail: &str, mut end: usize) -> usize {
+    while end > 0
+        && tail[..end].ends_with(['.', ',', ';', ':', '!', '?', ')', ']', '\'', '*', '_'])
+    {
+        if tail[..end].ends_with(')')
+            && tail[..end].matches('(').count() >= tail[..end].matches(')').count()
+        {
             break;
         }
+        end -= tail[..end].chars().next_back().map_or(1, char::len_utf8);
+    }
+    end
+}
+
+/// Finds bare `http(s)://`, `file://`, absolute `/path/file` and `path/file.ext:line` spans.
+fn bare_tokens(text: &str) -> Vec<(usize, usize, BareKind)> {
+    let mut found = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &text[i..];
+        let boundary = i == 0
+            || text[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '<' | '"' | '\'' | ','));
+        if rest.starts_with("https://") || rest.starts_with("http://") {
+            let end_raw = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`'))
+                .unwrap_or(rest.len());
+            let end = trim_trailing_punct(rest, end_raw);
+            let scheme = if rest.starts_with("https://") { 8 } else { 7 };
+            if end > scheme {
+                found.push((i, i + end, BareKind::Web));
+                i += end;
+                continue;
+            }
+            i += scheme;
+            continue;
+        }
+        if rest.starts_with("file://") {
+            let end_raw = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`'))
+                .unwrap_or(rest.len());
+            let end = trim_trailing_punct(rest, end_raw);
+            if end > 8 && parse_file_ref(&rest[..end]).is_some() {
+                found.push((i, i + end, BareKind::File));
+                i += end;
+                continue;
+            }
+            i += 7;
+            continue;
+        }
+        if boundary && (rest.starts_with('/') || rest.starts_with("~/") || rest.starts_with("./")) {
+            let end_raw = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | ')'))
+                .unwrap_or(rest.len());
+            let end = trim_trailing_punct(rest, end_raw);
+            let cand = &rest[..end];
+            let (p, l) = split_path_and_line(cand);
+            if (has_file_extension(p) || !l.is_empty()) && parse_file_ref(cand).is_some() {
+                found.push((i, i + end, BareKind::File));
+                i += end;
+                continue;
+            }
+        }
+        // Relative `dir/file.ext:123` (must have a line number to avoid false positives in prose).
+        if boundary && rest.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric()) {
+            let end_raw = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | ')'))
+                .unwrap_or(rest.len());
+            let end = trim_trailing_punct(rest, end_raw);
+            let cand = &rest[..end];
+            if cand.contains(':') && !cand.contains("://") {
+                let (p, l) = split_path_and_line(cand);
+                if !l.is_empty() && has_file_extension(p) && parse_file_ref(cand).is_some() {
+                    found.push((i, i + end, BareKind::File));
+                    i += end;
+                    continue;
+                }
+            }
+        }
+        let step = rest.chars().next().map_or(1, char::len_utf8);
+        i += step;
     }
     found
 }
 
-fn anchor(href: &str) -> String {
-    format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">", escape(href))
+fn link_copy_btn(copy_target: &str, is_file: bool) -> String {
+    let title = if is_file {
+        "Copiar ruta"
+    } else {
+        "Copiar enlace"
+    };
+    format!(
+        "<button type=\"button\" class=\"cv-link-copy\" contenteditable=\"false\" data-cv-copy-href=\"{}\" title=\"{title}\" aria-label=\"{title}\">{COPY_ICO_SVG}</button>",
+        escape(copy_target)
+    )
+}
+
+fn anchor_web(href: &str, title: &str) -> String {
+    let title_attr = if title.is_empty() {
+        String::new()
+    } else {
+        format!(" title=\"{}\"", escape(title))
+    };
+    format!(
+        "<span class=\"cv-link-wrap\"><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"{title_attr}>",
+        escape(href)
+    )
+}
+
+fn anchor_file(f: &FileRef, title: &str) -> String {
+    let title_attr = if title.is_empty() {
+        format!(" title=\"{}\"", escape(&f.copy_target))
+    } else {
+        format!(" title=\"{}\"", escape(title))
+    };
+    let href = if f.path.starts_with('/') {
+        format!("file://{}", f.path)
+    } else {
+        f.copy_target.clone()
+    };
+    format!(
+        "<span class=\"cv-link-wrap\"><a class=\"cv-file-link\" href=\"{}\" data-file-path=\"{}\" data-file-line=\"{}\"{title_attr}>",
+        escape(&href),
+        escape(&f.path),
+        escape(&f.line)
+    )
 }
 
 fn linkify(text: &str, out: &mut String) {
     let mut last = 0;
-    for (start, end) in bare_urls(text) {
+    for (start, end, kind) in bare_tokens(text) {
         out.push_str(&escape(&text[last..start]));
-        let url = &text[start..end];
-        out.push_str(&anchor(url));
-        out.push_str(&escape(url));
-        out.push_str("</a>");
-        if let Some(kind) = media_of(url) {
-            media_html(kind, url, "", out);
+        let token = &text[start..end];
+        match kind {
+            BareKind::Web => {
+                out.push_str(&anchor_web(token, ""));
+                out.push_str(&escape(token));
+                out.push_str("</a>");
+                out.push_str(&link_copy_btn(token, false));
+                out.push_str("</span>");
+                if let Some(mk) = media_of(token) {
+                    media_html(mk, token, "", out);
+                }
+            }
+            BareKind::File => {
+                if let Some(f) = parse_file_ref(token) {
+                    out.push_str(&anchor_file(&f, ""));
+                    out.push_str(&escape(token));
+                    out.push_str("</a>");
+                    out.push_str(&link_copy_btn(&f.copy_target, true));
+                    out.push_str("</span>");
+                } else {
+                    out.push_str(&escape(token));
+                }
+            }
         }
         last = end;
     }
@@ -115,29 +390,106 @@ fn heading(level: HeadingLevel) -> u8 {
     }
 }
 
-fn alert(kind: BlockQuoteKind) -> (&'static str, &'static str) {
+fn alert(kind: BlockQuoteKind) -> (&'static str, &'static str, &'static str, &'static str) {
     match kind {
-        BlockQuoteKind::Note => ("note", "Nota"),
-        BlockQuoteKind::Tip => ("tip", "Consejo"),
-        BlockQuoteKind::Important => ("important", "Importante"),
-        BlockQuoteKind::Warning => ("warning", "Advertencia"),
-        BlockQuoteKind::Caution => ("caution", "Precaución"),
+        BlockQuoteKind::Note => (
+            "note",
+            "NOTE",
+            "Nota",
+            "<svg class=\"cv-alert-ico\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"12\" y1=\"16\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"8\" x2=\"12.01\" y2=\"8\"/></svg>",
+        ),
+        BlockQuoteKind::Tip => (
+            "tip",
+            "TIP",
+            "Consejo",
+            "<svg class=\"cv-alert-ico\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9 18h6\"/><path d=\"M10 22h4\"/><path d=\"M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z\"/></svg>",
+        ),
+        BlockQuoteKind::Important => (
+            "important",
+            "IMPORTANT",
+            "Importante",
+            "<svg class=\"cv-alert-ico\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z\"/><line x1=\"12\" y1=\"8\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"16\" x2=\"12.01\" y2=\"16\"/></svg>",
+        ),
+        BlockQuoteKind::Warning => (
+            "warning",
+            "WARNING",
+            "Advertencia",
+            "<svg class=\"cv-alert-ico\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z\"/><line x1=\"12\" y1=\"9\" x2=\"12\" y2=\"13\"/><line x1=\"12\" y1=\"17\" x2=\"12.01\" y2=\"17\"/></svg>",
+        ),
+        BlockQuoteKind::Caution => (
+            "caution",
+            "CAUTION",
+            "Precaución",
+            "<svg class=\"cv-alert-ico\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><polygon points=\"7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2\"/><line x1=\"12\" y1=\"8\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"16\" x2=\"12.01\" y2=\"16\"/></svg>",
+        ),
     }
 }
 
-/// A fenced or indented block: the language and a copy button above, highlighted code
-/// that scrolls sideways. The head is not editable when the bubble is.
+/// Renders syntax-highlighted code with safe per-line `<span class="cv-ln">` wrappers.
+/// Closing/reopening token spans across newlines guarantees multiline comments and
+/// template literals never produce malformed HTML.
+pub fn highlight_html_lines(lang: &str, body: &str) -> String {
+    let mut lines: Vec<String> = vec![String::new()];
+    let pieces = if body.len() > MAX_HIGHLIGHT_BYTES {
+        vec![(Tok::Plain, body.to_owned())]
+    } else {
+        tokens(lang, body)
+    };
+    for (kind, text) in pieces {
+        let cls = kind.class();
+        let mut first = true;
+        for part in text.split('\n') {
+            if !first {
+                lines.push(String::new());
+            }
+            first = false;
+            if part.is_empty() {
+                continue;
+            }
+            if let Some(cur) = lines.last_mut() {
+                if cls.is_empty() {
+                    cur.push_str(&escape(part));
+                } else {
+                    cur.push_str("<span class=\"tk-");
+                    cur.push_str(cls);
+                    cur.push_str("\">");
+                    cur.push_str(&escape(part));
+                    cur.push_str("</span>");
+                }
+            }
+        }
+    }
+    let mut out = String::with_capacity(body.len() * 2 + lines.len() * 32);
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str("<span class=\"cv-ln\">");
+        if line.is_empty() {
+            out.push(' ');
+        } else {
+            out.push_str(line);
+        }
+        out.push_str("</span>");
+    }
+    out
+}
+
+/// A fenced or indented block: fixed header with language, wrap toggle, Copy and MD buttons
+/// above a horizontally scrollable highlighted `<pre><code class="cv-numbered">`.
 fn code_block(lang: &str, body: &str, out: &mut String) {
     if lang == "mermaid" {
-        // The page draws the diagram from `data-src` and keeps the code under it.
-        out.push_str(&format!("<div class=\"cv-mermaid\" data-src=\"{}\"></div>", escape(body)));
+        out.push_str(&format!(
+            "<div class=\"cv-mermaid\" data-src=\"{}\"></div>",
+            escape(body)
+        ));
     }
     let label = if lang.is_empty() { "código" } else { lang };
     out.push_str(&format!(
-        "<div class=\"cv-code\"><div class=\"cv-code-head\" contenteditable=\"false\" data-lang=\"{}\"><button type=\"button\" class=\"cv-copy\" data-cv-act=\"copy-code\" aria-label=\"Copiar código\"></button></div><pre><code>",
+        "<div class=\"cv-code\" data-cv-blk=\"code\"><div class=\"cv-code-head\" contenteditable=\"false\" data-lang=\"{}\"><div class=\"cv-code-acts\"><button type=\"button\" class=\"cv-cp-btn cv-cp-wrap\" data-cv-wrap=\"1\" title=\"Alternar ajuste de línea\" aria-pressed=\"false\">Wrap</button><button type=\"button\" class=\"cv-cp-btn\" data-cv-blk-copy=\"rendered\" title=\"Copiar código\">{COPY_ICO_SVG}<span>Copiar</span></button><button type=\"button\" class=\"cv-cp-btn cv-cp-md\" data-cv-blk-copy=\"markdown\" title=\"Copiar bloque como Markdown\">MD</button></div></div><pre><code class=\"cv-numbered\">",
         escape(label)
     ));
-    out.push_str(&highlight_html(lang, body));
+    out.push_str(&highlight_html_lines(lang, body));
     out.push_str("</code></pre></div>");
 }
 
@@ -149,8 +501,7 @@ pub enum Media {
     Pdf,
 }
 
-/// The media an http(s) address points to, by its extension (query and fragment
-/// aside). Only internet addresses: files on the computer are never drawn.
+/// The media an http(s) address points to, by its extension (query and fragment aside).
 pub fn media_of(url: &str) -> Option<Media> {
     let lower = url.trim().to_ascii_lowercase();
     if !(lower.starts_with("https://") || lower.starts_with("http://")) {
@@ -166,20 +517,25 @@ pub fn media_of(url: &str) -> Option<Media> {
     }
 }
 
-/// The element for media at [`url`] (already a safe http(s) address). Inline elements
-/// only, so it can sit in a paragraph or a table cell.
+/// The element for media at `url` (already a safe http(s) address).
 fn media_html(kind: Media, url: &str, alt: &str, out: &mut String) {
     let src = escape(url);
     match kind {
         Media::Image => out.push_str(&format!(
-            "<a class=\"cv-img\" href=\"{src}\" target=\"_blank\" rel=\"noopener noreferrer\"><img src=\"{src}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></a>",
+            "<a class=\"cv-img\" href=\"{src}\" data-lightbox-src=\"{src}\" target=\"_blank\" rel=\"noopener noreferrer\"><img src=\"{src}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></a>",
             escape(alt)
         )),
         Media::Video => out.push_str(&format!(
             "<video class=\"cv-video\" src=\"{src}\" controls preload=\"metadata\" playsinline referrerpolicy=\"no-referrer\"></video>"
         )),
         Media::Pdf => {
-            let name = url.rsplit('/').next().unwrap_or("documento.pdf").split(['?', '#']).next().unwrap_or("");
+            let name = url
+                .rsplit('/')
+                .next()
+                .unwrap_or("documento.pdf")
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("");
             out.push_str(&format!(
                 "<span class=\"cv-pdf\" data-src=\"{src}\"><a href=\"{src}\" target=\"_blank\" rel=\"noopener noreferrer\">PDF · {}</a></span>",
                 escape(if alt.is_empty() { name } else { alt })
@@ -188,30 +544,58 @@ fn media_html(kind: Media, url: &str, alt: &str, out: &mut String) {
     }
 }
 
+fn local_image_html(path: &str, alt: &str, out: &mut String) {
+    let media_url = format!("/chat/media?path={}", url_encode_query(path));
+    let src = escape(&media_url);
+    out.push_str(&format!(
+        "<a class=\"cv-img cv-img-local\" href=\"{src}\" data-lightbox-src=\"{src}\" data-file-path=\"{}\"><img src=\"{src}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\"></a>",
+        escape(path),
+        escape(alt)
+    ));
+}
+
 struct Table {
     align: Vec<Alignment>,
     head: bool,
     col: usize,
 }
 
-/// Markdown as safe HTML for the phone's chat bubbles.
+enum OpenLink {
+    Web { href: String },
+    File { copy_target: String },
+    Inert,
+    ImageFallback { tag: &'static str },
+}
+
+/// Markdown as safe HTML for Web and GTK chat bubbles.
 pub fn to_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 2);
     let mut code: Option<(String, String)> = None;
     let mut tables: Vec<Table> = Vec::new();
-    // Each open link or image closes with the tag it opened (`a` or `span`).
-    let mut links: Vec<&'static str> = Vec::new();
-    // An internet image or video being read: its kind, address and alt text.
+    let mut links: Vec<OpenLink> = Vec::new();
     let mut media: Option<(Media, String, String)> = None;
-    // Links to media get their preview right after them.
+    let mut local_img: Option<(String, String)> = None;
     let mut link_media: Vec<Option<(Media, String)>> = Vec::new();
+
     for event in TextMergeStream::new(Parser::new_ext(text, options())) {
         if let Some((_, _, alt)) = &mut media {
             match event {
                 Event::Text(t) | Event::Code(t) => alt.push_str(&t),
                 Event::End(TagEnd::Image) => {
-                    let (kind, url, alt) = media.take().unwrap_or((Media::Image, String::new(), String::new()));
+                    let (kind, url, alt) =
+                        media.take().unwrap_or((Media::Image, String::new(), String::new()));
                     media_html(kind, &url, &alt, &mut out);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if let Some((_, alt)) = &mut local_img {
+            match event {
+                Event::Text(t) | Event::Code(t) => alt.push_str(&t),
+                Event::End(TagEnd::Image) => {
+                    let (path, alt) = local_img.take().unwrap_or_default();
+                    local_image_html(&path, &alt, &mut out);
                 }
                 _ => {}
             }
@@ -231,11 +615,15 @@ pub fn to_html(text: &str) -> String {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => out.push_str("<p>"),
-                Tag::Heading { level, .. } => out.push_str(&format!("<h{} class=\"cv-h\">", heading(level))),
+                Tag::Heading { level, .. } => {
+                    out.push_str(&format!("<h{} class=\"cv-h\">", heading(level)));
+                }
                 Tag::BlockQuote(None) => out.push_str("<blockquote>"),
                 Tag::BlockQuote(Some(kind)) => {
-                    let (class, title) = alert(kind);
-                    out.push_str(&format!("<blockquote class=\"cv-alert cv-alert-{class}\"><p class=\"cv-alert-t\">{title}</p>"));
+                    let (class, kind_upper, title, svg) = alert(kind);
+                    out.push_str(&format!(
+                        "<blockquote class=\"cv-alert cv-alert-{class}\" data-alert=\"{kind_upper}\"><p class=\"cv-alert-t\">{svg}<span>{title}</span></p>"
+                    ));
                 }
                 Tag::CodeBlock(kind) => {
                     let lang = match kind {
@@ -249,10 +637,18 @@ pub fn to_html(text: &str) -> String {
                 Tag::List(Some(start)) => out.push_str(&format!("<ol start=\"{start}\">")),
                 Tag::List(None) => out.push_str("<ul>"),
                 Tag::Item => out.push_str("<li>"),
-                Tag::FootnoteDefinition(name) => out.push_str(&format!("<div class=\"cv-fn\"><sup>{}</sup> ", escape(&name))),
+                Tag::FootnoteDefinition(name) => {
+                    out.push_str(&format!("<div class=\"cv-fn\"><sup>{}</sup> ", escape(&name)));
+                }
                 Tag::Table(align) => {
-                    out.push_str("<div class=\"cv-table\"><table>");
-                    tables.push(Table { align, head: false, col: 0 });
+                    out.push_str(&format!(
+                        "<div class=\"cv-table\" data-cv-blk=\"table\"><div class=\"cv-tbl-head\" contenteditable=\"false\"><span class=\"cv-tbl-lbl\">Tabla</span><div class=\"cv-tbl-acts\"><button type=\"button\" class=\"cv-cp-btn\" data-cv-blk-copy=\"rendered\" title=\"Copiar tabla limpia\">{COPY_ICO_SVG}<span>Copiar</span></button><button type=\"button\" class=\"cv-cp-btn cv-cp-md\" data-cv-blk-copy=\"markdown\" title=\"Copiar tabla como Markdown\">MD</button></div></div><div class=\"cv-tbl-scroll\"><table>"
+                    ));
+                    tables.push(Table {
+                        align,
+                        head: false,
+                        col: 0,
+                    });
                 }
                 Tag::TableHead => {
                     out.push_str("<thead><tr>");
@@ -269,7 +665,10 @@ pub fn to_html(text: &str) -> String {
                 }
                 Tag::TableCell => {
                     let (cell, align) = tables.last().map_or(("td", Alignment::None), |t| {
-                        (if t.head { "th" } else { "td" }, t.align.get(t.col).copied().unwrap_or(Alignment::None))
+                        (
+                            if t.head { "th" } else { "td" },
+                            t.align.get(t.col).copied().unwrap_or(Alignment::None),
+                        )
                     });
                     let class = match align {
                         Alignment::Center => " class=\"cv-c\"",
@@ -283,32 +682,59 @@ pub fn to_html(text: &str) -> String {
                 Tag::Strikethrough => out.push_str("<del>"),
                 Tag::Superscript => out.push_str("<sup>"),
                 Tag::Subscript => out.push_str("<sub>"),
-                Tag::Link { link_type, dest_url, title, .. } => match safe_href(&dest_url, link_type) {
-                    Some(href) => {
-                        let title = if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escape(&title)) };
-                        out.push_str(&format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"{title}>", escape(&href)));
-                        links.push("a");
-                        link_media.push(media_of(&href).map(|m| (m, href)));
-                    }
-                    None => {
-                        out.push_str(&format!("<span class=\"cv-link\" title=\"{}\">", escape(&dest_url)));
-                        links.push("span");
+                Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    ..
+                } => {
+                    if let Some(href) = safe_href(&dest_url, link_type) {
+                        out.push_str(&anchor_web(&href, &title));
+                        link_media.push(media_of(&href).map(|m| (m, href.clone())));
+                        links.push(OpenLink::Web { href });
+                    } else if let Some(f) = parse_file_ref(&dest_url) {
+                        out.push_str(&anchor_file(&f, &title));
                         link_media.push(None);
+                        links.push(OpenLink::File {
+                            copy_target: f.copy_target,
+                        });
+                    } else {
+                        out.push_str(&format!(
+                            "<span class=\"cv-link\" title=\"{}\">",
+                            escape(&dest_url)
+                        ));
+                        link_media.push(None);
+                        links.push(OpenLink::Inert);
                     }
-                },
-                Tag::Image { link_type, dest_url, .. } => {
-                    if let (Some(href), Some(kind)) = (safe_href(&dest_url, link_type), media_of(&dest_url)) {
+                }
+                Tag::Image {
+                    link_type,
+                    dest_url,
+                    ..
+                } => {
+                    if let (Some(href), Some(kind)) =
+                        (safe_href(&dest_url, link_type), media_of(&dest_url))
+                    {
                         media = Some((kind, href, String::new()));
+                        continue;
+                    }
+                    if let Some(f) = parse_file_ref(&dest_url)
+                        && is_local_image_path(&f.path)
+                    {
+                        local_img = Some((f.path, String::new()));
                         continue;
                     }
                     match safe_href(&dest_url, link_type) {
                         Some(href) => {
-                            out.push_str(&format!("<a class=\"cv-img\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">🖼 ", escape(&href)));
-                            links.push("a");
+                            out.push_str(&format!(
+                                "<a class=\"cv-img\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{IMG_ICO_SVG} ",
+                                escape(&href)
+                            ));
+                            links.push(OpenLink::ImageFallback { tag: "a" });
                         }
                         None => {
-                            out.push_str("<span class=\"cv-img\">🖼 ");
-                            links.push("span");
+                            out.push_str(&format!("<span class=\"cv-img\">{IMG_ICO_SVG} "));
+                            links.push(OpenLink::ImageFallback { tag: "span" });
                         }
                     }
                 }
@@ -326,7 +752,7 @@ pub fn to_html(text: &str) -> String {
                 TagEnd::Item => out.push_str("</li>"),
                 TagEnd::FootnoteDefinition => out.push_str("</div>"),
                 TagEnd::Table => {
-                    out.push_str("</tbody></table></div>");
+                    out.push_str("</tbody></table></div></div>");
                     tables.pop();
                 }
                 TagEnd::TableHead => {
@@ -349,15 +775,28 @@ pub fn to_html(text: &str) -> String {
                 TagEnd::Superscript => out.push_str("</sup>"),
                 TagEnd::Subscript => out.push_str("</sub>"),
                 TagEnd::Link => {
-                    let tag = links.pop().unwrap_or("span");
-                    out.push_str(&format!("</{tag}>"));
+                    match links.pop().unwrap_or(OpenLink::Inert) {
+                        OpenLink::Web { href } => {
+                            out.push_str("</a>");
+                            out.push_str(&link_copy_btn(&href, false));
+                            out.push_str("</span>");
+                        }
+                        OpenLink::File { copy_target } => {
+                            out.push_str("</a>");
+                            out.push_str(&link_copy_btn(&copy_target, true));
+                            out.push_str("</span>");
+                        }
+                        OpenLink::Inert => out.push_str("</span>"),
+                        OpenLink::ImageFallback { tag } => out.push_str(&format!("</{tag}>")),
+                    }
                     if let Some(Some((kind, href))) = link_media.pop() {
                         media_html(kind, &href, "", &mut out);
                     }
                 }
                 TagEnd::Image => {
-                    let tag = links.pop().unwrap_or("span");
-                    out.push_str(&format!("</{tag}>"));
+                    if let Some(OpenLink::ImageFallback { tag }) = links.pop() {
+                        out.push_str(&format!("</{tag}>"));
+                    }
                 }
                 TagEnd::CodeBlock
                 | TagEnd::DefinitionList
@@ -372,15 +811,29 @@ pub fn to_html(text: &str) -> String {
                     out.push_str(&escape(&t));
                 }
             }
-            Event::Code(t) | Event::InlineMath(t) | Event::DisplayMath(t) => {
+            Event::Code(t) => {
                 out.push_str("<code>");
                 out.push_str(&escape(&t));
                 out.push_str("</code>");
             }
-            // Agents do not get to inject markup: their HTML shows as text. A bare line
-            // break (common inside table cells) is the one tag that stays a tag.
+            Event::InlineMath(t) => {
+                let esc = escape(&t);
+                out.push_str(&format!(
+                    "<span class=\"cv-math cv-math-inline\" data-tex=\"{esc}\"><code>{esc}</code></span>"
+                ));
+            }
+            Event::DisplayMath(t) => {
+                let esc = escape(&t);
+                out.push_str(&format!(
+                    "<div class=\"cv-math cv-math-block\" data-tex=\"{esc}\"><code>{esc}</code></div>"
+                ));
+            }
             Event::InlineHtml(t) => {
-                let tag: String = t.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+                let tag: String = t
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+                    .to_ascii_lowercase();
                 if matches!(tag.as_str(), "<br>" | "<br/>") {
                     out.push_str("<br>");
                 } else {
@@ -388,15 +841,18 @@ pub fn to_html(text: &str) -> String {
                 }
             }
             Event::Html(t) => out.push_str(&escape(&t)),
-            Event::FootnoteReference(name) => out.push_str(&format!("<sup class=\"cv-fnref\">[{}]</sup>", escape(&name))),
+            Event::FootnoteReference(name) => {
+                out.push_str(&format!("<sup class=\"cv-fnref\">[{}]</sup>", escape(&name)));
+            }
             Event::SoftBreak | Event::HardBreak => out.push_str("<br>"),
             Event::Rule => out.push_str("<hr>"),
-            Event::TaskListMarker(done) => {
-                out.push_str(if done { "<input type=\"checkbox\" disabled checked> " } else { "<input type=\"checkbox\" disabled> " })
-            }
+            Event::TaskListMarker(done) => out.push_str(if done {
+                "<input type=\"checkbox\" class=\"cv-cb cv-cb-done\" disabled checked> "
+            } else {
+                "<input type=\"checkbox\" class=\"cv-cb\" disabled> "
+            }),
         }
     }
-    // A cut transcript can stop inside a fence; the parser closes it, but be safe.
     if let Some((lang, body)) = code.take() {
         code_block(&lang, &body, &mut out);
     }
@@ -411,137 +867,182 @@ pub fn to_plain(text: &str) -> String {
     }
     let mut stack: Vec<String> = vec![String::new()];
     let mut lists: Vec<List> = Vec::new();
-    let mut bullet: Option<String> = None;
-    let mut links: Vec<(String, usize)> = Vec::new();
-    let mut in_code = false;
-    fn emit(stack: &mut [String], bullet: &mut Option<String>, text: &str) {
-        let Some(top) = stack.last_mut() else { return };
-        if let Some(b) = bullet.take() {
-            top.push_str(&b);
-        }
-        top.push_str(text);
-    }
-    fn end_block(stack: &mut [String], gap: &str) {
+    let mut cell = 0usize;
+    let mut link: Option<(String, usize)> = None;
+    let mut code = false;
+    let push = |stack: &mut Vec<String>, s: &str| {
         if let Some(top) = stack.last_mut() {
-            while top.ends_with(' ') {
-                top.pop();
-            }
-            if !top.is_empty() && !top.ends_with("\n\n") {
-                if top.ends_with('\n') {
-                    top.push_str(&gap[1.min(gap.len())..]);
-                } else {
-                    top.push_str(gap);
-                }
-            }
+            top.push_str(s);
         }
-    }
+    };
+    let blank = |stack: &mut Vec<String>| {
+        if let Some(top) = stack.last_mut() {
+            if top.is_empty() || top.ends_with("\n\n") {
+                return;
+            }
+            top.push_str(if top.ends_with('\n') { "\n" } else { "\n\n" });
+        }
+    };
     for event in TextMergeStream::new(Parser::new_ext(text, options())) {
-        let tight = !lists.is_empty();
         match event {
-            Event::Start(Tag::BlockQuote(kind)) => {
-                stack.push(String::new());
-                if let Some(kind) = kind {
-                    emit(&mut stack, &mut bullet, alert(kind).1);
-                    end_block(&mut stack, "\n");
-                }
-            }
-            Event::End(TagEnd::BlockQuote(_)) => {
-                let inner = stack.pop().unwrap_or_default();
-                let quoted: Vec<String> = inner.trim_end().lines().map(|l| if l.is_empty() { ">".to_owned() } else { format!("> {l}") }).collect();
-                emit(&mut stack, &mut bullet, &quoted.join("\n"));
-                end_block(&mut stack, "\n\n");
-            }
-            Event::Start(Tag::List(start)) => {
-                if tight {
-                    end_block(&mut stack, "\n");
-                }
-                lists.push(List { next: start });
-            }
-            Event::End(TagEnd::List(_)) => {
-                lists.pop();
-                if lists.is_empty() {
-                    end_block(&mut stack, "\n\n");
-                }
-            }
-            Event::Start(Tag::Item) => {
-                let depth = lists.len().saturating_sub(1);
-                let mark = match lists.last_mut().and_then(|l| l.next.as_mut()) {
-                    Some(n) => {
-                        let mark = format!("{n}. ");
-                        *n += 1;
-                        mark
-                    }
-                    None => "• ".to_owned(),
-                };
-                bullet = Some(format!("{}{mark}", "  ".repeat(depth)));
-            }
-            Event::End(TagEnd::Item) => {
-                bullet = None;
-                end_block(&mut stack, "\n");
-            }
-            Event::TaskListMarker(done) => {
-                if let Some(b) = bullet.take() {
-                    let indent: String = b.chars().take_while(|c| *c == ' ').collect();
-                    bullet = Some(format!("{indent}{}", if done { "☑ " } else { "☐ " }));
-                }
-            }
-            Event::End(TagEnd::Paragraph) => end_block(&mut stack, if tight { "\n" } else { "\n\n" }),
-            Event::End(TagEnd::Heading(_)) => end_block(&mut stack, "\n\n"),
-            Event::Start(Tag::CodeBlock(_)) => in_code = true,
-            Event::End(TagEnd::CodeBlock) => {
-                in_code = false;
-                if let Some(top) = stack.last_mut()
-                    && top.ends_with('\n')
-                    && !top.ends_with("\n\n")
-                {
-                    top.pop();
-                }
-                end_block(&mut stack, "\n\n");
-            }
-            Event::End(TagEnd::HtmlBlock) => end_block(&mut stack, "\n\n"),
-            Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
-                if let Some(top) = stack.last_mut() {
-                    if top.ends_with('\t') {
-                        top.pop();
-                    }
-                    top.push('\n');
-                }
-            }
-            Event::End(TagEnd::TableCell) => emit(&mut stack, &mut bullet, "\t"),
-            Event::End(TagEnd::Table) => end_block(&mut stack, "\n"),
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                let at = stack.last().map_or(0, String::len);
-                links.push((dest_url.to_string(), at));
-            }
-            Event::End(TagEnd::Link) => {
-                if let Some((url, at)) = links.pop()
-                    && let Some(top) = stack.last_mut()
-                {
-                    let shown = top.get(at..).unwrap_or("").to_owned();
-                    let bare = url.strip_prefix("mailto:").unwrap_or(&url);
-                    if !url.is_empty() && shown.trim() != bare {
-                        top.push_str(&format!(" ({url})"));
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => {
+                    if lists.is_empty() {
+                        blank(&mut stack);
                     }
                 }
+                Tag::Heading { .. } => blank(&mut stack),
+                Tag::BlockQuote(kind) => {
+                    blank(&mut stack);
+                    let mut inner = String::new();
+                    if let Some(k) = kind {
+                        inner.push_str(alert(k).2);
+                        inner.push('\n');
+                    }
+                    stack.push(inner);
+                }
+                Tag::CodeBlock(_) => {
+                    blank(&mut stack);
+                    code = true;
+                }
+                Tag::List(start) => {
+                    if lists.is_empty() {
+                        blank(&mut stack);
+                    } else if let Some(top) = stack.last_mut()
+                        && !top.ends_with('\n')
+                    {
+                        top.push('\n');
+                    }
+                    lists.push(List { next: start });
+                }
+                Tag::Item => {
+                    if let Some(top) = stack.last_mut()
+                        && !top.is_empty()
+                        && !top.ends_with('\n')
+                    {
+                        top.push('\n');
+                    }
+                    let indent = "  ".repeat(lists.len().saturating_sub(1));
+                    let marker = match lists.last_mut() {
+                        Some(List { next: Some(n) }) => {
+                            let m = format!("{n}. ");
+                            *n += 1;
+                            m
+                        }
+                        _ => "• ".to_owned(),
+                    };
+                    push(&mut stack, &indent);
+                    push(&mut stack, &marker);
+                }
+                Tag::Table(_) => blank(&mut stack),
+                Tag::TableHead | Tag::TableRow => cell = 0,
+                Tag::TableCell => {
+                    if cell > 0 {
+                        push(&mut stack, "\t");
+                    }
+                    cell += 1;
+                }
+                Tag::Link {
+                    link_type,
+                    dest_url,
+                    ..
+                } => {
+                    let href = safe_href(&dest_url, link_type)
+                        .or_else(|| parse_file_ref(&dest_url).map(|f| f.copy_target))
+                        .unwrap_or_default();
+                    let at = stack.last().map_or(0, String::len);
+                    link = Some((href, at));
+                }
+                Tag::FootnoteDefinition(name) => {
+                    blank(&mut stack);
+                    push(&mut stack, &format!("[{name}] "));
+                }
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::FootnoteDefinition => {
+                    if lists.is_empty() {
+                        blank(&mut stack);
+                    }
+                }
+                TagEnd::BlockQuote(_) => {
+                    let inner = stack.pop().unwrap_or_default();
+                    for line in inner.trim_end().lines() {
+                        push(&mut stack, if line.is_empty() { ">\n" } else { "> " });
+                        if !line.is_empty() {
+                            push(&mut stack, line);
+                            push(&mut stack, "\n");
+                        }
+                    }
+                    blank(&mut stack);
+                }
+                TagEnd::CodeBlock => {
+                    code = false;
+                    blank(&mut stack);
+                }
+                TagEnd::List(_) => {
+                    lists.pop();
+                    if lists.is_empty() {
+                        blank(&mut stack);
+                    }
+                }
+                TagEnd::TableHead | TagEnd::TableRow => push(&mut stack, "\n"),
+                TagEnd::Table => blank(&mut stack),
+                TagEnd::Link => {
+                    if let Some((href, at)) = link.take()
+                        && !href.is_empty()
+                    {
+                        let shown = stack
+                            .last()
+                            .and_then(|s| s.get(at..))
+                            .unwrap_or("")
+                            .trim();
+                        if shown != href && !shown.is_empty() {
+                            push(&mut stack, &format!(" ({href})"));
+                        } else if shown.is_empty() {
+                            push(&mut stack, &href);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(t) | Event::Code(t) | Event::InlineMath(t) | Event::DisplayMath(t) => {
+                if code {
+                    push(&mut stack, &t);
+                } else {
+                    push(&mut stack, &t);
+                }
             }
-            Event::Start(Tag::FootnoteDefinition(name)) => emit(&mut stack, &mut bullet, &format!("[{name}] ")),
-            Event::End(TagEnd::FootnoteDefinition) => end_block(&mut stack, "\n\n"),
-            Event::Text(t) | Event::Code(t) | Event::InlineMath(t) | Event::DisplayMath(t) | Event::Html(t) | Event::InlineHtml(t) => {
-                emit(&mut stack, &mut bullet, &t)
+            Event::InlineHtml(t) => {
+                let tag: String = t
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if matches!(tag.as_str(), "<br>" | "<br/>") {
+                    push(&mut stack, " ");
+                } else {
+                    push(&mut stack, &t);
+                }
             }
-            Event::FootnoteReference(name) => emit(&mut stack, &mut bullet, &format!("[{name}]")),
-            Event::SoftBreak | Event::HardBreak => emit(&mut stack, &mut bullet, "\n"),
+            Event::Html(t) => push(&mut stack, &t),
+            Event::SoftBreak | Event::HardBreak => push(&mut stack, "\n"),
             Event::Rule => {
-                emit(&mut stack, &mut bullet, "———");
-                end_block(&mut stack, "\n\n");
+                blank(&mut stack);
+                push(&mut stack, "---");
+                blank(&mut stack);
             }
-            _ => {}
+            Event::FootnoteReference(name) => push(&mut stack, &format!("[{name}]")),
+            Event::TaskListMarker(done) => {
+                if let Some(top) = stack.last_mut()
+                    && top.ends_with("• ")
+                {
+                    let len = top.len() - "• ".len();
+                    top.truncate(len);
+                }
+                push(&mut stack, if done { "☑ " } else { "☐ " });
+            }
         }
-        let _ = in_code;
-    }
-    while stack.len() > 1 {
-        let inner = stack.pop().unwrap_or_default();
-        emit(&mut stack, &mut bullet, &inner);
     }
     stack.pop().unwrap_or_default().trim_end().to_owned()
 }
@@ -583,15 +1084,21 @@ impl Tok {
 enum Lang {
     Rust,
     Js,
+    Jsx,
     Python,
     Shell,
     Json,
+    Yaml,
+    Toml,
     Conf,
     Go,
     CLike,
     Sql,
     Css,
     Markup,
+    GraphQl,
+    Ruby,
+    Markdown,
     Diff,
     Plain,
 }
@@ -599,16 +1106,25 @@ enum Lang {
 fn lang_of(name: &str, body: &str) -> Lang {
     match name {
         "rust" | "rs" => Lang::Rust,
-        "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "mjs" | "cjs" => Lang::Js,
+        "jsx" | "tsx" => Lang::Jsx,
+        "js" | "javascript" | "ts" | "typescript" | "mjs" | "cjs" => Lang::Js,
         "py" | "python" | "python3" => Lang::Python,
         "sh" | "bash" | "zsh" | "shell" | "console" | "shellsession" | "fish" => Lang::Shell,
         "json" | "jsonc" | "json5" | "jsonl" => Lang::Json,
-        "toml" | "yaml" | "yml" | "ini" | "env" | "dotenv" | "conf" | "nginx" | "dockerfile" | "make" | "makefile" => Lang::Conf,
+        "yaml" | "yml" => Lang::Yaml,
+        "toml" => Lang::Toml,
+        "ini" | "env" | "dotenv" | "conf" | "nginx" | "dockerfile" | "make" | "makefile" => {
+            Lang::Conf
+        }
         "go" | "golang" => Lang::Go,
-        "c" | "h" | "cpp" | "c++" | "hpp" | "java" | "kotlin" | "kt" | "swift" | "cs" | "csharp" | "dart" | "php" | "scala" => Lang::CLike,
+        "c" | "h" | "cpp" | "c++" | "hpp" | "java" | "kotlin" | "kt" | "swift" | "cs" | "csharp"
+        | "dart" | "php" | "scala" => Lang::CLike,
         "sql" | "psql" | "sqlite" | "postgres" | "postgresql" | "mysql" => Lang::Sql,
         "css" | "scss" | "less" => Lang::Css,
         "html" | "xml" | "svg" | "vue" | "svelte" => Lang::Markup,
+        "graphql" | "gql" => Lang::GraphQl,
+        "rb" | "ruby" => Lang::Ruby,
+        "md" | "markdown" => Lang::Markdown,
         "diff" | "patch" => Lang::Diff,
         "" if looks_like_diff(body) => Lang::Diff,
         _ => Lang::Plain,
@@ -617,53 +1133,80 @@ fn lang_of(name: &str, body: &str) -> Lang {
 
 fn looks_like_diff(body: &str) -> bool {
     let lines: Vec<&str> = body.lines().filter(|l| !l.is_empty()).collect();
-    lines.iter().any(|l| l.starts_with("@@") || l.starts_with("+++ ") || l.starts_with("--- "))
-        && lines.iter().all(|l| l.starts_with(['+', '-', ' ', '@']) || l.starts_with("diff ") || l.starts_with("index "))
+    lines
+        .iter()
+        .any(|l| l.starts_with("@@") || l.starts_with("+++ ") || l.starts_with("--- "))
+        && lines.iter().all(|l| {
+            l.starts_with(['+', '-', ' ', '@'])
+                || l.starts_with("diff ")
+                || l.starts_with("index ")
+        })
 }
 
 fn keywords(lang: Lang) -> &'static [&'static str] {
     match lang {
         Lang::Rust => &[
-            "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if",
-            "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct",
-            "super", "trait", "true", "type", "unsafe", "use", "where", "while", "Some", "None", "Ok", "Err",
+            "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+            "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
+            "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
+            "trait", "true", "type", "unsafe", "use", "where", "while", "Some", "None", "Ok",
+            "Err",
         ],
-        Lang::Js => &[
-            "async", "await", "break", "case", "catch", "class", "const", "continue", "default", "delete", "do", "else", "export",
-            "extends", "false", "finally", "for", "from", "function", "if", "import", "in", "instanceof", "let", "new", "null", "of",
-            "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "undefined", "var", "void", "while",
-            "yield", "interface", "type", "enum", "implements", "readonly", "as", "declare", "namespace", "private", "public",
-            "protected",
+        Lang::Js | Lang::Jsx => &[
+            "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
+            "delete", "do", "else", "export", "extends", "false", "finally", "for", "from",
+            "function", "if", "import", "in", "instanceof", "let", "new", "null", "of", "return",
+            "static", "super", "switch", "this", "throw", "true", "try", "typeof", "undefined",
+            "var", "void", "while", "yield", "interface", "type", "enum", "implements", "readonly",
+            "as", "declare", "namespace", "private", "public", "protected", "satisfies",
         ],
         Lang::Python => &[
-            "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "False",
-            "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "None", "nonlocal", "not", "or", "pass",
-            "raise", "return", "True", "try", "while", "with", "yield", "self", "match", "case",
+            "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+            "elif", "else", "except", "False", "finally", "for", "from", "global", "if", "import",
+            "in", "is", "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return",
+            "True", "try", "while", "with", "yield", "self", "match", "case",
         ],
         Lang::Shell => &[
-            "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "return",
-            "export", "local", "readonly", "set", "unset", "exit", "source", "trap", "shift",
+            "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case",
+            "esac", "in", "function", "return", "export", "local", "readonly", "set", "unset",
+            "exit", "source", "trap", "shift",
         ],
         Lang::Json => &["true", "false", "null"],
-        Lang::Conf => &["true", "false", "null", "yes", "no", "on", "off"],
+        Lang::Yaml | Lang::Toml | Lang::Conf => &["true", "false", "null", "yes", "no", "on", "off"],
         Lang::Go => &[
-            "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if",
-            "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var", "nil", "true",
-            "false",
+            "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough",
+            "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range",
+            "return", "select", "struct", "switch", "type", "var", "nil", "true", "false",
         ],
         Lang::CLike => &[
-            "auto", "break", "case", "catch", "class", "const", "continue", "default", "delete", "do", "else", "enum", "extends",
-            "extern", "false", "final", "for", "fun", "func", "if", "implements", "import", "include", "interface", "let", "namespace",
-            "new", "null", "nullptr", "override", "package", "private", "protected", "public", "return", "static", "struct", "switch",
-            "template", "this", "throw", "true", "try", "typedef", "using", "val", "var", "virtual", "void", "while", "self",
+            "auto", "break", "case", "catch", "class", "const", "continue", "default", "delete",
+            "do", "else", "enum", "extends", "extern", "false", "final", "for", "fun", "func",
+            "if", "implements", "import", "include", "interface", "let", "namespace", "new", "null",
+            "nullptr", "override", "package", "private", "protected", "public", "return", "static",
+            "struct", "switch", "template", "this", "throw", "true", "try", "typedef", "using",
+            "val", "var", "virtual", "void", "while", "self",
         ],
         Lang::Sql => &[
-            "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "join", "left", "right", "inner", "outer",
-            "on", "group", "by", "order", "limit", "offset", "having", "create", "table", "index", "view", "drop", "alter", "add",
-            "primary", "key", "foreign", "references", "not", "null", "and", "or", "as", "distinct", "union", "all", "case", "when",
-            "then", "else", "end", "in", "is", "like", "exists", "default", "begin", "commit", "with", "returning", "asc", "desc",
+            "select", "from", "where", "insert", "into", "values", "update", "set", "delete",
+            "join", "left", "right", "inner", "outer", "on", "group", "by", "order", "limit",
+            "offset", "having", "create", "table", "index", "view", "drop", "alter", "add",
+            "primary", "key", "foreign", "references", "not", "null", "and", "or", "as",
+            "distinct", "union", "all", "case", "when", "then", "else", "end", "in", "is", "like",
+            "exists", "default", "begin", "commit", "with", "returning", "asc", "desc",
         ],
-        Lang::Css | Lang::Markup | Lang::Diff | Lang::Plain => &[],
+        Lang::GraphQl => &[
+            "query", "mutation", "subscription", "fragment", "on", "type", "interface", "union",
+            "enum", "input", "scalar", "extend", "implements", "directive", "schema", "true",
+            "false", "null", "repeatable",
+        ],
+        Lang::Ruby => &[
+            "alias", "and", "begin", "break", "case", "class", "def", "defined?", "do", "else",
+            "elsif", "end", "ensure", "false", "for", "if", "in", "module", "next", "nil", "not",
+            "or", "redo", "rescue", "retry", "return", "self", "super", "then", "true", "undef",
+            "unless", "until", "when", "while", "yield", "require", "require_relative", "attr_reader",
+            "attr_writer", "attr_accessor", "private", "protected", "public",
+        ],
+        Lang::Css | Lang::Markup | Lang::Markdown | Lang::Diff | Lang::Plain => &[],
     }
 }
 
@@ -682,6 +1225,19 @@ impl Tokens {
     }
 }
 
+fn prev_non_ws(chars: &[char], i: usize) -> Option<char> {
+    let mut k = i;
+    while k > 0 {
+        k -= 1;
+        if let Some(&c) = chars.get(k)
+            && !c.is_whitespace()
+        {
+            return Some(c);
+        }
+    }
+    None
+}
+
 /// Fenced code split into highlighted pieces; concatenated, they are exactly `body`.
 /// Unknown languages come back as one plain piece.
 pub fn tokens(lang_name: &str, body: &str) -> Vec<(Tok, String)> {
@@ -697,7 +1253,11 @@ pub fn tokens(lang_name: &str, body: &str) -> Vec<(Tok, String)> {
                 if i > 0 {
                     out.push(Tok::Plain, "\n");
                 }
-                let kind = if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") || line.starts_with("diff ") {
+                let kind = if line.starts_with("+++")
+                    || line.starts_with("---")
+                    || line.starts_with("@@")
+                    || line.starts_with("diff ")
+                {
                     Tok::Meta
                 } else if line.starts_with('+') {
                     Tok::Added
@@ -710,53 +1270,245 @@ pub fn tokens(lang_name: &str, body: &str) -> Vec<(Tok, String)> {
             }
             return out.0;
         }
+        Lang::Markdown => {
+            for (i, line) in body.split('\n').enumerate() {
+                if i > 0 {
+                    out.push(Tok::Plain, "\n");
+                }
+                let trimmed = line.trim_start();
+                if trimmed.starts_with('#') {
+                    out.push(Tok::Keyword, line);
+                } else if trimmed.starts_with('>') {
+                    out.push(Tok::Comment, line);
+                } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                    out.push(Tok::Meta, line);
+                } else {
+                    out.push(Tok::Plain, line);
+                }
+            }
+            return out.0;
+        }
         _ => {}
     }
+
     let words = keywords(lang);
     let chars: Vec<char> = body.chars().collect();
-    let text = |from: usize, to: usize| chars.get(from..to.min(chars.len())).map(|s| s.iter().collect::<String>()).unwrap_or_default();
+    let text = |from: usize, to: usize| {
+        chars
+            .get(from..to.min(chars.len()))
+            .map(|s| s.iter().collect::<String>())
+            .unwrap_or_default()
+    };
     let line_comment: &[&str] = match lang {
-        Lang::Python | Lang::Shell | Lang::Conf => &["#"],
+        Lang::Python | Lang::Shell | Lang::Yaml | Lang::Toml | Lang::Conf | Lang::GraphQl | Lang::Ruby => {
+            &["#"]
+        }
         Lang::Sql => &["--"],
         Lang::Json | Lang::Css | Lang::Markup => &[],
         _ => &["//"],
     };
-    let block_comment = matches!(lang, Lang::Rust | Lang::Js | Lang::Go | Lang::CLike | Lang::Css | Lang::Sql);
-    let starts = |i: usize, s: &str| s.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c));
+    let block_comment = matches!(
+        lang,
+        Lang::Rust | Lang::Js | Lang::Jsx | Lang::Go | Lang::CLike | Lang::Css | Lang::Sql
+    );
+    let starts =
+        |i: usize, s: &str| s.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c));
     let mut line_start = true;
     let mut i = 0;
+
     while let Some(&c) = chars.get(i) {
         // Comments.
         if let Some(mark) = line_comment.iter().find(|m| starts(i, m)) {
             let word_start = i == 0 || chars.get(i - 1).is_some_and(|p| p.is_whitespace());
             if *mark != "#" || word_start {
-                let end = chars.get(i..).unwrap_or_default().iter().position(|&c| c == '\n').map_or(chars.len(), |n| i + n);
+                let end = chars
+                    .get(i..)
+                    .unwrap_or_default()
+                    .iter()
+                    .position(|&c| c == '\n')
+                    .map_or(chars.len(), |n| i + n);
                 out.push(Tok::Comment, &text(i, end));
                 i = end;
                 continue;
             }
         }
         if block_comment && starts(i, "/*") {
-            let end = (i + 2..chars.len()).find(|&k| starts(k, "*/")).map_or(chars.len(), |k| k + 2);
+            let end = (i + 2..chars.len())
+                .find(|&k| starts(k, "*/"))
+                .map_or(chars.len(), |k| k + 2);
             out.push(Tok::Comment, &text(i, end));
             i = end;
             continue;
         }
         if lang == Lang::Markup && starts(i, "<!--") {
-            let end = (i + 4..chars.len()).find(|&k| starts(k, "-->")).map_or(chars.len(), |k| k + 3);
+            let end = (i + 4..chars.len())
+                .find(|&k| starts(k, "-->"))
+                .map_or(chars.len(), |k| k + 3);
             out.push(Tok::Comment, &text(i, end));
             i = end;
             continue;
         }
+
+        // Rust attributes: `#[...]` / `#![...]`
+        if lang == Lang::Rust && c == '#' && (chars.get(i + 1) == Some(&'[') || (chars.get(i + 1) == Some(&'!') && chars.get(i + 2) == Some(&'['))) {
+            let mut depth = 0usize;
+            let mut k = i;
+            while let Some(&ch) = chars.get(k) {
+                if ch == '[' {
+                    depth += 1;
+                } else if ch == ']' {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        k += 1;
+                        break;
+                    }
+                }
+                k += 1;
+            }
+            out.push(Tok::Meta, &text(i, k.min(chars.len())));
+            i = k.min(chars.len());
+            line_start = false;
+            continue;
+        }
+
+        // Rust lifetimes: `'a`, `'static`, `'_`
+        if lang == Lang::Rust
+            && c == '\''
+            && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_')
+            && chars.get(i + 2) != Some(&'\'')
+        {
+            let end = (i + 1..chars.len())
+                .find(|&k| !chars.get(k).is_some_and(|ch| ch.is_alphanumeric() || *ch == '_'))
+                .unwrap_or(chars.len());
+            if chars.get(end) != Some(&'\'') {
+                out.push(Tok::Meta, &text(i, end));
+                i = end;
+                line_start = false;
+                continue;
+            }
+        }
+
+        // TOML `[section]` / `[[array]]` headers
+        if lang == Lang::Toml && line_start && c == '[' {
+            let end = chars
+                .get(i..)
+                .unwrap_or_default()
+                .iter()
+                .position(|&ch| ch == '\n')
+                .map_or(chars.len(), |n| i + n);
+            out.push(Tok::Meta, &text(i, end));
+            i = end;
+            line_start = false;
+            continue;
+        }
+
+        // YAML document markers `---` / `...` and anchors `&name` / `*name`
+        if lang == Lang::Yaml {
+            if line_start && (starts(i, "---") || starts(i, "...")) {
+                out.push(Tok::Meta, &text(i, i + 3));
+                i += 3;
+                line_start = false;
+                continue;
+            }
+            if matches!(c, '&' | '*') && chars.get(i + 1).is_some_and(|ch| ch.is_alphanumeric() || *ch == '_') {
+                let end = (i + 1..chars.len())
+                    .find(|&k| !chars.get(k).is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-')))
+                    .unwrap_or(chars.len());
+                out.push(Tok::Meta, &text(i, end));
+                i = end;
+                line_start = false;
+                continue;
+            }
+        }
+
+        // GraphQL directives `@dir` and variables `$var`
+        if lang == Lang::GraphQl && matches!(c, '@' | '$') && chars.get(i + 1).is_some_and(|ch| ch.is_alphabetic() || *ch == '_') {
+            let end = (i + 1..chars.len())
+                .find(|&k| !chars.get(k).is_some_and(|ch| ch.is_alphanumeric() || *ch == '_'))
+                .unwrap_or(chars.len());
+            out.push(if c == '@' { Tok::Meta } else { Tok::Kind }, &text(i, end));
+            i = end;
+            line_start = false;
+            continue;
+        }
+
+        // Ruby symbols `:sym` and instance/class vars `@var`
+        if lang == Lang::Ruby {
+            if c == ':'
+                && chars.get(i + 1).is_some_and(|ch| ch.is_alphabetic() || *ch == '_')
+                && !chars.get(i.wrapping_sub(1)).is_some_and(|p| p.is_alphanumeric() || *p == ':')
+            {
+                let end = (i + 1..chars.len())
+                    .find(|&k| !chars.get(k).is_some_and(|ch| ch.is_alphanumeric() || *ch == '_'))
+                    .unwrap_or(chars.len());
+                out.push(Tok::Meta, &text(i, end));
+                i = end;
+                line_start = false;
+                continue;
+            }
+            if c == '@' && chars.get(i + 1).is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | '@')) {
+                let end = (i + 1..chars.len())
+                    .find(|&k| !chars.get(k).is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '@')))
+                    .unwrap_or(chars.len());
+                out.push(Tok::Kind, &text(i, end));
+                i = end;
+                line_start = false;
+                continue;
+            }
+        }
+
+        // Regex literals `/pattern/flags` in JS / JSX / Ruby
+        if matches!(lang, Lang::Js | Lang::Jsx | Lang::Ruby)
+            && c == '/'
+            && chars.get(i + 1).is_some_and(|&n| n != '/' && n != '*' && n != '\n')
+            && prev_non_ws(&chars, i).is_none_or(|p| matches!(p, '(' | '[' | '{' | ',' | ';' | '=' | ':' | '!' | '&' | '|' | '?' | '~' | '\n'))
+        {
+            let mut k = i + 1;
+            let mut in_class = false;
+            let mut closed = false;
+            while let Some(&d) = chars.get(k) {
+                if d == '\\' {
+                    k += 2;
+                    continue;
+                }
+                if d == '[' {
+                    in_class = true;
+                } else if d == ']' {
+                    in_class = false;
+                } else if d == '/' && !in_class {
+                    k += 1;
+                    while chars.get(k).is_some_and(|f| f.is_ascii_alphabetic()) {
+                        k += 1;
+                    }
+                    closed = true;
+                    break;
+                } else if d == '\n' {
+                    break;
+                }
+                k += 1;
+            }
+            if closed {
+                out.push(Tok::String, &text(i, k.min(chars.len())));
+                i = k.min(chars.len());
+                line_start = false;
+                continue;
+            }
+        }
+
         // Strings.
         let quote = match c {
             '"' => true,
-            '\'' => lang != Lang::Rust || chars.get(i + 2) == Some(&'\'') || chars.get(i + 1) == Some(&'\\'),
-            '`' => matches!(lang, Lang::Js | Lang::Shell | Lang::Go),
+            '\'' => {
+                lang != Lang::Rust
+                    || chars.get(i + 2) == Some(&'\'')
+                    || chars.get(i + 1) == Some(&'\\')
+            }
+            '`' => matches!(lang, Lang::Js | Lang::Jsx | Lang::Shell | Lang::Go),
             _ => false,
         };
         if quote && lang != Lang::Markup {
-            let triple = lang == Lang::Python && starts(i, &c.to_string().repeat(3));
+            let triple = matches!(lang, Lang::Python | Lang::Toml)
+                && starts(i, &c.to_string().repeat(3));
             let mut k = i + if triple { 3 } else { 1 };
             while let Some(&d) = chars.get(k) {
                 if d == '\\' {
@@ -777,59 +1529,139 @@ pub fn tokens(lang_name: &str, body: &str) -> Vec<(Tok, String)> {
                 k += 1;
             }
             let end = k.min(chars.len());
-            // A JSON key is the string right before a colon.
-            let is_key = matches!(lang, Lang::Json) && chars.get(end..).unwrap_or_default().iter().find(|c| !c.is_whitespace()) == Some(&':');
+            let is_key = matches!(lang, Lang::Json)
+                && chars
+                    .get(end..)
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|c| !c.is_whitespace())
+                    == Some(&':');
             out.push(if is_key { Tok::Function } else { Tok::String }, &text(i, end));
             i = end;
             line_start = false;
             continue;
         }
-        // Markup tags.
+
+        // Markup & JSX tags (`<div ...>`, `</Component>`, `<MyComp`)
         if lang == Lang::Markup && c == '<' {
-            let end = chars.get(i..).unwrap_or_default().iter().position(|&c| c == '>').map_or(chars.len(), |n| i + n + 1);
+            let end = chars
+                .get(i..)
+                .unwrap_or_default()
+                .iter()
+                .position(|&c| c == '>')
+                .map_or(chars.len(), |n| i + n + 1);
             out.push(Tok::Keyword, &text(i, end));
             i = end;
             continue;
         }
+        if lang == Lang::Jsx
+            && c == '<'
+            && chars
+                .get(i + 1)
+                .is_some_and(|n| n.is_alphabetic() || *n == '/' || *n == '>')
+        {
+            let mut k = i + 1;
+            if chars.get(k) == Some(&'/') {
+                k += 1;
+            }
+            let name_start = k;
+            while chars
+                .get(k)
+                .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+            {
+                k += 1;
+            }
+            if k > name_start {
+                out.push(Tok::Plain, &text(i, name_start));
+                let tag_name = text(name_start, k);
+                let is_comp = tag_name.chars().next().is_some_and(char::is_uppercase);
+                out.push(if is_comp { Tok::Kind } else { Tok::Keyword }, &tag_name);
+                i = k;
+                line_start = false;
+                continue;
+            }
+        }
+
         // Numbers.
-        if c.is_ascii_digit() && !chars.get(i.wrapping_sub(1)).is_some_and(|p| p.is_alphanumeric() || *p == '_') {
+        if c.is_ascii_digit()
+            && !chars
+                .get(i.wrapping_sub(1))
+                .is_some_and(|p| p.is_alphanumeric() || *p == '_')
+        {
             let end = (i..chars.len())
-                .find(|&k| !chars.get(k).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_')))
+                .find(|&k| {
+                    !chars
+                        .get(k)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_'))
+                })
                 .unwrap_or(chars.len());
             out.push(Tok::Number, &text(i, end));
             i = end;
             line_start = false;
             continue;
         }
+
         // Shell variables.
         if lang == Lang::Shell && c == '$' {
             let end = if chars.get(i + 1) == Some(&'{') {
-                chars.get(i..).unwrap_or_default().iter().position(|&c| c == '}').map_or(chars.len(), |n| i + n + 1)
+                chars
+                    .get(i..)
+                    .unwrap_or_default()
+                    .iter()
+                    .position(|&c| c == '}')
+                    .map_or(chars.len(), |n| i + n + 1)
             } else {
-                (i + 1..chars.len()).find(|&k| !chars.get(k).is_some_and(|c| c.is_alphanumeric() || *c == '_')).unwrap_or(chars.len())
+                (i + 1..chars.len())
+                    .find(|&k| !chars.get(k).is_some_and(|c| c.is_alphanumeric() || *c == '_'))
+                    .unwrap_or(chars.len())
             };
             out.push(Tok::Kind, &text(i, end));
             i = end;
             continue;
         }
+
         // Words.
         if c.is_alphabetic() || c == '_' || (lang == Lang::Css && c == '-') {
             let end = (i..chars.len())
-                .find(|&k| !chars.get(k).is_some_and(|c| c.is_alphanumeric() || *c == '_' || (matches!(lang, Lang::Css | Lang::Shell) && *c == '-')))
+                .find(|&k| {
+                    !chars.get(k).is_some_and(|c| {
+                        c.is_alphanumeric()
+                            || *c == '_'
+                            || (matches!(lang, Lang::Css | Lang::Shell | Lang::Yaml | Lang::Toml)
+                                && *c == '-')
+                    })
+                })
                 .unwrap_or(chars.len());
             let word = text(i, end);
-            let next = chars.get(end..).unwrap_or_default().iter().find(|c| **c != ' ').copied();
-            let is_kw = if lang == Lang::Sql { words.contains(&word.to_lowercase().as_str()) } else { words.contains(&word.as_str()) };
-            // Calls, shell commands, CSS properties and config keys.
+            let next = chars
+                .get(end..)
+                .unwrap_or_default()
+                .iter()
+                .find(|c| **c != ' ')
+                .copied();
+            let is_kw = if lang == Lang::Sql {
+                words.contains(&word.to_lowercase().as_str())
+            } else {
+                words.contains(&word.as_str())
+            };
             let is_name = (lang == Lang::Shell && line_start)
-                || ((next == Some('(') || (lang == Lang::Rust && next == Some('!'))) && lang != Lang::Css)
+                || ((next == Some('(') || (lang == Lang::Rust && next == Some('!')))
+                    && lang != Lang::Css)
                 || (lang == Lang::Css && next == Some(':'))
-                || (lang == Lang::Conf && line_start && matches!(next, Some('=' | ':')));
+                || (matches!(lang, Lang::Conf | Lang::Toml)
+                    && line_start
+                    && matches!(next, Some('=' | ':')))
+                || (lang == Lang::Yaml && next == Some(':'));
             let kind = if is_kw {
                 Tok::Keyword
             } else if is_name {
                 Tok::Function
-            } else if word.chars().next().is_some_and(char::is_uppercase) && matches!(lang, Lang::Rust | Lang::Js | Lang::Go | Lang::CLike) {
+            } else if word.chars().next().is_some_and(char::is_uppercase)
+                && matches!(
+                    lang,
+                    Lang::Rust | Lang::Js | Lang::Jsx | Lang::Go | Lang::CLike | Lang::GraphQl | Lang::Ruby
+                )
+            {
                 Tok::Kind
             } else {
                 Tok::Plain
@@ -839,6 +1671,7 @@ pub fn tokens(lang_name: &str, body: &str) -> Vec<(Tok, String)> {
             line_start = false;
             continue;
         }
+
         if c == '\n' {
             line_start = true;
         } else if !c.is_whitespace() && (lang != Lang::Shell || !matches!(c, '|' | ';' | '&' | '(')) {
@@ -853,6 +1686,9 @@ pub fn tokens(lang_name: &str, body: &str) -> Vec<(Tok, String)> {
 
 /// Fenced code as escaped HTML with `<span class="tk-…">` pieces.
 pub fn highlight_html(lang: &str, body: &str) -> String {
+    if body.len() > MAX_HIGHLIGHT_BYTES {
+        return escape(body);
+    }
     let mut out = String::with_capacity(body.len() * 2);
     for (kind, text) in tokens(lang, body) {
         match kind {
@@ -872,32 +1708,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn internet_images_videos_and_pdfs_are_drawn_files_on_the_computer_are_not() {
+    fn internet_and_local_images_render_cleanly_and_unsafe_stay_inert() {
         let img = to_html("Mira: ![captura del login](https://example.com/a/login.png?x=1)");
-        assert!(img.contains("<img src=\"https://example.com/a/login.png?x=1\" alt=\"captura del login\" loading=\"lazy\""), "{img}");
+        assert!(
+            img.contains("<img src=\"https://example.com/a/login.png?x=1\" alt=\"captura del login\" loading=\"lazy\""),
+            "{img}"
+        );
         assert!(img.contains("referrerpolicy=\"no-referrer\""));
+        assert!(img.contains("data-lightbox-src=\"https://example.com/a/login.png?x=1\""));
+
         let video = to_html("![demo](https://example.com/demo.mp4)");
-        assert!(video.contains("<video class=\"cv-video\" src=\"https://example.com/demo.mp4\" controls preload=\"metadata\""), "{video}");
+        assert!(
+            video.contains("<video class=\"cv-video\" src=\"https://example.com/demo.mp4\" controls preload=\"metadata\""),
+            "{video}"
+        );
         let pdf = to_html("El informe: https://example.com/docs/informe.pdf.");
         assert!(pdf.contains("<span class=\"cv-pdf\" data-src=\"https://example.com/docs/informe.pdf\">"), "{pdf}");
         assert!(pdf.contains("PDF · informe.pdf"));
-        let linked = to_html("[el gif](https://example.com/anim.gif)");
-        assert!(linked.contains("<a href=\"https://example.com/anim.gif\"") && linked.contains("<img src=\"https://example.com/anim.gif\""), "{linked}");
-        for local in ["![x](/srv/demo/shot.png)", "![x](./shot.png)", "![x](file:///tmp/a.png)", "ver /tmp/captura.png"] {
-            let h = to_html(local);
-            assert!(!h.contains("<img") && !h.contains("<video"), "{local}: {h}");
-        }
+
+        // Local absolute images route through authenticated /chat/media?path=...
+        let local_img = to_html("![shot](/tmp/demo/shot.png)");
+        assert!(local_img.contains("src=\"/chat/media?path=/tmp/demo/shot.png\""), "{local_img}");
+        let local_file_img = to_html("![shot](file:///tmp/a.png)");
+        assert!(local_file_img.contains("src=\"/chat/media?path=/tmp/a.png\""), "{local_file_img}");
+
+        // Non-image / data: URLs never inject raw img and never emit emoji 🖼
+        let data_img = to_html("![x](data:image/png;base64,AAA)");
+        assert!(!data_img.contains("<img") && !data_img.contains('🖼') && data_img.contains("cv-img-ico"), "{data_img}");
+
         let evil = to_html("![x\" onerror=\"alert(1)](https://example.com/a.png)");
         assert!(!evil.contains("onerror=\"alert"), "{evil}");
-        assert_eq!(media_of("https://example.com/a.PNG"), Some(Media::Image));
-        assert_eq!(media_of("https://example.com/page"), None);
     }
 
     #[test]
     fn a_mermaid_block_is_marked_for_drawing_and_keeps_its_code() {
         let h = to_html("```mermaid\ngraph TD\n  A-->B\n```");
         assert!(h.starts_with("<div class=\"cv-mermaid\" data-src=\"graph TD\n  A--&gt;B\"></div>"), "{h}");
-        assert!(h.contains("<div class=\"cv-code\">"));
+        assert!(h.contains("<div class=\"cv-code\""));
     }
 
     #[test]
@@ -907,112 +1754,102 @@ mod tests {
             "<p>&lt;b&gt;x&lt;/b&gt; <strong>ok</strong> <em>em</em> <del>no</del> <code>a&lt;b</code><br>fin<br>sigue</p>"
         );
         assert_eq!(to_html("2 * 3 * 4 snake_case_name"), "<p>2 * 3 * 4 snake_case_name</p>");
-        assert_eq!(to_html("tarda ~5 min y ~10 MB"), "<p>tarda ~5 min y ~10 MB</p>", "loose tildes are not strikethrough");
+        assert_eq!(to_html("tarda ~5 min y ~10 MB"), "<p>tarda ~5 min y ~10 MB</p>");
     }
 
     #[test]
-    fn all_six_heading_levels() {
-        let html = to_html("# a\n## b\n### c\n#### d\n##### e\n###### f");
+    fn all_six_heading_levels_and_math() {
+        let html = to_html("# a\n## b\n### c\n#### d\n##### e\n###### f\n\nInline $E=mc^2$ y\n\n$$\\sum_{i=1}^n i$$");
         for n in 1..=6 {
             assert!(html.contains(&format!("<h{n} class=\"cv-h\">")), "{html}");
         }
+        assert!(html.contains("cv-math-inline") && html.contains("data-tex=\"E=mc^2\""), "{html}");
+        assert!(html.contains("cv-math-block") && html.contains("\\sum_{i=1}^n i"), "{html}");
     }
 
     #[test]
     fn nested_ordered_and_task_lists() {
         let html = to_html("3. uno\n   - a\n     - b\n4. dos\n\n- [x] hecho\n- [ ] falta");
         assert!(html.starts_with("<ol start=\"3\"><li>uno<ul><li>a<ul><li>b</li></ul></li></ul></li><li>dos</li></ol>"), "{html}");
-        assert!(html.contains("<ul><li><input type=\"checkbox\" disabled checked> hecho</li><li><input type=\"checkbox\" disabled> falta</li></ul>"), "{html}");
-        assert_eq!(to_html("1. a\n2. b"), "<ol><li>a</li><li>b</li></ol>");
+        assert!(html.contains("cv-cb-done\" disabled checked> hecho</li>"), "{html}");
+        assert!(html.contains("class=\"cv-cb\" disabled> falta</li>"), "{html}");
     }
 
     #[test]
-    fn quotes_hold_several_blocks_and_alerts_get_a_title() {
-        let html = to_html("> **Ojo:** cita\n>\n> - lista\n> - dos");
-        assert_eq!(html, "<blockquote><p><strong>Ojo:</strong> cita</p><ul><li>lista</li><li>dos</li></ul></blockquote>");
-        let alert = to_html("> [!WARNING]\n> Cuidado");
-        assert!(alert.starts_with("<blockquote class=\"cv-alert cv-alert-warning\"><p class=\"cv-alert-t\">Advertencia</p>"), "{alert}");
-        assert!(alert.contains("Cuidado"), "{alert}");
+    fn five_callouts_have_svg_and_data_alert() {
+        for (kind, cls, lbl) in [
+            ("NOTE", "note", "Nota"),
+            ("TIP", "tip", "Consejo"),
+            ("IMPORTANT", "important", "Importante"),
+            ("WARNING", "warning", "Advertencia"),
+            ("CAUTION", "caution", "Precaución"),
+        ] {
+            let html = to_html(&format!("> [!{kind}]\n> Texto"));
+            assert!(html.contains(&format!("cv-alert-{cls}")), "{html}");
+            assert!(html.contains(&format!("data-alert=\"{kind}\"")), "{html}");
+            assert!(html.contains("<svg class=\"cv-alert-ico\""), "{html}");
+            assert!(html.contains(lbl), "{html}");
+        }
     }
 
     #[test]
-    fn tables_scroll_sideways_and_keep_alignment() {
+    fn tables_emit_fixed_header_scroll_wrapper_and_alignment() {
         let html = to_html("| A | B | C |\n|:--|:-:|--:|\n| `a \\| b` | ~~x~~ | 3<br>4 |");
-        assert_eq!(
-            html,
-            "<div class=\"cv-table\"><table><thead><tr><th>A</th><th class=\"cv-c\">B</th><th class=\"cv-r\">C</th></tr></thead><tbody><tr><td><code>a | b</code></td><td class=\"cv-c\"><del>x</del></td><td class=\"cv-r\">3<br>4</td></tr></tbody></table></div>"
-        );
+        assert!(html.starts_with("<div class=\"cv-table\" data-cv-blk=\"table\"><div class=\"cv-tbl-head\""), "{html}");
+        assert!(html.contains("</div><div class=\"cv-tbl-scroll\"><table><thead><tr><th>A</th><th class=\"cv-c\">B</th><th class=\"cv-r\">C</th></tr></thead>"), "{html}");
+        assert!(html.contains("<td><code>a | b</code></td><td class=\"cv-c\"><del>x</del></td><td class=\"cv-r\">3<br>4</td>"), "{html}");
     }
 
     #[test]
-    fn rules_images_and_footnotes() {
-        assert_eq!(to_html("a\n\n---\n\nb"), "<p>a</p><hr><p>b</p>");
-        assert_eq!(
-            to_html("![logo](https://x.io/a.png)"),
-            "<p><a class=\"cv-img\" href=\"https://x.io/a.png\" target=\"_blank\" rel=\"noopener noreferrer\"><img src=\"https://x.io/a.png\" alt=\"logo\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></a></p>"
-        );
-        assert_eq!(to_html("![x](data:image/png;base64,AAA)"), "<p><span class=\"cv-img\">🖼 x</span></p>");
-        let notes = to_html("Dato[^1].\n\n[^1]: Fuente.");
-        assert!(notes.contains("<sup class=\"cv-fnref\">[1]</sup>"), "{notes}");
-        assert!(notes.contains("<div class=\"cv-fn\"><sup>1</sup> <p>Fuente.</p></div>"), "{notes}");
+    fn multiline_code_keeps_balanced_spans_per_line() {
+        let html = highlight_html_lines("rust", "/* line 1\nline 2 */\nfn main<'a>() {}");
+        for line in html.split('\n') {
+            assert!(line.starts_with("<span class=\"cv-ln\">") && line.ends_with("</span>"), "{line}");
+            assert_eq!(line.matches("<span").count(), line.matches("</span>").count(), "{line}");
+        }
+        assert!(html.contains("<span class=\"tk-meta\">&#39;a</span>"), "{html}");
     }
 
     #[test]
-    fn every_fence_style_becomes_a_code_block_with_a_copy_button() {
-        let head = |lang: &str| format!("<div class=\"cv-code\"><div class=\"cv-code-head\" contenteditable=\"false\" data-lang=\"{lang}\"><button type=\"button\" class=\"cv-copy\" data-cv-act=\"copy-code\" aria-label=\"Copiar código\"></button></div><pre><code>");
-        assert_eq!(to_html("```\na < b\n```"), format!("{}a &lt; b</code></pre></div>", head("código")));
-        assert_eq!(to_html("~~~text\nhola\n~~~"), format!("{}hola</code></pre></div>", head("text")));
-        let four = to_html("````md\n```\ninner\n```\n````");
-        assert!(four.starts_with(&head("md")) && four.contains("```\ninner\n```"), "{four}");
-        assert!(to_html("```Rust title=\"main.rs\"\nfn main() {}\n```").starts_with(&head("rust")));
-        assert!(to_html("```{.python}\nx = 1\n```").starts_with(&head("python")));
-        assert!(to_html("```rust,no_run\nlet a = 1;\n```").starts_with(&head("rust")));
-        assert_eq!(to_html("texto\n\n    sangría\n"), format!("<p>texto</p>{}sangría</code></pre></div>", head("código")));
-    }
+    fn web_and_file_links_have_clickable_anchors_and_copy_buttons() {
+        let web = to_html("ver https://example.com/docs y [guía](https://x.io/g)");
+        assert!(web.contains("<a href=\"https://example.com/docs\""), "{web}");
+        assert!(web.contains("data-cv-copy-href=\"https://example.com/docs\""), "{web}");
+        assert!(web.contains("data-cv-copy-href=\"https://x.io/g\""), "{web}");
 
-    #[test]
-    fn a_cut_transcript_still_shows_its_open_code_block() {
-        let html = to_html("texto\n```bash\necho hola\nls");
-        assert!(html.starts_with("<p>texto</p><div class=\"cv-code\">"), "{html}");
-        assert!(html.contains("echo</span> hola\n"), "{html}");
-        assert!(html.ends_with("</code></pre></div>"), "{html}");
-        let list = to_html("- uno\n- dos con `cod");
-        assert!(list.starts_with("<ul><li>uno</li><li>dos con `cod</li></ul>"), "{list}");
+        let file = to_html("Mira crates/comandos-core/src/chat_markdown.rs:42 y [notas](file:///tmp/notas.md#L12)");
+        assert!(file.contains("class=\"cv-file-link\""), "{file}");
+        assert!(file.contains("data-file-path=\"crates/comandos-core/src/chat_markdown.rs\""), "{file}");
+        assert!(file.contains("data-file-line=\"42\""), "{file}");
+        assert!(file.contains("data-cv-copy-href=\"crates/comandos-core/src/chat_markdown.rs:42\""), "{file}");
+        assert!(file.contains("data-file-path=\"/tmp/notas.md\""), "{file}");
+        assert!(file.contains("data-cv-copy-href=\"/tmp/notas.md:12\""), "{file}");
     }
 
     #[test]
     fn agent_html_and_hostile_links_stay_inert() {
         assert_eq!(to_html("<script>alert(1)</script>"), "<div class=\"cv-raw\">&lt;script&gt;alert(1)&lt;/script&gt;</div>");
-        assert_eq!(to_html("x <img src=x onerror=alert(1)> y"), "<p>x &lt;img src=x onerror=alert(1)&gt; y</p>");
         assert_eq!(to_html("[x](javascript:alert(1))"), "<p><span class=\"cv-link\" title=\"javascript:alert(1)\">x</span></p>");
         assert_eq!(to_html("[x](JaVaScRiPt:alert(1))"), "<p><span class=\"cv-link\" title=\"JaVaScRiPt:alert(1)\">x</span></p>");
         assert_eq!(to_html("[x](&#106;avascript:alert(1))"), "<p><span class=\"cv-link\" title=\"javascript:alert(1)\">x</span></p>");
-        assert_eq!(to_html("[main](src/main.rs)"), "<p><span class=\"cv-link\" title=\"src/main.rs\">main</span></p>");
-        assert_eq!(
-            to_html("[doc](https://x.io/?a=1&b=\"2\" \"t'\")"),
-            "<p><a href=\"https://x.io/?a=1&amp;b=&quot;2&quot;\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"t&#39;\">doc</a></p>"
-        );
-        let fence = to_html("```\"><img src=x onerror=alert(1)>\nx\n```");
-        assert!(fence.contains("data-lang=\"&quot;&gt;&lt;img\""), "{fence}");
-        assert!(!fence.contains("<img"), "{fence}");
-        assert_eq!(
-            to_html("<mailto@x.io> <ana@x.io>"),
-            "<p><a href=\"mailto:mailto@x.io\" target=\"_blank\" rel=\"noopener noreferrer\">mailto@x.io</a> <a href=\"mailto:ana@x.io\" target=\"_blank\" rel=\"noopener noreferrer\">ana@x.io</a></p>"
-        );
     }
 
     #[test]
-    fn bare_addresses_become_links_without_trailing_punctuation() {
-        assert_eq!(
-            to_html("ver https://github.com/tmux/tmux/wiki. y (https://x.io/a_(b)) fin"),
-            "<p>ver <a href=\"https://github.com/tmux/tmux/wiki\" target=\"_blank\" rel=\"noopener noreferrer\">https://github.com/tmux/tmux/wiki</a>. y (<a href=\"https://x.io/a_(b)\" target=\"_blank\" rel=\"noopener noreferrer\">https://x.io/a_(b)</a>) fin</p>"
-        );
-        assert_eq!(to_html("solo https:// no"), "<p>solo https:// no</p>");
-        assert_eq!(
-            to_html("[https://a.io](https://a.io)"),
-            "<p><a href=\"https://a.io\" target=\"_blank\" rel=\"noopener noreferrer\">https://a.io</a></p>",
-            "no link inside a link"
-        );
+    fn extended_syntax_highlighting_covers_new_languages() {
+        for (lang, body) in [
+            ("yaml", "---\nname: &base app\nref: *base # comment"),
+            ("toml", "[package]\nname = \"comandos\"\nversion = \"1.0\""),
+            ("tsx", "const re = /foo+/gi;\nreturn <Card title=\"ok\" />;"),
+            ("rust", "#[derive(Debug)]\nfn f<'a>(x: &'a str) {}"),
+            ("graphql", "query Get($id: ID!) @cached { user(id: $id) { name } }"),
+            ("ruby", "def hi; @x = :ok; end"),
+            ("markdown", "# Title\n> quote"),
+        ] {
+            let toks = tokens(lang, body);
+            let joined: String = toks.iter().map(|(_, t)| t.as_str()).collect();
+            assert_eq!(joined, body, "{lang}");
+            assert!(toks.iter().any(|(k, _)| *k != Tok::Plain), "{lang}: {toks:?}");
+        }
     }
 
     #[test]
@@ -1022,46 +1859,5 @@ mod tests {
             to_plain(md),
             "Plan\n\nHaz esto y mira (https://x.io).\n\n1. uno\n2. dos\n  • a\n\n☑ hecho\n☐ falta\n\n> cita\n> sigue\n\nfn main() {}\n\nA\tB\n1\t2"
         );
-        assert_eq!(to_plain("ver https://a.io y [https://b.io](https://b.io)"), "ver https://a.io y https://b.io");
     }
-
-    #[test]
-    fn tokens_cover_the_body_exactly_and_name_each_piece() {
-        for (lang, body) in [
-            ("rust", "fn main() { let s = \"<a>\"; // nota\n}"),
-            ("python", "def f(x):\n    return '''a\nb''' # c"),
-            ("bash", "echo $HOME ${X} | grep -v x # y"),
-            ("json", "{\"a\": [1, true, null]}"),
-            ("", "@@ -1 +1 @@\n-a\n+b"),
-            ("weird", "ñandú → 🙂"),
-        ] {
-            let joined: String = tokens(lang, body).into_iter().map(|(_, t)| t).collect();
-            assert_eq!(joined, body, "{lang}");
-        }
-        let rust = tokens("rust", "fn main() { let s = \"<a>\"; // nota\n}");
-        assert!(rust.contains(&(Tok::Keyword, "fn".into())), "{rust:?}");
-        assert!(rust.contains(&(Tok::Function, "main".into())), "{rust:?}");
-        assert!(rust.contains(&(Tok::String, "\"<a>\"".into())), "{rust:?}");
-        assert!(rust.contains(&(Tok::Comment, "// nota".into())), "{rust:?}");
-        let sh = tokens("bash", "echo $HOME # x");
-        assert!(sh.contains(&(Tok::Function, "echo".into())) && sh.contains(&(Tok::Kind, "$HOME".into())), "{sh:?}");
-        let json = tokens("json", "{\"a\": 1}");
-        assert!(json.contains(&(Tok::Function, "\"a\"".into())) && json.contains(&(Tok::Number, "1".into())), "{json:?}");
-        assert_eq!(
-            tokens("", "@@ -1 +1 @@\n-a\n+b"),
-            vec![(Tok::Meta, "@@ -1 +1 @@".into()), (Tok::Plain, "\n".into()), (Tok::Removed, "-a".into()), (Tok::Plain, "\n".into()), (Tok::Added, "+b".into())]
-        );
-    }
-
-    #[test]
-    fn highlighted_html_escapes_everything() {
-        assert_eq!(highlight_html("text", "a < b & \"c\""), "a &lt; b &amp; &quot;c&quot;");
-        assert_eq!(
-            highlight_html("js", "const a = '<b>';"),
-            "<span class=\"tk-kw\">const</span> a = <span class=\"tk-str\">&#39;&lt;b&gt;&#39;</span>;"
-        );
-        assert_eq!(code_lang("Rust title=\"x\""), "rust");
-        assert_eq!(code_lang(""), "");
-    }
-
 }

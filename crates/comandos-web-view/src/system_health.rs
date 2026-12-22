@@ -1,0 +1,463 @@
+//! Vista pura (maud) de la pestaña «Ajustes › Salud · Auditores».
+//! Sin estado ni dependencias WASM; todo dato se escapa vía `maud`.
+
+use maud::{Markup, html};
+use serde_json::Value;
+
+fn str_at<'a>(v: &'a Value, path: &[&str]) -> &'a str {
+    let mut cur = v;
+    for key in path {
+        match cur.get(*key) {
+            Some(next) => cur = next,
+            None => return "",
+        }
+    }
+    cur.as_str().unwrap_or("")
+}
+
+fn u64_at(v: &Value, path: &[&str]) -> u64 {
+    let mut cur = v;
+    for key in path {
+        match cur.get(*key) {
+            Some(next) => cur = next,
+            None => return 0,
+        }
+    }
+    cur.as_u64()
+        .or_else(|| cur.as_f64().map(|n| n.max(0.0) as u64))
+        .unwrap_or(0)
+}
+
+fn f64_at(v: &Value, path: &[&str]) -> f64 {
+    let mut cur = v;
+    for key in path {
+        match cur.get(*key) {
+            Some(next) => cur = next,
+            None => return 0.0,
+        }
+    }
+    cur.as_f64().unwrap_or(0.0)
+}
+
+fn fmt_k(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.2}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn fmt_bytes(b: u64) -> String {
+    if b >= 1_048_576 {
+        format!("{:.1} MB", b as f64 / 1_048_576.0)
+    } else if b >= 1024 {
+        format!("{:.1} KB", b as f64 / 1024.0)
+    } else {
+        format!("{b} B")
+    }
+}
+
+fn short_ts(ts: &str) -> String {
+    let mut out = String::new();
+    for ch in ts.chars().take(16) {
+        out.push(if ch == 'T' { ' ' } else { ch });
+    }
+    if out.is_empty() { "—".into() } else { out }
+}
+
+pub fn render(data: &Value, running: bool, en: bool) -> String {
+    let doctor = data.get("doctor").unwrap_or(&Value::Null);
+    let guards = data.get("guards").unwrap_or(&Value::Null);
+    let hub = data.get("hubApproval").unwrap_or(&Value::Null);
+    let auditors = data.get("auditors").unwrap_or(&Value::Null);
+
+    let claude_med = u64_at(doctor, &["startup", "summary", "claude_24h_median"]);
+    let claude_n = u64_at(doctor, &["startup", "summary", "claude_24h_n"]);
+    let agy_med = u64_at(doctor, &["startup", "summary", "agy_24h_median"]);
+    let agy_n = u64_at(doctor, &["startup", "summary", "agy_24h_n"]);
+    let skills_cnt = u64_at(doctor, &["skills", "summary", "count"]);
+    let skills_tok = u64_at(doctor, &["skills", "summary", "est_tokens"]);
+    let sqlite_mb = f64_at(doctor, &["runtime", "summary", "sqlite_mb"]);
+    let issues = doctor
+        .get("issues")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let top_procs = doctor
+        .get("runtime")
+        .and_then(|r| r.get("summary"))
+        .and_then(|s| s.get("top_procs"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mcp_issues = doctor
+        .get("mcps")
+        .and_then(|m| m.get("issues"))
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+
+    let warn_tok = u64_at(guards, &["warnTokens"]);
+    let popup_tok = u64_at(guards, &["popupTokens"]);
+    let crit_tok = u64_at(guards, &["criticalTokens"]);
+    let cold_tok = u64_at(guards, &["coldCacheMinTokens"]);
+    let cold_min = u64_at(guards, &["coldCacheIdleSecs"]) / 60;
+    let sleep_on = guards
+        .get("sleepGuardEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let spill_on = guards
+        .get("spill")
+        .and_then(|s| s.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let spill_thr = u64_at(guards, &["spill", "thresholdBytes"]);
+    let spill_cnt = u64_at(guards, &["spill", "fileCount"]);
+    let spill_bytes = u64_at(guards, &["spill", "totalBytes"]);
+    let handoffs = guards
+        .get("handoffs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let rules = hub
+        .get("protectedRules")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let live_pending = hub
+        .get("live")
+        .and_then(|l| l.get("pending"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let live_history = hub
+        .get("live")
+        .and_then(|l| l.get("history"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let timers = auditors
+        .get("timers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let runs_7d = u64_at(auditors, &["last7d", "runs"]);
+    let pct_7d = f64_at(auditors, &["last7d", "ok_pct"]);
+    let tok_7d = u64_at(auditors, &["last7d", "tokens_total"]);
+    let runs_30d = u64_at(auditors, &["last30d", "runs"]);
+    let pct_30d = f64_at(auditors, &["last30d", "ok_pct"]);
+    let tok_30d = u64_at(auditors, &["last30d", "tokens_total"]);
+    let history = auditors
+        .get("history")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let doctor_ok = issues.is_empty();
+    let doctor_badge_cls = if doctor_ok { "sh-badge ok" } else { "sh-badge warn" };
+    let doctor_badge_txt = if doctor_ok {
+        if en { "Clean (0 issues)" } else { "Limpio (0 hallazgos)" }.to_owned()
+    } else if en {
+        format!("{} open", issues.len())
+    } else {
+        format!("{} abiertos", issues.len())
+    };
+
+    let markup: Markup = html! {
+        div class="sh-grid" {
+            // Card 1: Eficiencia Turno 1 & Recursos
+            section class="sh-card" {
+                header class="sh-card-h" {
+                    div {
+                        h4 { (if en { "Turn-1 Efficiency & Resources" } else { "Eficiencia Turno 1 & Recursos" }) }
+                        p class="sh-sub" { (if en { "Startup medians, skills/MCP hygiene, SQLite & RAM" } else { "Mediana de arranque 24h, skills/MCPs, SQLite y RAM" }) }
+                    }
+                    div class="sh-card-acts" {
+                        span class=(doctor_badge_cls) { (doctor_badge_txt) }
+                        button type="button" class="test sh-btn" id="sh-run-doctor" disabled[running] {
+                            (if running {
+                                if en { "Running…" } else { "Ejecutando…" }
+                            } else if en {
+                                "Run doctor now (0 tok)"
+                            } else {
+                                "Correr doctor ahora (0 tok)"
+                            })
+                        }
+                    }
+                }
+                div class="sh-kpis" {
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (format!("Claude 24h (n={claude_n})")) }
+                        b class="sh-kv" { (if claude_med > 0 { format!("{} tok", fmt_k(claude_med)) } else { "—".into() }) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (format!("AGY 24h (n={agy_n})")) }
+                        b class="sh-kv" { (if agy_med > 0 { format!("{} tok", fmt_k(agy_med)) } else { "—".into() }) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { "Skills" }
+                        b class="sh-kv" { (format!("{skills_cnt} · ~{} tok", fmt_k(skills_tok))) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { "SQLite · MCPs" }
+                        b class="sh-kv" { (format!("{sqlite_mb:.0} MB · {mcp_issues} alert")) }
+                    }
+                }
+                @if !top_procs.is_empty() {
+                    div class="sh-sec-t" { (if en { "Top RAM processes" } else { "RAM top procesos" }) }
+                    div class="sh-chips" {
+                        @for p in top_procs.iter().take(4) {
+                            span class="sh-chip" {
+                                (str_at(p, &["comm"])) " · " (format!("{:.0} MB", f64_at(p, &["mb"])))
+                            }
+                        }
+                    }
+                }
+                @if !issues.is_empty() {
+                    div class="sh-sec-t" { (if en { "Open findings" } else { "Hallazgos abiertos" }) }
+                    ul class="sh-issues" {
+                        @for it in issues.iter().take(8) {
+                            li { (it.as_str().unwrap_or("")) }
+                        }
+                    }
+                }
+            }
+
+            // Card 2: Guards & Handoff v2 + Spill MCP
+            section class="sh-card" {
+                header class="sh-card-h" {
+                    div {
+                        h4 { "Guards & Handoff v2" }
+                        p class="sh-sub" { (if en { "Context thresholds, sleep guard, MCP spill & recent handoffs" } else { "Umbrales de contexto, detector sleep, spill MCP y handoffs recientes" }) }
+                    }
+                    span class=(if sleep_on { "sh-badge warn" } else { "sh-badge ok" }) {
+                        (if sleep_on { "sleep ON" } else { "sleep OFF" })
+                    }
+                }
+                div class="sh-kpis" {
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (if en { "Warn / Popup / Crit" } else { "Aviso / Popup / Crít" }) }
+                        b class="sh-kv" { (format!("{} / {} / {}", fmt_k(warn_tok), fmt_k(popup_tok), fmt_k(crit_tok))) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { "Cold-cache" }
+                        b class="sh-kv" { (format!("{} · {}m", fmt_k(cold_tok), cold_min)) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { "Spill MCP" }
+                        b class="sh-kv" {
+                            (if spill_on {
+                                format!(">{} · {} ({})", fmt_bytes(spill_thr), spill_cnt, fmt_bytes(spill_bytes))
+                            } else {
+                                "OFF".into()
+                            })
+                        }
+                    }
+                }
+                div class="sh-sec-t" { (if en { "Latest Handoffs v2" } else { "Últimos Handoffs v2" }) }
+                @if handoffs.is_empty() {
+                    div class="sh-empty" { (if en { "No saved handoffs yet." } else { "Sin handoffs guardados todavía." }) }
+                } @else {
+                    table class="sh-tbl" {
+                        thead {
+                            tr {
+                                th { (if en { "File" } else { "Archivo" }) }
+                                th class="r" { (if en { "Size" } else { "Peso" }) }
+                            }
+                        }
+                        tbody {
+                            @for h in handoffs.iter().take(6) {
+                                tr {
+                                    td class="mono" { (str_at(h, &["name"])) }
+                                    td class="r mono" { (fmt_bytes(u64_at(h, &["bytes"]))) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card 3: Guarda 1-Clic MCP
+            section class="sh-card" {
+                header class="sh-card-h" {
+                    div {
+                        h4 { (if en { "1-Click MCP Guard" } else { "Guarda 1-Clic MCP" }) }
+                        p class="sh-sub" { (if en { "Protected servers & recent approval/rejection decisions" } else { "Servidores protegidos e historial de aprobaciones/rechazos" }) }
+                    }
+                    span class="sh-badge ok" {
+                        (format!("{} {}", rules.len(), if en { "rules" } else { "reglas" }))
+                    }
+                }
+                table class="sh-tbl" {
+                    thead {
+                        tr {
+                            th { (if en { "Scope" } else { "Ámbito" }) }
+                            th { (if en { "Protected tools" } else { "Acciones protegidas" }) }
+                        }
+                    }
+                    tbody {
+                        @for r in rules.iter().take(8) {
+                            tr {
+                                td { (str_at(r, &["scope"])) }
+                                td class="mono" { (str_at(r, &["patterns"])) }
+                            }
+                        }
+                    }
+                }
+                div class="sh-sec-t" { (if en { "Recent 1-Click Decisions" } else { "Decisiones 1-Clic recientes" }) }
+                @if live_pending.is_empty() && live_history.is_empty() {
+                    div class="sh-empty" { (if en { "No pending or recent 1-click requests in this daemon session." } else { "Sin solicitudes 1-clic pendientes ni recientes en esta sesión del daemon." }) }
+                } @else {
+                    ul class="sh-events" {
+                        @for item in live_pending.iter().chain(live_history.iter()).take(8) {
+                            @let st = str_at(item, &["status"]);
+                            @let bcls = if st == "approved" { "sh-badge ok" } else if st == "denied" { "sh-badge err" } else { "sh-badge warn" };
+                            li {
+                                span class="mono" { (str_at(item, &["server"])) "/" (str_at(item, &["tool"])) }
+                                span class=(bcls) { (st) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card 4: Auditores Dual-IA & Timers
+            section class="sh-card" {
+                header class="sh-card-h" {
+                    div {
+                        h4 { (if en { "Dual-AI Auditors & Timers" } else { "Auditores Dual-IA & Timers" }) }
+                        p class="sh-sub" { (if en { "Scheduled timers, 7d/30d health rate, token spend & verdicts" } else { "Timers activos, salud 7d/30d, tokens gastados y veredictos" }) }
+                    }
+                }
+                div class="sh-kpis" {
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (if en { "7d runs · health" } else { "7d corridas · salud" }) }
+                        b class="sh-kv" { (format!("{runs_7d} · {pct_7d:.0}%")) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (if en { "7d tokens" } else { "Tokens 7d" }) }
+                        b class="sh-kv" { (fmt_k(tok_7d)) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (if en { "30d runs · health" } else { "30d corridas · salud" }) }
+                        b class="sh-kv" { (format!("{runs_30d} · {pct_30d:.0}%")) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (if en { "30d tokens" } else { "Tokens 30d" }) }
+                        b class="sh-kv" { (fmt_k(tok_30d)) }
+                    }
+                }
+                @if !timers.is_empty() {
+                    div class="sh-sec-t" { "Timers systemd" }
+                    table class="sh-tbl" {
+                        thead {
+                            tr {
+                                th { "Unit" }
+                                th { (if en { "State" } else { "Estado" }) }
+                                th { (if en { "Next run" } else { "Próxima corrida" }) }
+                            }
+                        }
+                        tbody {
+                            @for t in timers.iter() {
+                                @let act = str_at(t, &["active"]);
+                                tr {
+                                    td class="mono" { (str_at(t, &["unit"])) }
+                                    td { span class=(if act == "active" { "sh-badge ok" } else { "sh-badge err" }) { (act) } }
+                                    td class="mono" { (str_at(t, &["next"])) }
+                                }
+                            }
+                        }
+                    }
+                }
+                div class="sh-sec-t" { (if en { "Audit History" } else { "Historial de revisiones" }) }
+                @if history.is_empty() {
+                    div class="sh-empty" { (if en { "No recorded checks yet." } else { "Aún no hay corridas registradas." }) }
+                } @else {
+                    table class="sh-tbl" {
+                        thead {
+                            tr {
+                                th { (if en { "Date" } else { "Fecha" }) }
+                                th { (if en { "Type / Models" } else { "Tipo / Modelos" }) }
+                                th class="r" { "Tokens" }
+                                th class="r" { (if en { "Verdict" } else { "Veredicto" }) }
+                            }
+                        }
+                        tbody {
+                            @for row in history.iter().take(12) {
+                                @let ok = row.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                                @let verdict = str_at(row, &["verdict"]);
+                                @let vlabel = if !verdict.is_empty() { verdict } else if ok { "VERDE" } else { "ROJO" };
+                                @let vcls = if ok || vlabel == "VERDE" { "sh-badge ok" } else { "sh-badge err" };
+                                @let toks = u64_at(row, &["tokens_in"]).saturating_add(u64_at(row, &["tokens_out"]));
+                                @let summary = str_at(row, &["summary"]);
+                                tr title=(summary) {
+                                    td class="mono" { (short_ts(str_at(row, &["ts"]))) }
+                                    td {
+                                        span class="mono" { (str_at(row, &["kind"])) }
+                                        @let models = str_at(row, &["models"]);
+                                        @if !models.is_empty() {
+                                            " · " span class="sh-dim" { (models) }
+                                        }
+                                        @if !summary.is_empty() {
+                                            div class="sh-dim" { (summary) }
+                                        }
+                                    }
+                                    td class="r mono" { (fmt_k(toks)) }
+                                    td class="r" { span class=(vcls) { (vlabel) } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    markup.into_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renders_four_cards_and_escapes_html() {
+        let data = json!({
+            "doctor": {
+                "issues": ["<script>alert(1)</script>"],
+                "startup": { "summary": { "claude_24h_median": 55281, "claude_24h_n": 7, "agy_24h_median": 17845, "agy_24h_n": 41 } },
+                "skills": { "summary": { "count": 77, "est_tokens": 2944 } },
+                "runtime": { "summary": { "sqlite_mb": 2598.6, "top_procs": [{ "comm": "tmux", "mb": 3989.3 }] } },
+                "mcps": { "issues": [] }
+            },
+            "guards": {
+                "warnTokens": 220000, "popupTokens": 350000, "criticalTokens": 420000,
+                "coldCacheMinTokens": 150000, "coldCacheIdleSecs": 300,
+                "sleepGuardEnabled": false,
+                "spill": { "enabled": true, "thresholdBytes": 8192, "fileCount": 3, "totalBytes": 45000 },
+                "handoffs": [{ "name": "test.md", "bytes": 3200 }]
+            },
+            "hubApproval": {
+                "protectedRules": [{ "scope": "Correo", "patterns": "send_*" }],
+                "live": { "pending": [], "history": [] }
+            },
+            "auditors": {
+                "timers": [{ "unit": "cc-token-doctor.timer", "active": "active", "next": "tomorrow" }],
+                "last7d": { "runs": 3, "ok_pct": 66.7, "tokens_total": 121990 },
+                "last30d": { "runs": 3, "ok_pct": 66.7, "tokens_total": 121990 },
+                "history": [{ "ts": "2026-12-22T02:33:22+00:00", "kind": "committee_dual_ai", "ok": true, "verdict": "VERDE", "tokens_in": 120000, "tokens_out": 1500, "models": "Dual-AI" }]
+            }
+        });
+        let html = render(&data, false, false);
+        assert!(html.contains("Eficiencia Turno 1"));
+        assert!(html.contains("Guards &amp; Handoff v2"));
+        assert!(html.contains("Guarda 1-Clic MCP"));
+        assert!(html.contains("Auditores Dual-IA"));
+        assert!(html.contains("VERDE"));
+        assert!(!html.contains("<script>"));
+    }
+}
