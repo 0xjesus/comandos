@@ -277,7 +277,34 @@ fn draw(rc: &Shared) {
             x0 = decimal(x0),
             y0 = decimal(y0)
         );
+        let close_btn = if s.panes.len() > 1 {
+            format!(
+                "<button type=\"button\" class=\"pc-close\" data-act=\"close-pane\" data-pane=\"{}\" title=\"Cerrar split\" aria-label=\"Cerrar split\">×</button>",
+                escape(&id)
+            )
+        } else {
+            String::new()
+        };
+        let hy = y0 + 1.;
+        let hh = (rail_ch - hy).max(18.);
         let Some(m) = s.models.iter().find(|m| text(m, "pane") == id) else {
+            if !close_btn.is_empty() {
+                let stitle = text(p, "title");
+                let stitle = if stitle.is_empty() {
+                    let cmd = text(p, "command");
+                    if cmd.is_empty() { "Terminal".to_owned() } else { cmd }
+                } else {
+                    stitle
+                };
+                output += &format!(
+                    "<div class=\"pc-head pc-shell-head\" style=\"left:{}px;top:{hy}px;width:{}px;height:{hh}px\"><b>{}</b><span class=\"pc-keys\">{close_btn}</span></div>",
+                    decimal(x0 + 1.),
+                    decimal(x1 - x0 - 2.),
+                    escape(&stitle),
+                    hy = decimal(hy),
+                    hh = decimal(hh)
+                );
+            }
             continue;
         };
         let motor = text(m, "motor");
@@ -298,8 +325,6 @@ fn draw(rc: &Shared) {
         } else {
             model
         };
-        let hy = y0 + 1.;
-        let hh = (rail_ch - hy).max(18.);
         output += &format!(
             "<div class=\"pc-head\" style=\"left:{}px;top:{hy}px;width:{}px;height:{hh}px\">{}<b>{}</b><span class=\"pc-sep\"></span><span class=\"pc-logo\" style=\"background:{color}\">{}</span><span class=\"pc-model\">{}</span>",
             decimal(x0 + 1.),
@@ -334,7 +359,7 @@ fn draw(rc: &Shared) {
             );
         }
         output += &format!(
-            "<button type=\"button\" data-act=\"ext\" data-pane=\"{}\" data-harness=\"{}\" title=\"Extensiones de este pane\">{SPARK}<span>MCPs · Skills</span></button></span></div>",
+            "<button type=\"button\" data-act=\"ext\" data-pane=\"{}\" data-harness=\"{}\" title=\"Extensiones de este pane\">{SPARK}<span>MCPs · Skills</span></button>{close_btn}</span></div>",
             escape(&id),
             escape(&harness)
         );
@@ -1487,6 +1512,45 @@ pub fn attach() -> Result<(), JsValue> {
         else {
             return;
         };
+        if dataset(&b, "act") == "close-pane" {
+            let pane_id = dataset(&b, "pane");
+            if pane_id.is_empty() {
+                return;
+            }
+            if !b.class_list().contains("armed") {
+                let _ = b.class_list().add_1("armed");
+                b.set_text_content(Some("¿Cerrar?"));
+                let btn = b.clone();
+                timers::timeout(4000, move || {
+                    if btn.has_attribute("disabled") {
+                        return;
+                    }
+                    let _ = btn.class_list().remove_1("armed");
+                    btn.set_text_content(Some("×"));
+                })
+                .forget();
+                return;
+            }
+            let _ = b.set_attribute("disabled", "");
+            b.set_text_content(Some("…"));
+            let sess = state.borrow().session.clone();
+            let tok = self::token(&state);
+            let st = state.clone();
+            let btn_after = b.clone();
+            spawn_local(async move {
+                let body = json!({"session": sess, "pane": pane_id, "closeTerminal": true});
+                let ok = fetch(tok, "/api/session/exit-pane", Some(body), None, None)
+                    .await
+                    .is_ok_and(|v| v["ok"] == true);
+                if !ok {
+                    let _ = btn_after.remove_attribute("disabled");
+                    let _ = btn_after.class_list().remove_1("armed");
+                    btn_after.set_text_content(Some("×"));
+                }
+                refresh(&st);
+            });
+            return;
+        }
         if dataset(&b, "act") == "acct" {
             open_accounts(&state, &b)
         } else if dataset(&b, "act") == "ext"

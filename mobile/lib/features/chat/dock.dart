@@ -152,6 +152,7 @@ class PaneChips extends StatelessWidget {
     required this.onSelect,
     this.summaryOf,
     this.onAccount,
+    this.onClosePane,
     this.variant = PaneChipsVariant.pills,
   });
 
@@ -164,6 +165,9 @@ class PaneChips extends StatelessWidget {
 
   /// Opens Cuenta · MCPs · Skills of a pane. Null: no account chips.
   final void Function(PaneRow row)? onAccount;
+
+  /// Closes a split pane (with confirmation in the caller). Null: hides × button.
+  final void Function(PaneRow row)? onClosePane;
 
   final PaneChipsVariant variant;
 
@@ -183,6 +187,7 @@ class PaneChips extends StatelessWidget {
           on: r.pane == pane,
           tabStyle: variant == PaneChipsVariant.tabs,
           onTap: () => onSelect(r.pane),
+          onClose: onClosePane == null ? null : () => onClosePane!(r),
         ),
     ];
     if (variant == PaneChipsVariant.tabs) {
@@ -249,6 +254,7 @@ class PaneChip extends StatelessWidget {
     required this.status,
     required this.on,
     required this.onTap,
+    this.onClose,
     this.tabStyle = false,
   });
 
@@ -263,6 +269,7 @@ class PaneChip extends StatelessWidget {
   final String status;
   final bool on;
   final VoidCallback onTap;
+  final VoidCallback? onClose;
   final bool tabStyle;
 
   @override
@@ -338,6 +345,30 @@ class PaneChip extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (onClose != null) ...<Widget>[
+                    const SizedBox(width: 4),
+                    Semantics(
+                      button: true,
+                      label: 'Cerrar split',
+                      child: GestureDetector(
+                        onTap: onClose,
+                        behavior: HitTestBehavior.opaque,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          child: Text(
+                            '×',
+                            style: TextStyle(
+                              fontFamily: Orbita.sans,
+                              fontSize: 15,
+                              height: 1,
+                              fontWeight: FontWeight.w700,
+                              color: on ? Orbita.dim : Orbita.faint,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -393,6 +424,30 @@ class PaneChip extends StatelessWidget {
                     softWrap: false,
                     style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: on ? Colors.white : Orbita.text)),
               ),
+              if (onClose != null) ...<Widget>[
+                const SizedBox(width: 4),
+                Semantics(
+                  button: true,
+                  label: 'Cerrar split',
+                  child: GestureDetector(
+                    onTap: onClose,
+                    behavior: HitTestBehavior.opaque,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                      child: Text(
+                        '×',
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 15,
+                          height: 1,
+                          fontWeight: FontWeight.w700,
+                          color: on ? Colors.white.withValues(alpha: .85) : Orbita.dim,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

@@ -8,7 +8,7 @@
 //! «Ponerse al día» (the deck key beside the chat's, like the APK): a queue of the
 //! splits that wait or finished, walked with ‹ › and swipe; sending or answering moves on.
 #[cfg(target_arch = "wasm32")]
-pub use web::{install, tab_agent, tab_detail, tab_pane};
+pub use web::{install, on_tab_switch, tab_agent, tab_detail, tab_pane};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -102,7 +102,7 @@ struct Chat {
 /// Shared by chat and terminal: C · Pestañas header (split tabs + sub-bar with session/model & 2B chip)
 /// above, keys and composer below.
 const BARS: &str = r#"<header id="cv-head" class="cv-head"><div class="cv-tabs-row" role="tablist" aria-label="Panes de la sesión" hidden></div><div class="cv-sub"><div class="cv-sub-l"><button type="button" class="cv-nav-btn" data-cv="prev" aria-label="Sesión anterior" title="Sesión anterior">‹</button><button type="button" class="cv-nav-btn" data-cv="next" aria-label="Sesión siguiente" title="Sesión siguiente">›</button><b class="cv-sess-name"></b><span class="cv-vsep" aria-hidden="true"></span><span class="cv-meta"></span></div><div class="cv-sub-r"><span class="cv-style-slot"></span><span class="cv-chip-slot"></span></div></div><div class="cv-pop-host" hidden></div></header><div id="cv-dock"><div class="cv-queue" role="group" aria-label="Ponerse al día" hidden><button type="button" class="cv-q-prev" data-cv="prev" title="Split anterior" aria-label="Split anterior">‹</button><div class="cv-q-at"><b></b><span></span></div><button type="button" class="cv-q-next" data-cv="next">Siguiente ›</button></div><div class="cv-panes" role="toolbar" aria-label="Panes de la sesión" hidden></div><div class="cv-keys" role="toolbar" aria-label="Teclas y herramientas de la terminal"><button type="button" class="hot" data-key="escape">Esc</button><button type="button" class="hot" data-key="ctrlc" title="Interrumpir (Ctrl+C)" aria-label="Enviar Ctrl+C">Ctrl+C</button><button type="button" data-action="mode">Seleccionar</button><button type="button" data-action="panes">Paneles</button><button type="button" data-key="backspace" title="Borrar un carácter (Backspace)" aria-label="Borrar un carácter en la terminal">⌫</button><button type="button" data-action="history">Historial</button><button type="button" data-action="copy">Copiar</button><button type="button" data-action="paste">Pegar</button><button type="button" data-action="keyboard" title="Escribir directo en la terminal">Teclado directo</button><button type="button" data-action="ctrl">Ctrl</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="left" aria-label="Izquierda" title="Izquierda"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button type="button" data-key="up" aria-label="Arriba" title="Arriba"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button><button type="button" data-key="down" aria-label="Abajo" title="Abajo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" data-key="right" aria-label="Derecha" title="Derecha"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button><button type="button" data-cv-key="1">1</button><button type="button" data-cv-key="2">2</button></div><form class="cv-compose"><textarea rows="1" aria-label="Mensaje para la sesión" placeholder="Escribe a la sesión…"></textarea><button type="submit" aria-label="Enviar (vacío: Enter)" title="Enviar; vacío envía Enter"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form></div>"#;
-const SKELETON: &str = "<div class=\"cv-skel\" role=\"status\" aria-label=\"Cargando conversación\"><i></i><i></i><i></i></div>";
+const SKELETON: &str = "<div class=\"cv-skel\" role=\"status\" aria-label=\"Cargando conversación\"><div class=\"cv-load-bar\"><i></i></div><i></i><i></i><i></i></div>";
 
 fn text(v: &JsValue) -> String {
     v.as_string().unwrap_or_default()
@@ -1636,6 +1636,46 @@ pub fn install() -> Result<(), JsValue> {
             }
             return Ok(JsValue::UNDEFINED);
         }
+        let close_pane = text(&get(&data, "cvClosePane"));
+        if !close_pane.is_empty() {
+            let session = text(&global("activeTerm"));
+            if session.is_empty() {
+                return Ok(JsValue::UNDEFINED);
+            }
+            let armed = text(&get(&data, "cvArmed")) == "1";
+            if !armed {
+                let _ = set(&data, "cvArmed", &"1".into());
+                let _ = set(&button, "textContent", &"¿Cerrar?".into());
+                let _ = call(&get(&button, "classList"), "add", &["armed".into()]);
+                let btn = button.clone();
+                let _ = invoke(&global("setTimeout"), &[function(move |_| {
+                    let d = get(&btn, "dataset");
+                    let _ = set(&d, "cvArmed", &"".into());
+                    let _ = set(&btn, "textContent", &"×".into());
+                    let _ = call(&get(&btn, "classList"), "remove", &["armed".into()]);
+                    Ok(JsValue::UNDEFINED)
+                }), 4000.into()]);
+                return Ok(JsValue::UNDEFINED);
+            }
+            let _ = set(&data, "cvArmed", &"".into());
+            let _ = set(&button, "disabled", &true.into());
+            let _ = set(&button, "textContent", &"…".into());
+            let me = me.clone();
+            spawn_local(async move {
+                let payload = json!({"session": session, "pane": close_pane, "closeTerminal": true});
+                let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
+                let resp = request("POST", "/api/session/exit-pane", body).await;
+                let ok = resp.as_ref().is_ok_and(|r| number(&get(r, "status")) == 200.0);
+                if ok {
+                    toast("Split cerrado");
+                } else {
+                    toast("No se pudo cerrar el split");
+                }
+                sf::refresh_now();
+                me.tick(true);
+            });
+            return Ok(JsValue::UNDEFINED);
+        }
         let pane = text(&get(&data, "cvPane"));
         if !pane.is_empty() {
             me.guard_close_pop();
@@ -1777,6 +1817,7 @@ pub fn install() -> Result<(), JsValue> {
         }
         Ok(JsValue::UNDEFINED)
     }));
+    CHAT_HOOK.with(|slot| *slot.borrow_mut() = Some(chat.clone()));
     let me = chat.clone();
     let _ = invoke(&global("setInterval"), &[function(move |_| {
         me.tick(false);
@@ -1797,6 +1838,16 @@ pub fn install() -> Result<(), JsValue> {
 }
 fn has_term() -> bool {
     !text(&global("activeTerm")).is_empty()
+}
+thread_local! {
+    static CHAT_HOOK: RefCell<Option<Rc<Chat>>> = const { RefCell::new(None) };
+}
+pub fn on_tab_switch() {
+    CHAT_HOOK.with(|slot| {
+        if let Some(chat) = slot.borrow().as_ref().cloned() {
+            chat.tick(true);
+        }
+    });
 }
 }
 
@@ -1926,6 +1977,7 @@ pub fn split_tabs_html(rows: &[PaneRow], active_pane: &str) -> String {
     if rows.is_empty() {
         return String::new();
     }
+    let multi = rows.len() > 1;
     rows.iter()
         .enumerate()
         .map(|(i, r)| {
@@ -1941,7 +1993,7 @@ pub fn split_tabs_html(rows: &[PaneRow], active_pane: &str) -> String {
                 "done" => "done",
                 _ => "idle",
             };
-            format!(
+            let tab_btn = format!(
                 "<button type=\"button\" role=\"tab\" class=\"cv-tab{}\" data-cv-pane=\"{}\" aria-selected=\"{on}\" title=\"{}\">\
                  <i class=\"cv-dot {st_cls}\" aria-hidden=\"true\"></i>{}\
                  <span>{}</span></button>",
@@ -1950,7 +2002,16 @@ pub fn split_tabs_html(rows: &[PaneRow], active_pane: &str) -> String {
                 esc(&chip_tooltip(r)),
                 comandos_web_view::command_sidebar::logo_mark(&r.agent),
                 esc(&title),
-            )
+            );
+            if multi {
+                format!(
+                    "<span class=\"cv-tab-wrap{}\">{tab_btn}<button type=\"button\" class=\"cv-tab-x\" data-cv-close-pane=\"{}\" title=\"Cerrar split\" aria-label=\"Cerrar split\">×</button></span>",
+                    if on { " on" } else { "" },
+                    esc(&r.pane),
+                )
+            } else {
+                tab_btn
+            }
         })
         .collect()
 }

@@ -304,4 +304,27 @@
   @keyframes pc-pulse { 50% { box-shadow:0 0 0 4px color-mix(in srgb, var(--ai-c) 30%, transparent); } }
   @media (prefers-reduced-motion:reduce) { #pane-chrome .ai-dot::before { animation:none; } }
   @media (max-width:420px) { #pane-chrome .pc-eff, #pane-chrome .pc-keys button span { display:none; } #pane-chrome .pc-keys button { padding:0 9px; } }
+  /* UX-01 · Botón visual × para cerrar split panes (solo visible con >1 pane) */
+  #pane-chrome .pc-keys button.pc-close { pointer-events:auto; min-width:22px; height:22px; padding:0 6px; border-radius:7px;
+    border:1px solid var(--term-line2); background:var(--term-panel2); color:var(--term-dim, #8a98ab); box-shadow:none;
+    font:700 13px/1 var(--sans); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
+  #pane-chrome .pc-keys button.pc-close:hover { color:#f85149; border-color:rgba(248,81,73,.55); background:rgba(248,81,73,.12); }
+  #pane-chrome .pc-keys button.pc-close.armed { padding:0 8px; font-size:10.5px; color:#fff; background:#da3633; border-color:#f85149; }
+  #pane-chrome .pc-head.pc-shell-head { background:color-mix(in srgb, var(--term-panel) 48%, transparent); }
+  /* UX-02 · Loading GPU-only (barra 2px + 3 líneas skeleton, 0% CPU al ocultarse) */
+  #term-load { position:absolute; inset:0; z-index:9; pointer-events:none; background:var(--term-bg, #0d1117);
+    display:flex; flex-direction:column; transition:opacity .16s ease-out; }
+  #term-load[hidden] { display:none; }
+  #term-load .tl-bar { position:relative; height:2px; width:100%; overflow:hidden; background:rgba(139,124,246,.14); flex:none; }
+  #term-load .tl-bar i { position:absolute; inset:0 auto 0 0; width:38%; background:linear-gradient(90deg, transparent, var(--term-brand, #8b7cf6), transparent);
+    will-change:transform; animation:tl-sweep 1.15s cubic-bezier(.4,0,.2,1) infinite; }
+  #term-load .tl-skel { padding:26px 22px; display:flex; flex-direction:column; gap:11px; max-width:520px; }
+  #term-load .tl-skel i { display:block; height:10px; border-radius:6px; background:var(--term-line2, rgba(255,255,255,.12));
+    will-change:opacity; animation:tl-pulse 1.1s ease-in-out infinite alternate; }
+  #term-load .tl-skel i:nth-child(1) { width:44%; }
+  #term-load .tl-skel i:nth-child(2) { width:78%; animation-delay:.16s; }
+  #term-load .tl-skel i:nth-child(3) { width:61%; animation-delay:.32s; }
+  @keyframes tl-sweep { from { transform:translateX(-120%); } to { transform:translateX(360%); } }
+  @keyframes tl-pulse { from { opacity:.18; } to { opacity:.46; } }
+  @media (prefers-reduced-motion:reduce) { #term-load .tl-bar i, #term-load .tl-skel i { animation:none; opacity:.35; } }
 </style>

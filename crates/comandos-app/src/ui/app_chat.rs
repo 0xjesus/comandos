@@ -399,6 +399,17 @@ impl App {
                 }
             });
         }
+        let weak_sw = Rc::downgrade(self);
+        self.notebook.connect_switch_page(move |_, _, _| {
+            let weak = weak_sw.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade()
+                    && app.chat.on.get()
+                {
+                    app.chat_tick(true);
+                }
+            });
+        });
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(1500), move || {
             let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
@@ -775,7 +786,12 @@ impl App {
             .unwrap_or("#ECECEC")
             .to_owned();
 
-        // Row 1: One tab per split (status dot + tool mark badge + full split title).
+        // Row 1: One tab per split (status dot + tool mark badge + full split title + × close button when >1 split).
+        let multi_split = records.len() > 1;
+        let active_session = owner
+            .as_ref()
+            .map(|o| o.session.clone())
+            .unwrap_or_default();
         for (n, (pane, command, _)) in records.iter().enumerate() {
             let (agent_title, account, dot_cls) = extra
                 .get(n)
@@ -861,7 +877,35 @@ impl App {
                     app.chat_tick(true);
                 }
             });
-            view.tabs.pack_start(&tab, false, false, 0);
+            if multi_split && !active_session.is_empty() {
+                let wrap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                wrap.style_context().add_class("cv-tab-wrap");
+                if *pane == chosen {
+                    wrap.style_context().add_class("on");
+                }
+                wrap.pack_start(&tab, false, false, 0);
+                let close_btn = gtk::Button::with_label("×");
+                close_btn.set_relief(gtk::ReliefStyle::None);
+                close_btn.set_can_focus(false);
+                close_btn.set_valign(gtk::Align::Center);
+                close_btn.style_context().add_class("cv-tab-x");
+                close_btn.set_sensitive(self.writable());
+                close_btn.set_tooltip_text(Some(if self.english.get() {
+                    "Close this split pane"
+                } else {
+                    "Cerrar este split"
+                }));
+                let (weak, sess, pid) = (Rc::downgrade(self), active_session.clone(), pane.clone());
+                close_btn.connect_clicked(move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        app.close_split(&sess, &pid);
+                    }
+                });
+                wrap.pack_start(&close_btn, false, false, 0);
+                view.tabs.pack_start(&wrap, false, false, 0);
+            } else {
+                view.tabs.pack_start(&tab, false, false, 0);
+            }
         }
         view.tabs.show_all();
 

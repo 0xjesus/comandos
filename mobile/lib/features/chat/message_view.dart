@@ -708,16 +708,48 @@ class _ChatSkeletonState extends State<ChatSkeleton> with SingleTickerProviderSt
             ),
           ),
         );
-    return Semantics(
-      label: 'Cargando conversación',
-      child: Column(
-        children: <Widget>[
-          bar(.62, 40, Alignment.centerRight, 0),
-          const SizedBox(height: 12),
-          bar(.88, 96, Alignment.centerLeft, .22),
-          const SizedBox(height: 12),
-          bar(.54, 56, Alignment.centerLeft, .44),
-        ],
+    return RepaintBoundary(
+      child: Semantics(
+        label: 'Cargando conversación',
+        child: Column(
+          children: <Widget>[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: SizedBox(
+                height: 2,
+                width: double.infinity,
+                child: AnimatedBuilder(
+                  animation: _a,
+                  builder: (BuildContext context, Widget? child) => FractionalTranslation(
+                    translation: Offset(-0.6 + 1.8 * _a.value, 0),
+                    child: child,
+                  ),
+                  child: FractionallySizedBox(
+                    widthFactor: 0.38,
+                    alignment: Alignment.centerLeft,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: <Color>[
+                            Orbita.brand.withValues(alpha: 0),
+                            Orbita.brand,
+                            Orbita.brand.withValues(alpha: 0),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            bar(.62, 40, Alignment.centerRight, 0),
+            const SizedBox(height: 12),
+            bar(.88, 96, Alignment.centerLeft, .22),
+            const SizedBox(height: 12),
+            bar(.54, 56, Alignment.centerLeft, .44),
+          ],
+        ),
       ),
     );
   }

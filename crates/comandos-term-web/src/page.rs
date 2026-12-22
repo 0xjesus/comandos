@@ -516,6 +516,10 @@ fn connect(page: &Rc<RefCell<Page>>) {
         let Some(t) = term(&page) else { return };
         match kind {
             b'0' => {
+                let first_paint = page.borrow().drawn != Some(id);
+                if first_paint {
+                    set_term_loading(false);
+                }
                 page.borrow_mut().drawn = Some(id);
                 t.borrow_mut().write(payload);
                 adapter::output(&page);
@@ -595,6 +599,7 @@ fn connect(page: &Rc<RefCell<Page>>) {
             );
         }
         error("Terminal desconectada. Reconectando…");
+        set_term_loading(false);
         schedule_connect(&page, false);
     });
     let weak = Rc::downgrade(page);
@@ -602,6 +607,7 @@ fn connect(page: &Rc<RefCell<Page>>) {
         if let Some(page) = weak.upgrade()
             && current(&page, id)
         {
+            set_term_loading(false);
             error("No pude conectar con la terminal. Reconectando…");
         }
     });
@@ -778,6 +784,7 @@ fn switch_session(page: &Rc<RefCell<Page>>, session: &str) {
             p.ignore_size = true;
         }
         p.panes.clear();
+        p.drawn = None;
         p.socket_id = p.socket_id.wrapping_add(1);
         p.down = false;
         p.resizing = false;
@@ -794,6 +801,7 @@ fn switch_session(page: &Rc<RefCell<Page>>, session: &str) {
     if let Some(t) = term(page) {
         t.borrow_mut().reset();
     }
+    set_term_loading(true);
     // The pane layer reads its session from the URL (`arg`) when it attaches: point
     // the URL at the new session and attach it again, or it keeps listing (and
     // cropping to) the old session's panes.
@@ -810,6 +818,18 @@ fn switch_session(page: &Rc<RefCell<Page>>, session: &str) {
     }
     let _ = crate::pane_chrome::attach();
     schedule_connect(page, true);
+}
+fn set_term_loading(on: bool) {
+    if let Ok(w) = window()
+        && let Some(d) = w.document()
+        && let Some(el) = d.get_element_by_id("term-load")
+    {
+        if on {
+            let _ = el.remove_attribute("hidden");
+        } else {
+            let _ = el.set_attribute("hidden", "");
+        }
+    }
 }
 fn dispose(page: &Rc<RefCell<Page>>) {
     let ui = {

@@ -1490,14 +1490,17 @@ body.chat-on .termpane{visibility:hidden}
 #chat-view .cv-typing{flex:none;align-self:flex-start;display:flex;gap:5px;padding:13px 15px;border-radius:18px 18px 18px 4px;background:var(--panel);border:1px solid var(--line)}
 #chat-view .cv-typing i{width:7px;height:7px;border-radius:50%;background:var(--dim);animation:cv-dot 1.2s ease-in-out infinite}
 #chat-view .cv-typing i:nth-child(2){animation-delay:.15s}#chat-view .cv-typing i:nth-child(3){animation-delay:.3s}
+@keyframes cv-sweep{from{transform:translateX(-120%)}to{transform:translateX(360%)}}
 #chat-view .cv-skel{display:flex;flex-direction:column;gap:12px}
-#chat-view .cv-skel i{display:block;height:56px;border-radius:18px;background:var(--panel);border:1px solid var(--line);animation:cv-pulse .9s ease-in-out infinite alternate}
-#chat-view .cv-skel i:nth-child(1){width:62%;align-self:flex-end;height:40px}
-#chat-view .cv-skel i:nth-child(2){width:88%;height:96px;animation-delay:.2s}
-#chat-view .cv-skel i:nth-child(3){width:54%;animation-delay:.4s}
+#chat-view .cv-skel .cv-load-bar{position:relative;height:2px;width:100%;overflow:hidden;border-radius:2px;background:color-mix(in srgb,var(--brand) 16%,transparent);margin-bottom:4px}
+#chat-view .cv-skel .cv-load-bar i{position:absolute;inset:0 auto 0 0;width:36%;height:100%;border:0;border-radius:0;background:linear-gradient(90deg,transparent,var(--brand),transparent);will-change:transform;animation:cv-sweep 1.15s cubic-bezier(.4,0,.2,1) infinite}
+#chat-view .cv-skel>i{display:block;height:56px;border-radius:18px;background:var(--panel);border:1px solid var(--line);will-change:opacity;animation:cv-pulse .9s ease-in-out infinite alternate}
+#chat-view .cv-skel>i:nth-of-type(1){width:62%;align-self:flex-end;height:40px}
+#chat-view .cv-skel>i:nth-of-type(2){width:88%;height:96px;animation-delay:.2s}
+#chat-view .cv-skel>i:nth-of-type(3){width:54%;animation-delay:.4s}
 #cv-dock .cv-compose button.busy svg{display:none}
 #cv-dock .cv-compose button.busy::after{content:"";width:18px;height:18px;border-radius:50%;border:2.5px solid rgba(255,255,255,.35);border-top-color:#fff;animation:cv-spin .7s linear infinite}
-@media (prefers-reduced-motion:reduce){#chat-view :is(.cv-typing i,.cv-skel i),#cv-dock .cv-compose button.busy::after{animation-duration:2.4s}}
+@media (prefers-reduced-motion:reduce){#chat-view :is(.cv-typing i,.cv-skel>i,.cv-skel .cv-load-bar i),#cv-dock .cv-compose button.busy::after{animation:none;opacity:.38}}
 #cv-dock .cv-keys{flex:none;display:flex;gap:6px;padding:6px 8px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;touch-action:pan-x}
 #cv-dock .cv-keys::-webkit-scrollbar{display:none}
 #cv-dock .cv-keys button{flex:none;display:grid;place-items:center;min-width:44px;height:36px;padding:0 12px;border:1px solid var(--line2);border-radius:10px;background:var(--bg);color:var(--text);font:600 13px var(--mono);white-space:nowrap;cursor:pointer;touch-action:manipulation}
@@ -1836,6 +1839,12 @@ body.app.chat-on #term-area.on~#cv-head{display:flex}
 #cv-head .cv-tabs-row{display:flex;align-items:center;gap:2px;padding:6px 10px 0;border-bottom:1px solid var(--line);background:var(--bg);overflow-x:auto;scrollbar-width:none}
 #cv-head .cv-tabs-row::-webkit-scrollbar{display:none}
 #cv-head .cv-tabs-row[hidden]{display:none}
+#cv-head .cv-tab-wrap{display:inline-flex;align-items:center;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;flex:none}
+#cv-head .cv-tab-wrap.on{background:var(--panel);border-color:var(--line);margin-bottom:-1px}
+#cv-head .cv-tab-wrap .cv-tab{border:0;margin-bottom:0;background:transparent}
+#cv-head .cv-tab-x{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 4px;margin-right:4px;border:0;border-radius:6px;background:transparent;color:var(--faint);font:700 13px/1 var(--sans);cursor:pointer;flex:none}
+#cv-head .cv-tab-x:hover{color:#f85149;background:rgba(248,81,73,.14)}
+#cv-head .cv-tab-x.armed{padding:0 7px;font-size:10.5px;color:#fff;background:#da3633}
 #cv-head .cv-tab{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:var(--dim);font:600 12.5px var(--sans);max-width:280px;white-space:nowrap;cursor:pointer;flex:none}
 #cv-head .cv-tab:hover{color:var(--text)}
 #cv-head .cv-tab.on{background:var(--panel);border-color:var(--line);color:var(--text);margin-bottom:-1px}

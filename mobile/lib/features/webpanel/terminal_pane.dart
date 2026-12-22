@@ -143,10 +143,9 @@ class _TerminalPaneState extends State<TerminalPane> {
       fit: StackFit.expand,
       children: <Widget>[
         if (e != null && !e.destroyed) KeyedSubtree(key: ObjectKey(e), child: e.surface.view()),
-        // The page paints its own background; until it is docked and
-        // connected only the terminal background shows (no flash of its
-        // own key bar).
-        if (status == TermStatus.loading) ColoredBox(color: preset.surface),
+        // GPU-only hairline + subtle terminal skeleton while connecting; unmounted once ready (0 idle CPU).
+        if (status == TermStatus.loading)
+          _TerminalLoadingOverlay(surface: preset.surface, accent: preset.accent),
         if (status == TermStatus.error)
           _TermError(onRetry: () => e?.retry()),
       ],
@@ -602,5 +601,130 @@ class TerminalEngine {
     _live?._destroy();
     _live = null;
     _look = TermLook.fallback;
+  }
+}
+
+/// GPU-only loading overlay (2px luminous accent hairline + 3 subtle terminal
+/// skeleton bars). Mounted only while `TermStatus.loading`, so 0 ticks once ready.
+class _TerminalLoadingOverlay extends StatefulWidget {
+  const _TerminalLoadingOverlay({required this.surface, required this.accent});
+
+  final Color surface;
+  final Color accent;
+
+  @override
+  State<_TerminalLoadingOverlay> createState() => _TerminalLoadingOverlayState();
+}
+
+class _TerminalLoadingOverlayState extends State<_TerminalLoadingOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1150),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool reduced = MediaQuery.disableAnimationsOf(context);
+    final Color barColor = widget.accent;
+    Widget line(double widthFactor, double phase) => FractionallySizedBox(
+          widthFactor: widthFactor,
+          alignment: Alignment.centerLeft,
+          child: reduced
+              ? Opacity(
+                  opacity: 0.28,
+                  child: Container(
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: Orbita.line2,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                  ),
+                )
+              : AnimatedBuilder(
+                  animation: _ctrl,
+                  builder: (BuildContext context, Widget? child) {
+                    final double t = (_ctrl.value + phase) % 1.0;
+                    final double wave = t < 0.5 ? t * 2.0 : (1.0 - t) * 2.0;
+                    return Opacity(opacity: 0.18 + 0.28 * wave, child: child);
+                  },
+                  child: Container(
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: Orbita.line2,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                  ),
+                ),
+        );
+
+    return RepaintBoundary(
+      child: Semantics(
+        label: 'Cargando terminal',
+        child: ColoredBox(
+          color: widget.surface,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              ClipRect(
+                child: SizedBox(
+                  height: 2,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(color: barColor.withValues(alpha: 0.14)),
+                    child: reduced
+                        ? FractionallySizedBox(
+                            widthFactor: 0.38,
+                            alignment: Alignment.centerLeft,
+                            child: ColoredBox(color: barColor.withValues(alpha: 0.6)),
+                          )
+                        : AnimatedBuilder(
+                            animation: _ctrl,
+                            builder: (BuildContext context, Widget? child) => FractionalTranslation(
+                              translation: Offset(-0.6 + 2.2 * _ctrl.value, 0),
+                              child: child,
+                            ),
+                            child: FractionallySizedBox(
+                              widthFactor: 0.38,
+                              alignment: Alignment.centerLeft,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    colors: <Color>[
+                                      barColor.withValues(alpha: 0),
+                                      barColor,
+                                      barColor.withValues(alpha: 0),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    line(0.46, 0.0),
+                    const SizedBox(height: 11),
+                    line(0.78, 0.22),
+                    const SizedBox(height: 11),
+                    line(0.60, 0.44),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
