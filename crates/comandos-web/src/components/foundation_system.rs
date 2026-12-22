@@ -100,16 +100,26 @@ mod web {
                     classes(&b, "on", enabled);
                     bool_attr(&b, "aria-checked", enabled);
                 }
+                let raw_vol = string(&get(&conf, "VOLUME"));
                 let volume = number(&get(&conf, "VOLUME"));
-                let volume = if volume.is_nan() || volume == 0.0 {
+                let volume = if raw_vol.trim().is_empty() || volume.is_nan() {
                     60.0
                 } else {
-                    volume
+                    volume.clamp(0.0, 100.0)
                 };
                 for selector in ["#vol", "#vol-top"] {
                     set(&query_node(selector), "value", &volume.into())?;
                 }
-                let sound = get(&conf, "SOUND_ENABLED") != JsValue::from_str("0");
+                let sound = get(&conf, "SOUND_ENABLED") != JsValue::from_str("0") && volume > 0.0;
+                let mute_sw = query_node("#sw-mute-all");
+                if truthy(&mute_sw) {
+                    classes(&mute_sw, "on", !sound);
+                    bool_attr(&mute_sw, "aria-checked", !sound);
+                }
+                let ui_sounds = global("uiSounds");
+                if truthy(&ui_sounds) && !sound {
+                    let _ = call(&ui_sounds, "setEnabled", &[false.into()]);
+                }
                 let mute = query_node("#btn-mute");
                 let svg = invoke(
                     &global("svg"),
@@ -170,6 +180,47 @@ mod web {
         )?;
         publish("loadConf", |_| Ok(load_conf()))
     }
+    fn set_master_sound(enable: bool) -> JsValue {
+        let fetched = conf_set(
+            "SOUND_ENABLED".into(),
+            if enable { "1".into() } else { "0".into() },
+        );
+        let notice_patch = object();
+        let _ = set(&notice_patch, "muted", &(!enable).into());
+        let notice_req = invoke(&global("api"), &["/notices/prefs".into(), notice_patch]);
+        let ui_sounds = global("uiSounds");
+        if truthy(&ui_sounds) && !enable {
+            let _ = call(&ui_sounds, "setEnabled", &[false.into()]);
+        }
+        promise(async move {
+            let result = async {
+                wait(fetched).await?;
+                let _ = wait(notice_req).await;
+                invoke(
+                    &global("toast"),
+                    &[tr(
+                        if enable {
+                            "Sonido de ComandOS activado".into()
+                        } else {
+                            "Todo el sonido de ComandOS apagado".into()
+                        },
+                        if enable {
+                            "ComandOS sound on".into()
+                        } else {
+                            "All ComandOS sound muted".into()
+                        },
+                    )],
+                )?;
+                let _ = load_conf();
+                Ok::<_, JsValue>(())
+            }
+            .await;
+            if let Err(e) = result {
+                notice_error(e)?;
+            }
+            Ok(JsValue::UNDEFINED)
+        })
+    }
     pub fn attach_notifications() -> Result<(), JsValue> {
         let mute = query_node("#btn-mute");
         listen(
@@ -178,39 +229,21 @@ mod web {
             function(|_| {
                 let enabled =
                     get(&get(&query_node("#btn-mute"), "dataset"), "on") == JsValue::from_str("1");
-                let fetched = conf_set(
-                    "SOUND_ENABLED".into(),
-                    if enabled { "0".into() } else { "1".into() },
-                );
-                Ok(promise(async move {
-                    let result = async {
-                        wait(fetched).await?;
-                        invoke(
-                            &global("toast"),
-                            &[tr(
-                                if enabled {
-                                    "Sonido silenciado".into()
-                                } else {
-                                    "Sonido activado".into()
-                                },
-                                if enabled {
-                                    "Sound muted".into()
-                                } else {
-                                    "Sound on".into()
-                                },
-                            )],
-                        )?;
-                        let _ = load_conf();
-                        Ok::<_, JsValue>(())
-                    }
-                    .await;
-                    if let Err(e) = result {
-                        notice_error(e)?;
-                    }
-                    Ok(JsValue::UNDEFINED)
-                }))
+                Ok(set_master_sound(!enabled))
             }),
         );
+        let mute_all = query_node("#sw-mute-all");
+        if truthy(&mute_all) {
+            listen(
+                &mute_all,
+                "click",
+                function(|_| {
+                    let muted = get(&query_node("#sw-mute-all"), "classList");
+                    let is_muted = call(&muted, "contains", &["on".into()]).is_ok_and(|v| truthy(&v));
+                    Ok(set_master_sound(is_muted))
+                }),
+            );
+        }
         listen(
             &query_node("#vol-top"),
             "change",

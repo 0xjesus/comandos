@@ -183,12 +183,13 @@
 
   <!-- ========= Avisos ========= -->
   <div class="mtab-pane" data-mpane="notif">
+    <div class="set switch"><label>Silenciar TODO el sonido de ComandOS (voz, chime y pomodoro)</label><button id="sw-mute-all" role="switch"></button></div>
     <div class="set"><label for="vol">Volumen (voz y chime)</label>
       <input type="range" id="vol" class="solid" min="0" max="100" value="60"></div>
     <div class="set switch"><label>Avisar al terminar</label><button class="cfg" data-key="NOTIFY_ON_DONE" role="switch"></button></div>
     <div class="set switch"><label>Avisar al pedir atencion</label><button class="cfg" data-key="NOTIFY_ON_ATTENTION" role="switch"></button></div>
     <div class="set switch"><label>Voz (anuncia el proyecto)</label><button id="sw-voice" role="switch"></button></div>
-    <div class="set switch"><label>Chime (suena si la voz esta apagada)</label><button class="cfg" data-key="SOUND_ENABLED" role="switch"></button></div>
+    <div class="set switch"><label>Sonido maestro (permite voz y chime)</label><button class="cfg" data-key="SOUND_ENABLED" role="switch"></button></div>
     <div class="set switch"><label>Popups de escritorio</label><button class="cfg" data-key="DESKTOP_NOTIFY" role="switch"></button></div>
     <div class="set" style="display:flex;gap:8px;flex-wrap:wrap">
       <button class="test" id="test-chime">Probar atencion</button>
@@ -264,6 +265,9 @@
     <div class="set">
       <label for="pf-opacity">Opacidad del fondo: <span id="pf-opacity-v">100</span>%</label>
       <input type="range" id="pf-opacity" class="solid" min="30" max="100" value="100">
+    </div>
+    <div class="set" style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="test" id="pf-term-reset">Restablecer fuente y terminal a default (13 px)</button>
     </div>
     <div class="desc" style="margin-top:-4px">Valen para todos los temas. En la app se ven al momento; en el navegador, al abrir una pestaña nueva.</div>
   </div>

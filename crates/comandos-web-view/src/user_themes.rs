@@ -404,6 +404,8 @@ pub struct Draft {
     /// Botones del borrador; en uno de fábrica empieza en la preferencia global.
     pub button_style: String,
     pub tab: String,
+    /// Nombre editado por el usuario (se conserva al cambiar pestaña/acabado o usar Ctrl+Z).
+    pub name: String,
 }
 
 impl Draft {
@@ -417,6 +419,7 @@ impl Draft {
             treatment: from.treatment.clone(),
             button_style,
             tab: "colors".into(),
+            name: String::new(),
             from,
         }
     }
@@ -647,7 +650,9 @@ pub fn editor(d: &Draft, en: bool, icon: &dyn Fn(&str, u32) -> String) -> String
         "buttons" => buttons_tab(d, en, icon),
         _ => colors_tab(d, en),
     };
-    let name = if d.from.user {
+    let name = if !d.name.is_empty() {
+        d.name.clone()
+    } else if d.from.user {
         d.from.label.clone()
     } else {
         format!("{}{}", d.from.label, tr(en, " (mío)", " (mine)"))
@@ -693,7 +698,7 @@ pub fn editor(d: &Draft, en: bool, icon: &dyn Fn(&str, u32) -> String) -> String
     let edited = d.edited();
     format!(
         "<div class=\"ut-open\" data-ut-open=\"{id}\"><div class=\"ut-head\"><b>{label}</b><span class=\"ut-pill\" data-ut-edited{hidden}>{ed}</span><button type=\"button\" class=\"ut-btn ghost\" data-ut-close>{close}</button></div>\
-<div class=\"ut-body\"><div class=\"ut-col\">{pv}<div class=\"ut-save\">{factory_note}<input class=\"ut-name\" id=\"ut-name\" maxlength=\"48\" value=\"{name}\" aria-label=\"{nlabel}\"><div class=\"ut-actions\">{buttons}<button type=\"button\" class=\"ut-btn ghost\" data-ut-undo>{undo}</button>{delete}</div></div></div>\
+<div class=\"ut-body\"><div class=\"ut-col\">{pv}<div class=\"ut-save\">{factory_note}<input class=\"ut-name\" id=\"ut-name\" maxlength=\"48\" value=\"{name}\" aria-label=\"{nlabel}\"><div class=\"ut-actions\">{buttons}<button type=\"button\" class=\"ut-btn ghost\" data-ut-step-undo title=\"Ctrl+Z\">{step_undo}</button><button type=\"button\" class=\"ut-btn ghost\" data-ut-undo>{undo}</button>{delete}</div></div></div>\
 <div class=\"ut-col\"><div class=\"ut-tabs\" role=\"tablist\">{tabs}</div><div class=\"ut-pane\">{body}</div><p class=\"ut-note\">{global}</p></div></div></div>",
         id = attr_esc(&d.from.id),
         label = md_esc(&d.from.label),
@@ -703,7 +708,8 @@ pub fn editor(d: &Draft, en: bool, icon: &dyn Fn(&str, u32) -> String) -> String
         pv = preview(d),
         name = attr_esc(&name),
         nlabel = tr(en, "Nombre del tema", "Theme name"),
-        undo = tr(en, "Deshacer cambios", "Undo changes"),
+        step_undo = tr(en, "↶ Deshacer (Ctrl+Z)", "↶ Undo (Ctrl+Z)"),
+        undo = tr(en, "Restablecer original", "Reset to original"),
         global = tr(
             en,
             "Letra, tamaño, cursor y margen son tuyos y valen para todos los temas: están en la pestaña Terminal.",

@@ -456,6 +456,9 @@ notify_desktop() {
 
 notify_voice() {
   # Voz local (piper con voz es_MX; fallback spd-say). Si habla, no suena el chime.
+  # Silencio maestro: SOUND_ENABLED=0 o VOLUME=0 apaga voz y chime por completo.
+  [ "${SOUND_ENABLED:-1}" != "1" ] && return 0
+  [ "${VOLUME:-60}" = "0" ] && return 0
   case "$NOTICE_PLAY" in play|legacy) ;; *) return 0 ;; esac
   local speak=""
   [ "$kind" = "waiting" ] && [ "$SPEAK_ATTENTION" = "1" ] && speak="$proj $T_SPKWAIT"
