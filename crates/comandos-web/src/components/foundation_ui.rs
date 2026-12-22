@@ -175,8 +175,17 @@ mod web {
                         )
                         .is_ok()
                         && let Ok(msg) = from_json(&serde_json::json!({"headerAction":"chains"}))
+                        && let Ok(payload) = js_sys::JSON::stringify(&msg)
+                        && call(
+                            &get(
+                                &get(&get(&global("window"), "webkit"), "messageHandlers"),
+                                "centro",
+                            ),
+                            "postMessage",
+                            &[payload.into()],
+                        )
+                        .is_ok()
                     {
-                        let _ = invoke(&global("nativeMessage"), &[msg]);
                         return Ok(JsValue::UNDEFINED);
                     }
                 }
