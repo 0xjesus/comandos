@@ -460,6 +460,10 @@ fn voice(h: &Hook, kind: &str, sound: Vec<u8>) -> Option<Voice> {
     if !matches!(h.notice_play, "play" | "legacy") {
         return None;
     }
+    // Silencio maestro: si SOUND_ENABLED=0 o VOLUME=0, no suena NADA (ni voz ni chime).
+    if !h.conf.sound_enabled || h.conf.volume == 0 {
+        return None;
+    }
     let lang = &h.conf.lang;
     let speak = match kind {
         "waiting" if h.conf.speak_attention => {
@@ -468,9 +472,6 @@ fn voice(h: &Hook, kind: &str, sound: Vec<u8>) -> Option<Voice> {
         "done" if h.conf.speak_done => Some(joined(&[&h.proj, b" ", lang.speak_done.as_bytes()])),
         _ => None,
     };
-    if speak.is_none() && !h.conf.sound_enabled {
-        return None;
-    }
     let mut model = b".local/share/piper-voices/".to_vec();
     model.extend_from_slice(&h.conf.piper_voice);
     model.extend_from_slice(b".onnx");

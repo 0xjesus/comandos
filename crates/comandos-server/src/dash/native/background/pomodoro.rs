@@ -154,6 +154,16 @@ pub(crate) fn schedule_sounds(native: &Arc<Native>, events: Vec<String>) {
 /// el primer dispositivo de (`DESKTOP_DEVICE`, `local-speaker`) que gana el
 /// reclamo toca el jingle con el volumen de las preferencias de avisos.
 async fn desktop_sound(native: &Arc<Native>, event: String) {
+    // Respeta el silencio maestro de cc-notify.conf (SOUND_ENABLED=0 o VOLUME=0).
+    let conf_path = native.options().hooks.join("cc-notify.conf");
+    if let Ok(raw) = std::fs::read_to_string(&conf_path) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed == "SOUND_ENABLED=0" || trimmed == "SOUND_ENABLED=\"0\"" || trimmed == "VOLUME=0" || trimmed == "VOLUME=\"0\"" {
+                return;
+            }
+        }
+    }
     let clock = native.options().clock.clone();
     let device = native.options().desktop_device.clone();
     let id = event.clone();

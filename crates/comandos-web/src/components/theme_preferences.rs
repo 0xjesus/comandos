@@ -234,7 +234,62 @@ mod web {
             const { std::cell::RefCell::new(serde_json::Value::Null) };
         static DRAFT: std::cell::RefCell<Option<ut::Draft>> =
             const { std::cell::RefCell::new(None) };
+        static UNDO_STACK: std::cell::RefCell<Vec<ut::Draft>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        static REDO_STACK: std::cell::RefCell<Vec<ut::Draft>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        static LAST_COLOR_KEY: std::cell::RefCell<String> =
+            const { std::cell::RefCell::new(String::new()) };
         static DELETE_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    fn push_undo() {
+        let snap = DRAFT.with(|d| d.borrow().clone());
+        if let Some(snap) = snap {
+            UNDO_STACK.with(|u| {
+                let mut u = u.borrow_mut();
+                if u.last() != Some(&snap) {
+                    u.push(snap);
+                    if u.len() > 60 {
+                        u.remove(0);
+                    }
+                }
+            });
+            REDO_STACK.with(|r| r.borrow_mut().clear());
+        }
+    }
+    fn step_undo() -> Result<bool, JsValue> {
+        let prev = UNDO_STACK.with(|u| u.borrow_mut().pop());
+        let Some(prev) = prev else {
+            return Ok(false);
+        };
+        if let Some(cur) = DRAFT.with(|d| d.borrow().clone()) {
+            REDO_STACK.with(|r| r.borrow_mut().push(cur));
+        }
+        let buttons = prev.button_style.clone();
+        DRAFT.with(|d| *d.borrow_mut() = Some(prev));
+        LAST_COLOR_KEY.with(|k| k.borrow_mut().clear());
+        apply_buttons(buttons.into(), false)?;
+        render_themes()?;
+        paint_draft()?;
+        invoke_void("toast", &[tr("Cambio deshecho (Ctrl+Z)".into(), "Change undone (Ctrl+Z)".into()).into()])?;
+        Ok(true)
+    }
+    fn step_redo() -> Result<bool, JsValue> {
+        let next = REDO_STACK.with(|r| r.borrow_mut().pop());
+        let Some(next) = next else {
+            return Ok(false);
+        };
+        if let Some(cur) = DRAFT.with(|d| d.borrow().clone()) {
+            UNDO_STACK.with(|u| u.borrow_mut().push(cur));
+        }
+        let buttons = next.button_style.clone();
+        DRAFT.with(|d| *d.borrow_mut() = Some(next));
+        LAST_COLOR_KEY.with(|k| k.borrow_mut().clear());
+        apply_buttons(buttons.into(), false)?;
+        render_themes()?;
+        paint_draft()?;
+        invoke_void("toast", &[tr("Cambio rehecho".into(), "Change redone".into()).into()])?;
+        Ok(true)
     }
     fn prefs() -> serde_json::Value {
         PREFS.with(|p| p.borrow().clone())
@@ -522,12 +577,23 @@ mod web {
             .into()
     }
     fn open_draft(id: &str) {
+        open_draft_with_history(id, true);
+    }
+    fn open_draft_with_history(id: &str, clear_history: bool) {
         let d = ut::Draft::new(ut::resolve(&prefs(), id), &current_buttons());
         DRAFT.with(|slot| *slot.borrow_mut() = Some(d));
+        if clear_history {
+            UNDO_STACK.with(|u| u.borrow_mut().clear());
+            REDO_STACK.with(|r| r.borrow_mut().clear());
+        }
+        LAST_COLOR_KEY.with(|k| k.borrow_mut().clear());
         DELETE_ARMED.with(|a| a.set(false));
     }
     fn close_draft() -> Result<(), JsValue> {
         DRAFT.with(|slot| *slot.borrow_mut() = None);
+        UNDO_STACK.with(|u| u.borrow_mut().clear());
+        REDO_STACK.with(|r| r.borrow_mut().clear());
+        LAST_COLOR_KEY.with(|k| k.borrow_mut().clear());
         apply_theme(current_theme().into(), false)
     }
     fn data_of(el: &JsValue, key: &str) -> Option<String> {
@@ -586,6 +652,8 @@ mod web {
                     return render_themes();
                 }
                 if let Some(t) = data_of(&hit, "utTreatment") {
+                    push_undo();
+                    LAST_COLOR_KEY.with(|k| k.borrow_mut().clear());
                     DRAFT.with(|d| {
                         if let Some(d) = d.borrow_mut().as_mut() {
                             d.treatment = t;
@@ -595,6 +663,8 @@ mod web {
                     return paint_draft();
                 }
                 if let Some(style) = data_of(&hit, "utButtons") {
+                    push_undo();
+                    LAST_COLOR_KEY.with(|k| k.borrow_mut().clear());
                     let user = DRAFT.with(|d| {
                         let mut d = d.borrow_mut();
                         let Some(d) = d.as_mut() else { return false };
@@ -609,12 +679,18 @@ mod web {
                     let _ = select_buttons(style.into());
                     return render_themes();
                 }
+                if hit_has(&hit, "data-ut-step-undo") {
+                    let _ = step_undo()?;
+                    return Ok(());
+                }
                 if hit_has(&hit, "data-ut-undo") {
+                    push_undo();
                     let id = DRAFT.with(|d| d.borrow().as_ref().map(|d| d.from.id.clone()));
                     if let Some(id) = id {
-                        open_draft(&id);
+                        open_draft_with_history(&id, false);
                         apply_theme(current_theme().into(), false)?;
                         apply_buttons(current_buttons().into(), false)?;
+                        render_themes()?;
                     }
                     return Ok(());
                 }
@@ -644,10 +720,31 @@ mod web {
             "input",
             void(move |a| {
                 let target = get(&a.get(0), "target");
+                if string(&get(&target, "id")) == "ut-name" {
+                    let val = string(&get(&target, "value"));
+                    DRAFT.with(|d| {
+                        if let Some(d) = d.borrow_mut().as_mut() {
+                            d.name = val;
+                        }
+                    });
+                    return Ok(());
+                }
                 let Some(key) = data_of(&target, "utColor") else {
                     return Ok(());
                 };
                 let value = string(&get(&target, "value"));
+                let push_now = LAST_COLOR_KEY.with(|k| {
+                    let mut k = k.borrow_mut();
+                    if *k != key {
+                        *k = key.clone();
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if push_now {
+                    push_undo();
+                }
                 let changed = DRAFT.with(|d| {
                     d.borrow_mut()
                         .as_mut()
@@ -655,6 +752,48 @@ mod web {
                 });
                 if changed {
                     paint_draft()?;
+                }
+                Ok(())
+            }),
+        );
+        listen(
+            g,
+            "change",
+            void(move |a| {
+                let target = get(&a.get(0), "target");
+                if data_of(&target, "utColor").is_some() {
+                    LAST_COLOR_KEY.with(|k| k.borrow_mut().clear());
+                }
+                Ok(())
+            }),
+        );
+        listen(
+            &doc(),
+            "keydown",
+            void(move |a| {
+                let e = a.get(0);
+                let has_draft = DRAFT.with(|d| d.borrow().is_some());
+                if !has_draft {
+                    return Ok(());
+                }
+                let ctrl = truthy(&get(&e, "ctrlKey")) || truthy(&get(&e, "metaKey"));
+                if !ctrl || truthy(&get(&e, "altKey")) {
+                    return Ok(());
+                }
+                let target = get(&e, "target");
+                if string(&get(&target, "id")) == "ut-name" {
+                    return Ok(());
+                }
+                let key = string(&get(&e, "key")).to_ascii_lowercase();
+                let shift = truthy(&get(&e, "shiftKey"));
+                if key == "z" && !shift {
+                    if step_undo()? {
+                        call(&e, "preventDefault", &[])?;
+                    }
+                } else if (key == "z" && shift) || key == "y" {
+                    if step_redo()? {
+                        call(&e, "preventDefault", &[])?;
+                    }
                 }
                 Ok(())
             }),
@@ -715,6 +854,7 @@ mod web {
                     invoke_void("toast", &[e.into(), true.into()])?;
                     return Ok(());
                 }
+                push_undo();
                 let patch = from_json(&serde_json::json!({
                     "user_theme": theme,
                     "theme": id,
@@ -722,7 +862,7 @@ mod web {
                 }))?;
                 wait(invoke(&global("api"), &["/prefs-set".into(), patch])).await?;
                 refresh_prefs().await?;
-                open_draft(&id);
+                open_draft_with_history(&id, false);
                 apply_theme(id.clone().into(), true)?;
                 apply_buttons(d.button_style.clone().into(), true)?;
                 invoke_void(
@@ -1244,6 +1384,41 @@ mod web {
                     if font {
                         preview()?;
                     }
+                    Ok(())
+                }),
+            );
+        }
+        let reset_btn = query(&doc(), "#pf-term-reset");
+        if truthy(&reset_btn) {
+            listen(
+                &reset_btn,
+                "click",
+                void(move |_| {
+                    let patch = from_json(&serde_json::json!({
+                        "font_family": "Ubuntu Sans Mono",
+                        "font_size": 13,
+                        "cursor_shape": "block",
+                        "cursor_blink": true,
+                        "terminal_padding": 8,
+                        "terminal_opacity": 100,
+                        "ligatures": true,
+                    }))?;
+                    let _ = set_pref(
+                        patch,
+                        tr(
+                            "Terminal restablecida al default (13 px)".into(),
+                            "Terminal reset to default (13 px)".into(),
+                        )
+                        .into(),
+                    );
+                    let _ = set(&query(&doc(), "#pf-font-family"), "value", &"Ubuntu Sans Mono".into());
+                    let _ = set(&query(&doc(), "#pf-font-size"), "value", &"13".into());
+                    let _ = text(&query(&doc(), "#pf-font-size-v"), &"13".into());
+                    let _ = set(&query(&doc(), "#pf-padding"), "value", &"8".into());
+                    let _ = text(&query(&doc(), "#pf-padding-v"), &"8".into());
+                    let _ = set(&query(&doc(), "#pf-opacity"), "value", &"100".into());
+                    let _ = text(&query(&doc(), "#pf-opacity-v"), &"100".into());
+                    let _ = preview();
                     Ok(())
                 }),
             );
