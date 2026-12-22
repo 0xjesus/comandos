@@ -69,7 +69,7 @@ pub async fn answer(native: &Native, route: LightRoute, request: &Request) -> An
             read_reply(&Value::Object(prefs))
         }
         LightRoute::PrefsSet => prefs_set(native, data(request)?).await,
-        LightRoute::Tabs => tabs(&native.options().home, hooks, tmux).await,
+        LightRoute::Tabs => tabs(native).await,
         LightRoute::TabHistory => tab_history(&native.options().home, hooks, tmux).await,
         LightRoute::TabModels => tab_models(&native.options().home, hooks, &request.target),
         LightRoute::ActiveTab => active_tab(&native.options().home, hooks, tmux).await,
@@ -697,17 +697,64 @@ pub async fn tmux_sessions(tmux: &Tmux) -> Result<HashSet<String>, Fault> {
         .collect())
 }
 
-async fn tabs(home: &Path, hooks: &Path, tmux: &Tmux) -> Answer {
+async fn tabs(native: &Native) -> Answer {
+    let home = &native.options().home;
+    let hooks = native.options().hooks.as_path();
+    let tmux = &native.options().tmux;
     let live = tmux_sessions(tmux).await?;
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     if live.contains("local") {
+        seen.insert("local".to_owned());
         out.push(json!({"session": "local", "label": "⌂ local", "closable": false}));
     }
     let labels = tab_labels_domain(home, hooks)?;
     let favorites = favorites_set(&read_prefs_domain(home, hooks)?)?;
     for (sess, label) in ordered_tab_keys(&labels, &favorites) {
         if live.contains(sess) && !HIDDEN_SESSIONS.contains(&sess.as_str()) {
+            seen.insert(sess.clone());
             out.push(json!({"session": sess, "label": label}));
+        }
+    }
+    // Auto-surface live tmux sessions spawned by agents outside app-tabs.json
+    // only when they host an active non-dead AI agent (keeps plain scratch shells hidden).
+    let mut unregistered: Vec<&String> = live
+        .iter()
+        .filter(|s| {
+            !seen.contains(s.as_str())
+                && !HIDDEN_SESSIONS.contains(&s.as_str())
+                && py::is_session(s)
+        })
+        .collect();
+    if !unregistered.is_empty()
+        && let Ok(states) = native.states_cached().await
+    {
+        unregistered.sort();
+        for sess in unregistered {
+            let active_agent = states.items.iter().find(|item| {
+                item.get("session").and_then(Value::as_str) == Some(sess.as_str())
+                    && item.get("status").and_then(Value::as_str) != Some("dead")
+                    && item
+                        .get("pane")
+                        .and_then(Value::as_str)
+                        .is_some_and(|p| !p.is_empty())
+                    && item
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .is_some_and(|a| !a.is_empty() && a != "shell")
+            });
+            if let Some(card) = active_agent {
+                let label = if sess.starts_with("term-") {
+                    card.get("cwd")
+                        .and_then(Value::as_str)
+                        .and_then(|c| c.trim_end_matches('/').rsplit('/').next())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(sess.as_str())
+                } else {
+                    sess.as_str()
+                };
+                out.push(json!({"session": sess, "label": label}));
+            }
         }
     }
     read_reply(&Value::Array(out))

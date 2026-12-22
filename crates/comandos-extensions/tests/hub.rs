@@ -601,7 +601,7 @@ fn send_guard_interactive_1click_approval_executes_or_denies() {
                 "{\"ok\":false}".to_owned()
             };
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             );
             let _ = stream.write_all(resp.as_bytes());
@@ -640,4 +640,95 @@ fn send_guard_interactive_1click_approval_executes_or_denies() {
     for pid in fixture.starts("whatsapp") {
         assert!(gone(pid), "child {pid} must die with the hub");
     }
+}
+
+#[test]
+fn builtin_comandos_session_tools_are_discoverable_and_call_dash() {
+    use std::io::Read as _;
+    use std::net::TcpListener;
+
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dash_thread = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first = req.lines().next().unwrap_or("");
+            let body = if first.starts_with("GET /tabs ") {
+                r#"[{"session":"local","label":"local"},{"session":"term-r42","label":"Demo"}]"#
+                    .to_owned()
+            } else if first.starts_with("GET /state ") {
+                r#"[{"session":"term-r42","pane":"%9","agent":"agy","status":"idle","cwd":"/tmp/demo"}]"#
+                    .to_owned()
+            } else if first.starts_with("POST /session-new ") {
+                r#"{"ok":true,"session":"term-r99","label":"Demo","cwd":"/tmp/demo","agent":"shell"}"#
+                    .to_owned()
+            } else if first.starts_with("POST /send ") {
+                r#"{"ok":true}"#.to_owned()
+            } else {
+                r#"{"ok":false}"#.to_owned()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let dash_url = format!("http://127.0.0.1:{port}");
+    let mut hub = fixture.hub_with_env(&[("COMANDOS_DASH_URL", &dash_url)]);
+    hub.initialize();
+
+    let listed = hub.call("buscar_herramientas", json!({"servidor":"comandos"}));
+    assert!(listed.get("isError").is_none(), "{listed}");
+    let listed_doc: Value =
+        serde_json::from_str(listed["content"][0]["text"].as_str().unwrap()).unwrap();
+    let names: Vec<&str> = listed_doc["herramientas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["herramienta"].as_str())
+        .collect();
+    for expected in [
+        "consultar_sesion_anterior",
+        "listar_sesiones",
+        "abrir_sesion",
+        "enviar_a_sesion",
+        "leer_sesion",
+    ] {
+        assert!(names.contains(&expected), "missing {expected} in {names:?}");
+    }
+
+    let sessions = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"comandos","herramienta":"listar_sesiones","argumentos":{}}),
+    );
+    assert!(sessions.get("isError").is_none(), "{sessions}");
+    let sessions_doc: Value =
+        serde_json::from_str(sessions["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(sessions_doc["total_tabs"], 2);
+    assert_eq!(sessions_doc["total_agentes"], 1);
+
+    let opened = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"comandos","herramienta":"abrir_sesion","argumentos":{"cwd":"/tmp/demo","agent":"shell","label":"Demo"}}),
+    );
+    assert!(opened.get("isError").is_none(), "{opened}");
+    let opened_doc: Value =
+        serde_json::from_str(opened["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(opened_doc["session"], "term-r99");
+    assert_eq!(opened_doc["en_tabbar"], true);
+
+    let sent = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"comandos","herramienta":"enviar_a_sesion","argumentos":{"session":"term-r99","text":"echo ok"}}),
+    );
+    assert!(sent.get("isError").is_none(), "{sent}");
+
+    dash_thread.join().unwrap();
+    assert!(hub.close().success());
 }

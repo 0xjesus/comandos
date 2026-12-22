@@ -62,6 +62,7 @@ struct Feed {
     pg_busy: bool,
     pg_armed_close: bool,
     pg_confirm_timer: Option<JsValue>,
+    pg_force_handoff: Option<(String, String, f64)>,
     pg_status: Option<(String, bool)>,
     pg_status_timer: Option<JsValue>,
 }
@@ -1370,14 +1371,41 @@ fn bind_pane_guard(host: &JsValue) {
                     if busy {
                         return Ok(JsValue::UNDEFINED);
                     }
-                    set_pg_status(t("Ejecutando...", "Running..."), false, None);
+                    let force_handoff = action == "reopen"
+                        && with(|s| {
+                            let armed = s.pg_force_handoff.as_ref().is_some_and(|(ss, pp, exp)| {
+                                ss == &session && pp == &pane && now_ms() < *exp
+                            });
+                            if armed {
+                                s.pg_force_handoff = None;
+                            }
+                            armed
+                        });
+                    set_pg_status(
+                        t(
+                            if force_handoff {
+                                "Forzando handoff..."
+                            } else {
+                                "Ejecutando..."
+                            },
+                            if force_handoff {
+                                "Forcing handoff..."
+                            } else {
+                                "Running..."
+                            },
+                        ),
+                        false,
+                        None,
+                    );
                     let action_owned = action.clone();
+                    let session_for_resp = session.clone();
+                    let pane_for_resp = pane.clone();
                     spawn_local(async move {
                         let (path, payload, ok_es, ok_en, err_es, err_en) =
                             match action_owned.as_str() {
                                 "reopen" => (
                                     "/api/session/handoff-terminate",
-                                    json!({"session": session, "pane": pane, "reopen": true}),
+                                    json!({"session": session, "pane": pane, "reopen": true, "force": force_handoff}),
                                     "Handoff guardado y sesión reiniciada limpia",
                                     "Handoff saved and fresh session started",
                                     "No se pudo completar el handoff",
@@ -1402,15 +1430,32 @@ fn bind_pane_guard(host: &JsValue) {
                             };
                         let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
                         let resp = request("POST", path, body).await;
-                        let ok = resp
+                        let status = resp
                             .as_ref()
-                            .is_ok_and(|r| number(&get(r, "status")) == 200.0);
+                            .map(|r| number(&get(r, "status")))
+                            .unwrap_or(0.0);
+                        let ok = status == 200.0;
                         with(|s| s.pg_busy = false);
                         if ok {
+                            with(|s| s.pg_force_handoff = None);
                             let msg = t(ok_es, ok_en);
                             set_pg_status(msg, false, Some(3000.0));
                             show_toast(ok_es, ok_en, false);
                             refresh_now();
+                        } else if action_owned == "reopen" && status == 409.0 {
+                            with(|s| {
+                                s.pg_force_handoff = Some((
+                                    session_for_resp,
+                                    pane_for_resp,
+                                    now_ms() + 12_000.0,
+                                ));
+                            });
+                            let msg = t(
+                                "Proceso activo en curso · pulsa Handoff otra vez (12s) para forzar",
+                                "Active process running · click Handoff again (12s) to force",
+                            );
+                            set_pg_status(msg.clone(), true, Some(12_000.0));
+                            show_toast(&msg, &msg, true);
                         } else {
                             let err = http_error_message(&resp, err_es, err_en);
                             set_pg_status(err.clone(), true, Some(6000.0));

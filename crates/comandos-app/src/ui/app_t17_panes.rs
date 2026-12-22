@@ -2601,8 +2601,29 @@ impl App {
         button: Option<glib::WeakRef<gtk::Button>>,
         popover: Option<glib::WeakRef<gtk::Popover>>,
     ) {
+        thread_local! {
+            static FORCE_ARMED: RefCell<Option<(String, String, std::time::Instant)>> = const { RefCell::new(None) };
+        }
         let en = self.english.get();
-        let running_msg = if en { "Running handoff…" } else { "Ejecutando handoff…" };
+        let sess = session.split(':').next().unwrap_or(session).to_string();
+        let pn = pane.to_string();
+        let force_handoff = FORCE_ARMED.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            let armed = guard.as_ref().is_some_and(|(s, p, exp)| {
+                s == &sess && p == &pn && std::time::Instant::now() < *exp
+            });
+            if armed {
+                *guard = None;
+            }
+            armed
+        });
+        let running_msg = if force_handoff {
+            if en { "Forcing handoff…" } else { "Forzando handoff…" }
+        } else if en {
+            "Running handoff…"
+        } else {
+            "Ejecutando handoff…"
+        };
         self.set_busy_status(running_msg);
         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
             lbl.style_context().remove_class("err");
@@ -2614,14 +2635,14 @@ impl App {
             .and_then(glib::WeakRef::upgrade)
             .and_then(|btn| set_button_loading(&btn, running_msg));
         let dash = self.dash.clone();
-        let sess = session.split(':').next().unwrap_or(session).to_string();
-        let pn = pane.to_string();
+        let sess_req = sess.clone();
+        let pn_req = pn.clone();
         let weak = Rc::downgrade(self);
         self.jobs.spawn(
             move || {
                 dash.post(
                     "/api/session/handoff-terminate",
-                    &json!({"session": sess, "pane": pn, "reopen": reopen}),
+                    &json!({"session": sess_req, "pane": pn_req, "reopen": reopen, "force": force_handoff}),
                     Duration::from_secs(45),
                 )
             },
@@ -2632,6 +2653,7 @@ impl App {
                 if let Some(btn) = button.as_ref().and_then(glib::WeakRef::upgrade) {
                     restore_button_loading(&btn, prev_btn_lbl.as_deref());
                 }
+                let is_busy_409 = matches!(&result, Ok((409, _)));
                 match guard_action_outcome(
                     result,
                     if reopen {
@@ -2648,6 +2670,7 @@ impl App {
                     if en { "Handoff failed" } else { "Error al ejecutar handoff" },
                 ) {
                     Ok(ok_msg) => {
+                        FORCE_ARMED.with(|slot| *slot.borrow_mut() = None);
                         app.finish_busy_status(&ok_msg);
                         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
                             lbl.style_context().remove_class("err");
@@ -2660,10 +2683,26 @@ impl App {
                         app.refresh_pane_models();
                     }
                     Err(err_msg) => {
-                        app.finish_busy_status(&err_msg);
+                        let shown_msg = if is_busy_409 {
+                            FORCE_ARMED.with(|slot| {
+                                *slot.borrow_mut() = Some((
+                                    sess.clone(),
+                                    pn.clone(),
+                                    std::time::Instant::now() + Duration::from_secs(12),
+                                ));
+                            });
+                            if en {
+                                "Active process running · click Handoff again (12s) to force".to_owned()
+                            } else {
+                                "Proceso activo en curso · pulsa Handoff otra vez (12s) para forzar".to_owned()
+                            }
+                        } else {
+                            err_msg
+                        };
+                        app.finish_busy_status(&shown_msg);
                         if let Some(lbl) = feedback.as_ref().and_then(glib::WeakRef::upgrade) {
                             lbl.style_context().add_class("err");
-                            lbl.set_text(&err_msg);
+                            lbl.set_text(&shown_msg);
                             lbl.show();
                         }
                     }

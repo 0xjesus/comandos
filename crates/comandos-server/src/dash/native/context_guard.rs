@@ -2059,10 +2059,26 @@ fn find_active_busy_children(proc_root: &Path, agent_pid: i64) -> Vec<String> {
     if agent_pid <= 0 {
         return Vec::new();
     }
-    const BUSY_BINS: [&str; 22] = [
+    const BUSY_BINS: [&str; 21] = [
         "cargo", "rustc", "gradle", "gradlew", "flutter", "dart", "npm", "pnpm", "yarn", "bun",
         "pytest", "playwright", "rclone", "docker", "make", "cmake", "gcc", "g++", "clang",
-        "ffmpeg", "blender", "git",
+        "ffmpeg", "blender",
+    ];
+    const BUSY_GIT_SUBCMDS: [&str; 14] = [
+        "push",
+        "pull",
+        "fetch",
+        "clone",
+        "rebase",
+        "merge",
+        "commit",
+        "checkout",
+        "switch",
+        "worktree",
+        "cherry-pick",
+        "bisect",
+        "gc",
+        "fsck",
     ];
     let mut busy = Vec::new();
     let Ok(entries) = fs::read_dir(proc_root) else {
@@ -2098,7 +2114,13 @@ fn find_active_busy_children(proc_root: &Path, agent_pid: i64) -> Vec<String> {
             .and_then(|s| Path::new(s).file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        if BUSY_BINS.contains(&prog) {
+        let is_busy_git = prog == "git"
+            && cmdline
+                .iter()
+                .skip(1)
+                .find(|arg| !arg.starts_with('-'))
+                .is_some_and(|sub| BUSY_GIT_SUBCMDS.contains(&sub.as_str()));
+        if BUSY_BINS.contains(&prog) || is_busy_git {
             let label = cmdline.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
             busy.push(label);
             if busy.len() >= 5 {
@@ -2930,17 +2952,23 @@ async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
             now_ms,
         );
 
-        // 2. Cleanly terminate the agent process (SIGTERM verified on exact PID + start time).
+        // 2. Cleanly terminate the agent process (graceful /exit + SIGTERM verified on exact PID + start time,
+        // with verified SIGKILL fallback only after the handoff document is persisted on disk).
         let closed = if agent_pid > 0 {
             let graceful = matches!(
                 harness.as_str(),
                 "claude" | "acp" | "codex" | "grok" | "opencode" | "agy" | "omp" | "muse" | "gemini"
             );
-            if graceful {
+            let exited = if graceful {
                 pane_exit::exit_current(&env, &pane_c, agent_pid, &harness, Some(&started))
                     .unwrap_or(false)
             } else {
                 pane_exit::stop_owned_startup(&env, agent_pid, &started).unwrap_or(false)
+            };
+            if exited {
+                true
+            } else {
+                pane_exit::force_kill_verified(&env, agent_pid, &started).unwrap_or(false)
             }
         } else {
             true

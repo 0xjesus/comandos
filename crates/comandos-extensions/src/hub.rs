@@ -41,6 +41,10 @@ pub const NAME: &str = "comandos";
 pub const SEARCH: &str = "buscar_herramientas";
 pub const CALL: &str = "usar_herramienta";
 pub const QUERY_HANDOFF_TOOL: &str = "consultar_sesion_anterior";
+pub const LIST_SESSIONS_TOOL: &str = "listar_sesiones";
+pub const OPEN_SESSION_TOOL: &str = "abrir_sesion";
+pub const SEND_TO_SESSION_TOOL: &str = "enviar_a_sesion";
+pub const READ_SESSION_TOOL: &str = "leer_sesion";
 pub const DEFAULT_APPROVAL_TTL_SECS: u64 = 120;
 pub const DEFAULT_APPROVAL_USES: u64 = 1;
 
@@ -482,21 +486,422 @@ async fn request_interactive_approval(
     )))
 }
 
+fn dash_http_config(home: &Path) -> (String, Option<String>) {
+    let dash_url = std::env::var("COMANDOS_DASH_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:4777".to_owned());
+    let dash_base = dash_url.trim_end_matches('/').to_owned();
+    let token = fs::read_to_string(home.join(".claude/hooks/dash-token"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    (dash_base, token)
+}
+
 fn builtin_tools() -> Vec<Value> {
-    vec![json!({
-        "name": QUERY_HANDOFF_TOOL,
-        "title": "Consultar sesión anterior (handoff)",
-        "description": "Busca y extrae citas verificadas (<=1.2k tokens) del transcript de una sesión anterior a partir de su handoff_id sin cargar el JSONL completo al contexto. Incluye revisiones posteriores para evitar datos obsoletos.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "handoff_id": {"type": "string", "description": "ID del handoff (sin extensión .md)."},
-                "pregunta": {"type": "string", "description": "Pregunta o palabras clave a buscar en la sesión anterior."},
-                "max_turnos": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Máximo de turnos coincidentes (6 por omisión)."}
-            },
-            "required": ["handoff_id", "pregunta"]
+    vec![
+        json!({
+            "name": QUERY_HANDOFF_TOOL,
+            "title": "Consultar sesión anterior (handoff)",
+            "description": "Busca y extrae citas verificadas (<=1.2k tokens) del transcript de una sesión anterior a partir de su handoff_id sin cargar el JSONL completo al contexto. Incluye revisiones posteriores para evitar datos obsoletos.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "handoff_id": {"type": "string", "description": "ID del handoff (sin extensión .md)."},
+                    "pregunta": {"type": "string", "description": "Pregunta o palabras clave a buscar en la sesión anterior."},
+                    "max_turnos": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Máximo de turnos coincidentes (6 por omisión)."}
+                },
+                "required": ["handoff_id", "pregunta"]
+            }
+        }),
+        json!({
+            "name": LIST_SESSIONS_TOOL,
+            "title": "Listar sesiones de ComandOS",
+            "description": "Lista las pestañas visibles en el tabbar de ComandOS y las sesiones con agentes vivos (session, label, pane, agent, status, cwd).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "incluir_muertas": {"type": "boolean", "description": "Incluir sesiones históricas muertas (false por omisión)."}
+                }
+            }
+        }),
+        json!({
+            "name": OPEN_SESSION_TOOL,
+            "title": "Abrir sesión visible en ComandOS",
+            "description": "Crea una sesión nueva en ComandOS vía POST /session-new (registrada automáticamente en el tabbar de Web, Escritorio y Móvil) con carpeta cwd, agente opcional (claude, agy, codex, gemini, opencode, shell) y prompt inicial opcional.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": {"type": "string", "description": "Ruta absoluta de la carpeta de trabajo."},
+                    "agent": {"type": "string", "description": "Agente a lanzar: claude, agy, codex, gemini, opencode, shell (claude por omisión)."},
+                    "label": {"type": "string", "description": "Nombre visible para la pestaña (opcional; por omisión usa el nombre de la carpeta)."},
+                    "model": {"type": "string", "description": "Modelo opcional del agente."},
+                    "effort": {"type": "string", "description": "Nivel de esfuerzo opcional (low, medium, high, max)."},
+                    "account": {"type": "string", "description": "Alias de cuenta opcional (ej. main)."},
+                    "danger": {"type": "boolean", "description": "Activar permisos sin confirmación si el agente lo soporta."},
+                    "prompt": {"type": "string", "description": "Mensaje inicial opcional a enviar una vez arrancada la sesión."}
+                },
+                "required": ["cwd"]
+            }
+        }),
+        json!({
+            "name": SEND_TO_SESSION_TOOL,
+            "title": "Enviar mensaje o comando a una sesión de ComandOS",
+            "description": "Envía texto y Enter (o solo pega texto si solo_pegar=true) a una sesión/pane existente de ComandOS.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": {"type": "string", "description": "Nombre de la sesión tmux en ComandOS (ej. term-r12345)."},
+                    "pane": {"type": "string", "description": "ID del pane opcional (ej. %42)."},
+                    "text": {"type": "string", "description": "Texto o comando a enviar."},
+                    "solo_pegar": {"type": "boolean", "description": "Si es true usa /paste sin enviar Enter (false por omisión)."}
+                },
+                "required": ["session", "text"]
+            }
+        }),
+        json!({
+            "name": READ_SESSION_TOOL,
+            "title": "Leer estado y salida reciente de una sesión de ComandOS",
+            "description": "Lee el estado en vivo y las últimas líneas visibles de una sesión/pane de ComandOS (acotado a <=6 KB para cuidar tokens).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": {"type": "string", "description": "Nombre de la sesión tmux en ComandOS."},
+                    "pane": {"type": "string", "description": "ID del pane opcional (ej. %42)."},
+                    "lineas": {"type": "integer", "minimum": 10, "maximum": 200, "description": "Líneas recientes a capturar (80 por omisión)."}
+                },
+                "required": ["session"]
+            }
+        }),
+    ]
+}
+
+fn valid_session_token(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 80
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn valid_pane_token(raw: &str) -> bool {
+    raw.starts_with('%')
+        && raw.len() >= 2
+        && raw.len() <= 16
+        && raw[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+async fn list_comandos_sessions(home: &Path, args: &Value) -> Value {
+    let include_dead = args
+        .get("incluir_muertas")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let (dash_base, token) = dash_http_config(home);
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(6))
+        .build()
+    else {
+        return tool_error("No se pudo inicializar cliente HTTP hacia cc-dash.");
+    };
+    let mut tabs_req = client.get(format!("{dash_base}/tabs"));
+    let mut state_req = client.get(format!("{dash_base}/state"));
+    if let Some(ref tok) = token {
+        tabs_req = tabs_req.header("X-Comandos-Token", tok);
+        state_req = state_req.header("X-Comandos-Token", tok);
+    }
+    let tabs: Vec<Value> = match tabs_req.send().await {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        Ok(r) => return tool_error(&format!("cc-dash /tabs devolvió HTTP {}", r.status())),
+        Err(e) => return tool_error(&format!("No se pudo conectar a cc-dash ({dash_base}): {e}")),
+    };
+    let state: Vec<Value> = match state_req.send().await {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let tab_names: std::collections::HashSet<String> = tabs
+        .iter()
+        .filter_map(|t| t.get("session").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let agents: Vec<Value> = state
+        .into_iter()
+        .filter(|s| include_dead || s.get("status").and_then(Value::as_str) != Some("dead"))
+        .map(|s| {
+            let sess = s.get("session").and_then(Value::as_str).unwrap_or("");
+            json!({
+                "session": sess,
+                "pane": s.get("pane").cloned().unwrap_or(Value::Null),
+                "agent": s.get("agent").cloned().unwrap_or(Value::Null),
+                "status": s.get("status").cloned().unwrap_or(Value::Null),
+                "cwd": s.get("cwd").cloned().unwrap_or(Value::Null),
+                "en_tabbar": tab_names.contains(sess),
+            })
+        })
+        .collect();
+    text_result(&json!({
+        "tabs": tabs,
+        "agentes_vivos": agents,
+        "total_tabs": tabs.len(),
+        "total_agentes": agents.len(),
+    }))
+}
+
+async fn open_comandos_session(home: &Path, args: &Value) -> Value {
+    let cwd = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if cwd.is_empty() {
+        return tool_error("Falta el parámetro obligatorio cwd (ruta absoluta de la carpeta).");
+    }
+    let agent = args
+        .get("agent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("claude");
+    let mut body = Map::new();
+    body.insert("cwd".into(), json!(cwd));
+    body.insert("agent".into(), json!(agent));
+    for (k, dst) in [
+        ("label", "label"),
+        ("model", "model"),
+        ("effort", "effort"),
+        ("account", "account"),
+    ] {
+        if let Some(v) = args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            body.insert(dst.into(), json!(v));
         }
-    })]
+    }
+    if let Some(danger) = args.get("danger").and_then(Value::as_bool) {
+        body.insert("danger".into(), json!(danger));
+    }
+    let prompt = args
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let (dash_base, token) = dash_http_config(home);
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(25))
+        .build()
+    else {
+        return tool_error("No se pudo inicializar cliente HTTP hacia cc-dash.");
+    };
+    let mut req = client
+        .post(format!("{dash_base}/session-new"))
+        .json(&Value::Object(body));
+    if let Some(ref tok) = token {
+        req = req.header("X-Comandos-Token", tok);
+    }
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return tool_error(&format!("No se pudo conectar a cc-dash ({dash_base}): {e}")),
+    };
+    let status = resp.status();
+    let mut payload: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        let msg = payload
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Error creando la sesión en ComandOS");
+        return tool_error(&format!("POST /session-new falló (HTTP {status}): {msg}"));
+    }
+    let session = payload
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut prompt_sent = false;
+    if let Some(ref text) = prompt
+        && !session.is_empty()
+    {
+        let delay = if agent == "shell" {
+            Duration::from_millis(600)
+        } else {
+            Duration::from_millis(3000)
+        };
+        tokio::time::sleep(delay).await;
+        let mut send_req = client
+            .post(format!("{dash_base}/send"))
+            .json(&json!({"session": session, "text": text}));
+        if let Some(ref tok) = token {
+            send_req = send_req.header("X-Comandos-Token", tok);
+        }
+        if let Ok(sr) = send_req.send().await
+            && sr.status().is_success()
+        {
+            prompt_sent = true;
+        }
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("en_tabbar".into(), json!(true));
+        if prompt.is_some() {
+            obj.insert("prompt_enviado".into(), json!(prompt_sent));
+        }
+    }
+    text_result(&payload)
+}
+
+async fn send_to_comandos_session(home: &Path, args: &Value) -> Value {
+    let session = args
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+    if !valid_session_token(session) {
+        return tool_error("Parámetro session inválido o vacío.");
+    }
+    if text.trim().is_empty() {
+        return tool_error("Parámetro text vacío.");
+    }
+    let pane = args
+        .get("pane")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(p) = pane
+        && !valid_pane_token(p)
+    {
+        return tool_error("Parámetro pane inválido (esperado formato %N).");
+    }
+    let paste_only = args
+        .get("solo_pegar")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let endpoint = if paste_only { "/paste" } else { "/send" };
+    let mut body = Map::new();
+    body.insert("session".into(), json!(session));
+    body.insert("text".into(), json!(text));
+    if let Some(p) = pane {
+        body.insert("pane".into(), json!(p));
+    }
+    let (dash_base, token) = dash_http_config(home);
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(10))
+        .build()
+    else {
+        return tool_error("No se pudo inicializar cliente HTTP hacia cc-dash.");
+    };
+    let mut req = client
+        .post(format!("{dash_base}{endpoint}"))
+        .json(&Value::Object(body));
+    if let Some(ref tok) = token {
+        req = req.header("X-Comandos-Token", tok);
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => text_result(&json!({
+            "ok": true,
+            "session": session,
+            "pane": pane,
+            "modo": if paste_only { "paste" } else { "send" },
+        })),
+        Ok(r) => {
+            let status = r.status();
+            let err_body: Value = r.json().await.unwrap_or_else(|_| json!({}));
+            let msg = err_body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Error enviando a la sesión");
+            tool_error(&format!("POST {endpoint} falló (HTTP {status}): {msg}"))
+        }
+        Err(e) => tool_error(&format!("No se pudo conectar a cc-dash ({dash_base}): {e}")),
+    }
+}
+
+async fn read_comandos_session(home: &Path, args: &Value) -> Value {
+    let session = args
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !valid_session_token(session) {
+        return tool_error("Parámetro session inválido o vacío.");
+    }
+    let pane = args
+        .get("pane")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(p) = pane
+        && !valid_pane_token(p)
+    {
+        return tool_error("Parámetro pane inválido (esperado formato %N).");
+    }
+    let lines = args
+        .get("lineas")
+        .and_then(Value::as_u64)
+        .unwrap_or(80)
+        .clamp(10, 200);
+    let target = pane.map(str::to_owned).unwrap_or_else(|| format!("={session}:"));
+    let start_arg = format!("-{lines}");
+    let capture = tokio::process::Command::new("tmux")
+        .args(["capture-pane", "-p", "-t", &target, "-S", &start_arg])
+        .output()
+        .await;
+    let output_text = match capture {
+        Ok(out) if out.status.success() => {
+            let raw = String::from_utf8_lossy(&out.stdout);
+            let trimmed = raw.trim_end();
+            // Keep tail bounded (<= 6000 chars) so tool output never bloats context.
+            let char_count = trimmed.chars().count();
+            if char_count > 6000 {
+                let skip = char_count - 6000;
+                format!("…(truncado)…\n{}", trimmed.chars().skip(skip).collect::<String>())
+            } else {
+                trimmed.to_owned()
+            }
+        }
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return tool_error(&format!(
+                "No se pudo capturar la sesión '{session}': {}",
+                if err.is_empty() { "sesión o pane no encontrado" } else { &err }
+            ));
+        }
+        Err(e) => return tool_error(&format!("Error ejecutando tmux capture-pane: {e}")),
+    };
+    let (dash_base, token) = dash_http_config(home);
+    let mut state_summary = Value::Null;
+    if let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        let mut req = client.get(format!("{dash_base}/state"));
+        if let Some(ref tok) = token {
+            req = req.header("X-Comandos-Token", tok);
+        }
+        if let Ok(r) = req.send().await
+            && r.status().is_success()
+            && let Ok(items) = r.json::<Vec<Value>>().await
+        {
+            if let Some(found) = items.into_iter().find(|it| {
+                it.get("session").and_then(Value::as_str) == Some(session)
+                    && pane.is_none_or(|p| it.get("pane").and_then(Value::as_str) == Some(p))
+            }) {
+                state_summary = json!({
+                    "agent": found.get("agent"),
+                    "status": found.get("status"),
+                    "pane": found.get("pane"),
+                    "cwd": found.get("cwd"),
+                });
+            }
+        }
+    }
+    text_result(&json!({
+        "session": session,
+        "pane": pane,
+        "estado": state_summary,
+        "salida": output_text,
+    }))
 }
 
 #[derive(Clone)]
@@ -1793,7 +2198,7 @@ impl Hub {
             list.push(json!({
                 "servidor": NAME,
                 "herramientas": builtin_tools().len(),
-                "descripcion": "Herramientas internas de ComandOS (consultar sesión anterior tras handoff sin cargar el transcript completo)."
+                "descripcion": "Herramientas internas de ComandOS: listar, abrir, enviar y leer sesiones visibles en el tabbar + consultar sesiones anteriores tras handoff."
             }));
             list.sort_by(|a, b| a["servidor"].as_str().cmp(&b["servidor"].as_str()));
             return text_result(
@@ -1986,15 +2391,21 @@ impl Hub {
             Some(_) => return tool_error("argumentos debe ser un objeto JSON."),
         };
         if server == NAME {
-            if tool == QUERY_HANDOFF_TOOL {
-                let home = self.home.clone();
-                return tokio::task::spawn_blocking(move || query_previous_session(&home, &arguments))
-                    .await
-                    .unwrap_or_else(|_| tool_error("Error consultando la sesión anterior."));
-            }
-            return tool_error(&format!(
-                "Herramienta interna desconocida en {NAME}: {tool}. Disponible: {QUERY_HANDOFF_TOOL}."
-            ));
+            return match tool {
+                QUERY_HANDOFF_TOOL => {
+                    let home = self.home.clone();
+                    tokio::task::spawn_blocking(move || query_previous_session(&home, &arguments))
+                        .await
+                        .unwrap_or_else(|_| tool_error("Error consultando la sesión anterior."))
+                }
+                LIST_SESSIONS_TOOL => list_comandos_sessions(&self.home, &arguments).await,
+                OPEN_SESSION_TOOL => open_comandos_session(&self.home, &arguments).await,
+                SEND_TO_SESSION_TOOL => send_to_comandos_session(&self.home, &arguments).await,
+                READ_SESSION_TOOL => read_comandos_session(&self.home, &arguments).await,
+                _ => tool_error(&format!(
+                    "Herramienta interna desconocida en {NAME}: {tool}. Disponibles: {LIST_SESSIONS_TOOL}, {OPEN_SESSION_TOOL}, {SEND_TO_SESSION_TOOL}, {READ_SESSION_TOOL}, {QUERY_HANDOFF_TOOL}."
+                )),
+            };
         }
         match self.servers() {
             Ok(servers) if servers.contains_key(server) => {}

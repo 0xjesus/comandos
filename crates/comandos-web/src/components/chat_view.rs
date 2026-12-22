@@ -92,6 +92,7 @@ struct Chat {
     guard_armed: Cell<bool>,
     guard_arm_timer: Cell<i32>,
     guard_busy: Cell<bool>,
+    guard_force_handoff: RefCell<Option<(String, String, f64)>>,
     guard_status: RefCell<Option<(String, bool)>>,
     guard_status_timer: Cell<i32>,
     /// Last rendered HTML for the C · Pestañas header slots (avoids DOM churn).
@@ -635,14 +636,41 @@ impl Chat {
                 }
                 self.guard_cancel_arm();
                 self.guard_busy.set(true);
-                self.guard_set_status(t("Ejecutando...", "Running..."), false, None);
+                let force_handoff = action == "reopen" && {
+                    let mut slot = self.guard_force_handoff.borrow_mut();
+                    let armed = slot.as_ref().is_some_and(|(ss, pp, exp)| {
+                        ss == &session && pp == &pane && js_sys::Date::now() < *exp
+                    });
+                    if armed {
+                        *slot = None;
+                    }
+                    armed
+                };
+                self.guard_set_status(
+                    t(
+                        if force_handoff {
+                            "Forzando handoff..."
+                        } else {
+                            "Ejecutando..."
+                        },
+                        if force_handoff {
+                            "Forcing handoff..."
+                        } else {
+                            "Running..."
+                        },
+                    ),
+                    false,
+                    None,
+                );
                 let me = self.clone();
                 let act = action.to_owned();
+                let session_for_resp = session.to_owned();
+                let pane_for_resp = pane.to_owned();
                 spawn_local(async move {
                     let (path, payload, ok_es, ok_en, err_es, err_en) = match act.as_str() {
                         "reopen" => (
                             "/api/session/handoff-terminate",
-                            json!({"session": session, "pane": pane, "reopen": true}),
+                            json!({"session": session, "pane": pane, "reopen": true, "force": force_handoff}),
                             "Handoff guardado y sesión reiniciada limpia",
                             "Handoff saved and fresh session started",
                             "No se pudo completar el handoff",
@@ -667,16 +695,31 @@ impl Chat {
                     };
                     let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
                     let resp = request("POST", path, body).await;
-                    let ok = resp
+                    let status = resp
                         .as_ref()
-                        .is_ok_and(|r| number(&get(r, "status")) == 200.0);
+                        .map(|r| number(&get(r, "status")))
+                        .unwrap_or(0.0);
+                    let ok = status == 200.0;
                     me.guard_busy.set(false);
                     if ok {
+                        *me.guard_force_handoff.borrow_mut() = None;
                         let msg = t(ok_es, ok_en);
                         me.guard_set_status(msg.clone(), false, Some(2800));
                         toast(&msg);
                         sf::refresh_now();
                         me.tick(true);
+                    } else if act == "reopen" && status == 409.0 {
+                        *me.guard_force_handoff.borrow_mut() = Some((
+                            session_for_resp,
+                            pane_for_resp,
+                            js_sys::Date::now() + 12_000.0,
+                        ));
+                        let msg = t(
+                            "Proceso activo en curso · pulsa Handoff otra vez (12s) para forzar",
+                            "Active process running · click Handoff again (12s) to force",
+                        );
+                        me.guard_set_status(msg.clone(), true, Some(12_000));
+                        toast(&msg);
                     } else {
                         let err = sf::http_error_message(&resp, err_es, err_en);
                         me.guard_set_status(err.clone(), true, Some(6000));

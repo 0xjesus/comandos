@@ -1087,11 +1087,26 @@ pub(super) async fn session_new(native: &Native, data: &Map<String, Value>) -> A
     if !out.ok {
         return tmux_failed(&out.stderr);
     }
-    let label = format!(
-        "{}{}",
-        basename(cwd.trim_end_matches('/')),
-        if wt { " ⎇" } else { "" }
-    );
+    let custom_label = data
+        .get("label")
+        .and_then(Value::as_str)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            py::take_chars(
+                &s.chars().filter(|c| !c.is_control()).collect::<String>(),
+                60,
+            )
+        })
+        .filter(|s| !s.is_empty());
+    let label = match custom_label {
+        Some(custom) => format!("{}{}", custom, if wt { " ⎇" } else { "" }),
+        None => format!(
+            "{}{}",
+            basename(cwd.trim_end_matches('/')),
+            if wt { " ⎇" } else { "" }
+        ),
+    };
     register_tab(native, PATH, &new_sess, &label, &final_cwd).await?;
     if let Some(Err(message)) = account {
         kill_new(opts, &new_sess).await?;

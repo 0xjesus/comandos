@@ -98,7 +98,7 @@ pub fn exit_current(
     sleep(env, 0.12);
     tmux(env, &["send-keys", "-t", pane, "C-u"])?;
     sleep(env, 0.15);
-    if matches!(from_harness, "claude" | "acp") {
+    if matches!(from_harness, "claude" | "acp" | "agy") {
         tmux(env, &["send-keys", "-t", pane, "Escape"])?;
         sleep(env, 0.1);
         tmux(env, &["send-keys", "-t", pane, "-l", "--", "/exit"])?;
@@ -108,8 +108,9 @@ pub fn exit_current(
         sleep(env, 0.3);
         tmux(env, &["send-keys", "-t", pane, "C-c"])?;
     }
-    for _ in 0..30 {
-        sleep(env, 0.5);
+    let graceful_steps = if from_harness == "agy" { 16 } else { 48 };
+    for _ in 0..graceful_steps {
+        sleep(env, 0.25);
         if start(env, pid) != started {
             return Ok(true);
         }
@@ -121,9 +122,38 @@ pub fn exit_current(
         return Ok(true);
     }
     if kill(pid, Some(signal::Signal::SIGTERM)).is_ok() {
-        sleep(env, 1.0);
+        for _ in 0..15 {
+            sleep(env, 0.2);
+            if start(env, pid) != started || kill(pid, None).is_err() {
+                return Ok(true);
+            }
+        }
     }
-    Ok(kill(pid, None).is_err())
+    Ok(start(env, pid) != started || kill(pid, None).is_err())
+}
+
+/// Last-resort `SIGKILL` strictly verified against `(pid, expected_start)` after
+/// graceful exit + `SIGTERM` already failed and the handoff document is safely persisted.
+pub fn force_kill_verified(env: &Env, pid: i64, expected_start: &str) -> Result<bool, String> {
+    if pid <= 0 || expected_start.is_empty() {
+        return Ok(false);
+    }
+    let started = start(env, pid);
+    if started != expected_start {
+        return Ok(started.is_empty());
+    }
+    match kill(pid, Some(signal::Signal::SIGKILL)) {
+        Ok(()) => {}
+        Err(KillError::Errno(Errno::ESRCH)) => return Ok(true),
+        Err(other) => return Err(other.text()),
+    }
+    for _ in 0..10 {
+        sleep(env, 0.1);
+        if start(env, pid) != expected_start || kill(pid, None).is_err() {
+            return Ok(true);
+        }
+    }
+    Ok(start(env, pid) != expected_start || kill(pid, None).is_err())
 }
 
 /// `_stop_owned_startup(pid, started)` (2697): `SIGTERM` al destino que
