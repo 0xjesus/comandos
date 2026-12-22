@@ -64,7 +64,7 @@ class NavKeys extends StatelessWidget {
     Key? key,
   }) =>
       Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.symmetric(vertical: 1),
         child: WebButton(
           key: key,
           size: 42,
@@ -83,7 +83,7 @@ class NavKeys extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
       child: Row(
         children: <Widget>[
           _key(
@@ -335,14 +335,14 @@ class _TabChipsState extends State<TabChips> {
     _keys.removeWhere((String k, GlobalKey _) => !live.contains(k));
     return Container(
       decoration: const BoxDecoration(border: Border(top: BorderSide(color: Orbita.line))),
-      height: 62,
+      height: 50,
       // Every chip is built (a lazy list never built the active one when it
       // was far off-screen, so it was never centred).
       child: SingleChildScrollView(
         key: const PageStorageKey<String>('tabbar'),
         controller: _scroll,
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+        padding: const EdgeInsets.fromLTRB(8, 3, 8, 3),
         child: Row(
           children: <Widget>[
             for (int i = 0; i < widget.tabs.length; i++) ...<Widget>[

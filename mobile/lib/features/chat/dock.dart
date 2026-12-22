@@ -126,10 +126,10 @@ class DockKeys extends StatelessWidget {
       ...extra,
     ];
     return SizedBox(
-      height: 50,
+      height: 44,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         itemCount: keys.length,
         separatorBuilder: (BuildContext context, int i) => const SizedBox(width: 6),
         itemBuilder: (BuildContext context, int i) => keys[i],
@@ -212,7 +212,7 @@ class PaneChips extends StatelessWidget {
       );
     }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints box) {
           const double gap = 5;

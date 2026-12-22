@@ -528,7 +528,6 @@ void main() {
 
     testWidgets('head, folded feed with the last answer, Copiar / ✎ Editar, dock', (WidgetTester tester) async {
       await pumpView(tester);
-      expect(find.text('Tienda'), findsOneWidget);
       expect(find.text('fable-5-2 +1'), findsOneWidget);
       expect(find.text('Lo que ya corre'), findsOneWidget);
       // Scrolled up: the pill that unfolds the older messages (screenshot 03).
@@ -541,11 +540,16 @@ void main() {
       expect(find.text('MD'), findsWidgets);
       expect(find.text('Editar'), findsOneWidget);
 
-      // Pane pills (a split: one word each), the header naming the pane read, and
-      // the composer naming its target.
+      // Pane pills live in the bottom dock (not top tabs) and the composer names its target.
+      expect(find.byType(PaneChips), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('chat-split-tabs')), findsNothing);
       expect(find.text('Claude', skipOffstage: false), findsNWidgets(2));
-      expect(find.byKey(const ValueKey<String>('head-split')), findsOneWidget);
       expect(find.text('Escribe a 1 · Claude…'), findsOneWidget);
+      // DockKeys starts folded in Chat mode to maximize reading space, and unfolds via the keyboard toggle.
+      expect(find.byType(DockKeys), findsNothing);
+      await tester.tap(find.byKey(const ValueKey<String>('dock-keys-toggle')));
+      await tester.pump();
+      expect(find.byType(DockKeys), findsOneWidget);
       // The web's keys, in its order.
       final List<String> labels = <String>[
         for (final Element e in find.byType(DockKeyButton).evaluate()) (e.widget as DockKeyButton).label,
@@ -678,6 +682,8 @@ void main() {
       expect(calls.where(((String, Map<String, Object?>) c) => c.$1 == '/key').single.$2['key'], 'Enter');
 
       calls.clear();
+      await tester.tap(find.byKey(const ValueKey<String>('dock-keys-toggle')));
+      await tester.pump();
       await tester.tap(find.text('Esc'));
       await settle(tester);
       expect(calls.firstWhere(((String, Map<String, Object?>) c) => c.$1 == '/key').$2,
@@ -700,6 +706,8 @@ void main() {
 
     testWidgets('Ctrl armed turns the next letter into Ctrl+letter', (WidgetTester tester) async {
       await pumpView(tester);
+      await tester.tap(find.byKey(const ValueKey<String>('dock-keys-toggle')));
+      await tester.pump();
       final Finder ctrl = find.byWidgetPredicate((Widget w) => w is DockKeyButton && w.label == 'Ctrl');
       await tester.dragUntilVisible(ctrl, find.byType(DockKeys), const Offset(-200, 0));
       await tester.tap(ctrl);
@@ -758,11 +766,12 @@ void main() {
       await leave(tester);
     });
 
-    testWidgets('C · Pestañas split tabs + 5-style Markdown switcher + 2B unified guard chip in header',
+    testWidgets('Bottom split pills + compact 1-line header + 5-style Markdown switcher + 2B unified guard chip',
         (WidgetTester tester) async {
       await pumpView(tester, account: 'signara');
-      // C · Pestañas top split tab bar renders when multiple splits exist
-      expect(find.byKey(const ValueKey<String>('chat-split-tabs')), findsOneWidget);
+      // Splits render as bottom pills in the dock (no top tab strip eating header height)
+      expect(find.byType(PaneChips), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('chat-split-tabs')), findsNothing);
       // 2B unified guard + account/MCP chip (no duplicate floating pill)
       expect(find.byKey(const ValueKey<String>('unified-guard-chip')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('guard-pill-ok')), findsOneWidget);

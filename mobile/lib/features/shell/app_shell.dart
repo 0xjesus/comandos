@@ -253,22 +253,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
     unawaited(showPeekCard(context, entry: e, now: now, top: top, onOpen: () => _open(session, pane: e.pane)));
   }
 
-  /// The split and model of the open session the phone talks to.
-  String? _activeDetail() {
-    final String? a = _shell.panelOpen ? null : _shell.active;
-    if (a == null) return null;
-    final SessionSummary? e = _feed.entry(a);
-    return e == null ? null : splitLabel(e, savedPanes[a] ?? _shell.pane);
-  }
-
-  /// The account of that split (after the active chip's detail).
-  String? _activeAccount() {
-    final String? a = _shell.panelOpen ? null : _shell.active;
-    if (a == null) return null;
-    final SessionSummary? e = _feed.entry(a);
-    return e == null ? null : splitAccount(e, savedPanes[a] ?? _shell.pane);
-  }
-
   /// The tool of that split (the logo of the active chip).
   String? _activeAgent() {
     final String? a = _shell.panelOpen ? null : _shell.active;
@@ -319,8 +303,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       tabs: _tabs.tabs,
                       feed: _feed.feed,
                       active: _shell.panelOpen ? null : _shell.active,
-                      activeDetail: _activeDetail(),
-                      activeAccount: _activeAccount(),
                       activeAgent: _activeAgent(),
                       activePane: _shell.pane,
                       onTap: (String s) {

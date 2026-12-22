@@ -130,23 +130,23 @@ class CvAct extends StatelessWidget {
             : me
                 ? Colors.white
                 : Orbita.text;
-    final Widget text = Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: ink));
+    final Widget text = Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: ink));
     final Widget? leading = icon != null
-        ? WebIcon(icon!, size: 15, color: ink)
-        : (materialIcon != null ? Icon(materialIcon!, size: 15, color: ink) : null);
+        ? WebIcon(icon!, size: 13.5, color: ink)
+        : (materialIcon != null ? Icon(materialIcon!, size: 13.5, color: ink) : null);
     return SelectionContainer.disabled(
       child: WebButton(
         onTap: onTap,
         face: primary ? Orbita.brand : (me ? Colors.black.withValues(alpha: .18) : Orbita.bg),
         ink: ink,
         on: ok,
-        radius: 10,
-        lip: 2,
-        minHeight: me ? 34 : 38,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        radius: 8,
+        lip: 1,
+        minHeight: me ? 30 : 32,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         child: leading == null
             ? text
-            : Row(mainAxisSize: MainAxisSize.min, children: <Widget>[leading, const SizedBox(width: 5), text]),
+            : Row(mainAxisSize: MainAxisSize.min, children: <Widget>[leading, const SizedBox(width: 4), text]),
       ),
     );
   }
@@ -384,11 +384,11 @@ class _AiCard extends StatelessWidget {
                 : MarkdownView(_render(message).blocks, style: style);
 
         final EdgeInsets pad = switch (style) {
-          ChatMarkdownStyle.lectura => const EdgeInsets.fromLTRB(16, 14, 16, 10),
-          ChatMarkdownStyle.documento => const EdgeInsets.fromLTRB(10, 10, 10, 10),
-          ChatMarkdownStyle.terminal => const EdgeInsets.fromLTRB(13, 10, 13, 8),
-          ChatMarkdownStyle.tarjetas => const EdgeInsets.fromLTRB(16, 13, 16, 10),
-          ChatMarkdownStyle.denso => const EdgeInsets.fromLTRB(11, 8, 11, 6),
+          ChatMarkdownStyle.lectura => const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          ChatMarkdownStyle.documento => const EdgeInsets.fromLTRB(9, 9, 9, 8),
+          ChatMarkdownStyle.terminal => const EdgeInsets.fromLTRB(11, 8, 11, 6),
+          ChatMarkdownStyle.tarjetas => const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          ChatMarkdownStyle.denso => const EdgeInsets.fromLTRB(9, 6, 9, 5),
         };
 
         final Widget content = Column(
@@ -416,7 +416,7 @@ class _AiCard extends StatelessWidget {
                 ),
               ),
             body,
-            SizedBox(height: style == ChatMarkdownStyle.denso ? 6 : 10),
+            const SizedBox(height: 6),
             Wrap(
               spacing: 6,
               runSpacing: 6,

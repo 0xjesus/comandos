@@ -39,6 +39,8 @@ class Composer extends StatefulWidget {
     this.onSay,
     this.onVoiceAway,
     this.onIntercept,
+    this.onToggleDockKeys,
+    this.dockKeysOpen = false,
   });
 
   final String session;
@@ -71,6 +73,10 @@ class Composer extends StatefulWidget {
   /// Takes the text instead of the outbox (an open question's «Type
   /// something»): true when it did; the box then clears.
   final Future<bool> Function(String text)? onIntercept;
+
+  /// Optional toggle for folding/unfolding the quick DockKeys row in Chat mode.
+  final VoidCallback? onToggleDockKeys;
+  final bool dockKeysOpen;
 
   @override
   State<Composer> createState() => _ComposerState();
@@ -251,10 +257,29 @@ class _ComposerState extends State<Composer> {
             ),
           ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: <Widget>[
+              if (widget.onToggleDockKeys != null) ...<Widget>[
+                WebButton(
+                  key: const ValueKey<String>('dock-keys-toggle'),
+                  size: 42,
+                  radius: 12,
+                  lip: 2,
+                  face: Orbita.panel,
+                  ink: widget.dockKeysOpen ? Orbita.brand : Orbita.dim,
+                  on: widget.dockKeysOpen,
+                  tooltip: widget.dockKeysOpen ? 'Ocultar teclas rápidas' : 'Teclas rápidas (Esc, Ctrl+C, Paneles…)',
+                  onTap: widget.onToggleDockKeys,
+                  child: Icon(
+                    Icons.keyboard_alt_outlined,
+                    size: 19,
+                    color: widget.dockKeysOpen ? Orbita.brand : Orbita.dim,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               Expanded(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minHeight: 44, maxHeight: maxBox),

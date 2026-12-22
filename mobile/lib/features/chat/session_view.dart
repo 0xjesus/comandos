@@ -181,6 +181,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   bool _answering = false;
   bool _ctrlArmed = false;
   bool _direct = false;
+  bool _dockKeysOpen = false;
   String _lastText = '';
   String? _pushedPane;
   int _seenVersion = 0;
@@ -471,16 +472,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       guardHealth: _guardHealth,
       onTap: () => _openAccount(row),
     );
-  }
-
-  /// «2 · Respuesta a Juna en Teams»: the whole title of the pane being read, in a split.
-  String _headSplit() {
-    final List<PaneRow> rows = _panes.rows;
-    if (rows.length < 2) return '';
-    final int at = rows.indexWhere((PaneRow r) => r.pane == (_pane ?? ''));
-    if (at < 0) return '';
-    final PaneRow r = rows[at];
-    return '${at + 1} · ${r.title.isNotEmpty ? r.title : paneDetail(r)}';
   }
 
   void _openAccount(PaneRow r) {
@@ -873,11 +864,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               account: w.account,
               styleChip: _headStyleChip(),
               rightChip: _headRightChip(),
-              split: _headSplit(),
-              panes: _panes.rows,
-              activePane: _pane ?? '',
-              onSelectPane: _selectPane,
-              onClosePane: (PaneRow r) => unawaited(_confirmClosePane(r)),
               onPrev: w.onPrev,
               onNext: w.onNext,
             ),
@@ -1061,31 +1047,31 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           children: <Widget>[
             if (w.queue case final QueueBar bar)
               QueueBarView(bar: bar, onPrev: () => w.onPrev?.call(), onNext: () => w.onNext?.call()),
-            if (w.terminal)
-              PaneChips(
-                rows: rows,
-                pane: pane,
-                onSelect: _selectPane,
-                summaryOf: (String p) => _ext.summary(session, p),
-                onAccount: _openAccount,
-                onClosePane: (PaneRow r) => unawaited(_confirmClosePane(r)),
-              ),
-            DockKeys(
-              onKey: (DockKey k) => unawaited(_onKey(k)),
-              ctrlArmed: _ctrlArmed,
-              direct: _direct,
-              extra: <Widget>[
-                AutoReadKey(
-                  session: session,
-                  builder: (String label, bool on, VoidCallback onTap) => DockKeyButton(label: label, on: on, onTap: onTap),
-                ),
-                if (sl.maybe<CarMode>() != null)
-                  DockKeyButton(
-                    label: 'Modo auto',
-                    onTap: () => unawaited(CarMode.open(context, session: session, pane: _pane)),
-                  ),
-              ],
+            PaneChips(
+              rows: rows,
+              pane: pane,
+              onSelect: _selectPane,
+              summaryOf: (String p) => _ext.summary(session, p),
+              onAccount: _openAccount,
+              onClosePane: (PaneRow r) => unawaited(_confirmClosePane(r)),
             ),
+            if (w.terminal || _direct || _dockKeysOpen)
+              DockKeys(
+                onKey: (DockKey k) => unawaited(_onKey(k)),
+                ctrlArmed: _ctrlArmed,
+                direct: _direct,
+                extra: <Widget>[
+                  AutoReadKey(
+                    session: session,
+                    builder: (String label, bool on, VoidCallback onTap) => DockKeyButton(label: label, on: on, onTap: onTap),
+                  ),
+                  if (sl.maybe<CarMode>() != null)
+                    DockKeyButton(
+                      label: 'Modo auto',
+                      onTap: () => unawaited(CarMode.open(context, session: session, pane: _pane)),
+                    ),
+                ],
+              ),
             ListenableBuilder(
               listenable: _outbox,
               builder: (BuildContext context, Widget? _) {
@@ -1111,6 +1097,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                   controller: _text,
                   focusNode: _focus,
                   hint: composerHint(rows, pane),
+                  dockKeysOpen: _dockKeysOpen,
+                  onToggleDockKeys: w.terminal ? null : () => setState(() => _dockKeysOpen = !_dockKeysOpen),
                   onSay: _say,
                   // A message typed into a pane showing a permission prompt
                   // could answer it: sending waits until the prompt is gone.
@@ -1143,9 +1131,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 }
 
-/// **C · Pestañas** chat header: compact split tab bar on top when multiple
-/// splits exist + sub-bar with `‹`, session/model/account, unified `2B`
-/// guard+account+MCP right chip, and `›`.
+/// Compact 1-line chat header: `‹`, unified `2B` guard+MCP+skills chip,
+/// model/account, 5-style Markdown switcher chip, and `›`.
+/// Split panes live as thumb-reachable pills in the bottom dock (Chat & Tmux parity).
 class _Head extends StatelessWidget {
   const _Head({
     required this.title,
@@ -1154,17 +1142,10 @@ class _Head extends StatelessWidget {
     this.account = '',
     required this.styleChip,
     required this.rightChip,
-    this.split = '',
-    this.panes = const <PaneRow>[],
-    this.activePane = '',
-    this.onSelectPane,
-    this.onClosePane,
     this.onPrev,
     this.onNext,
   });
 
-  /// In a split, «1 · the whole title» of the pane being read.
-  final String split;
   final String title;
 
   /// Compact 5-style Markdown reading switcher chip.
@@ -1179,12 +1160,6 @@ class _Head extends StatelessWidget {
 
   /// Its discreet mark leads the model line (or stands alone without one).
   final String agent;
-
-  /// Live split panes for the top `C · Pestañas` tab strip.
-  final List<PaneRow> panes;
-  final String activePane;
-  final void Function(String pane)? onSelectPane;
-  final void Function(PaneRow row)? onClosePane;
   final VoidCallback? onPrev, onNext;
 
   @override
@@ -1192,107 +1167,68 @@ class _Head extends StatelessWidget {
     Widget arrow(String glyph, String label, VoidCallback? onTap) => WebButton(
           onTap: onTap,
           tooltip: label,
-          size: 38,
-          radius: 11,
-          lip: 2,
+          size: 32,
+          radius: 9,
+          lip: 1,
           face: Colors.transparent,
           ink: Orbita.text,
-          child: Text(glyph, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 22, height: 1, color: Orbita.text)),
+          child: Text(glyph, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 19, height: 1, color: Orbita.text)),
         );
     final Widget? logo = agentMark(agent);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        if (panes.length > 1 && onSelectPane != null)
-          PaneChips(
-            rows: panes,
-            pane: activePane,
-            onSelect: onSelectPane!,
-            onClosePane: onClosePane,
-            variant: PaneChipsVariant.tabs,
-          ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          decoration: const BoxDecoration(
-            color: Orbita.panel,
-            border: Border(bottom: BorderSide(color: Orbita.line)),
-          ),
-          child: Row(
-            children: <Widget>[
-              arrow('‹', 'Sesión anterior', onPrev),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w600, color: Orbita.text),
-                    ),
-                    const SizedBox(height: 3),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 6,
-                      runSpacing: 5,
-                      children: <Widget>[
-                        if ((subtitle != null && subtitle!.isNotEmpty) || logo != null || account.isNotEmpty)
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              if (logo != null) ...<Widget>[
-                                logo,
-                                if (subtitle != null && subtitle!.isNotEmpty) const SizedBox(width: 5),
-                              ],
-                              if (subtitle != null && subtitle!.isNotEmpty)
-                                Text(
-                                  subtitle!,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                      fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim),
-                                ),
-                              if (account.isNotEmpty) ...<Widget>[
-                                const SizedBox(width: 8),
-                                WebIcon(WebIcons.user, size: 11, color: Orbita.dim),
-                                const SizedBox(width: 3),
-                                Text(
-                                  account,
-                                  key: const ValueKey<String>('head-account'),
-                                  maxLines: 1,
-                                  style: const TextStyle(
-                                      fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim),
-                                ),
-                              ],
-                            ],
-                          ),
-                        styleChip,
-                        rightChip,
-                      ],
-                    ),
-                    if (split.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 4),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: const BoxDecoration(
+        color: Orbita.panel,
+        border: Border(bottom: BorderSide(color: Orbita.line)),
+      ),
+      child: Row(
+        children: <Widget>[
+          arrow('‹', 'Sesión anterior', onPrev),
+          const SizedBox(width: 4),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  rightChip,
+                  if ((subtitle != null && subtitle!.isNotEmpty) || logo != null || account.isNotEmpty) ...<Widget>[
+                    const SizedBox(width: 6),
+                    if (logo != null) ...<Widget>[
+                      logo,
+                      if (subtitle != null && subtitle!.isNotEmpty) const SizedBox(width: 4),
+                    ],
+                    if (subtitle != null && subtitle!.isNotEmpty)
                       Text(
-                        split,
-                        key: const ValueKey<String>('head-split'),
+                        subtitle!,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: Orbita.dim),
+                        style: const TextStyle(
+                            fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim),
+                      ),
+                    if (account.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: 6),
+                      WebIcon(WebIcons.user, size: 10.5, color: Orbita.dim),
+                      const SizedBox(width: 2),
+                      Text(
+                        account,
+                        key: const ValueKey<String>('head-account'),
+                        maxLines: 1,
+                        style: const TextStyle(
+                            fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim),
                       ),
                     ],
                   ],
-                ),
+                ],
               ),
-              const SizedBox(width: 6),
-              arrow('›', 'Sesión siguiente', onNext),
-            ],
+            ),
           ),
-        ),
-      ],
+          const SizedBox(width: 4),
+          styleChip,
+          const SizedBox(width: 4),
+          arrow('›', 'Sesión siguiente', onNext),
+        ],
+      ),
     );
   }
 }
