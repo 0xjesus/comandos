@@ -9,26 +9,34 @@ import '../../core/locator.dart';
 import '../../core/models/json_read.dart';
 import '../../core/models/session_feed.dart';
 import '../../core/models/usage_limits.dart';
+import '../../core/polling/app_visibility.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets/guard_health_pill.dart';
 import '../chat/pane_rows.dart';
-import '../projects/project_badge.dart';
 import '../projects/project_icons.dart';
 import '../sessions/feed_row.dart';
 import '../sessions/sections.dart';
 import '../sessions/sessions_controller.dart';
 import '../usage/usage_logos.dart';
+import 'desktop_api.dart';
+import 'hover_peek_card.dart';
+import 'project_avatar.dart';
 
 /// Left sidebar tabs in ComandOS Desktop.
 enum DesktopSidebarTab { sesiones, consumos, servidores }
 
-/// Resizable left sidebar with 3 live tabs:
-/// - `Sesiones`: live `/session-feed`, filter chips (Todas / Sin leer / Permisos / Activas),
-///   search bar, pinned `Te espera`, click to select session.
-/// - `Consumos`: live `/usage/state` totals & providers, live `/analytics/week` quota bars,
-///   and live `/accounts` switcher (`POST /account/switch`).
-/// - `Servidores`: live `/ssh` hosts with live status + connect / new-tab actions.
+/// Resizable left sidebar with 100% M1 parity:
+/// - `Sesiones`: live `/session-feed`, 4 chips (`Todas`, `Sin leer`, `Permisos`, `Trabajando`),
+///   instant search, pinned `Te espera · N` outside scroll, time buckets (`Ahora`, `Última hora`,
+///   `Hoy`, `Antes`), 32px `ProjectAvatar` with calm dimming & stepped halo, `project_tint`
+///   row gradient, exact 3-line anatomy, and 350ms `HoverPeekCard` with 1-9 quick replies.
+/// - `Consumos`: OpenRouter credits strip (only balance allowed; ZERO `$USD` totals!),
+///   `Uso de tus cuentas` + live age (amber >180s) + `↻` (`fresh=1`), per-account cards with
+///   `--ac` accent, 22px logo, green `este pane` badge, 20-segment discrete bars, expandable
+///   detail (`Hoy`/`Semana`/`Plan`), and `Seguir este pane en <alias> →`.
+/// - `Servidores`: live `GET /ssh`, search filter, live status dot, click `POST /ssh-connect`,
+///   `+` `POST /ssh-new-tab`, and `Gestionar` button callback for Wave 2.
 class DesktopSidebar extends StatefulWidget {
   const DesktopSidebar({
     super.key,
@@ -40,6 +48,8 @@ class DesktopSidebar extends StatefulWidget {
     required this.onSelectSession,
     required this.onOpenSshSession,
     required this.onNewSession,
+    this.onManageServers,
+    this.activeAccountId = '',
   });
 
   final SessionsController feed;
@@ -50,6 +60,11 @@ class DesktopSidebar extends StatefulWidget {
   final void Function(SessionSummary entry) onSelectSession;
   final void Function(String session, {String? note}) onOpenSshSession;
   final VoidCallback onNewSession;
+  final VoidCallback? onManageServers;
+
+  /// Active pane account id like `claude:main` (lights up `este pane` badge
+  /// and `Seguir este pane en <alias> →` button).
+  final String activeAccountId;
 
   @override
   State<DesktopSidebar> createState() => _DesktopSidebarState();
@@ -78,42 +93,46 @@ class _DesktopSidebarState extends State<DesktopSidebar> {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        color: pal.isGlass ? pal.panel.withValues(alpha: 0.86) : pal.panel,
-        border: Border(right: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _SidebarTabBar(
-            tab: widget.tab,
-            feed: widget.feed,
-            onChanged: widget.onTabChanged,
-          ),
-          Expanded(
-            child: switch (widget.tab) {
-              DesktopSidebarTab.sesiones => _SesionesPane(
-                  feed: widget.feed,
-                  chip: _chip,
-                  onChip: (FeedChip c) => setState(() => _chip = c),
-                  searchController: _search,
-                  query: _query,
-                  activeSession: widget.activeSession,
-                  onSelect: widget.onSelectSession,
-                  onNewSession: widget.onNewSession,
-                ),
-              DesktopSidebarTab.consumos => _ConsumosPane(
-                  activeSession: widget.activeSession,
-                  activePane: widget.activePane,
-                ),
-              DesktopSidebarTab.servidores => _ServidoresPane(
-                  feed: widget.feed,
-                  onOpenSshSession: widget.onOpenSshSession,
-                ),
-            },
-          ),
-        ],
+    return RepaintBoundary(
+      child: Container(
+        decoration: BoxDecoration(
+          color: pal.isGlass ? pal.panel.withValues(alpha: 0.86) : pal.panel,
+          border: Border(right: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _SidebarTabBar(
+              tab: widget.tab,
+              feed: widget.feed,
+              onChanged: widget.onTabChanged,
+            ),
+            Expanded(
+              child: switch (widget.tab) {
+                DesktopSidebarTab.sesiones => _SesionesPane(
+                    feed: widget.feed,
+                    chip: _chip,
+                    onChip: (FeedChip c) => setState(() => _chip = c),
+                    searchController: _search,
+                    query: _query,
+                    activeSession: widget.activeSession,
+                    onSelect: widget.onSelectSession,
+                    onNewSession: widget.onNewSession,
+                  ),
+                DesktopSidebarTab.consumos => _ConsumosPane(
+                    activeSession: widget.activeSession,
+                    activePane: widget.activePane,
+                    activeAccountId: widget.activeAccountId,
+                  ),
+                DesktopSidebarTab.servidores => _ServidoresPane(
+                    feed: widget.feed,
+                    onOpenSshSession: widget.onOpenSshSession,
+                    onManageServers: widget.onManageServers,
+                  ),
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -197,7 +216,7 @@ class _SidebarTabBar extends StatelessWidget {
                 return Container(
                   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                   decoration: BoxDecoration(
-                    color: pal.waiting,
+                    color: pal.brand,
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
@@ -224,7 +243,7 @@ class _SidebarTabBar extends StatelessWidget {
 }
 
 // ============================================================================
-// TAB 1: SESIONES
+// TAB 1: SESIONES (M1 Exact Parity)
 // ============================================================================
 
 class _SesionesPane extends StatelessWidget {
@@ -248,8 +267,6 @@ class _SesionesPane extends StatelessWidget {
   final void Function(SessionSummary entry) onSelect;
   final VoidCallback onNewSession;
 
-  static String _chipLabel(FeedChip c) => c == FeedChip.work ? 'Activas' : c.label;
-
   bool _matchesQuery(SessionSummary s) {
     if (query.isEmpty) return true;
     return s.label.toLowerCase().contains(query) ||
@@ -264,17 +281,16 @@ class _SesionesPane extends StatelessWidget {
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     return ListenableBuilder(
-      listenable: feed,
+      listenable: Listenable.merge(<Listenable>[feed, DesktopPaletteController.instance.projectTint]),
       builder: (BuildContext context, Widget? _) {
         final SessionFeed? data = feed.feed;
         final ApiException? err = feed.error;
         if (data == null) {
           if (err == null) {
             return Center(
-              child: SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2, color: pal.brand),
+              child: Text(
+                'Cargando sesiones…',
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.faint),
               ),
             );
           }
@@ -364,7 +380,7 @@ class _SesionesPane extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                   Tooltip(
-                    message: 'Nueva sesión',
+                    message: 'Nueva sesión (Ctrl+T)',
                     child: InkWell(
                       key: const ValueKey<String>('desktop-sidebar-new'),
                       onTap: onNewSession,
@@ -384,7 +400,7 @@ class _SesionesPane extends StatelessWidget {
                 ],
               ),
             ),
-            // Filter chips: Todas / Sin leer / Permisos / Activas
+            // Exact 4 filter chips: Todas / Sin leer / Permisos / Trabajando
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
               child: SingleChildScrollView(
@@ -411,7 +427,7 @@ class _SesionesPane extends StatelessWidget {
                             TextSpan(
                               children: <InlineSpan>[
                                 TextSpan(
-                                  text: _chipLabel(c),
+                                  text: c.label,
                                   style: TextStyle(
                                     color: c == chip ? pal.brand : pal.dim,
                                     fontWeight: c == chip ? FontWeight.w700 : FontWeight.w500,
@@ -435,10 +451,10 @@ class _SesionesPane extends StatelessWidget {
                 ),
               ),
             ),
-            // Pinned "TE ESPERA · N"
+            // Pinned "TE ESPERA · N" OUTSIDE the main scroll area (oldest-first)
             if (lay.pinned.isNotEmpty)
               ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.28),
+                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.30),
                 child: Container(
                   margin: const EdgeInsets.fromLTRB(8, 0, 8, 6),
                   padding: const EdgeInsets.only(bottom: 6),
@@ -453,7 +469,7 @@ class _SesionesPane extends StatelessWidget {
                       if (i == 0) {
                         return _GroupTitle(
                           text: 'TE ESPERA · ${lay.pinned.length}',
-                          color: pal.waiting,
+                          color: pal.brand,
                           first: true,
                         );
                       }
@@ -471,7 +487,7 @@ class _SesionesPane extends StatelessWidget {
                   ),
                 ),
               ),
-            // Time-grouped sessions
+            // Time-grouped sessions (Ahora / Última hora / Hoy / Antes, newest-first)
             Expanded(
               child: lay.isEmpty
                   ? Center(
@@ -531,7 +547,7 @@ class _GroupTitle extends StatelessWidget {
       );
 }
 
-class _DesktopSessionRow extends StatelessWidget {
+class _DesktopSessionRow extends StatefulWidget {
   const _DesktopSessionRow({
     required this.entry,
     required this.now,
@@ -545,184 +561,180 @@ class _DesktopSessionRow extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_DesktopSessionRow> createState() => _DesktopSessionRowState();
+}
+
+class _DesktopSessionRowState extends State<_DesktopSessionRow> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    final FeedMark mark = feedMark(entry);
+    final SessionSummary e = widget.entry;
+    final FeedMark mark = feedMark(e);
     final bool ask = mark == FeedMark.waiting;
-    final bool strong = entry.unread || ask || active;
-    final String ago = feedAgo(now, entry.ts);
-    final String? workFor = mark == FeedMark.working ? splitWorkFor(entry, entry.pane, now) : null;
-    final String quote = feedQuote(entry);
+    final bool unread = mark == FeedMark.unread;
+    final bool strong = e.unread || ask || widget.active;
+    final String ago = feedAgo(widget.now, e.ts);
+    final String? workFor = mark == FeedMark.working ? splitWorkFor(e, e.pane, widget.now) : null;
+    final String prompt = feedPrompt(e);
+    final String quote = feedQuote(e);
 
     return ProjectIconsBuilder(
       builder: (BuildContext context, ProjectIcons? icons) {
-        final ProjectLook? look = icons?.look(entry.session);
-        final bool lit = projectLit(open: active, mark: mark);
-        return InkWell(
-          key: ValueKey<String>('desktop-row-${entry.session}'),
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(9),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-            decoration: BoxDecoration(
-              color: active
-                  ? pal.brand.withValues(alpha: pal.isLight ? 0.14 : 0.14)
-                  : ask
-                      ? pal.waiting.withValues(alpha: 0.08)
-                      : pal.panel2.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(
-                color: active
-                    ? pal.brand.withValues(alpha: 0.7)
-                    : ask
-                        ? pal.waiting.withValues(alpha: 0.45)
-                        : pal.line.withValues(alpha: 0.7),
-                width: pal.isContrast && active ? 1.8 : 1,
+        final Color? ptint = resolveProjectTint(e.session, icons: icons);
+        final Color pc = resolveProjectColor(e.session, pal, icons: icons);
+
+        return HoverPeekTrigger(
+          entry: e,
+          now: widget.now,
+          onOpen: widget.onTap,
+          onHoverChanged: (bool h) {
+            if (_hovered != h && mounted) setState(() => _hovered = h);
+          },
+          child: InkWell(
+            key: ValueKey<String>('desktop-row-${e.session}'),
+            onTap: widget.onTap,
+            borderRadius: BorderRadius.circular(9),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+              decoration: projectRowDecoration(
+                pal: pal,
+                active: widget.active,
+                hovered: _hovered,
+                mark: mark,
+                ptint: ptint,
               ),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                if (look != null)
-                  ProjectBadge(
-                    size: 28,
-                    look: look,
-                    image: icons?.image(look),
-                    label: entry.label,
-                    lit: lit,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  // 32px rounded square avatar (radius 10px) with calm dimming & stepped halo
+                  ProjectAvatar(
+                    session: e.session,
+                    label: e.label,
+                    size: 32,
+                    active: widget.active,
                     working: mark == FeedMark.working,
-                  )
-                else
-                  Container(
-                    width: 28,
-                    height: 28,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: active ? pal.brand.withValues(alpha: 0.2) : pal.panel,
-                      borderRadius: BorderRadius.circular(7),
-                      border: Border.all(color: pal.line),
-                    ),
-                    child: Text(
-                      feedInitials(entry.label),
-                      style: TextStyle(
-                        fontFamily: Orbita.mono,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: active ? pal.brand : pal.dim,
-                      ),
-                    ),
+                    hovered: _hovered,
                   ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Expanded(
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        // Line 1: label + verb + SVG shield GuardHealthPill + elapsed/ring
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text.rich(
+                                TextSpan(
+                                  children: <InlineSpan>[
+                                    TextSpan(
+                                      text: e.label,
+                                      style: TextStyle(
+                                        fontWeight: unread ? FontWeight.w600 : (strong ? FontWeight.w700 : FontWeight.w500),
+                                        color: strong ? pal.text : pal.dim,
+                                      ),
+                                    ),
+                                    const TextSpan(text: ' '),
+                                    TextSpan(
+                                      text: feedVerb(e),
+                                      style: TextStyle(
+                                        fontWeight: ask ? FontWeight.w700 : FontWeight.w500,
+                                        color: ask
+                                            ? pal.brand
+                                            : mark == FeedMark.working
+                                                ? pc
+                                                : pal.faint,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12),
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            GuardHealthPill(health: e.guardHealth, compact: true),
+                            const SizedBox(width: 6),
+                            if (mark == FeedMark.working)
+                              WorkClock(
+                                color: pc,
+                                ringSize: 8.5,
+                                time: workFor,
+                                stepped: true,
+                              )
+                            else ...<Widget>[
+                              Text(
+                                ago,
+                                style: TextStyle(
+                                  fontFamily: Orbita.mono,
+                                  fontSize: 10,
+                                  color: e.unread ? pal.text : pal.faint,
+                                ),
+                              ),
+                              if (unread) ...<Widget>[
+                                const SizedBox(width: 5),
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(color: pal.brand, shape: BoxShape.circle),
+                                ),
+                              ],
+                            ],
+                          ],
+                        ),
+                        // Line 2: Tú: <prompt>
+                        if (prompt.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 3),
+                          Text.rich(
+                            TextSpan(
+                              children: <InlineSpan>[
+                                TextSpan(text: 'Tú: ', style: TextStyle(color: pal.faint)),
+                                TextSpan(text: prompt, style: TextStyle(color: pal.dim)),
+                              ],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, height: 1.3),
+                          ),
+                        ],
+                        // Line 3: up to 3 lines ask.question or reply, with K5 2px left border
+                        if (quote.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.only(left: 7),
+                            decoration: BoxDecoration(
+                              border: Border(
+                                left: BorderSide(
+                                  color: ask
+                                      ? pal.brand
+                                      : unread
+                                          ? pal.brand.withValues(alpha: 0.55)
+                                          : pal.line2,
+                                  width: 2,
+                                ),
+                              ),
+                            ),
                             child: Text(
-                              entry.label,
-                              maxLines: 1,
+                              quote,
+                              maxLines: 3,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontFamily: Orbita.sans,
-                                fontSize: 12.5,
-                                fontWeight: strong ? FontWeight.w700 : FontWeight.w500,
-                                color: strong ? pal.text : pal.dim,
+                                fontSize: 11.5,
+                                height: 1.35,
+                                color: strong ? pal.text.withValues(alpha: 0.92) : pal.dim,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 5),
-                          GuardHealthPill(health: entry.guardHealth, compact: true),
-                          const SizedBox(width: 6),
-                          if (mark == FeedMark.working)
-                            WorkClock(
-                              color: pal.working,
-                              ringSize: 8,
-                              time: workFor,
-                            )
-                          else ...<Widget>[
-                            Text(
-                              ago,
-                              style: TextStyle(
-                                fontFamily: Orbita.mono,
-                                fontSize: 10,
-                                color: entry.unread ? pal.text : pal.faint,
-                              ),
-                            ),
-                            if (mark == FeedMark.unread) ...<Widget>[
-                              const SizedBox(width: 5),
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(color: pal.brand, shape: BoxShape.circle),
-                              ),
-                            ],
-                          ],
                         ],
-                      ),
-                      const SizedBox(height: 2),
-                      Row(
-                        children: <Widget>[
-                          Text(
-                            feedVerb(entry),
-                            style: TextStyle(
-                              fontFamily: Orbita.sans,
-                              fontSize: 11,
-                              fontWeight: ask ? FontWeight.w700 : FontWeight.w500,
-                              color: ask
-                                  ? pal.waiting
-                                  : mark == FeedMark.working
-                                      ? pal.working
-                                      : pal.faint,
-                            ),
-                          ),
-                          if (entry.agentModel.isNotEmpty) ...<Widget>[
-                            Text(' · ', style: TextStyle(fontSize: 11, color: pal.faint)),
-                            Expanded(
-                              child: Text(
-                                entry.agentModel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      if (quote.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 4),
-                        Container(
-                          padding: const EdgeInsets.only(left: 7),
-                          decoration: BoxDecoration(
-                            border: Border(
-                              left: BorderSide(
-                                color: ask
-                                    ? pal.waiting
-                                    : entry.unread
-                                        ? pal.brand
-                                        : pal.line2,
-                                width: 2,
-                              ),
-                            ),
-                          ),
-                          child: Text(
-                            quote,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: Orbita.sans,
-                              fontSize: 11.5,
-                              height: 1.35,
-                              color: strong ? pal.text.withValues(alpha: 0.9) : pal.dim,
-                            ),
-                          ),
-                        ),
                       ],
-                    ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -732,7 +744,7 @@ class _DesktopSessionRow extends StatelessWidget {
 }
 
 // ============================================================================
-// TAB 2: CONSUMOS (/usage/state + /analytics/week + /accounts switcher)
+// TAB 2: CONSUMOS (et-lim Exact Parity · ZERO $USD totals · OpenRouter credits)
 // ============================================================================
 
 class _ProviderStat {
@@ -742,89 +754,82 @@ class _ProviderStat {
   final int activePanes;
 }
 
-class _AccountOption {
-  const _AccountOption({
-    required this.harness,
-    required this.alias,
-    required this.identity,
-    required this.selectable,
-    required this.limits,
-  });
-
-  final String harness;
-  final String alias;
-  final String identity;
-  final bool selectable;
-  final List<(String, int)> limits;
-}
-
 class _ConsumosPane extends StatefulWidget {
-  const _ConsumosPane({required this.activeSession, required this.activePane});
+  const _ConsumosPane({
+    required this.activeSession,
+    required this.activePane,
+    required this.activeAccountId,
+  });
 
   final String? activeSession;
   final String? activePane;
+  final String activeAccountId;
 
   @override
   State<_ConsumosPane> createState() => _ConsumosPaneState();
 }
 
 class _ConsumosPaneState extends State<_ConsumosPane> {
-  Timer? _timer;
+  Timer? _pollTimer;
+  Timer? _ageTimer;
   bool _loading = true;
   bool _switching = false;
+  bool _savingOrKey = false;
+  bool _editingOrKey = false;
   String? _error;
 
   double _totalTokens = 0;
   List<_ProviderStat> _providers = const <_ProviderStat>[];
   List<UsageAccount> _quotaAccounts = const <UsageAccount>[];
-  List<_AccountOption> _switchAccounts = const <_AccountOption>[];
+  List<AccountEntry> _switchAccounts = const <AccountEntry>[];
+  OpenRouterCredits? _openRouter;
+  int _limitsUpdatedAtSec = 0;
   String _selectedHarness = 'claude';
   String _expandedCardId = '';
+
+  final TextEditingController _orKeyCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     unawaited(_load());
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) => unawaited(_load()));
+    _pollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (sl.maybe<AppVisibility>()?.value ?? true) unawaited(_load());
+    });
+    _ageTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if ((sl.maybe<AppVisibility>()?.value ?? true) && mounted && _limitsUpdatedAtSec > 0) {
+        setState(() {});
+      }
+    });
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _pollTimer?.cancel();
+    _ageTimer?.cancel();
+    _orKeyCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _load({bool fresh = false}) async {
-    final ComandosApi? api = sl.maybe<Connection>()?.api;
-    if (api == null) return;
+    final ComandosApi? rawApi = sl.maybe<Connection>()?.api;
+    if (rawApi == null) return;
+    final DesktopApi api = DesktopApi(rawApi);
     if (fresh && mounted) setState(() => _loading = true);
 
     try {
-      final List<ApiResponse?> results = await Future.wait<ApiResponse?>(<Future<ApiResponse?>>[
-        api.request('GET', '/usage/state').then<ApiResponse?>((ApiResponse r) => r).catchError((Object _) => null),
-        api
-            .request(
-              'GET',
-              '/analytics/week',
-              query: <String, String>{'offset': '0', 'sidebar': '1', 'live': '1', if (fresh) 'fresh': '1'},
-            )
-            .then<ApiResponse?>((ApiResponse r) => r)
-            .catchError((Object _) => null),
-        api
-            .request('GET', '/accounts', query: <String, String>{'harness': _selectedHarness})
-            .then<ApiResponse?>((ApiResponse r) => r)
-            .catchError((Object _) => null),
+      final List<Object?> results = await Future.wait<Object?>(<Future<Object?>>[
+        api.getUsageState().then<Object?>((Map<String, Object?> m) => m).catchError((Object _) => null),
+        api.getAnalyticsWeek(fresh: fresh).then<Object?>((AnalyticsWeekData d) => d).catchError((Object _) => null),
+        api.getAccounts(_selectedHarness).then<Object?>((List<AccountEntry> l) => l).catchError((Object _) => null),
+        api.getOpenRouterCredits().then<Object?>((OpenRouterCredits c) => c).catchError((Object _) => null),
       ]);
 
       double totalTokens = _totalTokens;
       List<_ProviderStat> providers = _providers;
-      final ApiResponse? stateRes = results[0];
-      if (stateRes != null && stateRes.ok && stateRes.json is Map) {
-        final Map<String, Object?> m = (stateRes.json as Map).cast<String, Object?>();
+      if (results[0] case final Map<String, Object?> m) {
         final Map<String, Object?>? totals = asMap(m['totals']);
-        if (totals != null) {
-          totalTokens = readDouble(totals, 'total_tokens');
-        }
+        if (totals != null) totalTokens = readDouble(totals, 'total_tokens');
         providers = <_ProviderStat>[
           for (final Map<String, Object?> p in readMapList(m, 'providers'))
             _ProviderStat(
@@ -836,29 +841,20 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
       }
 
       List<UsageAccount> quotaAccounts = _quotaAccounts;
-      final ApiResponse? weekRes = results[1];
-      if (weekRes != null && weekRes.ok) {
-        quotaAccounts = parseUsageAccounts(weekRes.json) ?? quotaAccounts;
+      int updatedAt = _limitsUpdatedAtSec;
+      if (results[1] case final AnalyticsWeekData w) {
+        quotaAccounts = w.accounts;
+        updatedAt = w.fetchedAtEpochSec > 0 ? w.fetchedAtEpochSec : (DateTime.now().millisecondsSinceEpoch ~/ 1000);
       }
 
-      List<_AccountOption> switchAccounts = _switchAccounts;
-      final ApiResponse? accRes = results[2];
-      if (accRes != null && accRes.ok && accRes.json is Map) {
-        final Map<String, Object?> m = (accRes.json as Map).cast<String, Object?>();
-        final String harness = readString(m, 'harness', _selectedHarness);
-        switchAccounts = <_AccountOption>[
-          for (final Map<String, Object?> a in readMapList(m, 'accounts'))
-            _AccountOption(
-              harness: harness,
-              alias: readString(a, 'alias'),
-              identity: readString(a, 'identity'),
-              selectable: a['selectable'] != false,
-              limits: <(String, int)>[
-                for (final Map<String, Object?> l in readMapList(a, 'limits'))
-                  (readString(l, 'label'), readInt(l, 'percent').clamp(0, 100)),
-              ],
-            ),
-        ];
+      List<AccountEntry> switchAccounts = _switchAccounts;
+      if (results[2] case final List<AccountEntry> l) {
+        switchAccounts = l;
+      }
+
+      OpenRouterCredits? openRouter = _openRouter;
+      if (results[3] case final OpenRouterCredits c) {
+        openRouter = c;
       }
 
       if (!mounted) return;
@@ -867,6 +863,8 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
         _providers = providers;
         _quotaAccounts = quotaAccounts;
         _switchAccounts = switchAccounts;
+        _openRouter = openRouter;
+        _limitsUpdatedAtSec = updatedAt;
         _loading = false;
         _error = null;
       });
@@ -879,36 +877,53 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
     }
   }
 
-  Future<void> _switchAccount(_AccountOption acc) async {
+  Future<void> _saveOpenRouterKey() async {
+    final ComandosApi? rawApi = sl.maybe<Connection>()?.api;
+    if (rawApi == null || _savingOrKey) return;
+    final String key = _orKeyCtrl.text.trim();
+    if (key.isEmpty) return;
+    setState(() => _savingOrKey = true);
+    try {
+      final OpenRouterCredits res = await DesktopApi(rawApi).setOpenRouterKey(key);
+      if (!mounted) return;
+      setState(() {
+        _openRouter = res;
+        _editingOrKey = !res.connected;
+      });
+      if (res.connected) {
+        _orKeyCtrl.clear();
+        _toast('OpenRouter conectado');
+      } else {
+        _toast(res.error.isNotEmpty ? res.error : 'Llave inválida');
+      }
+    } catch (e) {
+      if (mounted) _toast('Error guardando llave OpenRouter: $e');
+    } finally {
+      if (mounted) setState(() => _savingOrKey = false);
+    }
+  }
+
+  Future<void> _switchToAlias(String alias) async {
     final String? session = widget.activeSession;
     if (session == null || session.isEmpty) {
       _toast('Abre una sesión primero para cambiar de cuenta.');
       return;
     }
-    final ComandosApi? api = sl.maybe<Connection>()?.api;
-    if (api == null || _switching) return;
+    final ComandosApi? rawApi = sl.maybe<Connection>()?.api;
+    if (rawApi == null || _switching) return;
     setState(() => _switching = true);
     try {
-      final ApiResponse r = await api.request(
-        'POST',
-        '/account/switch',
-        body: <String, Object?>{
-          'session': session,
-          if (widget.activePane != null && widget.activePane!.isNotEmpty) 'pane': widget.activePane,
-          'alias': acc.alias,
-        },
-        timeout: ApiTimeouts.send,
+      await DesktopApi(rawApi).switchAccount(
+        session: session,
+        pane: widget.activePane,
+        alias: alias,
+        interrupt: true,
       );
       if (!mounted) return;
-      if (r.ok) {
-        _toast('Cuenta cambiada a «${acc.alias}» en $session');
-        unawaited(_load(fresh: true));
-      } else {
-        final Object? why = r.map['error'];
-        _toast(why is String && why.isNotEmpty ? why : 'No se pudo cambiar de cuenta (${r.status})');
-      }
+      _toast('Pane cambiado a «$alias» en $session');
+      unawaited(_load(fresh: true));
     } catch (e) {
-      if (mounted) _toast('Error cambiando de cuenta: $e');
+      if (mounted) _toast('No se pudo cambiar de cuenta: $e');
     } finally {
       if (mounted) setState(() => _switching = false);
     }
@@ -920,53 +935,130 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
       ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  bool _canSwitchCard(UsageAccount acc) {
+    if (widget.activeSession == null || widget.activeSession!.isEmpty) return false;
+    final String cur = widget.activeAccountId;
+    if (cur.isNotEmpty && acc.id == cur) return false;
+    if (cur.isNotEmpty && cur.split(':').first != acc.provider) return false;
+    if (!const <String>{'claude', 'codex', 'grok'}.contains(acc.provider)) return false;
+    if (acc.limits.isEmpty) return false;
+    return acc.limits.every((UsageLimit l) => l.used < 100);
+  }
+
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     if (_loading && _quotaAccounts.isEmpty && _providers.isEmpty) {
       return Center(
-        child: SizedBox(
-          width: 18,
-          height: 18,
-          child: CircularProgressIndicator(strokeWidth: 2, color: pal.brand),
+        child: Text(
+          'Cargando consumos…',
+          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.faint),
         ),
       );
     }
 
+    final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final int ageSec = _limitsUpdatedAtSec > 0 ? (nowSec - _limitsUpdatedAtSec).clamp(0, 86400) : 0;
+    final bool staleAge = ageSec > 180;
+    final String ageText = _limitsUpdatedAtSec > 0 ? '% usado · hace ${ageSec}s' : '% usado';
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(10, 10, 10, 18),
       children: <Widget>[
+        // OpenRouter Credits Strip (only credit balance allowed — ZERO $USD totals)
+        _buildOpenRouterStrip(pal),
+        const SizedBox(height: 10),
+        // Header: Uso de tus cuentas + age + refresh (fresh=1)
         Row(
           children: <Widget>[
-            Text(
-              'USO VIVO · TOKENS',
-              style: TextStyle(
-                fontFamily: Orbita.mono,
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.1,
-                color: pal.faint,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    'Uso de tus cuentas',
+                    style: TextStyle(
+                      fontFamily: Orbita.sans,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: pal.text,
+                    ),
+                  ),
+                  Text(
+                    ageText,
+                    key: const ValueKey<String>('desktop-limits-age'),
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 10,
+                      color: staleAge ? pal.waiting : pal.faint,
+                    ),
+                  ),
+                ],
               ),
             ),
-            const Spacer(),
-            InkWell(
-              key: const ValueKey<String>('desktop-usage-refresh'),
-              onTap: () => unawaited(_load(fresh: true)),
-              borderRadius: BorderRadius.circular(6),
-              child: Padding(
-                padding: const EdgeInsets.all(4),
-                child: Icon(Icons.refresh_rounded, size: 15, color: pal.dim),
+            Tooltip(
+              message: 'Actualizar límites (fresh=1)',
+              child: InkWell(
+                key: const ValueKey<String>('desktop-usage-refresh'),
+                onTap: () => unawaited(_load(fresh: true)),
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  width: 26,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: pal.panel2,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: pal.line),
+                  ),
+                  child: Text(
+                    '↻',
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 13.5, color: pal.dim),
+                  ),
+                ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(_error!, style: TextStyle(fontSize: 11.5, color: pal.err)),
           ),
-        // Live /usage/state card (no money, only tokens & active panes!)
+        // Per-account quota cards with 20-segment discrete bars
+        if (_quotaAccounts.isEmpty)
+          Text(
+            'Sin límites que mostrar',
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
+          )
+        else
+          for (final UsageAccount acc in _quotaAccounts)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _SegmentedQuotaCard(
+                account: acc,
+                isCurrentPane: widget.activeAccountId.isNotEmpty && acc.id == widget.activeAccountId,
+                canSwitch: _canSwitchCard(acc),
+                switching: _switching,
+                open: _expandedCardId == acc.id,
+                onToggle: () => setState(() => _expandedCardId = _expandedCardId == acc.id ? '' : acc.id),
+                onSwitch: () => unawaited(_switchToAlias(acc.alias)),
+              ),
+            ),
+        const SizedBox(height: 10),
+        // Live /usage/state token summary (strictly tokens & active panes, ZERO money)
+        Text(
+          'USO VIVO · TOKENS',
+          style: TextStyle(
+            fontFamily: Orbita.mono,
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.1,
+            color: pal.faint,
+          ),
+        ),
+        const SizedBox(height: 6),
         Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
@@ -983,7 +1075,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                     tokenText(_totalTokens),
                     style: TextStyle(
                       fontFamily: Orbita.mono,
-                      fontSize: 18,
+                      fontSize: 17,
                       fontWeight: FontWeight.w700,
                       color: pal.text,
                     ),
@@ -1026,34 +1118,8 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
             ],
           ),
         ),
-        const SizedBox(height: 14),
-        Text(
-          'CUOTAS POR CUENTA',
-          style: TextStyle(
-            fontFamily: Orbita.mono,
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.1,
-            color: pal.faint,
-          ),
-        ),
-        const SizedBox(height: 6),
-        if (_quotaAccounts.isEmpty)
-          Text(
-            'Sin cuotas reportadas todavía.',
-            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
-          )
-        else
-          for (final UsageAccount acc in _quotaAccounts)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _ThemedQuotaCard(
-                account: acc,
-                open: _expandedCardId == acc.id,
-                onToggle: () => setState(() => _expandedCardId = _expandedCardId == acc.id ? '' : acc.id),
-              ),
-            ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
+        // Quick account switcher list (for direct harness switching)
         Row(
           children: <Widget>[
             Expanded(
@@ -1109,14 +1175,14 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
             style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
           )
         else
-          for (final _AccountOption opt in _switchAccounts)
+          for (final AccountEntry opt in _switchAccounts)
             Container(
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: pal.panel2,
                 borderRadius: BorderRadius.circular(9),
-                border: Border.all(color: pal.line),
+                border: Border.all(color: opt.active ? pal.done.withValues(alpha: 0.55) : pal.line),
               ),
               child: Row(
                 children: <Widget>[
@@ -1154,7 +1220,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                   if (opt.selectable)
                     InkWell(
                       key: ValueKey<String>('desktop-switch-acc-${opt.alias}'),
-                      onTap: _switching ? null : () => unawaited(_switchAccount(opt)),
+                      onTap: _switching ? null : () => unawaited(_switchToAlias(opt.alias)),
                       borderRadius: BorderRadius.circular(7),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
@@ -1180,26 +1246,146 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
       ],
     );
   }
+
+  Widget _buildOpenRouterStrip(DesktopPalette pal) {
+    final OpenRouterCredits? or = _openRouter;
+    final bool connected = or?.connected == true;
+    return Container(
+      key: const ValueKey<String>('desktop-openrouter-strip'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: pal.panel2,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: connected ? pal.done.withValues(alpha: 0.45) : pal.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.account_balance_wallet_outlined, size: 14, color: connected ? pal.done : pal.dim),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  connected
+                      ? 'OpenRouter · \$${or!.remaining.toStringAsFixed(2)} disponibles'
+                      : 'Créditos OpenRouter',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: connected ? pal.text : pal.dim,
+                  ),
+                ),
+              ),
+              InkWell(
+                key: const ValueKey<String>('desktop-openrouter-edit'),
+                onTap: () => setState(() => _editingOrKey = !_editingOrKey),
+                borderRadius: BorderRadius.circular(5),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  child: Text(
+                    _editingOrKey ? 'Cerrar' : (connected ? 'Cambiar' : 'Conectar'),
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.brand, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_editingOrKey) ...<Widget>[
+            const SizedBox(height: 7),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: SizedBox(
+                    height: 28,
+                    child: TextField(
+                      key: const ValueKey<String>('desktop-openrouter-key-input'),
+                      controller: _orKeyCtrl,
+                      obscureText: true,
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
+                      decoration: InputDecoration(
+                        hintText: 'sk-or-v1-… (management key)',
+                        hintStyle: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                InkWell(
+                  key: const ValueKey<String>('desktop-openrouter-save'),
+                  onTap: _savingOrKey ? null : () => unawaited(_saveOpenRouterKey()),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    height: 28,
+                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: pal.brand,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      _savingOrKey ? '…' : 'Guardar',
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: pal.onBrand,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
-class _ThemedQuotaCard extends StatelessWidget {
-  const _ThemedQuotaCard({required this.account, required this.open, required this.onToggle});
+/// Exact account quota card with `--ac` accent color, 22px logo, `este pane` badge,
+/// **20-segment discrete bars** (green / amber >=70% / red >=90%), expandable detail
+/// (`Hoy`/`Semana`/`Plan`), and `Seguir este pane en <alias> →` button.
+class _SegmentedQuotaCard extends StatelessWidget {
+  const _SegmentedQuotaCard({
+    required this.account,
+    required this.isCurrentPane,
+    required this.canSwitch,
+    required this.switching,
+    required this.open,
+    required this.onToggle,
+    required this.onSwitch,
+  });
 
   final UsageAccount account;
+  final bool isCurrentPane;
+  final bool canSwitch;
+  final bool switching;
   final bool open;
   final VoidCallback onToggle;
+  final VoidCallback onSwitch;
 
-  Color _tone(DesktopPalette pal, UsageTone t) => switch (t) {
+  Color _accent(DesktopPalette pal) => tryParseHexColor(account.colorHex) ?? pal.brand;
+
+  Color _tone(DesktopPalette pal, UsageTone t, Color fallback) => switch (t) {
         UsageTone.bad => pal.err,
         UsageTone.warn => pal.waiting,
-        UsageTone.normal => pal.brand,
+        UsageTone.normal => fallback,
       };
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
+    final Color ac = _accent(pal);
     final UsageLimit? main = account.main;
+
     return InkWell(
+      key: ValueKey<String>('quota-card-${account.id}'),
       onTap: onToggle,
       borderRadius: BorderRadius.circular(10),
       child: Container(
@@ -1207,7 +1393,9 @@ class _ThemedQuotaCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: pal.panel2,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: pal.line),
+          border: Border.all(
+            color: isCurrentPane ? pal.done.withValues(alpha: 0.65) : ac.withValues(alpha: 0.35),
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1219,9 +1407,9 @@ class _ThemedQuotaCard extends StatelessWidget {
                   height: 22,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: pal.panel,
+                    color: ac.withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: pal.line),
+                    border: Border.all(color: ac.withValues(alpha: 0.4)),
                   ),
                   child: hasUsageLogo(account.provider)
                       ? UsageLogo(account.provider)
@@ -1231,7 +1419,7 @@ class _ThemedQuotaCard extends StatelessWidget {
                             fontFamily: Orbita.mono,
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
-                            color: pal.brand,
+                            color: ac,
                           ),
                         ),
                 ),
@@ -1240,16 +1428,42 @@ class _ThemedQuotaCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        '${account.cli} · ${account.alias}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: Orbita.sans,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: pal.text,
-                        ),
+                      Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              '${account.cli} · ${account.alias}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: Orbita.sans,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: pal.text,
+                              ),
+                            ),
+                          ),
+                          if (isCurrentPane) ...<Widget>[
+                            const SizedBox(width: 5),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: pal.done.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: pal.done.withValues(alpha: 0.55)),
+                              ),
+                              child: Text(
+                                'este pane',
+                                style: TextStyle(
+                                  fontFamily: Orbita.mono,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.done,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                       if (account.plan.isNotEmpty)
                         Text(
@@ -1260,14 +1474,23 @@ class _ThemedQuotaCard extends StatelessWidget {
                   ),
                 ),
                 if (main != null)
-                  Text(
-                    '${main.used}%',
-                    style: TextStyle(
-                      fontFamily: Orbita.mono,
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                      color: _tone(pal, usageTone(main.used)),
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Text(
+                        '${main.used}%',
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: _tone(pal, usageTone(main.used), ac),
+                        ),
+                      ),
+                      Text(
+                        account.mainCaption,
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 9, color: pal.faint),
+                      ),
+                    ],
                   )
                 else
                   Container(
@@ -1277,10 +1500,10 @@ class _ThemedQuotaCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
-                      'SIN CUOTA',
+                      'sin cuota',
                       style: TextStyle(
                         fontFamily: Orbita.mono,
-                        fontSize: 9,
+                        fontSize: 9.5,
                         fontWeight: FontWeight.w700,
                         color: pal.done,
                       ),
@@ -1291,52 +1514,15 @@ class _ThemedQuotaCard extends StatelessWidget {
             if (account.limits.isNotEmpty) ...<Widget>[
               const SizedBox(height: 8),
               for (final UsageLimit l in account.limits) ...<Widget>[
-                Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: 68,
-                      child: Text(
-                        l.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
-                        child: LinearProgressIndicator(
-                          value: (l.used / 100.0).clamp(0.0, 1.0),
-                          minHeight: 6,
-                          backgroundColor: pal.line,
-                          color: _tone(pal, usageTone(l.used)),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    SizedBox(
-                      width: 32,
-                      child: Text(
-                        '${l.used}%',
-                        textAlign: TextAlign.right,
-                        style: TextStyle(
-                          fontFamily: Orbita.mono,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: pal.text,
-                        ),
-                      ),
-                    ),
-                  ],
+                _TwentySegmentMeter(
+                  limit: l,
+                  color: _tone(pal, usageTone(l.used), pal.done),
+                  trackColor: pal.line,
+                  textColor: pal.text,
+                  dimColor: pal.dim,
+                  faintColor: pal.faint,
                 ),
-                Padding(
-                  padding: const EdgeInsets.only(left: 74, top: 1, bottom: 5),
-                  child: Text(
-                    l.resetLine,
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.faint),
-                  ),
-                ),
+                const SizedBox(height: 5),
               ],
             ] else ...<Widget>[
               const SizedBox(height: 6),
@@ -1363,6 +1549,31 @@ class _ThemedQuotaCard extends StatelessWidget {
                     ],
                   ),
                 ),
+              if (canSwitch) ...<Widget>[
+                const SizedBox(height: 8),
+                InkWell(
+                  key: ValueKey<String>('quota-switch-btn-${account.alias}'),
+                  onTap: switching ? null : onSwitch,
+                  borderRadius: BorderRadius.circular(7),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: pal.brand,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Text(
+                      switching ? 'Cambiando…' : 'Seguir este pane en ${account.alias} →',
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: pal.onBrand,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ],
         ),
@@ -1371,28 +1582,103 @@ class _ThemedQuotaCard extends StatelessWidget {
   }
 }
 
+/// Exact 20-segment discrete meter bar (`<span class="seg">` in `command_sidebar.rs`).
+class _TwentySegmentMeter extends StatelessWidget {
+  const _TwentySegmentMeter({
+    required this.limit,
+    required this.color,
+    required this.trackColor,
+    required this.textColor,
+    required this.dimColor,
+    required this.faintColor,
+  });
+
+  final UsageLimit limit;
+  final Color color;
+  final Color trackColor;
+  final Color textColor;
+  final Color dimColor;
+  final Color faintColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final int lit = limit.segments.clamp(0, 20);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 66,
+              child: Text(
+                limit.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: dimColor),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: SizedBox(
+                height: 7,
+                child: Row(
+                  children: <Widget>[
+                    for (int i = 0; i < 20; i++)
+                      Expanded(
+                        child: Container(
+                          margin: EdgeInsets.only(right: i == 19 ? 0 : 1.5),
+                          decoration: BoxDecoration(
+                            color: i < lit ? color : trackColor.withValues(alpha: 0.65),
+                            borderRadius: BorderRadius.circular(1.5),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            SizedBox(
+              width: 32,
+              child: Text(
+                '${limit.used}%',
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: textColor,
+                ),
+              ),
+            ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 72, top: 2),
+          child: Text(
+            limit.resetLine,
+            style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: faintColor),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 // ============================================================================
 // TAB 3: SERVIDORES (/ssh)
 // ============================================================================
 
-class _SshHost {
-  const _SshHost({required this.host, this.hostname = '', this.user = ''});
-  final String host;
-  final String hostname;
-  final String user;
-
-  String get detail {
-    if (user.isNotEmpty && hostname.isNotEmpty) return '$user@$hostname';
-    if (hostname.isNotEmpty) return hostname;
-    return '~/.ssh/config';
-  }
-}
-
 class _ServidoresPane extends StatefulWidget {
-  const _ServidoresPane({required this.feed, required this.onOpenSshSession});
+  const _ServidoresPane({
+    required this.feed,
+    required this.onOpenSshSession,
+    this.onManageServers,
+  });
 
   final SessionsController feed;
   final void Function(String session, {String? note}) onOpenSshSession;
+  final VoidCallback? onManageServers;
 
   @override
   State<_ServidoresPane> createState() => _ServidoresPaneState();
@@ -1400,7 +1686,7 @@ class _ServidoresPane extends StatefulWidget {
 
 class _ServidoresPaneState extends State<_ServidoresPane> {
   final TextEditingController _search = TextEditingController();
-  List<_SshHost> _hosts = const <_SshHost>[];
+  List<SshHostEntry> _hosts = const <SshHostEntry>[];
   bool _loading = true;
   String? _connectingHost;
   String? _error;
@@ -1423,34 +1709,14 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
   }
 
   Future<void> _load() async {
-    final ComandosApi? api = sl.maybe<Connection>()?.api;
-    if (api == null) return;
+    final ComandosApi? rawApi = sl.maybe<Connection>()?.api;
+    if (rawApi == null) return;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final ApiResponse r = await api.request('GET', '/ssh');
-      if (!r.ok || r.json is! List) {
-        if (!mounted) return;
-        setState(() {
-          _loading = false;
-          _error = 'No se pudo leer /ssh (${r.status})';
-        });
-        return;
-      }
-      final List<_SshHost> parsed = <_SshHost>[];
-      for (final Object? raw in r.json as List<Object?>) {
-        final Map<String, Object?>? m = asMap(raw);
-        if (m == null) continue;
-        final String host = readString(m, 'host');
-        if (host.isEmpty) continue;
-        parsed.add(_SshHost(
-          host: host,
-          hostname: readString(m, 'hostname'),
-          user: readString(m, 'user'),
-        ));
-      }
+      final List<SshHostEntry> parsed = await DesktopApi(rawApi).getSshHosts();
       if (!mounted) return;
       setState(() {
         _hosts = parsed;
@@ -1465,24 +1731,20 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
     }
   }
 
-  Future<void> _connect(_SshHost h, {bool newTab = false}) async {
-    final ComandosApi? api = sl.maybe<Connection>()?.api;
-    if (api == null || _connectingHost != null) return;
+  Future<void> _connect(SshHostEntry h, {bool newTab = false}) async {
+    final ComandosApi? rawApi = sl.maybe<Connection>()?.api;
+    if (rawApi == null || _connectingHost != null) return;
     setState(() => _connectingHost = h.host);
     try {
-      final ApiResponse r = await api.request(
-        'POST',
-        newTab ? '/ssh-new-tab' : '/ssh-connect',
-        body: <String, Object?>{'host': h.host},
-        timeout: ApiTimeouts.send,
-      );
+      final DesktopApi api = DesktopApi(rawApi);
+      final Map<String, Object?> m = newTab ? await api.newTabSsh(h.host) : await api.connectSsh(h.host);
       if (!mounted) return;
-      final String session = readString(r.map, 'session');
-      final String? note = readStringOrNull(r.map, 'note');
-      if (r.ok && session.isNotEmpty) {
+      final String session = readString(m, 'session');
+      final String? note = readStringOrNull(m, 'note');
+      if (session.isNotEmpty) {
         widget.onOpenSshSession(session, note: note);
       } else {
-        final String err = readString(r.map, 'error', 'No se pudo conectar a ${h.host}');
+        final String err = readString(m, 'error', 'No se pudo conectar a ${h.host}');
         ScaffoldMessenger.maybeOf(context)
           ?..hideCurrentSnackBar()
           ..showSnackBar(SnackBar(content: Text(err)));
@@ -1504,10 +1766,10 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
     final Set<String> liveSessions = <String>{
       for (final SessionSummary s in widget.feed.feed?.sessions ?? const <SessionSummary>[]) s.session,
     };
-    final List<_SshHost> filtered = _query.isEmpty
+    final List<SshHostEntry> filtered = _query.isEmpty
         ? _hosts
         : _hosts
-            .where((_SshHost h) =>
+            .where((SshHostEntry h) =>
                 h.host.toLowerCase().contains(_query) ||
                 h.hostname.toLowerCase().contains(_query) ||
                 h.user.toLowerCase().contains(_query))
@@ -1572,37 +1834,44 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
         Expanded(
           child: _loading
               ? Center(
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: pal.brand),
+                  child: Text(
+                    'Cargando hosts SSH…',
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.faint),
                   ),
                 )
               : _error != null
                   ? Center(
                       child: Padding(
                         padding: const EdgeInsets.all(16),
-                        child: Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: pal.err)),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: pal.err, fontSize: 12)),
+                            const SizedBox(height: 8),
+                            OutlinedButton(onPressed: _load, child: const Text('Reintentar')),
+                          ],
+                        ),
                       ),
                     )
                   : filtered.isEmpty
                       ? Center(
                           child: Text(
-                            'Sin hosts SSH.',
+                            _query.isNotEmpty ? 'Sin servidores para «$_query».' : 'No hay hosts en ~/.ssh/config.',
                             style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.faint),
                           ),
                         )
-                      : ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(8, 2, 8, 10),
                           itemCount: filtered.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 6),
                           itemBuilder: (BuildContext context, int i) {
-                            final _SshHost h = filtered[i];
-                            final bool live = liveSessions.contains('ssh-${h.host}');
+                            final SshHostEntry h = filtered[i];
+                            final bool live = h.live ||
+                                liveSessions.contains('ssh-${h.host}') ||
+                                liveSessions.contains(h.host);
                             final bool busy = _connectingHost == h.host;
                             return Container(
                               key: ValueKey<String>('desktop-ssh-${h.host}'),
-                              margin: const EdgeInsets.only(bottom: 6),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                               decoration: BoxDecoration(
                                 color: pal.panel2,
                                 borderRadius: BorderRadius.circular(9),
@@ -1612,75 +1881,70 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
                               ),
                               child: Row(
                                 children: <Widget>[
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: BoxDecoration(
-                                      color: live ? pal.done : pal.faint,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
                                   Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: <Widget>[
-                                        Text(
-                                          h.host,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontFamily: Orbita.mono,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w700,
-                                            color: pal.text,
-                                          ),
-                                        ),
-                                        Text(
-                                          h.detail,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  InkWell(
-                                    onTap: busy ? null : () => unawaited(_connect(h)),
-                                    borderRadius: BorderRadius.circular(6),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: pal.brand.withValues(alpha: 0.14),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: pal.brand.withValues(alpha: 0.5)),
-                                      ),
-                                      child: Text(
-                                        busy ? '…' : (live ? 'Abrir' : 'SSH'),
-                                        style: TextStyle(
-                                          fontFamily: Orbita.mono,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: pal.brand,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Tooltip(
-                                    message: 'Abrir pestaña nueva SSH',
                                     child: InkWell(
-                                      onTap: busy ? null : () => unawaited(_connect(h, newTab: true)),
-                                      borderRadius: BorderRadius.circular(6),
-                                      child: Container(
-                                        padding: const EdgeInsets.all(4),
-                                        decoration: BoxDecoration(
-                                          color: pal.panel,
-                                          borderRadius: BorderRadius.circular(6),
-                                          border: Border.all(color: pal.line),
+                                      onTap: busy ? null : () => unawaited(_connect(h)),
+                                      borderRadius: BorderRadius.circular(9),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        child: Row(
+                                          children: <Widget>[
+                                            Container(
+                                              width: 7,
+                                              height: 7,
+                                              decoration: BoxDecoration(
+                                                color: live ? pal.done : pal.faint,
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: <Widget>[
+                                                  Text(
+                                                    h.host,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontFamily: Orbita.mono,
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.w700,
+                                                      color: pal.text,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    h.detail,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontFamily: Orbita.mono,
+                                                      fontSize: 10,
+                                                      color: pal.faint,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            if (busy)
+                                              Text(
+                                                '…',
+                                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.brand),
+                                              ),
+                                          ],
                                         ),
-                                        child: Icon(Icons.add_rounded, size: 13, color: pal.dim),
+                                      ),
+                                    ),
+                                  ),
+                                  Tooltip(
+                                    message: 'Abrir nueva pestaña SSH en ${h.host}',
+                                    child: InkWell(
+                                      key: ValueKey<String>('desktop-ssh-newtab-${h.host}'),
+                                      onTap: busy ? null : () => unawaited(_connect(h, newTab: true)),
+                                      borderRadius: BorderRadius.circular(7),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 10),
+                                        child: Icon(Icons.add_rounded, size: 15, color: pal.dim),
                                       ),
                                     ),
                                   ),
@@ -1689,6 +1953,25 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
                             );
                           },
                         ),
+        ),
+        // Bottom Gestionar button (wired to Wave 2's Server Manager modal)
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(border: Border(top: BorderSide(color: pal.line))),
+          child: OutlinedButton.icon(
+            key: const ValueKey<String>('desktop-ssh-manage'),
+            onPressed: widget.onManageServers,
+            icon: Icon(Icons.settings_ethernet_rounded, size: 14, color: pal.brand),
+            label: Text(
+              'Gestionar',
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.text),
+            ),
+            style: OutlinedButton.styleFrom(
+              side: BorderSide(color: pal.line),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              padding: const EdgeInsets.symmetric(vertical: 8),
+            ),
+          ),
         ),
       ],
     );

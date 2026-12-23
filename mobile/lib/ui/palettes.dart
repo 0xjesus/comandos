@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -8,10 +9,216 @@ import '../core/util/atomic_json_file.dart';
 import 'theme.dart';
 
 /// Visual treatment matching `crates/comandos-web-view/src/theme_meta.json`.
-enum PaletteTreatment { solid, glass, neon, contrast }
+enum PaletteTreatment {
+  solid('solid', 'Sólido'),
+  glass('glass', 'Cristal'),
+  neon('neon', 'Neón'),
+  contrast('contrast', 'Contraste');
 
-/// One of the 8 ComandOS Desktop palettes ("paletitas"):
-/// Noche, Día Mineral, Cálido, Termius, Bruno, Superglass, Neon, Contraste.
+  const PaletteTreatment(this.id, this.label);
+  final String id;
+  final String label;
+
+  static PaletteTreatment parse(Object? raw) {
+    if (raw is String) {
+      for (final PaletteTreatment t in values) {
+        if (t.id == raw) return t;
+      }
+    }
+    return PaletteTreatment.solid;
+  }
+}
+
+/// Interactive button styling matching ComandOS web preferences.
+enum DesktopButtonStyle {
+  sutil('sutil', 'Sutil'),
+  arcade('arcade', 'Arcade'),
+  tecla('tecla', 'Tecla'),
+  pixel('pixel', 'Pixel'),
+  consola('consola', 'Consola');
+
+  const DesktopButtonStyle(this.id, this.label);
+  final String id;
+  final String label;
+
+  static DesktopButtonStyle parse(Object? raw) {
+    if (raw is String) {
+      for (final DesktopButtonStyle s in values) {
+        if (s.id == raw) return s;
+      }
+    }
+    return DesktopButtonStyle.sutil;
+  }
+}
+
+/// Terminal cursor shape matching `prefs.termCursor` / Settings Tab 3.
+enum DesktopCursorStyle {
+  block('block', 'Bloque'),
+  ibeam('ibeam', 'Barra'),
+  underline('underline', 'Subrayado');
+
+  const DesktopCursorStyle(this.id, this.label);
+  final String id;
+  final String label;
+
+  static DesktopCursorStyle parse(Object? raw) {
+    if (raw is String) {
+      for (final DesktopCursorStyle c in values) {
+        if (c.id == raw) return c;
+      }
+    }
+    return DesktopCursorStyle.block;
+  }
+}
+
+/// Persisted terminal typography & chrome preferences shared between Settings Tab 3
+/// and [NativeTerminalPane].
+@immutable
+class DesktopTerminalPrefs {
+  const DesktopTerminalPrefs({
+    this.fontFamily = Orbita.mono,
+    this.fontSize = 13.5,
+    this.cursorStyle = DesktopCursorStyle.block,
+    this.cursorBlink = false,
+    this.ligatures = true,
+    this.padding = 8,
+    this.opacity = 1.0,
+  });
+
+  final String fontFamily;
+  final double fontSize;
+  final DesktopCursorStyle cursorStyle;
+  final bool cursorBlink;
+  final bool ligatures;
+  final double padding;
+  final double opacity;
+
+  DesktopTerminalPrefs copyWith({
+    String? fontFamily,
+    double? fontSize,
+    DesktopCursorStyle? cursorStyle,
+    bool? cursorBlink,
+    bool? ligatures,
+    double? padding,
+    double? opacity,
+  }) =>
+      DesktopTerminalPrefs(
+        fontFamily: fontFamily ?? this.fontFamily,
+        fontSize: (fontSize ?? this.fontSize).clamp(8.0, 28.0),
+        cursorStyle: cursorStyle ?? this.cursorStyle,
+        cursorBlink: cursorBlink ?? this.cursorBlink,
+        ligatures: ligatures ?? this.ligatures,
+        padding: (padding ?? this.padding).clamp(0.0, 40.0),
+        opacity: (opacity ?? this.opacity).clamp(0.3, 1.0),
+      );
+
+  factory DesktopTerminalPrefs.fromJson(Map<String, Object?> m) {
+    double numOr(Object? v, double fallback) => v is num && v.isFinite ? v.toDouble() : fallback;
+    final double rawOpacity = numOr(m['termOpacity'] ?? m['opacity'], 100);
+    return DesktopTerminalPrefs(
+      fontFamily: (m['termFont'] ?? m['fontFamily']) is String && ((m['termFont'] ?? m['fontFamily']) as String).trim().isNotEmpty
+          ? ((m['termFont'] ?? m['fontFamily']) as String).trim()
+          : Orbita.mono,
+      fontSize: numOr(m['termSize'] ?? m['fontSize'], 13.5).clamp(8.0, 28.0),
+      cursorStyle: DesktopCursorStyle.parse(m['termCursor'] ?? m['cursorStyle']),
+      cursorBlink: m['termBlink'] == true || m['cursorBlink'] == true,
+      ligatures: m['termLigatures'] != false && m['ligatures'] != false,
+      padding: numOr(m['termPadding'] ?? m['padding'], 8).clamp(0.0, 40.0),
+      opacity: (rawOpacity > 1.0 ? rawOpacity / 100.0 : rawOpacity).clamp(0.3, 1.0),
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'termFont': fontFamily,
+        'termSize': fontSize,
+        'termCursor': cursorStyle.id,
+        'termBlink': cursorBlink,
+        'termLigatures': ligatures,
+        'termPadding': padding,
+        'termOpacity': (opacity * 100).round(),
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      other is DesktopTerminalPrefs &&
+      other.fontFamily == fontFamily &&
+      other.fontSize == fontSize &&
+      other.cursorStyle == cursorStyle &&
+      other.cursorBlink == cursorBlink &&
+      other.ligatures == ligatures &&
+      other.padding == padding &&
+      other.opacity == opacity;
+
+  @override
+  int get hashCode => Object.hash(fontFamily, fontSize, cursorStyle, cursorBlink, ligatures, padding, opacity);
+}
+
+// ============================================================================
+// WCAG CONTRAST HELPERS (used by Wave 2 Theme Editor & palette validation)
+// ============================================================================
+
+double _linearizeChannel(double c) => c <= 0.03928 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+
+/// WCAG 2.1 relative luminance in `[0.0, 1.0]`.
+double wcagRelativeLuminance(Color color) {
+  final double r = _linearizeChannel(color.r);
+  final double g = _linearizeChannel(color.g);
+  final double b = _linearizeChannel(color.b);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/// WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
+double wcagContrastRatio(Color a, Color b) {
+  final double l1 = wcagRelativeLuminance(a);
+  final double l2 = wcagRelativeLuminance(b);
+  final double hi = math.max(l1, l2);
+  final double lo = math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/// Human badge for a WCAG contrast ratio: `AAA` (>=7.0), `AA` (>=4.5),
+/// `AA Grande` (>=3.0), or `Bajo` (<3.0).
+String wcagBadge(double ratio) {
+  if (ratio >= 7.0) return 'AAA';
+  if (ratio >= 4.5) return 'AA';
+  if (ratio >= 3.0) return 'AA Grande';
+  return 'Bajo';
+}
+
+/// Formats a [Color] as `#RRGGBB` uppercase.
+String colorToHex(Color c) {
+  final int r = (c.r * 255.0).round().clamp(0, 255);
+  final int g = (c.g * 255.0).round().clamp(0, 255);
+  final int b = (c.b * 255.0).round().clamp(0, 255);
+  return '#${r.toRadixString(16).padLeft(2, '0')}${g.toRadixString(16).padLeft(2, '0')}${b.toRadixString(16).padLeft(2, '0')}'
+      .toUpperCase();
+}
+
+/// Parses `#RGB` or `#RRGGBB` or `#AARRGGBB` into [Color], or returns null.
+Color? tryParseHexColor(Object? raw) {
+  if (raw is! String) return null;
+  final String s = raw.trim();
+  if (!s.startsWith('#')) return null;
+  final String hex = s.substring(1);
+  if (hex.length == 3) {
+    final String expanded = '${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}';
+    final int? v = int.tryParse(expanded, radix: 16);
+    return v == null ? null : Color(0xFF000000 | v);
+  }
+  if (hex.length == 6) {
+    final int? v = int.tryParse(hex, radix: 16);
+    return v == null ? null : Color(0xFF000000 | v);
+  }
+  if (hex.length == 8) {
+    final int? v = int.tryParse(hex, radix: 16);
+    return v == null ? null : Color(v);
+  }
+  return null;
+}
+
+/// One of the 9 built-in ComandOS Desktop palettes ("paletitas"):
+/// Noche Órbita, Día Mineral, Cálido Ámbar, Termius, Bruno Grafito,
+/// Super Glass, Neón, Contraste, Ubuntu Terminal — plus custom user themes (`u-*`).
 @immutable
 class DesktopPalette extends ThemeExtension<DesktopPalette> {
   const DesktopPalette({
@@ -38,6 +245,10 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     required this.glow,
     required this.code,
     required this.swatches,
+    this.termFg,
+    this.termCursor,
+    this.ansiPalette,
+    this.isCustom = false,
   });
 
   final String id;
@@ -64,6 +275,12 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
   final Color glow;
   final Color code;
   final List<Color> swatches;
+
+  /// Optional overrides for custom user themes (`u-*`) and Ubuntu Tango terminal ANSI.
+  final Color? termFg;
+  final Color? termCursor;
+  final List<Color>? ansiPalette;
+  final bool isCustom;
 
   bool get isLight => brightness == Brightness.light;
   bool get isGlass => treatment == PaletteTreatment.glass;
@@ -278,6 +495,51 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     swatches: <Color>[Color(0xFF000000), Color(0xFF171717), Color(0xFF59B0FF)],
   );
 
+  /// 9th built-in theme: Ubuntu Terminal (`index_page.css` + `theme_meta.json`).
+  static const DesktopPalette ubuntu = DesktopPalette(
+    id: 'ubuntu',
+    label: 'Ubuntu Terminal',
+    desc: 'berenjena Ptyxis · Tango · naranja',
+    brightness: Brightness.dark,
+    treatment: PaletteTreatment.solid,
+    bg: Color(0xFF300A24),
+    bar: Color(0xFF28081E),
+    panel: Color(0xFF3C1531),
+    panel2: Color(0xFF48193C),
+    line: Color(0xFF5C2A4F),
+    line2: Color(0xFF7A4069),
+    text: Color(0xFFFFFFFF),
+    dim: Color(0xFFE8DCE4),
+    faint: Color(0xFFBBA5B5),
+    brand: Color(0xFFE95420),
+    onBrand: Color(0xFF1E0D08),
+    waiting: Color(0xFFFCE94F),
+    done: Color(0xFF8AE234),
+    working: Color(0xFF729FCF),
+    err: Color(0xFFEF2929),
+    glow: Color(0xFF4A1240),
+    code: Color(0xFF34E2E2),
+    swatches: <Color>[Color(0xFF300A24), Color(0xFF48193C), Color(0xFFE95420)],
+    ansiPalette: <Color>[
+      Color(0xFF2E3436),
+      Color(0xFFCC0000),
+      Color(0xFF4E9A06),
+      Color(0xFFC4A000),
+      Color(0xFF3465A4),
+      Color(0xFF75507B),
+      Color(0xFF06989A),
+      Color(0xFFD3D7CF),
+      Color(0xFF555753),
+      Color(0xFFEF2929),
+      Color(0xFF8AE234),
+      Color(0xFFFCE94F),
+      Color(0xFF729FCF),
+      Color(0xFFAD7FA8),
+      Color(0xFF34E2E2),
+      Color(0xFFEEEEEC),
+    ],
+  );
+
   static const List<DesktopPalette> all = <DesktopPalette>[
     noche,
     dia,
@@ -287,14 +549,119 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     superglass,
     neon,
     contraste,
+    ubuntu,
   ];
 
-  static DesktopPalette byId(String? id) {
+  static DesktopPalette byId(String? id, {Map<String, DesktopPalette>? custom}) {
+    if (id != null && custom != null && custom.containsKey(id)) {
+      return custom[id]!;
+    }
     for (final DesktopPalette p in all) {
       if (p.id == id) return p;
     }
     return noche;
   }
+
+  /// Builds a custom user theme (`u-*`) from server `/prefs` JSON.
+  static DesktopPalette? fromUserJson(String id, Map<String, Object?> raw) {
+    final Color bg = tryParseHexColor(raw['bg']) ?? noche.bg;
+    final Color panel = tryParseHexColor(raw['panel']) ?? Color.lerp(bg, Colors.white, 0.06)!;
+    final Color panel2 = tryParseHexColor(raw['panel2']) ?? Color.lerp(panel, Colors.white, 0.05)!;
+    final Color line = tryParseHexColor(raw['line']) ?? Color.lerp(panel2, Colors.white, 0.12)!;
+    final Color line2 = tryParseHexColor(raw['line2']) ?? Color.lerp(line, Colors.white, 0.14)!;
+    final bool isLight = raw['scheme'] == 'light' || wcagRelativeLuminance(bg) > 0.45;
+    final Color text = tryParseHexColor(raw['text']) ?? (isLight ? dia.text : noche.text);
+    final Color dim = tryParseHexColor(raw['dim']) ?? Color.lerp(text, bg, 0.32)!;
+    final Color faint = tryParseHexColor(raw['faint']) ?? Color.lerp(text, bg, 0.55)!;
+    final Color brand = tryParseHexColor(raw['brand']) ?? noche.brand;
+    final Color onBrand = tryParseHexColor(raw['onBrand'] ?? raw['on_brand']) ??
+        (wcagRelativeLuminance(brand) > 0.4 ? const Color(0xFF080B11) : Colors.white);
+    final Color waiting = tryParseHexColor(raw['waiting']) ?? noche.waiting;
+    final Color done = tryParseHexColor(raw['done']) ?? noche.done;
+    final Color working = tryParseHexColor(raw['working']) ?? noche.working;
+    final Color err = tryParseHexColor(raw['err']) ?? noche.err;
+    final Color glow = tryParseHexColor(raw['glow']) ?? panel;
+    final Color code = tryParseHexColor(raw['code']) ?? working;
+    final Color? fg = tryParseHexColor(raw['fg']);
+    final Color? cursor = tryParseHexColor(raw['cursor']);
+    List<Color>? ansi;
+    if (raw['pal'] is List && (raw['pal'] as List<Object?>).length >= 16) {
+      final List<Color> parsed = <Color>[];
+      for (final Object? item in (raw['pal'] as List<Object?>).take(16)) {
+        final Color? c = tryParseHexColor(item);
+        if (c != null) parsed.add(c);
+      }
+      if (parsed.length == 16) ansi = parsed;
+    } else if (raw.containsKey('pal0')) {
+      final List<Color> parsed = <Color>[];
+      for (int i = 0; i < 16; i++) {
+        final Color? c = tryParseHexColor(raw['pal$i']);
+        if (c != null) parsed.add(c);
+      }
+      if (parsed.length == 16) ansi = parsed;
+    }
+    return DesktopPalette(
+      id: id,
+      label: (raw['label'] ?? raw['name']) is String && ((raw['label'] ?? raw['name']) as String).trim().isNotEmpty
+          ? ((raw['label'] ?? raw['name']) as String).trim()
+          : id,
+      desc: raw['desc'] is String ? raw['desc'] as String : 'tema personalizado',
+      brightness: isLight ? Brightness.light : Brightness.dark,
+      treatment: PaletteTreatment.parse(raw['treatment']),
+      bg: bg,
+      bar: tryParseHexColor(raw['bar']) ?? Color.lerp(bg, panel, 0.45)!,
+      panel: panel,
+      panel2: panel2,
+      line: line,
+      line2: line2,
+      text: text,
+      dim: dim,
+      faint: faint,
+      brand: brand,
+      onBrand: onBrand,
+      waiting: waiting,
+      done: done,
+      working: working,
+      err: err,
+      glow: glow,
+      code: code,
+      swatches: <Color>[bg, panel2, brand],
+      termFg: fg,
+      termCursor: cursor,
+      ansiPalette: ansi,
+      isCustom: true,
+    );
+  }
+
+  /// Serializes this palette in the server's `userThemes` JSON shape.
+  Map<String, Object?> toUserJson() => <String, Object?>{
+        'id': id,
+        'label': label,
+        'desc': desc,
+        'scheme': isLight ? 'light' : 'dark',
+        'treatment': treatment.id,
+        'bg': colorToHex(bg),
+        'bar': colorToHex(bar),
+        'panel': colorToHex(panel),
+        'panel2': colorToHex(panel2),
+        'line': colorToHex(line),
+        'line2': colorToHex(line2),
+        'text': colorToHex(text),
+        'dim': colorToHex(dim),
+        'faint': colorToHex(faint),
+        'brand': colorToHex(brand),
+        'onBrand': colorToHex(onBrand),
+        'waiting': colorToHex(waiting),
+        'done': colorToHex(done),
+        'working': colorToHex(working),
+        'err': colorToHex(err),
+        'glow': colorToHex(glow),
+        'code': colorToHex(code),
+        if (termFg != null) 'fg': colorToHex(termFg!),
+        if (termCursor != null) 'cursor': colorToHex(termCursor!),
+        if (ansiPalette != null && ansiPalette!.length == 16)
+          'pal': <String>[for (final Color c in ansiPalette!) colorToHex(c)],
+      };
 
   static DesktopPalette of(BuildContext context) =>
       Theme.of(context).extension<DesktopPalette>() ?? DesktopPaletteController.instance.value;
@@ -373,11 +740,39 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
 
   /// Harmonized 16-color xterm theme for the native GPU terminal.
   TerminalTheme toTerminalTheme() {
+    final List<Color>? p = ansiPalette;
+    if (p != null && p.length == 16) {
+      return TerminalTheme(
+        cursor: termCursor ?? brand,
+        selection: brand.withValues(alpha: isLight ? 0.24 : 0.30),
+        foreground: termFg ?? text,
+        background: isLight ? panel : bg,
+        black: p[0],
+        red: p[1],
+        green: p[2],
+        yellow: p[3],
+        blue: p[4],
+        magenta: p[5],
+        cyan: p[6],
+        white: p[7],
+        brightBlack: p[8],
+        brightRed: p[9],
+        brightGreen: p[10],
+        brightYellow: p[11],
+        brightBlue: p[12],
+        brightMagenta: p[13],
+        brightCyan: p[14],
+        brightWhite: p[15],
+        searchHitBackground: waiting.withValues(alpha: 0.35),
+        searchHitBackgroundCurrent: brand.withValues(alpha: 0.55),
+        searchHitForeground: onBrand,
+      );
+    }
     if (isLight) {
       return TerminalTheme(
-        cursor: brand,
+        cursor: termCursor ?? brand,
         selection: brand.withValues(alpha: 0.24),
-        foreground: text,
+        foreground: termFg ?? text,
         background: panel,
         black: const Color(0xFF17202B),
         red: const Color(0xFFA81E32),
@@ -401,9 +796,9 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
       );
     }
     return TerminalTheme(
-      cursor: brand,
+      cursor: termCursor ?? brand,
       selection: brand.withValues(alpha: 0.30),
-      foreground: text,
+      foreground: termFg ?? text,
       background: bg,
       black: panel,
       red: err,
@@ -452,6 +847,10 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     Color? glow,
     Color? code,
     List<Color>? swatches,
+    Color? termFg,
+    Color? termCursor,
+    List<Color>? ansiPalette,
+    bool? isCustom,
   }) =>
       DesktopPalette(
         id: id ?? this.id,
@@ -477,6 +876,10 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
         glow: glow ?? this.glow,
         code: code ?? this.code,
         swatches: swatches ?? this.swatches,
+        termFg: termFg ?? this.termFg,
+        termCursor: termCursor ?? this.termCursor,
+        ansiPalette: ansiPalette ?? this.ansiPalette,
+        isCustom: isCustom ?? this.isCustom,
       );
 
   @override
@@ -486,7 +889,8 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
   }
 }
 
-/// Persisted active desktop palette.
+/// Persisted active desktop palette, custom user themes (`u-*`), `project_tint`,
+/// button style, finish treatment override, and terminal visual preferences.
 class DesktopPaletteController extends ValueNotifier<DesktopPalette> {
   DesktopPaletteController() : super(DesktopPalette.noche);
 
@@ -494,6 +898,21 @@ class DesktopPaletteController extends ValueNotifier<DesktopPalette> {
 
   bool _loaded = false;
   AtomicJsonFile? _file;
+
+  final Map<String, DesktopPalette> _customThemes = <String, DesktopPalette>{};
+  final ValueNotifier<bool> projectTint = ValueNotifier<bool>(false);
+  final ValueNotifier<DesktopButtonStyle> buttonStyle =
+      ValueNotifier<DesktopButtonStyle>(DesktopButtonStyle.sutil);
+  final ValueNotifier<DesktopTerminalPrefs> terminalPrefs =
+      ValueNotifier<DesktopTerminalPrefs>(const DesktopTerminalPrefs());
+
+  /// All available palettes: the 9 built-in themes + up to 40 user themes (`u-*`).
+  List<DesktopPalette> get allAvailable => <DesktopPalette>[
+        ...DesktopPalette.all,
+        ..._customThemes.values,
+      ];
+
+  Map<String, DesktopPalette> get customThemes => Map<String, DesktopPalette>.unmodifiable(_customThemes);
 
   Future<AtomicJsonFile> _open() async =>
       _file ??= AtomicJsonFile('${(await getApplicationSupportDirectory()).path}/desktop_palette.json');
@@ -503,23 +922,139 @@ class DesktopPaletteController extends ValueNotifier<DesktopPalette> {
     _loaded = true;
     try {
       final Object? raw = await (await _open()).read();
-      if (raw is Map && raw['palette'] is String) {
-        value = DesktopPalette.byId(raw['palette'] as String);
+      if (raw is Map) {
+        _applyStoredMap(raw.cast<String, Object?>());
       }
     } catch (_) {
       // Best-effort persistence (unit tests without path_provider).
     }
   }
 
-  void select(DesktopPalette palette) {
-    if (value.id == palette.id) return;
-    value = palette;
-    unawaited(_save(palette.id));
+  /// Syncs theme & UI prefs fetched from `GET /prefs` on the backend.
+  void applyServerPrefs(Map<String, Object?> prefs) {
+    final Object? rawUserThemes = prefs['userThemes'] ?? prefs['user_themes'];
+    if (rawUserThemes is Map) {
+      _customThemes.clear();
+      for (final MapEntry<Object?, Object?> e in rawUserThemes.entries) {
+        if (e.key is String && e.value is Map) {
+          final DesktopPalette? parsed =
+              DesktopPalette.fromUserJson(e.key! as String, (e.value! as Map).cast<String, Object?>());
+          if (parsed != null) _customThemes[parsed.id] = parsed;
+        }
+      }
+    }
+    if (prefs.containsKey('project_tint') || prefs.containsKey('projectTint')) {
+      projectTint.value = prefs['project_tint'] == true || prefs['projectTint'] == true;
+    }
+    if (prefs.containsKey('buttonStyle') || prefs.containsKey('button_style')) {
+      buttonStyle.value = DesktopButtonStyle.parse(prefs['buttonStyle'] ?? prefs['button_style']);
+    }
+    final DesktopTerminalPrefs nextTerm = DesktopTerminalPrefs.fromJson(prefs);
+    if (nextTerm != terminalPrefs.value) {
+      terminalPrefs.value = nextTerm;
+    }
+    final Object? themeId = prefs['theme'] ?? prefs['palette'];
+    if (themeId is String && themeId.isNotEmpty) {
+      final DesktopPalette base = DesktopPalette.byId(themeId, custom: _customThemes);
+      final Object? tr = prefs['treatment'];
+      final DesktopPalette next =
+          tr is String && tr.isNotEmpty ? base.copyWith(treatment: PaletteTreatment.parse(tr)) : base;
+      if (value.id != next.id || value.treatment != next.treatment || value.bg != next.bg) {
+        value = next;
+      }
+    }
   }
 
-  Future<void> _save(String id) async {
+  void _applyStoredMap(Map<String, Object?> raw) {
+    if (raw['customThemes'] is Map) {
+      _customThemes.clear();
+      for (final MapEntry<Object?, Object?> e in (raw['customThemes']! as Map).entries) {
+        if (e.key is String && e.value is Map) {
+          final DesktopPalette? p =
+              DesktopPalette.fromUserJson(e.key! as String, (e.value! as Map).cast<String, Object?>());
+          if (p != null) _customThemes[p.id] = p;
+        }
+      }
+    }
+    if (raw['projectTint'] is bool) projectTint.value = raw['projectTint']! as bool;
+    if (raw['buttonStyle'] is String) buttonStyle.value = DesktopButtonStyle.parse(raw['buttonStyle']);
+    if (raw['terminalPrefs'] is Map) {
+      terminalPrefs.value = DesktopTerminalPrefs.fromJson((raw['terminalPrefs']! as Map).cast<String, Object?>());
+    }
+    if (raw['palette'] is String) {
+      value = DesktopPalette.byId(raw['palette'] as String, custom: _customThemes);
+    }
+  }
+
+  void select(DesktopPalette palette) {
+    if (value.id == palette.id &&
+        value.treatment == palette.treatment &&
+        value.bg == palette.bg &&
+        value.brand == palette.brand) {
+      return;
+    }
+    value = palette;
+    unawaited(_save());
+  }
+
+  void setProjectTint(bool enabled) {
+    if (projectTint.value == enabled) return;
+    projectTint.value = enabled;
+    unawaited(_save());
+  }
+
+  void setButtonStyle(DesktopButtonStyle style) {
+    if (buttonStyle.value == style) return;
+    buttonStyle.value = style;
+    unawaited(_save());
+  }
+
+  void setTreatment(PaletteTreatment treatment) {
+    if (value.treatment == treatment) return;
+    value = value.copyWith(treatment: treatment);
+    unawaited(_save());
+  }
+
+  void setTerminalPrefs(DesktopTerminalPrefs prefs) {
+    if (terminalPrefs.value == prefs) return;
+    terminalPrefs.value = prefs;
+    unawaited(_save());
+  }
+
+  /// Registers or updates a custom user theme (`u-*`, max 40).
+  void upsertCustomTheme(DesktopPalette theme, {bool activate = true}) {
+    if (!_customThemes.containsKey(theme.id) && _customThemes.length >= 40) return;
+    final DesktopPalette custom = theme.copyWith(isCustom: true);
+    _customThemes[custom.id] = custom;
+    if (activate || value.id == custom.id) {
+      value = custom;
+    } else {
+      notifyListeners();
+    }
+    unawaited(_save());
+  }
+
+  void removeCustomTheme(String id) {
+    if (_customThemes.remove(id) == null) return;
+    if (value.id == id) {
+      value = DesktopPalette.noche;
+    } else {
+      notifyListeners();
+    }
+    unawaited(_save());
+  }
+
+  Future<void> _save() async {
     try {
-      await (await _open()).write(<String, Object?>{'palette': id});
+      await (await _open()).write(<String, Object?>{
+        'palette': value.id,
+        'projectTint': projectTint.value,
+        'buttonStyle': buttonStyle.value.id,
+        'terminalPrefs': terminalPrefs.value.toJson(),
+        'customThemes': <String, Object?>{
+          for (final MapEntry<String, DesktopPalette> e in _customThemes.entries) e.key: e.value.toUserJson(),
+        },
+      });
     } catch (_) {
       // Best-effort persistence.
     }
@@ -528,6 +1063,10 @@ class DesktopPaletteController extends ValueNotifier<DesktopPalette> {
   @visibleForTesting
   void resetForTest() {
     _loaded = false;
+    _customThemes.clear();
+    projectTint.value = false;
+    buttonStyle.value = DesktopButtonStyle.sutil;
+    terminalPrefs.value = const DesktopTerminalPrefs();
     value = DesktopPalette.noche;
   }
 }

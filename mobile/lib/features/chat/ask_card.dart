@@ -143,11 +143,14 @@ class HubApprovalCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: Orbita.line),
           ),
-          child: Text(
-            approval.preview.trim(),
-            maxLines: 10,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: Orbita.text),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 360),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                approval.preview.trim(),
+                style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: Orbita.text),
+              ),
+            ),
           ),
         ),
       Row(

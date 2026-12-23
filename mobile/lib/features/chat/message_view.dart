@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/models/transcript.dart';
+import '../../ui/stepped_ticker.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
@@ -704,24 +705,13 @@ class _ToolLinesState extends State<_ToolLines> {
 }
 
 /// `.cv-typing`: the agent is on it (three bouncing dots in a card).
-class TypingBubble extends StatefulWidget {
+/// Uses [SteppedPulseClock] so active typing never drives a 60fps ticker.
+class TypingBubble extends StatelessWidget {
   const TypingBubble({super.key});
 
   @override
-  State<TypingBubble> createState() => _TypingBubbleState();
-}
-
-class _TypingBubbleState extends State<TypingBubble> with SingleTickerProviderStateMixin {
-  late final AnimationController _a = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
-
-  @override
-  void dispose() {
-    _a.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
+    final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     return Align(
       alignment: Alignment.centerLeft,
       child: Semantics(
@@ -738,22 +728,26 @@ class _TypingBubbleState extends State<TypingBubble> with SingleTickerProviderSt
               bottomLeft: Radius.circular(4),
             ),
           ),
-          child: AnimatedBuilder(
-            animation: _a,
-            builder: (BuildContext context, Widget? _) => Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                for (int i = 0; i < 3; i++) ...<Widget>[
-                  if (i > 0) const SizedBox(width: 5),
-                  _dot((_a.value - i * .125) % 1.0),
-                ],
-              ],
-            ),
-          ),
+          child: still
+              ? _dots(0.0)
+              : ListenableBuilder(
+                  listenable: SteppedPulseClock.instance,
+                  builder: (BuildContext context, Widget? _) => _dots(SteppedPulseClock.instance.typingPhase),
+                ),
         ),
       ),
     );
   }
+
+  Widget _dots(double phase) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (int i = 0; i < 3; i++) ...<Widget>[
+            if (i > 0) const SizedBox(width: 5),
+            _dot((phase - i * .16) % 1.0),
+          ],
+        ],
+      );
 
   /// `@keyframes cv-dot`: 0/80/100 % rest at .35, 40 % up 4 px at full.
   Widget _dot(double t) {
@@ -770,44 +764,39 @@ class _TypingBubbleState extends State<TypingBubble> with SingleTickerProviderSt
 }
 
 /// `.cv-skel`: three pulsing placeholders while the first answer loads.
-class ChatSkeleton extends StatefulWidget {
+/// Uses [SteppedPulseClock] (zero 60fps tickers).
+class ChatSkeleton extends StatelessWidget {
   const ChatSkeleton({super.key});
 
   @override
-  State<ChatSkeleton> createState() => _ChatSkeletonState();
-}
-
-class _ChatSkeletonState extends State<ChatSkeleton> with SingleTickerProviderStateMixin {
-  late final AnimationController _a = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-    ..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _a.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    Widget bar(double factor, double height, Alignment align, double delay) => Align(
-          alignment: align,
-          child: FractionallySizedBox(
-            widthFactor: factor,
-            child: AnimatedBuilder(
-              animation: _a,
-              builder: (BuildContext context, Widget? child) =>
-                  Opacity(opacity: .35 + .45 * ((_a.value + delay) % 1.0), child: child),
-              child: Container(
-                height: height,
-                decoration: BoxDecoration(
-                  color: Orbita.panel,
-                  border: Border.all(color: Orbita.line),
-                  borderRadius: BorderRadius.circular(18),
+    final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    Widget bar(double factor, double height, Alignment align, double delay) {
+      final Widget box = Container(
+        height: height,
+        decoration: BoxDecoration(
+          color: Orbita.panel,
+          border: Border.all(color: Orbita.line),
+          borderRadius: BorderRadius.circular(18),
+        ),
+      );
+      return Align(
+        alignment: align,
+        child: FractionallySizedBox(
+          widthFactor: factor,
+          child: still
+              ? Opacity(opacity: 0.55, child: box)
+              : ListenableBuilder(
+                  listenable: SteppedPulseClock.instance,
+                  child: box,
+                  builder: (BuildContext context, Widget? child) => Opacity(
+                    opacity: .35 + .45 * ((SteppedPulseClock.instance.skeletonPhase + delay) % 1.0),
+                    child: child,
+                  ),
                 ),
-              ),
-            ),
-          ),
-        );
+        ),
+      );
+    }
     return RepaintBoundary(
       child: Semantics(
         label: 'Cargando conversación',
@@ -818,28 +807,30 @@ class _ChatSkeletonState extends State<ChatSkeleton> with SingleTickerProviderSt
               child: SizedBox(
                 height: 2,
                 width: double.infinity,
-                child: AnimatedBuilder(
-                  animation: _a,
-                  builder: (BuildContext context, Widget? child) => FractionalTranslation(
-                    translation: Offset(-0.6 + 1.8 * _a.value, 0),
-                    child: child,
-                  ),
-                  child: FractionallySizedBox(
-                    widthFactor: 0.38,
-                    alignment: Alignment.centerLeft,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: <Color>[
-                            Orbita.brand.withValues(alpha: 0),
-                            Orbita.brand,
-                            Orbita.brand.withValues(alpha: 0),
-                          ],
+                child: still
+                    ? const SizedBox.shrink()
+                    : ListenableBuilder(
+                        listenable: SteppedPulseClock.instance,
+                        builder: (BuildContext context, Widget? child) => FractionalTranslation(
+                          translation: Offset(-0.6 + 1.8 * SteppedPulseClock.instance.skeletonPhase, 0),
+                          child: child,
+                        ),
+                        child: FractionallySizedBox(
+                          widthFactor: 0.38,
+                          alignment: Alignment.centerLeft,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: <Color>[
+                                  Orbita.brand.withValues(alpha: 0),
+                                  Orbita.brand,
+                                  Orbita.brand.withValues(alpha: 0),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                ),
               ),
             ),
             const SizedBox(height: 10),

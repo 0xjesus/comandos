@@ -16,6 +16,7 @@ import '../../core/models/transcript.dart';
 import '../../core/outbox/drafts.dart';
 import '../../core/outbox/outbox.dart';
 import '../../core/outbox/outbox_item.dart';
+import '../../core/platform/desktop_env.dart';
 import '../../core/platform/native_channel.dart';
 import '../../core/polling/app_visibility.dart';
 import '../../ui/palettes.dart';
@@ -23,6 +24,7 @@ import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../car/car_mode.dart';
+import '../desktop/desktop_audio.dart';
 import '../notifications/pane_guard.dart';
 import '../usage/usage_logos.dart';
 import '../voice/chat_voice.dart';
@@ -239,6 +241,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _outboxCount = _outboxHere();
     _scroll.addListener(_onScroll);
     markdownLinkTap = (String url) {
+      if (isDesktopPlatform) {
+        unawaited(
+          DesktopAudio.openExternal(url).then((bool opened) {
+            if (!opened) {
+              unawaited(Clipboard.setData(ClipboardData(text: url)));
+              if (mounted) _say('Enlace copiado: $url');
+            }
+          }),
+        );
+        return;
+      }
       unawaited(
         NativeChannel.instance.openUrl(url).then((bool opened) {
           if (!opened) {
@@ -249,6 +262,38 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       );
     };
     markdownFileTap = (String pathTarget) {
+      if (isDesktopPlatform && mounted) {
+        unawaited(showDialog<void>(
+          context: context,
+          builder: (BuildContext ctx) => AlertDialog(
+            backgroundColor: Orbita.panel,
+            title: Text(
+              pathTarget,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontFamily: Orbita.mono, fontSize: 13, color: Orbita.text),
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
+                  if (mounted) _say('Ruta copiada: $pathTarget');
+                },
+                child: const Text('Copiar ruta'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(DesktopAudio.openExternal(pathTarget));
+                },
+                child: const Text('Abrir en Archivos'),
+              ),
+            ],
+          ),
+        ));
+        return;
+      }
       unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
       if (mounted) _say('Ruta copiada: $pathTarget');
     };
@@ -638,6 +683,53 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       if (p.isScrollingNotifier.value) return;
       if (p.pixels != p.maxScrollExtent) _scroll.jumpTo(p.maxScrollExtent);
     });
+  }
+
+  Future<void> _attachDesktopFile() async {
+    final String? path = await DesktopAudio.pickLocalFile();
+    if (path == null || path.isEmpty || !mounted) return;
+    final String cur = _text.text;
+    final String next = cur.trim().isEmpty ? path : '$cur $path';
+    _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+    _focus.requestFocus();
+  }
+
+  Future<void> _toggleDesktopDictation() async {
+    if (DesktopAudio.instance.recording.value) {
+      final ({String text, String? error}) res = await DesktopAudio.instance.stopAndTranscribe();
+      if (!mounted) return;
+      if (res.error != null) {
+        _say(res.error!);
+      } else if (res.text.isNotEmpty) {
+        final String cur = _text.text;
+        final String next = cur.trim().isEmpty ? res.text : '$cur ${res.text}';
+        _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+        _focus.requestFocus();
+      }
+      return;
+    }
+    final String? err = await DesktopAudio.instance.startRecording();
+    if (err != null && mounted) _say(err);
+  }
+
+  Future<void> _toggleDesktopSpeak() async {
+    if (DesktopAudio.instance.speaking.value) {
+      await DesktopAudio.instance.stopSpeaking();
+      return;
+    }
+    String text = '';
+    for (final ChatMessage m in _chat.messages.reversed) {
+      if (m.role == ChatRole.assistant && m.text.trim().isNotEmpty) {
+        text = m.text.trim();
+        break;
+      }
+    }
+    if (text.isEmpty) {
+      _say('No hay respuesta del agente para leer.');
+      return;
+    }
+    final String? err = await DesktopAudio.instance.speak(text);
+    if (err != null && mounted) _say(err);
   }
 
   // ---- Messages to the person ---------------------------------------------
@@ -1114,6 +1206,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                 ctrlArmed: _ctrlArmed,
                 direct: _direct,
                 extra: <Widget>[
+                  if (w.desktopPalette != null) ...<Widget>[
+                    DockKeyButton(
+                      label: 'Espacio',
+                      tooltip: 'Enviar espacio (marcar checkbox)',
+                      onTap: () => unawaited(_keys.typeRaw(' ', session: session, pane: _pane, split: _split)),
+                    ),
+                    DockKeyButton(
+                      label: '↵',
+                      tooltip: 'Enviar Enter',
+                      onTap: () => unawaited(_sendEnter()),
+                    ),
+                  ],
                   AutoReadKey(
                     session: session,
                     builder: (String label, bool on, VoidCallback onTap) => DockKeyButton(label: label, on: on, onTap: onTap),
@@ -1143,38 +1247,52 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             else
               ListenableBuilder(
                 listenable: _chat,
-                builder: (BuildContext context, Widget? _) => Composer(
-                  session: session,
-                  pane: () => _pane,
-                  baselineFor: _chat.baselineFor,
-                  controller: _text,
-                  focusNode: _focus,
-                  hint: composerHint(rows, pane),
-                  dockKeysOpen: _dockKeysOpen,
-                  onToggleDockKeys: w.terminal ? null : () => setState(() => _dockKeysOpen = !_dockKeysOpen),
-                  onSay: _say,
-                  // A message typed into a pane showing a permission prompt
-                  // could answer it: sending waits until the prompt is gone.
-                  // A question with «Type something» takes the text there.
-                  sendBlockedReason: !w.terminal && _chat.ask != null && _freeRow == null ? kAnswerPromptFirst : null,
-                  onIntercept: _freeRow == null ? null : (String text) async {
-                    final AskPrompt? a = _chat.ask;
-                    final AskOption? o = _freeRow;
-                    if (a == null || o == null) return false;
-                    _freeFill?.cancel();
-                    return _answer(a, o, text: text.trim());
-                  },
-                  onEmptySend: () => unawaited(_sendEnter()),
-                  onVoiceAway: w.queue == null ? null : w.onNext,
-                  onSent: () {
-                    setState(() {
-                      _stick = true;
-                      _promptEpoch++;
-                    });
-                    _jumpToBottomSoon();
-                    _chat.poke();
-                    w.onDone?.call();
-                  },
+                builder: (BuildContext context, Widget? _) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (w.desktopPalette != null && !w.terminal)
+                      _DesktopChatToolsRow(
+                        working: _chat.working,
+                        onAttach: () => unawaited(_attachDesktopFile()),
+                        onToggleDictation: () => unawaited(_toggleDesktopDictation()),
+                        onToggleSpeak: () => unawaited(_toggleDesktopSpeak()),
+                        onStop: () => unawaited(_onKey(DockKey.escape)),
+                      ),
+                    Composer(
+                      session: session,
+                      pane: () => _pane,
+                      baselineFor: _chat.baselineFor,
+                      controller: _text,
+                      focusNode: _focus,
+                      hint: composerHint(rows, pane),
+                      dockKeysOpen: _dockKeysOpen,
+                      onToggleDockKeys: w.terminal ? null : () => setState(() => _dockKeysOpen = !_dockKeysOpen),
+                      onSay: _say,
+                      // A message typed into a pane showing a permission prompt
+                      // could answer it: sending waits until the prompt is gone.
+                      // A question with «Type something» takes the text there.
+                      sendBlockedReason: !w.terminal && _chat.ask != null && _freeRow == null ? kAnswerPromptFirst : null,
+                      onIntercept: _freeRow == null ? null : (String text) async {
+                        final AskPrompt? a = _chat.ask;
+                        final AskOption? o = _freeRow;
+                        if (a == null || o == null) return false;
+                        _freeFill?.cancel();
+                        return _answer(a, o, text: text.trim());
+                      },
+                      onEmptySend: () => unawaited(_sendEnter()),
+                      onVoiceAway: w.queue == null ? null : w.onNext,
+                      onSent: () {
+                        setState(() {
+                          _stick = true;
+                          _promptEpoch++;
+                        });
+                        _jumpToBottomSoon();
+                        _chat.poke();
+                        w.onDone?.call();
+                      },
+                    ),
+                  ],
                 ),
               ),
           ],
@@ -1465,4 +1583,104 @@ class _DirectKeyboardState extends State<_DirectKeyboard> {
   }
 
   static OutlineInputBorder _b(Color c) => OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c));
+}
+
+class _DesktopChatToolsRow extends StatelessWidget {
+  const _DesktopChatToolsRow({
+    required this.working,
+    required this.onAttach,
+    required this.onToggleDictation,
+    required this.onToggleSpeak,
+    required this.onStop,
+  });
+
+  final bool working;
+  final VoidCallback onAttach;
+  final VoidCallback onToggleDictation;
+  final VoidCallback onToggleSpeak;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    Widget chip({
+      required Key key,
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+      Color? accent,
+    }) =>
+        InkWell(
+          key: key,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: accent != null ? accent.withValues(alpha: 0.14) : pal.panel2,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: accent != null ? accent.withValues(alpha: 0.55) : pal.line),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(icon, size: 13, color: accent ?? pal.dim),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: accent ?? pal.dim),
+                ),
+              ],
+            ),
+          ),
+        );
+
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[
+        DesktopAudio.instance.recording,
+        DesktopAudio.instance.speaking,
+      ]),
+      builder: (BuildContext _, Widget? _) {
+        final bool rec = DesktopAudio.instance.recording.value;
+        final bool spk = DesktopAudio.instance.speaking.value;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: <Widget>[
+              chip(
+                key: const ValueKey<String>('desktop-chat-attach'),
+                icon: Icons.attach_file_rounded,
+                label: 'Adjuntar',
+                onTap: onAttach,
+              ),
+              chip(
+                key: const ValueKey<String>('desktop-chat-stt'),
+                icon: rec ? Icons.stop_circle_rounded : Icons.mic_none_rounded,
+                label: rec ? 'Detener dictado' : 'Dictar',
+                accent: rec ? pal.err : null,
+                onTap: onToggleDictation,
+              ),
+              chip(
+                key: const ValueKey<String>('desktop-chat-tts'),
+                icon: spk ? Icons.stop_rounded : Icons.volume_up_outlined,
+                label: spk ? 'Detener voz' : 'Leer',
+                accent: spk ? pal.brand : null,
+                onTap: onToggleSpeak,
+              ),
+              if (working)
+                chip(
+                  key: const ValueKey<String>('desktop-chat-stop'),
+                  icon: Icons.stop_rounded,
+                  label: 'Stop (Esc)',
+                  accent: pal.waiting,
+                  onTap: onStop,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 }

@@ -164,6 +164,39 @@ class ComandosApi {
     }
   }
 
+  /// `GET` returning raw response bytes (used for `/remote-qr.png` and binary media).
+  Future<Uint8List> getBytes(
+    String path, {
+    Map<String, String>? query,
+    Duration timeout = ApiTimeouts.get,
+  }) async {
+    if (_closed) throw const NetworkException();
+    final Completer<void> abort = Completer<void>();
+    final Timer deadline = Timer(timeout, () {
+      if (!abort.isCompleted) abort.complete();
+    });
+    try {
+      final http.AbortableRequest req =
+          http.AbortableRequest('GET', _uri(path, query), abortTrigger: abort.future)
+            ..headers['X-Comandos-Token'] = server.token;
+      final http.StreamedResponse streamed = await _client.send(req);
+      final Uint8List bytes = await streamed.stream.toBytes();
+      if (streamed.statusCode < 200 || streamed.statusCode >= 300 || bytes.isEmpty) {
+        throw ServerException(status: streamed.statusCode);
+      }
+      return bytes;
+    } on http.RequestAbortedException {
+      throw const RequestTimeoutException();
+    } on SocketException {
+      throw const NetworkException();
+    } on http.ClientException {
+      if (abort.isCompleted) throw const RequestTimeoutException();
+      throw const NetworkException();
+    } finally {
+      deadline.cancel();
+    }
+  }
+
   /// Like [request] but throws a typed [ApiException] for any non-2xx.
   Future<ApiResponse> requestOk(
     String method,

@@ -357,10 +357,11 @@ const INTERACTIVE_APPROVAL_TTL_SECS: u64 = 90;
 fn format_approval_preview(server: &str, tool: &str, arguments: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(obj) = arguments.as_object() {
-        for (label, keys) in [
-            ("Para", &["recipient", "to", "chat_jid", "chat_id", "phone", "channel", "symbol"][..]),
-            ("Asunto", &["subject", "title", "name", "side"][..]),
-            ("Mensaje", &["message", "text", "body", "content", "amount", "quantity", "qty"][..]),
+        for (label, keys, max_chars) in [
+            ("Para", &["recipient", "to", "chat_jid", "chat_id", "phone", "channel", "symbol"][..], 600usize),
+            ("CC", &["cc", "bcc"][..], 600usize),
+            ("Asunto", &["subject", "title", "name", "side"][..], 600usize),
+            ("Mensaje", &["message", "text", "body", "content", "amount", "quantity", "qty"][..], 8000usize),
         ] {
             for k in keys {
                 if let Some(val) = obj.get(*k) {
@@ -370,12 +371,12 @@ fn format_approval_preview(server: &str, tool: &str, arguments: &Value) -> Strin
                         Value::Array(a) => a
                             .iter()
                             .filter_map(Value::as_str)
-                            .take(3)
+                            .take(20)
                             .collect::<Vec<_>>()
                             .join(", "),
                         _ => continue,
                     };
-                    let short = clip(&s, 180);
+                    let short = clip(&s, max_chars);
                     if !short.is_empty() {
                         parts.push(format!("{label}: {short}"));
                         break;
@@ -385,7 +386,7 @@ fn format_approval_preview(server: &str, tool: &str, arguments: &Value) -> Strin
         }
     }
     if parts.is_empty() {
-        let fallback = clip(&arguments.to_string(), 220);
+        let fallback = clip(&arguments.to_string(), 4000);
         format!("{server}/{tool} · {fallback}")
     } else {
         format!("{server}/{tool}\n{}", parts.join("\n"))

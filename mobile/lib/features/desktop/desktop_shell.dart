@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app_navigator.dart';
+import '../../core/api/api_client.dart';
 import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
@@ -13,26 +14,51 @@ import '../../core/polling/app_visibility.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets/banner_strip.dart';
+import '../../ui/widgets/guard_health_pill.dart';
 import '../../ui/widgets/outbox_indicator.dart';
 import '../chat/pane_rows.dart';
+import '../chat/queue_bar.dart';
 import '../chat/session_view.dart';
-import '../new_session/new_session.dart';
+import '../notifications/pane_guard.dart';
 import '../projects/project_icons.dart';
 import '../sessions/feed_row.dart';
 import '../sessions/sections.dart';
 import '../sessions/sessions_controller.dart';
+import '../shell/catch_up.dart';
 import '../shell/shell_controller.dart';
 import '../shell/tabs_controller.dart';
+import 'desktop_api.dart';
 import 'desktop_sidebar.dart';
+import 'modals/extensions_shelf.dart';
+import 'modals/new_session_wizard.dart';
+import 'modals/news_reader_pane.dart';
+import 'modals/remote_qr_dialog.dart';
+import 'modals/servers_manager_dialog.dart';
+import 'modals/settings_dialog.dart';
 import 'native_terminal_pane.dart';
+import 'project_avatar.dart';
+import 'quick_switcher_dialog.dart';
+import 'snippets_dialog.dart';
 
 /// Desktop-grade responsive shell for Linux, macOS, and Windows.
 /// 100% pure Flutter/GPU — zero WebView/WebKit anywhere.
+///
+/// Exposes clean callback hooks for Wave 2 modals (M2 Settings, M3 Resúmenes/News,
+/// M4 New Session / Iniciar IA aquí / Extensions / Remote / Servers).
 class DesktopShell extends StatefulWidget {
   const DesktopShell({
     super.key,
     this.store,
     this.ptyStarter,
+    this.onOpenSettings,
+    this.onToggleNews,
+    this.onOpenNewSession,
+    this.onStartAiHere,
+    this.onOpenExtensions,
+    this.onOpenRemote,
+    this.onOpenServers,
+    this.newsOpen = false,
+    this.newsBuilder,
   });
 
   static const String routeName = '/desktop-shell';
@@ -42,6 +68,19 @@ class DesktopShell extends StatefulWidget {
   /// Optional test hook passed through to [NativeTerminalPane].
   final DesktopPtyStarter? ptyStarter;
 
+  /// Wave 2 callback hooks (M2/M3/M4):
+  final VoidCallback? onOpenSettings;
+  final VoidCallback? onToggleNews;
+  final VoidCallback? onOpenNewSession;
+  final void Function(String session, String? pane)? onStartAiHere;
+  final VoidCallback? onOpenExtensions;
+  final VoidCallback? onOpenRemote;
+  final VoidCallback? onOpenServers;
+
+  /// Optional inline News / Resúmenes split surface for Wave 2 M3.
+  final bool newsOpen;
+  final WidgetBuilder? newsBuilder;
+
   @override
   State<DesktopShell> createState() => _DesktopShellState();
 }
@@ -50,6 +89,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   late final ShellController _shell = ShellController(store: widget.store ?? FileShellStore());
   late final SessionsController _feed = SessionsController(sl.get<Connection>());
   late final TabsController _tabs = TabsController(sl.get<Connection>());
+  final CatchUp _catchUp = CatchUp();
   final AppVisibility _appVisible = sl.get<AppVisibility>();
   final ProjectIcons? _icons = ProjectIcons.current;
 
@@ -57,9 +97,23 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   bool _sidebarOpen = true;
   double _sidebarWidth = 320;
   bool _covered = false;
+  bool _mosaicMode = false;
+  bool _splitView = false;
+  bool _focusShelfOpen = false;
+  bool _newsOpenLocal = false;
+  bool _newsShowTerminal = false;
+  double _newsSplitFraction = 0.55; // draggable 0.40..0.70
+  final GlobalKey _newsReaderKey = GlobalKey();
   String? _seenFor;
 
+  bool get _isNewsOpen => widget.newsOpen || _newsOpenLocal;
+
   bool get _visible => _appVisible.value && !_covered;
+
+  DesktopApi? get _api {
+    final ComandosApi? raw = sl.maybe<Connection>()?.api;
+    return raw == null ? null : DesktopApi(raw);
+  }
 
   @override
   void initState() {
@@ -71,6 +125,18 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _tabs.addListener(_onTabs);
     _syncVisible();
     unawaited(_shell.restore());
+    unawaited(_syncServerPrefs());
+  }
+
+  Future<void> _syncServerPrefs() async {
+    final DesktopApi? api = _api;
+    if (api == null) return;
+    try {
+      final Map<String, Object?> prefs = await api.getPrefs();
+      DesktopPaletteController.instance.applyServerPrefs(prefs);
+    } catch (_) {
+      // Best effort.
+    }
   }
 
   @override
@@ -88,6 +154,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _feed.removeListener(_onFeed);
     _tabs.removeListener(_onTabs);
     if (AppNavigator.visibleChat.value == _shell.active) AppNavigator.visibleChat.value = null;
+    _catchUp.dispose();
     _feed.dispose();
     _tabs.dispose();
     _icons?.setVisible(false);
@@ -127,8 +194,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _autoSelectInitialSession();
   }
 
-  /// On first desktop launch with no stored session yet, focus the first live
-  /// tab (e.g. `local`) automatically so the main pane is immediately useful.
   void _autoSelectInitialSession() {
     if (_shell.active != null) return;
     if (_tabs.tabs.isNotEmpty) {
@@ -157,6 +222,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     if (pane != null && pane.startsWith('%')) {
       savePane(session, pane);
     }
+    if (_mosaicMode) setState(() => _mosaicMode = false);
     _shell.open(session, pane: pane);
     if (forceTerminal && _shell.chatMode) {
       _shell.toggleChat();
@@ -170,11 +236,187 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   }
 
   Future<void> _newSession() async {
-    final String? s = await showNewSession(context);
+    if (widget.onOpenNewSession != null) {
+      widget.onOpenNewSession!();
+      return;
+    }
+    final String? s = await showDesktopNewSessionWizard(context);
     if (s == null || !mounted) return;
     _tabs.poke();
     _feed.poke();
     _openSession(s);
+  }
+
+  void _startAiHere() {
+    final String? s = _shell.active;
+    if (s == null || s.isEmpty) {
+      unawaited(_newSession());
+      return;
+    }
+    final String? p = savedPanes[s] ?? _shell.pane ?? _feed.entry(s)?.pane;
+    if (widget.onStartAiHere != null) {
+      widget.onStartAiHere!(s, p);
+      return;
+    }
+    unawaited(() async {
+      final String? res = await showDesktopNewSessionWizard(
+        context,
+        configureSession: s,
+        configurePane: p,
+      );
+      if (res != null && mounted) {
+        _feed.poke();
+        _tabs.poke();
+      }
+    }());
+  }
+
+  void _openSettings() {
+    if (widget.onOpenSettings != null) {
+      widget.onOpenSettings!();
+      return;
+    }
+    unawaited(showSettingsDialog(
+      context,
+      sessions: _feed.feed?.sessions ?? const <SessionSummary>[],
+      activeSession: _shell.active,
+    ));
+  }
+
+  void _toggleNews() {
+    if (widget.onToggleNews != null) {
+      widget.onToggleNews!();
+      return;
+    }
+    setState(() => _newsOpenLocal = !_newsOpenLocal);
+  }
+
+  void _openExtensions() {
+    if (widget.onOpenExtensions != null) {
+      widget.onOpenExtensions!();
+      return;
+    }
+    final String session = _shell.active ?? (_feed.feed?.sessions.isNotEmpty == true ? _feed.feed!.sessions.first.session : 'local');
+    final SessionSummary? e = _feed.entry(session);
+    final String pane = savedPanes[session] ?? _shell.pane ?? e?.pane ?? '%1';
+    final String agent = e == null ? 'claude' : splitAgent(e, pane);
+    final String account = e == null ? '' : splitAccount(e, pane);
+    unawaited(showExtensionsShelfDialog(
+      context,
+      session: session,
+      pane: pane,
+      harness: agent.isEmpty ? 'claude' : agent,
+      account: account,
+    ));
+  }
+
+  void _openRemote() {
+    if (widget.onOpenRemote != null) {
+      widget.onOpenRemote!();
+      return;
+    }
+    unawaited(showRemoteQrDialog(context));
+  }
+
+  void _openServers() {
+    if (widget.onOpenServers != null) {
+      widget.onOpenServers!();
+      return;
+    }
+    unawaited(showServersManagerDialog(
+      context,
+      onOpenSession: (String session, {String? note}) {
+        _tabs.poke();
+        _feed.poke();
+        _openSession(session, forceTerminal: true);
+        if (note != null && note.isNotEmpty) _toast(note);
+      },
+    ));
+  }
+
+  void _openQuickSwitcher() {
+    final List<SessionSummary> list = _feed.feed?.sessions ?? const <SessionSummary>[];
+    unawaited(showQuickSwitcher(
+      context,
+      sessions: list,
+      activeSession: _shell.active,
+      onSelect: (SessionSummary s) => _openSession(s.session, pane: s.pane),
+      onCloseSession: (String session) {
+        final TabEntry? t = _tabs.find(session);
+        if (t != null) unawaited(_closeTab(t));
+      },
+    ));
+  }
+
+  void _openSnippets() {
+    final String? s = _shell.active;
+    final String? p = s == null ? null : (savedPanes[s] ?? _shell.pane ?? _feed.entry(s)?.pane);
+    unawaited(showSnippetsDialog(context, activeSession: s, activePane: p));
+  }
+
+  void _toggleCatchUp() {
+    if (_catchUp.on) {
+      _catchUp.stop();
+      return;
+    }
+    final List<CatchUpCard> deck = buildCatchUpDeck(_feed.feed);
+    if (!_catchUp.start(deck)) {
+      _toast('Todo está al día: no hay sesiones esperando.');
+      return;
+    }
+    final CatchUpCard? cur = _catchUp.current;
+    if (cur != null) _openSession(cur.session, pane: cur.pane);
+  }
+
+  void _stepCatchUp(int delta) {
+    final CatchUpCard? next = _catchUp.step(delta);
+    if (next != null) {
+      _openSession(next.session, pane: next.pane);
+    } else if (!_catchUp.on) {
+      _toast('Terminaste de ponerte al día.');
+    }
+  }
+
+  Future<void> _splitActivePane({required bool horizontal}) async {
+    final DesktopApi? api = _api;
+    final String? s = _shell.active;
+    if (api == null || s == null || s.isEmpty) return;
+    final String? p = savedPanes[s] ?? _shell.pane ?? _feed.entry(s)?.pane;
+    try {
+      await api.splitPane(session: s, pane: p, horizontal: horizontal);
+      _feed.poke();
+      if (mounted) setState(() => _splitView = true);
+    } catch (e) {
+      _toast('No se pudo dividir el pane: $e');
+    }
+  }
+
+  Future<void> _renameActiveTab() async {
+    final DesktopApi? api = _api;
+    final String? s = _shell.active;
+    if (api == null || s == null || s.isEmpty) return;
+    final String curLabel = _tabs.find(s)?.label ?? _feed.entry(s)?.label ?? s;
+    final TextEditingController ctrl = TextEditingController(text: curLabel);
+    final String? next = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Renombrar pestaña'),
+        content: TextField(controller: ctrl, autofocus: true),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (next == null || next.isEmpty || next == curLabel || !mounted) return;
+    try {
+      await api.renameTab(session: s, label: next);
+      _tabs.poke();
+      _feed.poke();
+    } catch (e) {
+      _toast('No se pudo renombrar: $e');
+    }
   }
 
   Future<void> _closeTab(TabEntry tab) async {
@@ -214,9 +456,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       _shell.forget(tab.session);
       _autoSelectInitialSession();
     } else {
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(content: Text('No se pudo cerrar la pestaña')));
+      _toast('No se pudo cerrar la pestaña');
     }
   }
 
@@ -228,14 +468,59 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _openSession(tabs[next < 0 ? next + tabs.length : next].session);
   }
 
+  void _adjustTerminalZoom(double delta) {
+    final DesktopTerminalPrefs cur = DesktopPaletteController.instance.terminalPrefs.value;
+    DesktopPaletteController.instance.setTerminalPrefs(
+      cur.copyWith(fontSize: delta == 0 ? 13.5 : (cur.fontSize + delta).clamp(8.0, 28.0)),
+    );
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  String _activeAccountId() {
+    final String? s = _shell.active;
+    if (s == null) return '';
+    final SessionSummary? e = _feed.entry(s);
+    if (e == null) return '';
+    final String? p = savedPanes[s] ?? _shell.pane ?? e.pane;
+    final String agent = splitAgent(e, p);
+    final String acc = splitAccount(e, p);
+    if (agent.isEmpty || acc.isEmpty) return '';
+    return '$agent:$acc';
+  }
+
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     final Map<ShortcutActivator, VoidCallback> shortcuts = <ShortcutActivator, VoidCallback>{
       const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
           setState(() => _sidebarOpen = !_sidebarOpen),
+      const SingleActivator(LogicalKeyboardKey.keyK, control: true): _openQuickSwitcher,
+      const SingleActivator(LogicalKeyboardKey.keyK, control: true, shift: true): _openSnippets,
+      const SingleActivator(LogicalKeyboardKey.keyG, control: true): () =>
+          setState(() => _mosaicMode = !_mosaicMode),
+      const SingleActivator(LogicalKeyboardKey.keyT, control: true): () => unawaited(_newSession()),
+      const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true): _startAiHere,
+      const SingleActivator(LogicalKeyboardKey.keyW, control: true, shift: true): () {
+        final String? s = _shell.active;
+        final TabEntry? t = s == null ? null : _tabs.find(s);
+        if (t != null && t.closable) unawaited(_closeTab(t));
+      },
+      const SingleActivator(LogicalKeyboardKey.tab, control: true): () => _stepTab(1),
+      const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => _stepTab(-1),
       const SingleActivator(LogicalKeyboardKey.keyT, control: true, shift: true): () =>
           _setMode(chat: !_shell.chatMode),
+      const SingleActivator(LogicalKeyboardKey.keyM, control: true, shift: true): () =>
+          setState(() => _focusShelfOpen = !_focusShelfOpen),
+      const SingleActivator(LogicalKeyboardKey.equal, control: true): () => _adjustTerminalZoom(1.0),
+      const SingleActivator(LogicalKeyboardKey.minus, control: true): () => _adjustTerminalZoom(-1.0),
+      const SingleActivator(LogicalKeyboardKey.digit0, control: true): () => _adjustTerminalZoom(0.0),
+      const SingleActivator(LogicalKeyboardKey.comma, control: true): _openSettings,
       for (int i = 0; i < 9; i++)
         SingleActivator(
           LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i),
@@ -256,20 +541,41 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              ListenableBuilder(
-                listenable: Listenable.merge(<Listenable>[_tabs, _feed, _shell]),
-                builder: (BuildContext context, Widget? _) => _DesktopTopBar(
-                  sidebarOpen: _sidebarOpen,
-                  onToggleSidebar: () => setState(() => _sidebarOpen = !_sidebarOpen),
-                  tabs: _tabs.tabs,
-                  feed: _feed.feed,
-                  connected: _feed.loadedOnce && _feed.error == null,
-                  activeSession: _shell.active,
-                  chatMode: _shell.chatMode,
-                  onSelectTab: (String s) => _openSession(s),
-                  onCloseTab: _closeTab,
-                  onNewSession: _newSession,
-                  onSetMode: (bool chat) => _setMode(chat: chat),
+              RepaintBoundary(
+                child: ListenableBuilder(
+                  listenable: Listenable.merge(<Listenable>[
+                    _tabs,
+                    _feed,
+                    _shell,
+                    _catchUp,
+                    DesktopPaletteController.instance.projectTint,
+                  ]),
+                  builder: (BuildContext context, Widget? _) => _DesktopTopBar(
+                    sidebarOpen: _sidebarOpen,
+                    onToggleSidebar: () => setState(() => _sidebarOpen = !_sidebarOpen),
+                    tabs: _tabs.tabs,
+                    feed: _feed.feed,
+                    connected: _feed.loadedOnce && _feed.error == null,
+                    activeSession: _shell.active,
+                    chatMode: _shell.chatMode,
+                    mosaicMode: _mosaicMode,
+                    focusShelfOpen: _focusShelfOpen,
+                    catchUpOn: _catchUp.on,
+                    newsOpen: _isNewsOpen,
+                    onSelectTab: (String s) => _openSession(s),
+                    onCloseTab: _closeTab,
+                    onNewSession: _newSession,
+                    onSetMode: (bool chat) => _setMode(chat: chat),
+                    onToggleMosaic: () => setState(() => _mosaicMode = !_mosaicMode),
+                    onToggleFocusShelf: () => setState(() => _focusShelfOpen = !_focusShelfOpen),
+                    onToggleCatchUp: _toggleCatchUp,
+                    onOpenQuickSwitcher: _openQuickSwitcher,
+                    onOpenSnippets: _openSnippets,
+                    onToggleNews: _toggleNews,
+                    onOpenExtensions: _openExtensions,
+                    onOpenRemote: _openRemote,
+                    onOpenSettings: _openSettings,
+                  ),
                 ),
               ),
               _DesktopStatusStrip(feed: _feed, onOpen: _openSession),
@@ -281,11 +587,12 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                       SizedBox(
                         width: _sidebarWidth,
                         child: ListenableBuilder(
-                          listenable: _shell,
+                          listenable: Listenable.merge(<Listenable>[_shell, _feed, panePicks]),
                           builder: (BuildContext context, Widget? _) => DesktopSidebar(
                             feed: _feed,
                             activeSession: _shell.active,
                             activePane: _shell.pane ?? savedPanes[_shell.active ?? ''],
+                            activeAccountId: _activeAccountId(),
                             tab: _sidebarTab,
                             onTabChanged: (DesktopSidebarTab t) => setState(() => _sidebarTab = t),
                             onSelectSession: (SessionSummary e) => _openSession(e.session, pane: e.pane),
@@ -293,13 +600,10 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                               _tabs.poke();
                               _feed.poke();
                               _openSession(session, forceTerminal: true);
-                              if (note != null && note.isNotEmpty && mounted) {
-                                ScaffoldMessenger.maybeOf(context)
-                                  ?..hideCurrentSnackBar()
-                                  ..showSnackBar(SnackBar(content: Text(note)));
-                              }
+                              if (note != null && note.isNotEmpty) _toast(note);
                             },
                             onNewSession: _newSession,
+                            onManageServers: _openServers,
                           ),
                         ),
                       ),
@@ -311,18 +615,310 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                         },
                       ),
                     ],
-                    Expanded(
-                      child: ListenableBuilder(
-                        listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed, panePicks]),
-                        builder: (BuildContext context, Widget? _) => _buildWorkspace(pal),
+                    if (widget.newsOpen && widget.newsBuilder != null)
+                      Expanded(child: widget.newsBuilder!(context))
+                    else if (_isNewsOpen)
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (BuildContext context, BoxConstraints c) {
+                            final Widget reader = NewsReaderPane(
+                              key: _newsReaderKey,
+                              showTerminalSplit: _newsShowTerminal,
+                              onToggleTerminalSplit: () => setState(() => _newsShowTerminal = !_newsShowTerminal),
+                              onClose: () => setState(() => _newsOpenLocal = false),
+                            );
+                            if (!_newsShowTerminal) return reader;
+                            final double totalW = c.maxWidth;
+                            final double readerW = (totalW * _newsSplitFraction).clamp(totalW * 0.40, totalW * 0.70);
+                            return Row(
+                              key: const ValueKey<String>('desktop-news-split-row'),
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                SizedBox(width: readerW, child: reader),
+                                MouseRegion(
+                                  cursor: SystemMouseCursors.resizeColumn,
+                                  child: GestureDetector(
+                                    key: const ValueKey<String>('desktop-news-split-divider'),
+                                    behavior: HitTestBehavior.opaque,
+                                    onHorizontalDragUpdate: (DragUpdateDetails d) {
+                                      if (totalW <= 0) return;
+                                      setState(() {
+                                        _newsSplitFraction =
+                                            ((readerW + d.delta.dx) / totalW).clamp(0.40, 0.70);
+                                      });
+                                    },
+                                    child: Container(
+                                      width: 6,
+                                      color: pal.line,
+                                      alignment: Alignment.center,
+                                      child: Container(width: 2, height: 36, color: pal.brand.withValues(alpha: 0.7)),
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: RepaintBoundary(
+                                    child: ListenableBuilder(
+                                      listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed, _catchUp, panePicks]),
+                                      builder: (BuildContext context, Widget? _) => _buildWorkspaceColumn(pal),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      )
+                    else
+                      Expanded(
+                        child: RepaintBoundary(
+                          child: ListenableBuilder(
+                            listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed, _catchUp, panePicks]),
+                            builder: (BuildContext context, Widget? _) => _buildWorkspaceColumn(pal),
+                          ),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildWorkspaceColumn(DesktopPalette pal) {
+    final Widget mainContent = _mosaicMode ? _buildMosaicView(pal) : _buildWorkspace(pal);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(child: mainContent),
+        if (_focusShelfOpen && !_mosaicMode) _buildFocusShelf(pal),
+      ],
+    );
+  }
+
+  /// Mosaic view (`Ctrl+G`): up to 12 live sessions in a responsive 2/3/4-column grid.
+  Widget _buildMosaicView(DesktopPalette pal) {
+    final SessionFeed? data = _feed.feed;
+    final List<SessionSummary> sessions = (data?.sessions ?? const <SessionSummary>[]).take(12).toList();
+    final double now = data?.now ?? (DateTime.now().millisecondsSinceEpoch / 1000);
+
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints c) {
+        final int cols = c.maxWidth >= 1200 ? 4 : (c.maxWidth >= 820 ? 3 : 2);
+        return Column(
+          key: const ValueKey<String>('desktop-mosaic-view'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Container(
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: pal.panel,
+                border: Border(bottom: BorderSide(color: pal.line)),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.grid_view_rounded, size: 15, color: pal.brand),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Vista Mosaico · ${sessions.length} sesiones (Ctrl+G)',
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => setState(() => _mosaicMode = false),
+                    child: const Text('Volver a foco'),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: sessions.isEmpty
+                  ? Center(child: Text('No hay sesiones activas.', style: TextStyle(color: pal.faint)))
+                  : GridView.builder(
+                      padding: const EdgeInsets.all(14),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        mainAxisSpacing: 12,
+                        crossAxisSpacing: 12,
+                        childAspectRatio: 1.45,
+                      ),
+                      itemCount: sessions.length,
+                      itemBuilder: (BuildContext _, int i) {
+                        final SessionSummary s = sessions[i];
+                        final FeedMark mark = feedMark(s);
+                        final bool active = s.session == _shell.active;
+                        final String quote = feedQuote(s);
+                        return InkWell(
+                          key: ValueKey<String>('mosaic-card-${s.session}'),
+                          onTap: () => _openSession(s.session, pane: s.pane),
+                          borderRadius: BorderRadius.circular(12),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: projectRowDecoration(
+                              pal: pal,
+                              active: active,
+                              hovered: false,
+                              mark: mark,
+                              ptint: resolveProjectTint(s.session),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                Row(
+                                  children: <Widget>[
+                                    ProjectAvatar(
+                                      session: s.session,
+                                      label: s.label,
+                                      size: 26,
+                                      active: active,
+                                      working: mark == FeedMark.working,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        s.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontFamily: Orbita.sans,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: pal.text,
+                                        ),
+                                      ),
+                                    ),
+                                    GuardHealthPill(health: s.guardHealth, compact: true),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: <Widget>[
+                                    Text(
+                                      feedVerb(s),
+                                      style: TextStyle(
+                                        fontFamily: Orbita.mono,
+                                        fontSize: 10.5,
+                                        fontWeight: mark == FeedMark.waiting ? FontWeight.w700 : FontWeight.w500,
+                                        color: mark == FeedMark.waiting ? pal.brand : pal.dim,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    if (mark == FeedMark.working)
+                                      WorkClock(
+                                        color: resolveProjectColor(s.session, pal),
+                                        ringSize: 8,
+                                        time: splitWorkFor(s, s.pane, now),
+                                        stepped: true,
+                                      )
+                                    else
+                                      Text(feedAgo(now, s.ts), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Expanded(
+                                  child: Text(
+                                    quote.isNotEmpty ? quote : (s.prompt.isNotEmpty ? 'Tú: ${s.prompt}' : 'Sin actividad reciente.'),
+                                    maxLines: 4,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, height: 1.38, color: pal.dim),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Focus Shelf (`Ctrl+Shift+M`): other panes of the active session + tabs waiting for input.
+  Widget _buildFocusShelf(DesktopPalette pal) {
+    final String? session = _shell.active;
+    final SessionSummary? cur = session == null ? null : _feed.entry(session);
+    final List<PaneSummary> panes = cur?.paneList ?? const <PaneSummary>[];
+    final List<SessionSummary> waiting = <SessionSummary>[
+      for (final SessionSummary s in _feed.feed?.sessions ?? const <SessionSummary>[])
+        if (s.state.waitsForHuman && s.session != session) s,
+    ];
+    final String? activePane = session == null ? null : (savedPanes[session] ?? _shell.pane ?? cur?.pane);
+
+    return Container(
+      key: const ValueKey<String>('desktop-focus-shelf'),
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: pal.bar,
+        border: Border(top: BorderSide(color: pal.line)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Text('FOCO', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.faint)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: <Widget>[
+                for (final PaneSummary p in panes)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6, top: 6, bottom: 6),
+                    child: InkWell(
+                      onTap: () {
+                        if (session != null) _openSession(session, pane: p.pane);
+                      },
+                      borderRadius: BorderRadius.circular(7),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: p.pane == activePane ? pal.brand.withValues(alpha: 0.16) : pal.panel2,
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(color: p.pane == activePane ? pal.brand : pal.line),
+                        ),
+                        child: Text(
+                          '${p.pane} · ${p.agent.isEmpty ? 'shell' : p.agent}',
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: p.pane == activePane ? pal.brand : pal.dim),
+                        ),
+                      ),
+                    ),
+                  ),
+                for (final SessionSummary w in waiting)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6, top: 6, bottom: 6),
+                    child: InkWell(
+                      onTap: () => _openSession(w.session, pane: w.pane),
+                      borderRadius: BorderRadius.circular(7),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: pal.brand,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        child: Text(
+                          'Te espera: ${w.label}',
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.onBrand),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (panes.length > 1)
+            TextButton.icon(
+              onPressed: () => setState(() => _splitView = !_splitView),
+              icon: Icon(_splitView ? Icons.crop_square_rounded : Icons.view_column_rounded, size: 14),
+              label: Text(_splitView ? '1 pane' : 'Splits (${panes.length})', style: const TextStyle(fontSize: 11)),
+            ),
+        ],
       ),
     );
   }
@@ -354,25 +950,108 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final SessionSummary? e = _feed.entry(session);
     final String title = _tabs.find(session)?.label ?? e?.label ?? session;
     final String? activePane = savedPanes[session] ?? _shell.pane ?? e?.pane;
+    final GuardHealth activeGuard = e == null ? const GuardHealth() : splitGuardHealth(e, activePane);
+    final PaneGuardInfo? guardInfo = PaneGuardInfo.resolve(
+      session: session,
+      pane: activePane,
+      project: title,
+      guardHealth: activeGuard,
+      alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
+      warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
+    );
 
     if (!_shell.chatMode) {
+      final List<PaneSummary> panes = e?.paneList ?? const <PaneSummary>[];
+      if (_splitView && panes.length > 1) {
+        return Row(
+          key: ValueKey<String>('desktop-split-container:$session'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (int i = 0; i < panes.length && i < 3; i++) ...<Widget>[
+              if (i > 0) Container(width: 1, color: pal.line),
+              Expanded(
+                child: GestureDetector(
+                  onTap: () => _openSession(session, pane: panes[i].pane),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: panes[i].pane == activePane ? pal.brand : Colors.transparent,
+                        width: 1.2,
+                      ),
+                    ),
+                    child: NativeTerminalPane(
+                      key: ValueKey<String>('desktop-term:$session:${panes[i].pane}'),
+                      session: session,
+                      pane: panes[i].pane,
+                      label: title,
+                      ptyStarter: widget.ptyStarter,
+                      paneRow: PaneRow(
+                        pane: panes[i].pane,
+                        agent: panes[i].agent,
+                        model: panes[i].model,
+                        account: panes[i].accountLabel,
+                        guardHealth: panes[i].guardHealth,
+                      ),
+                      guardHealth: panes[i].guardHealth,
+                      canCloseSplit: panes.length > 1,
+                      onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
+                      onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
+                      onRenameTab: () => unawaited(_renameActiveTab()),
+                      onStartAiHere: _startAiHere,
+                      onOpenExtensions: _openExtensions,
+                      onActionDone: () {
+                        _feed.poke();
+                        _tabs.poke();
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        );
+      }
+
+      final PaneRow paneRow = PaneRow(
+        pane: activePane ?? '%1',
+        agent: e == null ? '' : splitAgent(e, activePane),
+        model: e?.model ?? '',
+        account: e == null ? '' : splitAccount(e, activePane),
+        guardHealth: activeGuard,
+      );
+
       return NativeTerminalPane(
         key: ValueKey<String>('desktop-term:$session'),
         session: session,
         pane: activePane,
         label: title,
         ptyStarter: widget.ptyStarter,
+        paneRow: paneRow,
+        guardHealth: activeGuard,
+        guardInfo: guardInfo,
+        canCloseSplit: (e?.panes ?? 1) > 1,
+        onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
+        onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
+        onRenameTab: () => unawaited(_renameActiveTab()),
+        onStartAiHere: _startAiHere,
+        onOpenExtensions: _openExtensions,
+        onActionDone: () {
+          _feed.poke();
+          _tabs.poke();
+        },
       );
     }
 
     final String model = modelLine(e);
+    final QueueBar? catchUpBar = _catchUp.on ? _catchUp.bar(title, e == null ? null : splitLabel(e, activePane)) : null;
+
     final Widget chat = SessionView(
       key: ValueKey<String>('desktop-sv:$session'),
       session: session,
       title: title,
       agent: e == null ? '' : splitAgent(e, activePane),
       account: e == null ? '' : splitAccount(e, activePane),
-      guardHealth: e == null ? const GuardHealth() : splitGuardHealth(e, activePane),
+      guardHealth: activeGuard,
       contextAlerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
       contextWarnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
       onGuardActionDone: () {
@@ -382,19 +1061,19 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       subtitle: model.isEmpty ? null : model,
       terminal: false,
       desktopPalette: pal,
+      queue: catchUpBar,
       terminalBuilder: (BuildContext _, String s, String? p, String t) => NativeTerminalPane(
         session: s,
         pane: p,
         label: t,
         ptyStarter: widget.ptyStarter,
       ),
-      onPrev: () => _stepTab(-1),
-      onNext: () => _stepTab(1),
+      onPrev: _catchUp.on ? () => _stepCatchUp(-1) : () => _stepTab(-1),
+      onNext: _catchUp.on ? () => _stepCatchUp(1) : () => _stepTab(1),
+      onDone: _catchUp.on ? () => _stepCatchUp(1) : null,
     );
 
     if (pal.isLight) {
-      // Frame the dark-ink chat canvas cleanly inside Día Mineral's slate chrome
-      // so every Markdown code block, AskCard and badge remains high-contrast.
       return Container(
         color: pal.bg,
         padding: const EdgeInsets.all(8),
@@ -494,7 +1173,7 @@ class _NeonGridPainter extends CustomPainter {
 }
 
 // ============================================================================
-// TOP BAR (Brand, Session Tabs, Chat/Terminal Toggle, "Paletitas" Switcher)
+// TOP BAR (Brand, Session Tabs with M1 Avatars/Tints, Mode, Wave 2 Action Hooks)
 // ============================================================================
 
 class _DesktopTopBar extends StatelessWidget {
@@ -506,10 +1185,23 @@ class _DesktopTopBar extends StatelessWidget {
     required this.connected,
     required this.activeSession,
     required this.chatMode,
+    required this.mosaicMode,
+    required this.focusShelfOpen,
+    required this.catchUpOn,
+    required this.newsOpen,
     required this.onSelectTab,
     required this.onCloseTab,
     required this.onNewSession,
     required this.onSetMode,
+    required this.onToggleMosaic,
+    required this.onToggleFocusShelf,
+    required this.onToggleCatchUp,
+    required this.onOpenQuickSwitcher,
+    required this.onOpenSnippets,
+    this.onToggleNews,
+    this.onOpenExtensions,
+    this.onOpenRemote,
+    this.onOpenSettings,
   });
 
   final bool sidebarOpen;
@@ -519,14 +1211,28 @@ class _DesktopTopBar extends StatelessWidget {
   final bool connected;
   final String? activeSession;
   final bool chatMode;
+  final bool mosaicMode;
+  final bool focusShelfOpen;
+  final bool catchUpOn;
+  final bool newsOpen;
   final ValueChanged<String> onSelectTab;
   final ValueChanged<TabEntry> onCloseTab;
   final VoidCallback onNewSession;
   final ValueChanged<bool> onSetMode;
+  final VoidCallback onToggleMosaic;
+  final VoidCallback onToggleFocusShelf;
+  final VoidCallback onToggleCatchUp;
+  final VoidCallback onOpenQuickSwitcher;
+  final VoidCallback onOpenSnippets;
+  final VoidCallback? onToggleNews;
+  final VoidCallback? onOpenExtensions;
+  final VoidCallback? onOpenRemote;
+  final VoidCallback? onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
+    final double now = feed?.now ?? (DateTime.now().millisecondsSinceEpoch / 1000);
     final Map<String, SessionSummary> bySession = <String, SessionSummary>{
       for (final SessionSummary s in feed?.sessions ?? const <SessionSummary>[]) s.session: s,
     };
@@ -555,16 +1261,11 @@ class _DesktopTopBar extends StatelessWidget {
                   borderRadius: BorderRadius.circular(7),
                   border: Border.all(color: sidebarOpen ? pal.brand.withValues(alpha: 0.45) : pal.line),
                 ),
-                child: Icon(
-                  Icons.view_sidebar_outlined,
-                  size: 16,
-                  color: sidebarOpen ? pal.brand : pal.dim,
-                ),
+                child: Icon(Icons.view_sidebar_outlined, size: 16, color: sidebarOpen ? pal.brand : pal.dim),
               ),
             ),
           ),
           const SizedBox(width: 10),
-          // Brand wordmark + connection dot
           Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -596,10 +1297,10 @@ class _DesktopTopBar extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Container(width: 1, height: 20, color: pal.line),
           const SizedBox(width: 8),
-          // Top session tabs
+          // Top session tabs with 20px ProjectAvatar + M1 K5/tint styling
           Expanded(
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
@@ -609,7 +1310,7 @@ class _DesktopTopBar extends StatelessWidget {
                 if (i == tabs.length) {
                   return Center(
                     child: Tooltip(
-                      message: 'Nueva sesión',
+                      message: 'Nueva sesión (Ctrl+T)',
                       child: InkWell(
                         key: const ValueKey<String>('desktop-top-new-tab'),
                         onTap: onNewSession,
@@ -632,11 +1333,14 @@ class _DesktopTopBar extends StatelessWidget {
                 final SessionSummary? sum = bySession[tab.session];
                 final FeedMark mark = sum == null ? FeedMark.none : feedMark(sum);
                 final bool active = tab.session == activeSession;
+                final String? workFor =
+                    sum != null && mark == FeedMark.working ? splitWorkFor(sum, savedPanes[tab.session] ?? sum.pane, now) : null;
                 return Center(
                   child: _SessionTabChip(
                     tab: tab,
                     mark: mark,
                     active: active,
+                    workFor: workFor,
                     onTap: () => onSelectTab(tab.session),
                     onClose: tab.closable ? () => onCloseTab(tab) : null,
                   ),
@@ -644,7 +1348,58 @@ class _DesktopTopBar extends StatelessWidget {
               },
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
+          // Wave 1 M5 quick utility triggers + Wave 2 top-bar hooks
+          _TopIconBtn(
+            key: const ValueKey<String>('desktop-top-switcher'),
+            icon: Icons.search_rounded,
+            tooltip: 'Quick Switcher (Ctrl+K)',
+            onTap: onOpenQuickSwitcher,
+          ),
+          _TopIconBtn(
+            key: const ValueKey<String>('desktop-top-snippets'),
+            icon: Icons.code_rounded,
+            tooltip: 'Snippets (Ctrl+Shift+K)',
+            onTap: onOpenSnippets,
+          ),
+          _TopIconBtn(
+            key: const ValueKey<String>('desktop-top-mosaic'),
+            icon: Icons.grid_view_rounded,
+            tooltip: 'Mosaico (Ctrl+G)',
+            active: mosaicMode,
+            onTap: onToggleMosaic,
+          ),
+          _TopIconBtn(
+            key: const ValueKey<String>('desktop-top-focus'),
+            icon: Icons.dock_rounded,
+            tooltip: 'Foco shelf (Ctrl+Shift+M)',
+            active: focusShelfOpen,
+            onTap: onToggleFocusShelf,
+          ),
+          _TopTextBtn(
+            key: const ValueKey<String>('desktop-top-catchup'),
+            label: 'Al día',
+            active: catchUpOn,
+            onTap: onToggleCatchUp,
+          ),
+          const SizedBox(width: 4),
+          _TopTextBtn(
+            key: const ValueKey<String>('desktop-top-news'),
+            label: 'Resúmenes',
+            active: newsOpen,
+            onTap: onToggleNews,
+          ),
+          _TopTextBtn(
+            key: const ValueKey<String>('desktop-top-extensions'),
+            label: 'Extensiones',
+            onTap: onOpenExtensions,
+          ),
+          _TopTextBtn(
+            key: const ValueKey<String>('desktop-top-remote'),
+            label: 'Remoto',
+            onTap: onOpenRemote,
+          ),
+          const SizedBox(width: 6),
           // Chat / Terminal segmented mode switcher
           Container(
             padding: const EdgeInsets.all(2),
@@ -673,114 +1428,242 @@ class _DesktopTopBar extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          // Theme / Palette switcher ("Paletitas")
+          const SizedBox(width: 6),
           const _PaletteSwitcherButton(),
+          const SizedBox(width: 4),
+          _TopIconBtn(
+            key: const ValueKey<String>('desktop-top-settings'),
+            icon: Icons.settings_outlined,
+            tooltip: 'Ajustes (Ctrl+,)',
+            onTap: onOpenSettings,
+          ),
         ],
       ),
     );
   }
 }
 
-class _SessionTabChip extends StatelessWidget {
+class _TopIconBtn extends StatelessWidget {
+  const _TopIconBtn({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    this.active = false,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final bool active;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(7),
+        child: Container(
+          width: 28,
+          height: 28,
+          margin: const EdgeInsets.only(right: 3),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? pal.brand.withValues(alpha: 0.16) : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: active ? pal.brand.withValues(alpha: 0.55) : pal.line.withValues(alpha: 0.65)),
+          ),
+          child: Icon(icon, size: 15, color: active ? pal.brand : pal.dim),
+        ),
+      ),
+    );
+  }
+}
+
+class _TopTextBtn extends StatelessWidget {
+  const _TopTextBtn({
+    super.key,
+    required this.label,
+    this.active = false,
+    this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(7),
+      child: Container(
+        height: 28,
+        margin: const EdgeInsets.only(right: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active ? pal.brand.withValues(alpha: 0.16) : pal.panel,
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: active ? pal.brand : pal.line),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontFamily: Orbita.mono,
+            fontSize: 10.5,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+            color: active ? pal.brand : pal.dim,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SessionTabChip extends StatefulWidget {
   const _SessionTabChip({
     required this.tab,
     required this.mark,
     required this.active,
     required this.onTap,
+    this.workFor,
     this.onClose,
   });
 
   final TabEntry tab;
   final FeedMark mark;
   final bool active;
+  final String? workFor;
   final VoidCallback onTap;
   final VoidCallback? onClose;
 
   @override
+  State<_SessionTabChip> createState() => _SessionTabChipState();
+}
+
+class _SessionTabChipState extends State<_SessionTabChip> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    return InkWell(
-      key: ValueKey<String>('desktop-tab-${tab.session}'),
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(7),
-      child: Container(
-        height: 30,
-        constraints: const BoxConstraints(maxWidth: 190),
-        decoration: BoxDecoration(
-          color: active ? pal.panel2 : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(
-            color: active ? (pal.isContrast ? pal.brand : pal.line) : Colors.transparent,
-            width: pal.isContrast && active ? 1.5 : 1,
-          ),
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 9),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+    final bool waiting = widget.mark == FeedMark.waiting;
+    final bool unread = widget.mark == FeedMark.unread;
+    final Color ink = waiting
+        ? pal.onBrand
+        : widget.active || unread
+            ? pal.text
+            : pal.dim;
+
+    return ProjectIconsBuilder(
+      builder: (BuildContext _, ProjectIcons? icons) {
+        final Color? ptint = resolveProjectTint(widget.tab.session, icons: icons);
+        final Color pc = resolveProjectColor(widget.tab.session, pal, icons: icons);
+
+        return MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: InkWell(
+            key: ValueKey<String>('desktop-tab-${widget.tab.session}'),
+            onTap: widget.onTap,
+            borderRadius: BorderRadius.circular(7),
+            child: Container(
+              height: 30,
+              constraints: const BoxConstraints(maxWidth: 215),
+              decoration: projectTabDecoration(
+                pal: pal,
+                active: widget.active,
+                mark: widget.mark,
+                ptint: ptint,
+              ),
+              child: Stack(
+                alignment: Alignment.center,
                 children: <Widget>[
-                  if (mark == FeedMark.working)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: WorkRing(size: 8, color: pal.working),
-                    )
-                  else if (mark == FeedMark.waiting || mark == FeedMark.unread)
-                    Container(
-                      width: 6,
-                      height: 6,
-                      margin: const EdgeInsets.only(right: 6),
-                      decoration: BoxDecoration(
-                        color: mark == FeedMark.waiting ? pal.waiting : pal.brand,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  Flexible(
-                    child: Text(
-                      tab.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: Orbita.sans,
-                        fontSize: 12,
-                        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                        color: active ? pal.text : pal.dim,
-                      ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 7),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        // 20px rounded square avatar (radius 6px) with calm dimming & stepped halo
+                        ProjectAvatar(
+                          session: widget.tab.session,
+                          label: widget.tab.label,
+                          size: 20,
+                          active: widget.active || waiting,
+                          working: widget.mark == FeedMark.working,
+                          hovered: _hovered,
+                        ),
+                        const SizedBox(width: 6),
+                        if (unread)
+                          Container(
+                            width: 6,
+                            height: 6,
+                            margin: const EdgeInsets.only(right: 5),
+                            decoration: BoxDecoration(color: pal.brand, shape: BoxShape.circle),
+                          ),
+                        Flexible(
+                          child: Text(
+                            widget.tab.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: Orbita.sans,
+                              fontSize: 12,
+                              fontWeight: (widget.active || waiting)
+                                  ? FontWeight.w700
+                                  : unread
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                              color: ink,
+                            ),
+                          ),
+                        ),
+                        if (widget.mark == FeedMark.working) ...<Widget>[
+                          const SizedBox(width: 6),
+                          WorkClock(
+                            color: pc,
+                            ringSize: 8.5,
+                            time: widget.workFor,
+                            stepped: true,
+                          ),
+                        ],
+                        if (widget.onClose != null) ...<Widget>[
+                          const SizedBox(width: 5),
+                          InkWell(
+                            onTap: widget.onClose,
+                            borderRadius: BorderRadius.circular(4),
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(Icons.close_rounded, size: 12, color: waiting ? pal.onBrand : pal.faint),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  if (onClose != null) ...<Widget>[
-                    const SizedBox(width: 5),
-                    InkWell(
-                      onTap: onClose,
-                      borderRadius: BorderRadius.circular(4),
-                      child: Padding(
-                        padding: const EdgeInsets.all(2),
-                        child: Icon(Icons.close_rounded, size: 12, color: pal.faint),
+                  if (widget.active && !waiting)
+                    Positioned(
+                      left: 6,
+                      right: 6,
+                      bottom: 0,
+                      child: Container(
+                        height: 2,
+                        decoration: BoxDecoration(
+                          color: ptint ?? pal.brand,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
                       ),
                     ),
-                  ],
                 ],
               ),
             ),
-            if (active)
-              Positioned(
-                left: 6,
-                right: 6,
-                bottom: 0,
-                child: Container(
-                  height: 2,
-                  decoration: BoxDecoration(
-                    color: pal.brand,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -833,14 +1716,14 @@ class _ModeSegment extends StatelessWidget {
   }
 }
 
-/// Top-bar "Paletitas" theme switcher covering all 8 ComandOS palettes:
-/// Noche, Día Mineral, Cálido, Termius, Bruno, Superglass, Neon, Contraste.
+/// Top-bar "Paletitas" theme switcher covering all 9 built-in palettes + custom user themes.
 class _PaletteSwitcherButton extends StatelessWidget {
   const _PaletteSwitcherButton();
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette current = DesktopPalette.of(context);
+    final List<DesktopPalette> all = DesktopPaletteController.instance.allAvailable;
     return PopupMenuButton<DesktopPalette>(
       key: const ValueKey<String>('desktop-palette-switcher'),
       tooltip: 'Paletas de color (${current.label})',
@@ -853,7 +1736,7 @@ class _PaletteSwitcherButton extends StatelessWidget {
       ),
       onSelected: DesktopPaletteController.instance.select,
       itemBuilder: (BuildContext ctx) => <PopupMenuEntry<DesktopPalette>>[
-        for (final DesktopPalette p in DesktopPalette.all)
+        for (final DesktopPalette p in all)
           PopupMenuItem<DesktopPalette>(
             key: ValueKey<String>('desktop-palette-opt-${p.id}'),
             value: p,
@@ -883,8 +1766,7 @@ class _PaletteSwitcherButton extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (p.id == current.id)
-                  Icon(Icons.check_rounded, size: 15, color: current.brand),
+                if (p.id == current.id) Icon(Icons.check_rounded, size: 15, color: current.brand),
               ],
             ),
           ),

@@ -7,8 +7,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_pty/flutter_pty.dart';
 import 'package:xterm/xterm.dart';
 
+import '../../core/models/session_feed.dart';
 import '../../ui/palettes.dart';
+import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
+import '../chat/pane_rows.dart';
+import '../notifications/pane_guard.dart';
+import 'context_guard_banner.dart';
+import 'desktop_audio.dart';
+import 'pane_header_bar.dart';
 
 /// Minimal interface over a PTY handle so unit tests can drive
 /// [NativeTerminalPane] without spawning `tmux`.
@@ -77,6 +84,12 @@ DesktopPtyHandle _defaultTmuxPtyStarter({
 
 /// 100% pure Flutter/GPU native terminal for desktop Linux/macOS/Windows.
 /// Zero WebView/WebKit — powered by `xterm` + `flutter_pty`.
+///
+/// Supports:
+/// - 5 `VISTA` styles (`Linear`, `Studio`, `Editorial`, `Bloques`, `Zen`)
+/// - Live [DesktopTerminalPrefs] (font, size 8-28, cursor shape, blink, ligatures, padding, opacity)
+/// - Clickable URLs & local file paths + full right-click context menu
+/// - Optional M5 [PaneHeaderBar] and [ContextGuardBanner]
 class NativeTerminalPane extends StatefulWidget {
   const NativeTerminalPane({
     super.key,
@@ -84,6 +97,18 @@ class NativeTerminalPane extends StatefulWidget {
     this.pane,
     this.label,
     this.ptyStarter,
+    this.paneRow,
+    this.guardHealth,
+    this.guardInfo,
+    this.extSummary,
+    this.canCloseSplit = false,
+    this.onSplitHorizontal,
+    this.onSplitVertical,
+    this.onCloseSplit,
+    this.onRenameTab,
+    this.onStartAiHere,
+    this.onOpenExtensions,
+    this.onActionDone,
   });
 
   final String session;
@@ -92,6 +117,20 @@ class NativeTerminalPane extends StatefulWidget {
 
   /// Optional test hook to avoid spawning real tmux processes in unit tests.
   final DesktopPtyStarter? ptyStarter;
+
+  /// Optional M5 pane chrome metadata.
+  final PaneRow? paneRow;
+  final GuardHealth? guardHealth;
+  final PaneGuardInfo? guardInfo;
+  final Map<String, Object?>? extSummary;
+  final bool canCloseSplit;
+  final VoidCallback? onSplitHorizontal;
+  final VoidCallback? onSplitVertical;
+  final VoidCallback? onCloseSplit;
+  final VoidCallback? onRenameTab;
+  final VoidCallback? onStartAiHere;
+  final VoidCallback? onOpenExtensions;
+  final VoidCallback? onActionDone;
 
   @override
   State<NativeTerminalPane> createState() => _NativeTerminalPaneState();
@@ -106,7 +145,9 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   StreamSubscription<Uint8List>? _outSub;
   bool _connected = false;
   String? _statusNote;
-  double _fontSize = 13.5;
+
+  static final RegExp _urlRe = RegExp(r'https?://[^\s<>"\x27\)\]]+');
+  static final RegExp _pathRe = RegExp(r'(?:file://)?(/[A-Za-z0-9._/@+\-]+(?::\d+(?::\d+)?)?)');
 
   @override
   void initState() {
@@ -180,9 +221,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         if (identical(_pty, pty)) {
           setState(() {
             _connected = false;
-            _statusNote = code == 0
-                ? 'Sesión desacoplada (exit 0)'
-                : 'tmux terminó con código $code';
+            _statusNote = code == 0 ? 'Sesión desacoplada (exit 0)' : 'tmux terminó con código $code';
           });
         }
       }));
@@ -236,10 +275,14 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     _focusNode.requestFocus();
   }
 
-  Future<void> _copySelection() async {
+  String _selectedText() {
     final BufferRange? sel = _controller.selection;
-    if (sel == null) return;
-    final String text = _terminal.buffer.getText(sel);
+    if (sel == null) return '';
+    return _terminal.buffer.getText(sel);
+  }
+
+  Future<void> _copySelection() async {
+    final String text = _selectedText();
     if (text.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text));
     _controller.clearSelection();
@@ -254,9 +297,74 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   }
 
   void _adjustFont(double delta) {
-    setState(() {
-      _fontSize = (_fontSize + delta).clamp(10.0, 24.0);
-    });
+    final DesktopTerminalPrefs cur = DesktopPaletteController.instance.terminalPrefs.value;
+    DesktopPaletteController.instance.setTerminalPrefs(cur.copyWith(fontSize: (cur.fontSize + delta).clamp(8.0, 28.0)));
+  }
+
+  void _resetFont() {
+    final DesktopTerminalPrefs cur = DesktopPaletteController.instance.terminalPrefs.value;
+    DesktopPaletteController.instance.setTerminalPrefs(cur.copyWith(fontSize: 13.5));
+  }
+
+  Future<void> _showContextMenu(TapDownDetails details) async {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final String sel = _selectedText().trim();
+    final String? detectedUrl = _urlRe.firstMatch(sel)?.group(0);
+    final String? detectedPath = detectedUrl == null ? _pathRe.firstMatch(sel)?.group(1) : null;
+    final Offset pos = details.globalPosition;
+
+    final String? action = await showMenu<String>(
+      context: context,
+      color: pal.panel2,
+      position: RelativeRect.fromLTRB(pos.dx, pos.dy, pos.dx + 1, pos.dy + 1),
+      items: <PopupMenuEntry<String>>[
+        if (sel.isNotEmpty)
+          const PopupMenuItem<String>(value: 'copy', child: Text('Copiar selección (Ctrl+Shift+C)')),
+        const PopupMenuItem<String>(value: 'paste', child: Text('Pegar (Ctrl+Shift+V)')),
+        if (detectedUrl != null) ...<PopupMenuEntry<String>>[
+          const PopupMenuDivider(),
+          const PopupMenuItem<String>(value: 'open_url', child: Text('Abrir enlace en navegador')),
+          const PopupMenuItem<String>(value: 'copy_link', child: Text('Copiar enlace')),
+        ],
+        if (detectedPath != null) ...<PopupMenuEntry<String>>[
+          const PopupMenuDivider(),
+          const PopupMenuItem<String>(value: 'open_path', child: Text('Abrir en Archivos')),
+          const PopupMenuItem<String>(value: 'copy_path', child: Text('Copiar ruta')),
+        ],
+        const PopupMenuDivider(),
+        if (widget.onSplitHorizontal != null)
+          const PopupMenuItem<String>(value: 'split_h', child: Text('Dividir horizontal')),
+        if (widget.onSplitVertical != null)
+          const PopupMenuItem<String>(value: 'split_v', child: Text('Dividir vertical')),
+        if (widget.onRenameTab != null)
+          const PopupMenuItem<String>(value: 'rename', child: Text('Renombrar pestaña')),
+        if (widget.onCloseSplit != null)
+          const PopupMenuItem<String>(value: 'close', child: Text('Cerrar pane / pestaña')),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'copy':
+        await _copySelection();
+      case 'paste':
+        await _pasteClipboard();
+      case 'open_url':
+        if (detectedUrl != null) await DesktopAudio.openExternal(detectedUrl);
+      case 'copy_link':
+        if (detectedUrl != null) await Clipboard.setData(ClipboardData(text: detectedUrl));
+      case 'open_path':
+        if (detectedPath != null) await DesktopAudio.openExternal(detectedPath);
+      case 'copy_path':
+        if (detectedPath != null) await Clipboard.setData(ClipboardData(text: detectedPath));
+      case 'split_h':
+        widget.onSplitHorizontal?.call();
+      case 'split_v':
+        widget.onSplitVertical?.call();
+      case 'rename':
+        widget.onRenameTab?.call();
+      case 'close':
+        widget.onCloseSplit?.call();
+    }
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -272,19 +380,17 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       return KeyEventResult.handled;
     }
     if (ctrl &&
-        (event.logicalKey == LogicalKeyboardKey.equal ||
-            event.logicalKey == LogicalKeyboardKey.numpadAdd)) {
+        (event.logicalKey == LogicalKeyboardKey.equal || event.logicalKey == LogicalKeyboardKey.numpadAdd)) {
       _adjustFont(1.0);
       return KeyEventResult.handled;
     }
     if (ctrl &&
-        (event.logicalKey == LogicalKeyboardKey.minus ||
-            event.logicalKey == LogicalKeyboardKey.numpadSubtract)) {
+        (event.logicalKey == LogicalKeyboardKey.minus || event.logicalKey == LogicalKeyboardKey.numpadSubtract)) {
       _adjustFont(-1.0);
       return KeyEventResult.handled;
     }
     if (ctrl && event.logicalKey == LogicalKeyboardKey.digit0) {
-      setState(() => _fontSize = 13.5);
+      _resetFont();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -295,91 +401,144 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     final DesktopPalette pal = DesktopPalette.of(context);
     final TerminalTheme termTheme = pal.toTerminalTheme();
 
-    return ColoredBox(
-      key: ValueKey<String>('native-terminal-${widget.session}'),
-      color: termTheme.background,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _TerminalTopStrip(
-            session: widget.session,
-            label: widget.label ?? widget.session,
-            pane: widget.pane,
-            connected: _connected,
-            fontSize: _fontSize,
-            onKey: _sendRaw,
-            onCopy: () => unawaited(_copySelection()),
-            onPaste: () => unawaited(_pasteClipboard()),
-            onZoomIn: () => _adjustFont(1.0),
-            onZoomOut: () => _adjustFont(-1.0),
-            onReconnect: _connect,
-          ),
-          if (_statusNote != null && !_connected)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: BoxDecoration(
-                color: pal.waiting.withValues(alpha: 0.12),
-                border: Border(bottom: BorderSide(color: pal.line)),
-              ),
-              child: Row(
-                children: <Widget>[
-                  Icon(Icons.terminal_rounded, size: 14, color: pal.waiting),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _statusNote!,
-                      style: TextStyle(
-                        fontFamily: Orbita.mono,
-                        fontSize: 11.5,
-                        color: pal.text,
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[
+        DesktopPaletteController.instance.terminalPrefs,
+        StylePrefs.instance.terminalStyle,
+      ]),
+      builder: (BuildContext context, Widget? _) {
+        final DesktopTerminalPrefs prefs = DesktopPaletteController.instance.terminalPrefs.value;
+        final TerminalVisualStyle vista = StylePrefs.instance.terminalStyle.value;
+        final TerminalCursorType cursorType = switch (prefs.cursorStyle) {
+          DesktopCursorStyle.block => TerminalCursorType.block,
+          DesktopCursorStyle.ibeam => TerminalCursorType.verticalBar,
+          DesktopCursorStyle.underline => TerminalCursorType.underline,
+        };
+
+        final Widget terminalSurface = Container(
+          padding: vista.padding,
+          color: pal.bg,
+          child: Container(
+            padding: EdgeInsets.all(prefs.padding),
+            decoration: BoxDecoration(
+              color: termTheme.background.withValues(alpha: prefs.opacity),
+              borderRadius: BorderRadius.circular(vista.radius),
+              border: vista.border == Colors.transparent
+                  ? null
+                  : Border(
+                      top: BorderSide(color: pal.line),
+                      right: BorderSide(color: pal.line),
+                      bottom: BorderSide(color: pal.line),
+                      left: BorderSide(
+                        color: vista.leftAccent > 0 ? pal.brand : pal.line,
+                        width: vista.leftAccent > 0 ? vista.leftAccent : 1,
                       ),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: _connect,
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(0, 28),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      foregroundColor: pal.brand,
-                    ),
-                    child: const Text(
-                      'Reconectar',
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5),
-                    ),
-                  ),
+            ),
+            child: TerminalView(
+              _terminal,
+              controller: _controller,
+              focusNode: _focusNode,
+              autofocus: true,
+              theme: termTheme,
+              cursorType: cursorType,
+              hardwareKeyboardOnly: true,
+              keyboardAppearance: pal.brightness,
+              textStyle: TerminalStyle(
+                fontFamily: prefs.fontFamily,
+                fontSize: prefs.fontSize,
+                height: vista.lineHeight,
+                fontFamilyFallback: const <String>[
+                  'JetBrainsMono Nerd Font Mono',
+                  'JetBrains Mono',
+                  'Ubuntu Mono',
+                  'DejaVu Sans Mono',
+                  'monospace',
                 ],
               ),
-            ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-              child: TerminalView(
-                _terminal,
-                controller: _controller,
-                focusNode: _focusNode,
-                autofocus: true,
-                theme: termTheme,
-                hardwareKeyboardOnly: true,
-                keyboardAppearance: pal.brightness,
-                textStyle: TerminalStyle(
-                  fontFamily: Orbita.mono,
-                  fontSize: _fontSize,
-                  height: 1.32,
-                  fontFamilyFallback: const <String>[
-                    'JetBrainsMono Nerd Font Mono',
-                    'JetBrains Mono',
-                    'Ubuntu Mono',
-                    'DejaVu Sans Mono',
-                    'monospace',
-                  ],
-                ),
-                onKeyEvent: _handleKeyEvent,
-                onSecondaryTapDown: (_, _) => unawaited(_pasteClipboard()),
-              ),
+              onKeyEvent: _handleKeyEvent,
+              onSecondaryTapDown: (TapDownDetails d, _) => unawaited(_showContextMenu(d)),
             ),
           ),
-        ],
-      ),
+        );
+
+        final Widget guardedBody = widget.guardInfo != null
+            ? ContextGuardBanner(
+                info: widget.guardInfo,
+                onActionDone: widget.onActionDone,
+                child: terminalSurface,
+              )
+            : terminalSurface;
+
+        return ColoredBox(
+          key: ValueKey<String>('native-terminal-${widget.session}'),
+          color: termTheme.background,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (widget.paneRow != null)
+                PaneHeaderBar(
+                  session: widget.session,
+                  row: widget.paneRow!,
+                  guardHealth: widget.guardHealth ?? widget.paneRow!.guardHealth,
+                  extSummary: widget.extSummary,
+                  canCloseSplit: widget.canCloseSplit,
+                  onSplitHorizontal: widget.onSplitHorizontal,
+                  onSplitVertical: widget.onSplitVertical,
+                  onCloseSplit: widget.onCloseSplit,
+                  onStartAiHere: widget.onStartAiHere,
+                  onOpenExtensions: widget.onOpenExtensions,
+                  onActionDone: widget.onActionDone,
+                ),
+              _TerminalTopStrip(
+                session: widget.session,
+                label: widget.label ?? widget.session,
+                pane: widget.pane,
+                connected: _connected,
+                fontSize: prefs.fontSize,
+                vista: vista,
+                onVista: StylePrefs.instance.setTerminalStyle,
+                onKey: _sendRaw,
+                onCopy: () => unawaited(_copySelection()),
+                onPaste: () => unawaited(_pasteClipboard()),
+                onZoomIn: () => _adjustFont(1.0),
+                onZoomOut: () => _adjustFont(-1.0),
+                onReconnect: _connect,
+              ),
+              if (_statusNote != null && !_connected)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: pal.waiting.withValues(alpha: 0.12),
+                    border: Border(bottom: BorderSide(color: pal.line)),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Icon(Icons.terminal_rounded, size: 14, color: pal.waiting),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _statusNote!,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.text),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _connect,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 28),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          foregroundColor: pal.brand,
+                        ),
+                        child: const Text('Reconectar', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                ),
+              Expanded(child: guardedBody),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -391,6 +550,8 @@ class _TerminalTopStrip extends StatelessWidget {
     this.pane,
     required this.connected,
     required this.fontSize,
+    required this.vista,
+    required this.onVista,
     required this.onKey,
     required this.onCopy,
     required this.onPaste,
@@ -404,6 +565,8 @@ class _TerminalTopStrip extends StatelessWidget {
   final String? pane;
   final bool connected;
   final double fontSize;
+  final TerminalVisualStyle vista;
+  final ValueChanged<TerminalVisualStyle> onVista;
   final ValueChanged<String> onKey;
   final VoidCallback onCopy;
   final VoidCallback onPaste;
@@ -415,7 +578,7 @@ class _TerminalTopStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     return Container(
-      height: 34,
+      height: 32,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: pal.panel,
@@ -434,12 +597,7 @@ class _TerminalTopStrip extends StatelessWidget {
           const SizedBox(width: 7),
           Text(
             'PTY · $session',
-            style: TextStyle(
-              fontFamily: Orbita.mono,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: pal.dim,
-            ),
+            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: pal.dim),
           ),
           if (pane != null && pane!.isNotEmpty) ...<Widget>[
             const SizedBox(width: 6),
@@ -450,13 +608,10 @@ class _TerminalTopStrip extends StatelessWidget {
                 borderRadius: BorderRadius.circular(4),
                 border: Border.all(color: pal.line),
               ),
-              child: Text(
-                pane!,
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
-              ),
+              child: Text(pane!, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
             ),
           ],
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -469,6 +624,48 @@ class _TerminalTopStrip extends StatelessWidget {
                   _MiniKey(label: '↓', onTap: () => onKey('\x1b[B')),
                   _MiniKey(label: '↵', onTap: () => onKey('\r')),
                 ],
+              ),
+            ),
+          ),
+          // 5 VISTA styles dropdown (Linear, Studio, Editorial, Bloques, Zen)
+          PopupMenuButton<TerminalVisualStyle>(
+            key: const ValueKey<String>('desktop-term-vista'),
+            tooltip: 'Estilo VISTA (${vista.label})',
+            color: pal.panel2,
+            onSelected: onVista,
+            itemBuilder: (BuildContext _) => <PopupMenuEntry<TerminalVisualStyle>>[
+              for (final TerminalVisualStyle s in TerminalVisualStyle.values)
+                PopupMenuItem<TerminalVisualStyle>(
+                  value: s,
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          s.label,
+                          style: TextStyle(
+                            fontFamily: Orbita.mono,
+                            fontSize: 12,
+                            fontWeight: s == vista ? FontWeight.w700 : FontWeight.w500,
+                            color: s == vista ? pal.brand : pal.text,
+                          ),
+                        ),
+                      ),
+                      if (s == vista) Icon(Icons.check_rounded, size: 14, color: pal.brand),
+                    ],
+                  ),
+                ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              margin: const EdgeInsets.only(right: 6),
+              decoration: BoxDecoration(
+                color: pal.panel2,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: pal.line),
+              ),
+              child: Text(
+                'VISTA: ${vista.label}',
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: pal.dim),
               ),
             ),
           ),
@@ -505,16 +702,13 @@ class _MiniKey extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(5),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
           decoration: BoxDecoration(
             color: pal.panel2,
             borderRadius: BorderRadius.circular(5),
             border: Border.all(color: pal.line),
           ),
-          child: Text(
-            label,
-            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
-          ),
+          child: Text(label, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
         ),
       ),
     );
@@ -537,7 +731,7 @@ class _IconAction extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(5),
         child: Padding(
-          padding: const EdgeInsets.all(5),
+          padding: const EdgeInsets.all(4),
           child: Icon(icon, size: 14, color: pal.dim),
         ),
       ),

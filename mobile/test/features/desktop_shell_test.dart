@@ -82,11 +82,11 @@ void main() {
     }
   });
 
-  test('DesktopPalette includes all 8 palettes with valid Material & xterm themes', () {
-    expect(DesktopPalette.all.length, 8);
+  test('DesktopPalette includes all 9 palettes (including Ubuntu) with valid Material, xterm & WCAG helpers', () {
+    expect(DesktopPalette.all.length, 9);
     expect(
       DesktopPalette.all.map((DesktopPalette p) => p.id).toList(),
-      <String>['noche', 'dia', 'calido', 'termius', 'bruno', 'superglass', 'neon', 'contraste'],
+      <String>['noche', 'dia', 'calido', 'termius', 'bruno', 'superglass', 'neon', 'contraste', 'ubuntu'],
     );
     for (final DesktopPalette p in DesktopPalette.all) {
       final ThemeData theme = p.toThemeData();
@@ -94,7 +94,12 @@ void main() {
       expect(theme.brightness, p.brightness);
       final termTheme = p.toTerminalTheme();
       expect(termTheme.cursor, p.brand);
+      expect(wcagContrastRatio(p.text, p.bg), greaterThanOrEqualTo(4.5));
     }
+    expect(wcagBadge(7.5), 'AAA');
+    expect(wcagBadge(4.6), 'AA');
+    expect(wcagBadge(3.2), 'AA Grande');
+    expect(wcagBadge(1.8), 'Bajo');
   });
 
   group('DesktopShell widget', () {
