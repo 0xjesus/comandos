@@ -860,23 +860,6 @@ List<InlineSpan> inlineSpans(
     ));
   }
 
-  void addFileLink(String label, FileRef f) {
-    final TapGestureRecognizer rec = TapGestureRecognizer()..onTap = () => markdownFileTap(f.copyTarget);
-    disposables?.add(rec);
-    spans.add(TextSpan(
-      text: label,
-      recognizer: rec,
-      style: base.copyWith(
-        fontFamily: Orbita.mono,
-        fontSize: (base.fontSize ?? 14) * 0.9,
-        color: ink.fileLink,
-        decoration: TextDecoration.underline,
-        decorationStyle: TextDecorationStyle.dotted,
-        decorationColor: ink.fileLink,
-      ),
-    ));
-  }
-
   for (final RegExpMatch m in _inline.allMatches(text)) {
     if (m.start > at) spans.add(TextSpan(text: text.substring(at, m.start)));
     if (m.group(1) != null) {
@@ -899,18 +882,12 @@ List<InlineSpan> inlineSpans(
       final String label = m.group(10)!.isEmpty ? m.group(11)! : m.group(10)!;
       final String target = m.group(11)!;
       final String? href = safeHref(target);
-      final FileRef? fref = href == null ? parseFileRef(target) : null;
       if (img && href != null && mediaOf(href) != null) {
         // Rendered by `_withMedia` below.
       } else if (href != null) {
         addWebLink(label, href);
-      } else if (fref != null) {
-        addFileLink(label, fref);
       } else {
-        spans.add(TextSpan(
-          text: label,
-          style: base.copyWith(decoration: TextDecoration.underline, decorationStyle: TextDecorationStyle.dotted),
-        ));
+        spans.add(TextSpan(text: label));
       }
     } else if (m.group(12) != null) {
       spans.add(TextSpan(
@@ -934,15 +911,8 @@ List<InlineSpan> inlineSpans(
       }
       if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
     } else if (m.group(15) != null || m.group(16) != null) {
-      final String raw = (m.group(15) ?? m.group(16))!;
-      final (String tok, String tail) = _trimUrl(raw);
-      final FileRef? f = parseFileRef(tok);
-      if (f != null) {
-        addFileLink(tok, f);
-      } else {
-        spans.add(TextSpan(text: tok));
-      }
-      if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
+      // On mobile APK, local file/folder paths stay plain text (only web links are clickable).
+      spans.add(TextSpan(text: (m.group(15) ?? m.group(16))!));
     }
     at = m.end;
   }

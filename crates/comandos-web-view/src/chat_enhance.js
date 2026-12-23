@@ -498,38 +498,11 @@
     var path = link.getAttribute("data-file-path") || "";
     var line = link.getAttribute("data-file-line") || "";
     if (!path) return;
+    // Local file/folder links are only interactive in the desktop GTK app (Files/Copy submenu).
+    // On Web, only web links (http/https/mailto) are interactive.
     if (typeof window.__cvOpenFileCallback === "function") {
-      window.__cvOpenFileCallback(path, line);
-      return;
+      window.__cvOpenFileCallback(path, line, link);
     }
-    var copyStr = line ? path + ":" + line : path;
-    var req =
-      typeof window.api === "function"
-        ? window.api("/chat/open-file", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path: path, line: line }),
-          })
-        : fetch("/chat/open-file", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path: path, line: line }),
-          }).then(function (r) {
-            return r.json();
-          });
-    Promise.resolve(req)
-      .then(function (res) {
-        if (!res || !res.ok) {
-          return writePlain(copyStr).then(function () {
-            if (typeof window.toast === "function") window.toast("Ruta copiada: " + copyStr);
-          });
-        }
-      })
-      .catch(function () {
-        writePlain(copyStr).then(function () {
-          if (typeof window.toast === "function") window.toast("Ruta copiada: " + copyStr);
-        });
-      });
   }
 
   function makeButtons(renderedTitle, mdTitle) {

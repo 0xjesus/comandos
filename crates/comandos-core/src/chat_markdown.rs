@@ -173,10 +173,10 @@ fn parse_file_ref(raw: &str) -> Option<FileRef> {
     }
     let (path, line) = split_path_and_line(raw);
     let is_abs = path.starts_with('/') && path.len() > 2 && path.matches('/').count() >= 2;
-    let is_home = path.starts_with("~/") && path.len() > 3;
+    let is_home = path.starts_with("~/") && path.len() > 2;
     let is_rel = (path.starts_with("./") || path.contains('/'))
         && !path.starts_with("//")
-        && (has_file_extension(path) || !line.is_empty());
+        && (has_file_extension(path) || !line.is_empty() || looks_like_dir_path(path));
     let is_simple_line = !line.is_empty() && has_file_extension(path);
     if !(is_abs || is_home || is_rel || is_simple_line) {
         return None;
@@ -195,6 +195,36 @@ fn parse_file_ref(raw: &str) -> Option<FileRef> {
         line,
         copy_target,
     })
+}
+
+fn looks_like_dir_path(path: &str) -> bool {
+    if path.len() < 3 || path.starts_with("//") {
+        return false;
+    }
+    if path.starts_with("~/") || path.starts_with("./") {
+        return path.len() > 2;
+    }
+    if path.ends_with('/') && path.matches('/').count() >= 2 {
+        return true;
+    }
+    const ROOTS: &[&str] = &[
+        "/home/",
+        "/Users/",
+        "/tmp/",
+        "/var/",
+        "/etc/",
+        "/opt/",
+        "/usr/",
+        "/srv/",
+        "/mnt/",
+        "/media/",
+        "/run/",
+        "/root/",
+        "/Volumes/",
+    ];
+    ROOTS
+        .iter()
+        .any(|r| path.starts_with(r) && path.len() > r.len())
 }
 
 fn is_local_image_path(path: &str) -> bool {
@@ -275,13 +305,15 @@ fn bare_tokens(text: &str) -> Vec<(usize, usize, BareKind)> {
             let end = trim_trailing_punct(rest, end_raw);
             let cand = &rest[..end];
             let (p, l) = split_path_and_line(cand);
-            if (has_file_extension(p) || !l.is_empty()) && parse_file_ref(cand).is_some() {
+            if (has_file_extension(p) || !l.is_empty() || looks_like_dir_path(p))
+                && parse_file_ref(cand).is_some()
+            {
                 found.push((i, i + end, BareKind::File));
                 i += end;
                 continue;
             }
         }
-        // Relative `dir/file.ext:123` (must have a line number to avoid false positives in prose).
+        // Relative `dir/file.ext:123` or explicit trailing-slash folder `crates/comandos-app/src/`
         if boundary && rest.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric()) {
             let end_raw = rest
                 .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | ')'))
@@ -295,6 +327,14 @@ fn bare_tokens(text: &str) -> Vec<(usize, usize, BareKind)> {
                     i += end;
                     continue;
                 }
+            } else if cand.ends_with('/')
+                && cand.matches('/').count() >= 2
+                && !cand.contains("://")
+                && parse_file_ref(cand).is_some()
+            {
+                found.push((i, i + end, BareKind::File));
+                i += end;
+                continue;
             }
         }
         let step = rest.chars().next().map_or(1, char::len_utf8);
@@ -1797,6 +1837,13 @@ mod tests {
         assert!(file.contains("data-file-path=\"/tmp/notas.md\""), "{file}");
         assert!(!file.contains("cv-link-copy"), "{file}");
         assert!(!file.contains("<button"), "{file}");
+
+        let dirs = to_html("Revisa /home/user/Desktop/INE, ~/codebase/app y crates/comandos-app/src/ (no /api/health ni Web/GTK/APK)");
+        assert!(dirs.contains("data-file-path=\"/home/user/Desktop/INE\""), "{dirs}");
+        assert!(dirs.contains("data-file-path=\"~/codebase/app\""), "{dirs}");
+        assert!(dirs.contains("data-file-path=\"crates/comandos-app/src/\""), "{dirs}");
+        assert!(!dirs.contains("data-file-path=\"/api/health\""), "{dirs}");
+        assert!(!dirs.contains("data-file-path=\"Web/GTK/APK\""), "{dirs}");
     }
 
     #[test]

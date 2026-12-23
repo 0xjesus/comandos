@@ -217,27 +217,105 @@ fn copy_to_clipboard(plain: &str, html: Option<&str>) {
     clipboard.store();
 }
 
-fn open_local_file(raw: &str) {
+fn percent_decode_path(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Opens a referenced local file or folder in Linux Files (`nautilus`):
+/// - Directory -> opens the folder directly in `nautilus`
+/// - File -> opens `nautilus --select <file>` (reveals and selects it in Files)
+/// - Missing path -> opens the nearest existing parent directory in Files
+fn open_local_file(raw: &str, base_dir: Option<&std::path::Path>) {
     let raw = raw.trim();
     if raw.is_empty() || raw.contains('\0') {
         return;
     }
-    let path = if let Some(rest) = raw.strip_prefix("file://") {
-        std::path::PathBuf::from(rest.strip_prefix("localhost").unwrap_or(rest))
-    } else if let Some(rest) = raw.strip_prefix("~/") {
+    let decoded = if let Some(rest) = raw.strip_prefix("file://") {
+        percent_decode_path(rest.strip_prefix("localhost").unwrap_or(rest))
+    } else {
+        raw.to_owned()
+    };
+    let mut path = if let Some(rest) = decoded.strip_prefix("~/") {
         std::env::var_os("HOME")
             .map(|h| std::path::PathBuf::from(h).join(rest))
-            .unwrap_or_else(|| std::path::PathBuf::from(raw))
+            .unwrap_or_else(|| std::path::PathBuf::from(&decoded))
+    } else if decoded == "~" {
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(&decoded))
     } else {
-        std::path::PathBuf::from(raw)
+        std::path::PathBuf::from(&decoded)
     };
-    if let Ok(canon) = std::fs::canonicalize(&path) {
-        let _ = std::process::Command::new("xdg-open")
-            .arg(&canon)
+    if !path.is_absolute() {
+        if let Some(root) = base_dir {
+            let joined = root.join(&path);
+            if joined.exists() {
+                path = joined;
+            }
+        }
+        if !path.is_absolute()
+            && let Ok(cwd) = std::env::current_dir()
+        {
+            path = cwd.join(&path);
+        }
+    }
+    let target = match std::fs::canonicalize(&path) {
+        Ok(canon) => canon,
+        Err(_) => {
+            // Walk up to nearest existing parent folder so Files still opens cleanly.
+            let mut cur = path.as_path();
+            let mut found = None;
+            while let Some(parent) = cur.parent() {
+                if parent.exists() {
+                    found = std::fs::canonicalize(parent).ok();
+                    break;
+                }
+                cur = parent;
+            }
+            let Some(p) = found else { return };
+            p
+        }
+    };
+
+    let spawn = |bin: &str, args: &[&std::ffi::OsStr]| -> bool {
+        std::process::Command::new(bin)
+            .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .spawn()
+            .is_ok()
+    };
+
+    if target.is_dir() {
+        if !spawn("nautilus", &[target.as_os_str()])
+            && !spawn("gio", &[std::ffi::OsStr::new("open"), target.as_os_str()])
+        {
+            let _ = spawn("xdg-open", &[target.as_os_str()]);
+        }
+    } else if !spawn("nautilus", &[std::ffi::OsStr::new("--select"), target.as_os_str()]) {
+        let dir = target.parent().unwrap_or(target.as_path());
+        if !spawn("nautilus", &[dir.as_os_str()]) {
+            let _ = spawn("xdg-open", &[dir.as_os_str()]);
+        }
     }
 }
 
@@ -245,7 +323,7 @@ fn open_url(url: &str) {
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
         let _ = gtk::show_uri_on_window(None::<&gtk::Window>, url, gtk::current_event_time());
     } else if url.starts_with("file://") || url.starts_with('/') || url.starts_with("~/") {
-        open_local_file(url);
+        open_local_file(url, None);
     }
 }
 
@@ -531,7 +609,10 @@ impl App {
                 }
             }
             "open" => open_url(message["url"].as_str().unwrap_or("")),
-            "open-file" => open_local_file(message["path"].as_str().unwrap_or("")),
+            "open-file" => open_local_file(
+                message["path"].as_str().unwrap_or(""),
+                self.cfg.repo_root(),
+            ),
             "attach" => self.chat_attach(),
             // Dictation: the server transcribes the page's recording with Whisper.
             "stt" => {

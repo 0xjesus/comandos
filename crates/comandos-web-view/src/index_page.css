@@ -2007,9 +2007,8 @@ body.app.chat-on #term-area.on~#cv-head{display:flex}
 #chat-view .cv-list-blk > :is(ul,ol){margin:0;padding:10px 14px 10px 30px}
 /* Task list completed items: strikethrough + dimmed */
 #chat-view .cv-body li.cv-task-done,#chat-view .cv-body li:has(>input.cv-cb-done),#chat-view .cv-body li:has(>p:first-child>input.cv-cb-done){color:var(--dim);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--dim) 65%,transparent)}
-/* Inline Web & File Links (clean clickable anchors like tmux) */
-#chat-view .cv-file-link{font-family:var(--mono);font-size:.88em;color:color-mix(in srgb,var(--working) 82%,var(--text));text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px;cursor:pointer}
-#chat-view .cv-file-link:hover{color:var(--brand);text-decoration-style:solid}
+/* On Web, only web links (http/https/mailto) are clickable; local file/folder paths stay plain text */
+#chat-view .cv-file-link{color:inherit;text-decoration:none;cursor:text;pointer-events:none}
 #chat-view .cv-img-ico{vertical-align:-2px;margin-right:4px;opacity:.75}
 /* LaTeX Math blocks */
 #chat-view .cv-math-block{padding:10px 14px;border-radius:9px;background:color-mix(in srgb,var(--panel) 65%,transparent);border:1px solid var(--line);overflow-x:auto;text-align:center}

@@ -63,6 +63,15 @@ button{font:inherit;color:inherit}
 .cv-body a{color:var(--brand);text-underline-offset:3px;overflow-wrap:anywhere;cursor:pointer}
 .cv-file-link{font-family:var(--mono);font-size:.88em;color:color-mix(in srgb,var(--working) 82%,var(--text));text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px;cursor:pointer}
 .cv-file-link:hover{color:var(--brand);text-decoration-style:solid}
+.cv-file-menu{position:fixed;z-index:95;min-width:196px;padding:5px;border-radius:11px;background:var(--panel2);border:1px solid var(--line2);box-shadow:0 12px 32px rgba(0,0,0,.55);display:none;flex-direction:column;gap:2px}
+.cv-file-menu.open{display:flex}
+.cv-file-menu-path{padding:4px 8px 6px;margin-bottom:2px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--dim);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv-file-menu button{display:flex;align-items:center;gap:8px;width:100%;padding:7px 9px;border:0;border-radius:7px;background:transparent;color:var(--text);font:600 12.5px var(--sans);text-align:left;cursor:pointer}
+.cv-file-menu button:hover{background:color-mix(in srgb,var(--brand) 18%,transparent);color:#fff}
+.cv-file-menu svg{width:14px;height:14px;flex:none;color:var(--dim)}
+.cv-file-menu button:hover svg{color:var(--brand)}
+.cv-file-toast{position:fixed;left:50%;bottom:88px;transform:translateX(-50%);z-index:96;padding:6px 12px;border-radius:999px;background:var(--panel2);border:1px solid var(--brand);color:var(--text);font:600 12px var(--sans);box-shadow:0 8px 24px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .15s ease}
+.cv-file-toast.show{opacity:1}
 .cv-img-ico{vertical-align:-2px;margin-right:4px;opacity:.75}
 /* 5 GFM Callouts with distinct colors & inline SVG */
 .cv-body .cv-alert{position:relative;padding:12px 132px 12px 16px;border-radius:10px;border:1px solid var(--line);border-left-width:4px;font-style:normal;font-family:var(--sans);font-size:15px;color:var(--text)}
@@ -440,12 +449,68 @@ html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln::before{counter-incre
     if (b) applyMdStyle(b.dataset.mdPick, true);
   });
 
-  // Unified chat_enhance.js hooks: route clipboard & local file opens to native GTK bridge.
+  // Unified chat_enhance.js hooks: route clipboard to native GTK bridge and show
+  // a compact 2-option submenu on local file/folder links (Open in Files / Copy path).
   window.__cvCopyCallback = (payload) => {
     post({ type: "copy", mode: payload.mode || "rendered", plain: payload.plain || "", html: payload.html || undefined });
   };
-  window.__cvOpenFileCallback = (path, line) => {
-    post({ type: "open-file", path: path || "", line: line || "" });
+  const fileMenu = document.createElement("div");
+  fileMenu.className = "cv-file-menu";
+  fileMenu.innerHTML =
+    '<div class="cv-file-menu-path" id="cv-fm-path"></div>' +
+    '<button type="button" data-fm="files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>Abrir en Archivos (Files)</span></button>' +
+    '<button type="button" data-fm="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copiar ruta</span></button>';
+  document.body.appendChild(fileMenu);
+  const fileToast = document.createElement("div");
+  fileToast.className = "cv-file-toast";
+  document.body.appendChild(fileToast);
+  let fileMenuTarget = null;
+  let fileToastTimer = 0;
+  function showFileToast(msg) {
+    fileToast.textContent = msg;
+    fileToast.classList.add("show");
+    clearTimeout(fileToastTimer);
+    fileToastTimer = setTimeout(() => fileToast.classList.remove("show"), 1600);
+  }
+  function closeFileMenu() {
+    fileMenu.classList.remove("open");
+    fileMenuTarget = null;
+  }
+  fileMenu.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-fm]");
+    if (!btn || !fileMenuTarget) return;
+    const { path, copy } = fileMenuTarget;
+    const act = btn.dataset.fm;
+    closeFileMenu();
+    if (act === "files") {
+      post({ type: "open-file", path });
+    } else if (act === "copy") {
+      post({ type: "copy", mode: "rendered", plain: copy });
+      showFileToast("Ruta copiada");
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (fileMenu.classList.contains("open") && !e.target.closest(".cv-file-menu") && !e.target.closest("a.cv-file-link")) {
+      closeFileMenu();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && fileMenu.classList.contains("open")) closeFileMenu();
+  });
+  list.addEventListener("scroll", closeFileMenu, { passive: true });
+  window.__cvOpenFileCallback = (path, line, anchor) => {
+    if (!path) return;
+    const copy = line ? path + ":" + line : path;
+    fileMenuTarget = { path, line: line || "", copy };
+    fileMenu.querySelector("#cv-fm-path").textContent = copy;
+    fileMenu.classList.add("open");
+    const rect = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: 24, bottom: 80, top: 80 };
+    const mw = fileMenu.offsetWidth || 210;
+    const mh = fileMenu.offsetHeight || 104;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - mw - 8));
+    const top = rect.bottom + mh + 10 <= window.innerHeight ? rect.bottom + 6 : Math.max(8, rect.top - mh - 6);
+    fileMenu.style.left = left + "px";
+    fileMenu.style.top = top + "px";
   };
 
   function toolNode(lines) {
