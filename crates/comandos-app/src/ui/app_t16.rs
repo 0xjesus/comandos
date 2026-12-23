@@ -1072,6 +1072,36 @@ impl App {
             move || {
                 let cancelled = || closed.load(Ordering::Acquire) || cancel.load(Ordering::Acquire);
                 let url = ui::menu::complete_link(&tmux, tty.as_deref(), point, &url, cancelled);
+                if intent == OpenIntent::Reveal {
+                    let cwd = if ui::menu::relative_file_reference(&url) {
+                        let context =
+                            ui::menu::capture_click(&tmux, tty.as_deref(), point, cancelled)?;
+                        let pane = context
+                            .pane
+                            .as_deref()
+                            .ok_or("No se encuentra el panel del archivo")?;
+                        let out = tmux
+                            .read(&["display-message", "-p", "-t", pane, "#{pane_current_path}"])
+                            .map_err(|e| format!("{e:?}"))?;
+                        if !out.ok()
+                            || !ui::menu::context_current(
+                                &tmux,
+                                &context,
+                                tty.as_deref(),
+                                cancelled,
+                            )
+                        {
+                            return Err("El panel del archivo cambió".into());
+                        }
+                        Some(std::path::PathBuf::from(out.stdout.trim_end_matches(['\r', '\n'])))
+                    } else {
+                        None
+                    };
+                    if cancelled() {
+                        return Err("Apertura cancelada".into());
+                    }
+                    return ui::menu::open_in_files(&url, cwd.as_deref());
+                }
                 let plan = if ui::menu::relative_file_reference(&url) {
                     let context = ui::menu::capture_click(&tmux, tty.as_deref(), point, cancelled)?;
                     let pane = context
@@ -1187,7 +1217,7 @@ impl App {
             .and_then(Value::as_str)
             .unwrap_or("#AAAAAA")
             .to_string();
-        for (icon, label, intent) in ui::menu::link_rows(local, self.english.get()) {
+        for (icon, label, intent) in ui::menu::gtk_link_rows(local, self.english.get()) {
             let button = gtk::Button::new();
             button.set_relief(gtk::ReliefStyle::None);
             button.style_context().add_class("link-action");

@@ -145,14 +145,15 @@ Map<String, Object?> interactionMessage({required bool known, required bool busy
 
 /// A message from [kAppChannel], parsed and validated. Anything else is null.
 class PageMessage {
-  const PageMessage(this.t, {this.type = '', this.selecting = false, this.pane = ''});
+  const PageMessage(this.t, {this.type = '', this.selecting = false, this.pane = '', this.url = ''});
 
   final String t;
   final String type;
   final bool selecting;
   final String pane;
+  final String url;
 
-  static const Set<String> _kinds = <String>{'open', 'closed', 'fail', 'ready', 'term', 'phone', 'remote'};
+  static const Set<String> _kinds = <String>{'open', 'closed', 'fail', 'ready', 'term', 'phone', 'remote', 'open-url'};
 
   static PageMessage? parse(String raw) {
     if (raw.length > 2048) return null;
@@ -167,11 +168,20 @@ class PageMessage {
     if (t is! String || !_kinds.contains(t)) return null;
     final Object? type = v['type'];
     final Object? pane = v['pane'];
+    final Object? url = v['url'];
+    String safeUrl = '';
+    if (url is String && url.length <= 1800) {
+      final Uri? parsed = Uri.tryParse(url.trim());
+      if (parsed != null && (parsed.scheme == 'http' || parsed.scheme == 'https' || parsed.scheme == 'mailto')) {
+        safeUrl = parsed.toString();
+      }
+    }
     return PageMessage(
       t,
       type: type is String ? type : '',
       selecting: v['selecting'] == true,
       pane: pane is String && validPaneId(pane) ? pane : '',
+      url: safeUrl,
     );
   }
 }

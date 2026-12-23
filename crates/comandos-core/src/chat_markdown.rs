@@ -101,6 +101,7 @@ fn has_file_extension(path: &str) -> bool {
     !stem.is_empty()
         && (1..=10).contains(&ext.len())
         && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        && ext.chars().any(|c| c.is_ascii_alphabetic())
 }
 
 fn split_path_and_line(raw: &str) -> (&str, String) {
@@ -201,7 +202,7 @@ fn looks_like_dir_path(path: &str) -> bool {
     if path.len() < 3 || path.starts_with("//") {
         return false;
     }
-    if path.starts_with("~/") || path.starts_with("./") {
+    if path.starts_with("~/") || path.starts_with("./") || path.starts_with("../") {
         return path.len() > 2;
     }
     if path.ends_with('/') && path.matches('/').count() >= 2 {
@@ -225,6 +226,39 @@ fn looks_like_dir_path(path: &str) -> bool {
     ROOTS
         .iter()
         .any(|r| path.starts_with(r) && path.len() > r.len())
+}
+
+/// Shared local file/folder reference check for both Chat markdown and GTK tmux terminal links.
+/// Accepts real files (`foo/bar.rs`, `/tmp/doc.pdf`, `main.rs:42`) and directory paths
+/// (`/home/user/INE`, `~/codebase`, `./crates`, `crates/comandos-app/src/`) while rejecting
+/// prose/API false positives (`and/or`, `HTTP/1.1`, `Web/GTK/APK`, `/api/health`).
+pub fn is_local_path_candidate(raw: &str) -> bool {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(char::is_control) {
+        return false;
+    }
+    if raw.starts_with("file://") {
+        return parse_file_ref(raw).is_some();
+    }
+    if raw.contains("://")
+        || raw.contains(' ')
+        || raw.contains('<')
+        || raw.contains('>')
+        || raw.contains('"')
+    {
+        return false;
+    }
+    let (path, line) = split_path_and_line(raw);
+    if path.is_empty() || path.starts_with("//") {
+        return false;
+    }
+    if looks_like_dir_path(path) {
+        return true;
+    }
+    if has_file_extension(path) && (path.contains('/') || !line.is_empty()) {
+        return true;
+    }
+    false
 }
 
 fn is_local_image_path(path: &str) -> bool {

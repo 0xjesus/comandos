@@ -82,6 +82,11 @@ struct PopupState {
     fixes: Cell<u32>,
     expanded: Cell<bool>,
     detail: Cell<bool>,
+    /// True while slide-in/out animation is moving the window.
+    animating: Cell<bool>,
+    /// Directional slide offset `(dx, dy)` for entrance/exit animation
+    /// (e.g. `(48, 0)` for right-edge corners `br`/`tr`, like Telegram Desktop).
+    slide: Cell<(i64, i64)>,
 }
 
 struct Popup {
@@ -288,7 +293,7 @@ pub fn reposition(shared: &Shared) {
         width: i64::from(rect.width()),
         height: i64::from(rect.height()),
     };
-    let (windows, plan) = {
+    let (windows, plan, slide_vec) = {
         let Ok(stack) = shared.try_borrow() else {
             return;
         };
@@ -298,6 +303,12 @@ pub fn reposition(shared: &Shared) {
             .lock()
             .ok()
             .and_then(|c| c.notif_pos().map(str::to_string));
+        let slide_vec: (i64, i64) = match mode.as_deref() {
+            Some("tc") => (0, -26),
+            Some("tl" | "bl") => (-48, 0),
+            Some("tr" | "br") | None => (48, 0),
+            Some(_) => (48, 0),
+        };
         let heights: Vec<i64> = stack
             .popups
             .iter()
@@ -309,11 +320,14 @@ pub fn reposition(shared: &Shared) {
             .iter()
             .map(|p| (p.window.clone(), Rc::clone(&p.state)))
             .collect();
-        (windows, plan)
+        (windows, plan, slide_vec)
     };
     for ((window, state), &(x, y)) in windows.iter().zip(&plan.positions) {
+        state.slide.set(slide_vec);
         state.want.set(Some((x, y)));
-        window.move_(to_i32(x), to_i32(y));
+        if !state.animating.get() {
+            window.move_(to_i32(x), to_i32(y));
+        }
     }
     sync_clear_all(shared, plan.end, plan.up);
 }
@@ -387,8 +401,36 @@ pub fn close_popup(shared: &Shared, id: u64) {
         Err(_) => return,
     };
     if let Some(popup) = removed {
-        close_window(&popup.window);
-        retry_close(popup.window.downgrade(), CLOSE_RETRIES);
+        popup.state.animating.set(true);
+        let window = popup.window.clone();
+        let (dx, dy) = popup.state.slide.get();
+        let (start_x, start_y) = popup
+            .state
+            .want
+            .get()
+            .unwrap_or_else(|| {
+                let (wx, wy) = window.position();
+                (i64::from(wx), i64::from(wy))
+            });
+        let step = Cell::new(0u32);
+        let total = 8u32;
+        glib::timeout_add_local(Duration::from_millis(15), move || {
+            let s = step.get() + 1;
+            step.set(s);
+            let t = f64::from(s) / f64::from(total);
+            let ease = t * t;
+            let cur_x = start_x + (dx as f64 * ease).round() as i64;
+            let cur_y = start_y + (dy as f64 * ease).round() as i64;
+            window.move_(to_i32(cur_x), to_i32(cur_y));
+            window.set_opacity((0.98 * (1.0 - t)).max(0.0));
+            if s < total {
+                glib::ControlFlow::Continue
+            } else {
+                close_window(&window);
+                retry_close(window.downgrade(), CLOSE_RETRIES);
+                glib::ControlFlow::Break
+            }
+        });
     }
     reposition(shared);
 }
@@ -1205,7 +1247,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
             let event_pos = (i64::from(ex), i64::from(ey));
             let action = on_configure(
                 state.want.get(),
-                state.dragging.get().is_some(),
+                state.dragging.get().is_some() || state.animating.get(),
                 state.drag_at.get().map(|t| t.elapsed().as_secs_f64()),
                 event_pos,
                 state.fixes.get(),
@@ -1288,22 +1330,6 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         content.hide(); // `no_show_all` lo protege; el Revealer arranca cerrado
     }
 
-    // Aparición suave en 6 pasos de 25 ms.
-    {
-        let window = win.downgrade();
-        let step = Cell::new(0u32);
-        glib::timeout_add_local(Duration::from_millis(25), move || {
-            step.set(step.get() + 1);
-            if let Some(window) = window.upgrade() {
-                window.set_opacity((f64::from(step.get()) / 6.0).min(0.98));
-            }
-            if step.get() < 6 {
-                glib::ControlFlow::Continue
-            } else {
-                glib::ControlFlow::Break
-            }
-        });
-    }
     // Altura natural, sin aire muerto.
     for ms in [40, 220, 450] {
         let (window, state) = (win.downgrade(), Rc::clone(&state));
@@ -1323,6 +1349,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
             preview.hide();
         }
     }
+    state.animating.set(true);
     if let Ok(mut stack) = shared.try_borrow_mut() {
         stack.popups.push(Popup {
             id,
@@ -1338,11 +1365,49 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         });
     }
     reposition(shared);
-    later_reposition(80);
+    // Aparición con deslizamiento suave desde el borde (como Telegram Desktop en
+    // inferior derecha `br`: entra deslizando desde la derecha con ease-out).
+    {
+        let window = win.downgrade();
+        let st = Rc::clone(&state);
+        let (dx, dy) = st.slide.get();
+        if let Some((tx, ty)) = st.want.get() {
+            win.move_(to_i32(tx + dx), to_i32(ty + dy));
+        }
+        let step = Cell::new(0u32);
+        let total = 12u32;
+        glib::timeout_add_local(Duration::from_millis(16), move || {
+            let s = step.get() + 1;
+            step.set(s);
+            if let Some(window) = window.upgrade() {
+                let p = f64::from(s) / f64::from(total);
+                let ease = 1.0 - (1.0 - p).powi(3);
+                if let Some((tx, ty)) = st.want.get() {
+                    let cur_x = tx + (dx as f64 * (1.0 - ease)).round() as i64;
+                    let cur_y = ty + (dy as f64 * (1.0 - ease)).round() as i64;
+                    window.move_(to_i32(cur_x), to_i32(cur_y));
+                }
+                window.set_opacity((0.98 * ease).min(0.98));
+                if s >= total {
+                    st.animating.set(false);
+                    if let Some((tx, ty)) = st.want.get() {
+                        window.move_(to_i32(tx), to_i32(ty));
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            } else {
+                st.animating.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+    later_reposition(240);
 
-    if model.auto_close {
+    if model.auto_close || model.hub_approval {
+        let secs = if model.hub_approval { 95 } else { AUTO_CLOSE_SECS };
         let state = Rc::clone(&state);
-        glib::timeout_add_seconds_local(AUTO_CLOSE_SECS, move || {
+        glib::timeout_add_seconds_local(secs, move || {
             let mut alive = false;
             with_stack(|shared| {
                 alive = shared

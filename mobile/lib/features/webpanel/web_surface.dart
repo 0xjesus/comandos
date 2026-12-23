@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../../core/platform/native_channel.dart';
 import '../../ui/theme.dart';
 import 'web_scripts.dart';
 
@@ -95,6 +96,9 @@ class FlutterWebSurface implements WebSurface {
       onNavigationRequest: (NavigationRequest r) {
         final Uri? url = Uri.tryParse(r.url);
         final bool ok = url != null && _events.allow(url, mainFrame: r.isMainFrame);
+        if (!ok && url != null && (url.scheme == 'http' || url.scheme == 'https' || url.scheme == 'mailto')) {
+          unawaited(NativeChannel.instance.openUrl(url.toString()));
+        }
         return ok ? NavigationDecision.navigate : NavigationDecision.prevent;
       },
       onPageFinished: (String _) {

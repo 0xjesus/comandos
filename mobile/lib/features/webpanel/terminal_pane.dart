@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/api/api_response.dart';
 import '../../core/config/paired_server.dart';
+import '../../core/platform/native_channel.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
@@ -540,6 +541,8 @@ class TerminalEngine {
         _fail();
       case 'term':
         if (m.type == 'interaction-request') unawaited(_interaction?.request(m.selecting));
+      case 'open-url':
+        if (m.url.isNotEmpty) unawaited(NativeChannel.instance.openUrl(m.url));
     }
   }
 

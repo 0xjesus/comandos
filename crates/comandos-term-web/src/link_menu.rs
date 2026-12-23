@@ -72,6 +72,24 @@ pub(crate) fn show(
         menu.append_child(&dismiss)?;
         root.append_child(&menu)?;
         let mut listeners = Vec::new();
+        let open_win = window.clone();
+        let open_url = url.to_owned();
+        listeners.push(events::on(open.as_ref(), "click", move |event| {
+            // Inside Android WebView (`ComandosApp` bridge), `target="_blank"` is silently
+            // swallowed; forward web URLs through the native bridge so Android opens the browser.
+            if let Ok(bridge) = js_sys::Reflect::get(open_win.as_ref(), &"ComandosApp".into())
+                && !bridge.is_undefined()
+                && !bridge.is_null()
+                && let Ok(post_fn) = js_sys::Reflect::get(&bridge, &"postMessage".into())
+                && let Ok(func) = post_fn.dyn_into::<js_sys::Function>()
+            {
+                let payload = serde_json::json!({"t": "open-url", "url": open_url}).to_string();
+                let _ = func.call1(&bridge, &payload.into());
+                event.prevent_default();
+                event.stop_propagation();
+            }
+            close();
+        }));
         let win = window.clone();
         let doc = document.clone();
         let input = textarea.clone();

@@ -539,7 +539,7 @@ fn update_prefs(
     if let Some(Value::Bool(ligatures)) = data.get("ligatures") {
         prefs.insert("ligatures".into(), json!(ligatures));
     }
-    if let Some(pos) = is_one_of(data.get("notif_pos"), &["tl", "tr", "bl", "br", "free"]) {
+    if let Some(pos) = is_one_of(data.get("notif_pos"), &["tl", "tc", "tr", "bl", "br", "free"]) {
         prefs.insert("notif_pos".into(), json!(pos));
     }
     Ok(prefs)

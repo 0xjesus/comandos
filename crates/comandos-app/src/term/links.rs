@@ -66,7 +66,9 @@ pub fn url_from_wrapped_text(
                 .rsplit_once(':')
                 .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
                 .map_or(joined.as_str(), |(body, _)| body);
-            if !joined.starts_with("http") && body.starts_with('/') && body.matches('/').count() < 2
+            if !joined.starts_with("http")
+                && ((body.starts_with('/') && body.matches('/').count() < 2)
+                    || !comandos_core::chat_markdown::is_local_path_candidate(&joined))
             {
                 continue;
             }

@@ -9,6 +9,9 @@ use std::path::Path;
 
 /// Separación vertical entre popups de la pila.
 pub const GAP: i64 = 10;
+/// Distancia desde el borde superior en modo centrado (`tc`, debajo de la barra
+/// superior de Ubuntu/GNOME, donde salen las notificaciones nativas de Telegram).
+pub const TOP_CENTER: i64 = 40;
 /// Altura mínima que se reserva para «Cerrar todas».
 pub const CLEAR_ALL_MIN_HEIGHT: i64 = 38;
 /// Segundos tras un arrastre en los que un `configure` cuenta como del usuario.
@@ -35,7 +38,7 @@ pub struct Layout {
 }
 
 /// La parte aritmética de `reposition()`. `mode` es `notif_pos` de `/prefs`
-/// (`tl`, `tr`, `bl`, `br`; cualquier otra cosa es «libre»), `anchor` el
+/// (`tl`, `tc`, `tr`, `bl`, `br`; cualquier otra cosa es «libre»), `anchor` el
 /// último arrastre y `heights` la altura asignada de cada popup, en orden.
 pub fn layout(
     geo: Geometry,
@@ -44,9 +47,13 @@ pub fn layout(
     heights: &[i64],
 ) -> Layout {
     let width = i64::from(WIDTH);
-    let corner = mode.filter(|m| matches!(*m, "tl" | "tr" | "bl" | "br"));
+    let preset = mode.filter(|m| matches!(*m, "tl" | "tc" | "tr" | "bl" | "br"));
     let mut up = false;
-    let (x, mut y) = match (corner, anchor) {
+    let (x, mut y) = match (preset, anchor) {
+        (Some("tc"), _) => (
+            geo.x + ((geo.width - width) / 2).max(MARGIN),
+            geo.y + TOP_CENTER,
+        ),
         (Some(m), _) => {
             let x = if m.ends_with('l') {
                 geo.x + MARGIN

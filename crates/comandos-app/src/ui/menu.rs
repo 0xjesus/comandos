@@ -604,6 +604,142 @@ pub fn notification_payload(title: &str, body: &str) -> serde_json::Value {
     serde_json::json!({"title":title,"body":body,"kind":"done","project":title,"session":"local"})
 }
 
+/// GTK popover options for tmux terminal links (mirrors GTK Chat submenu):
+/// local files & folders offer "Abrir en Archivos (Files)" + "Copiar ruta";
+/// web URLs offer "Abrir" + "Copiar link".
+pub fn gtk_link_rows(
+    local: bool,
+    english: bool,
+) -> Vec<(&'static str, &'static str, Option<OpenIntent>)> {
+    if local {
+        vec![
+            (
+                "folder-open",
+                if english {
+                    "Open in Files"
+                } else {
+                    "Abrir en Archivos (Files)"
+                },
+                Some(OpenIntent::Reveal),
+            ),
+            (
+                "copy",
+                if english { "Copy path" } else { "Copiar ruta" },
+                None,
+            ),
+        ]
+    } else {
+        vec![
+            (
+                "external-link",
+                if english { "Open" } else { "Abrir" },
+                Some(OpenIntent::Open),
+            ),
+            (
+                "copy",
+                if english { "Copy link" } else { "Copiar link" },
+                None,
+            ),
+        ]
+    }
+}
+
+/// Opens a local file or folder in Linux Files (`nautilus`):
+/// - Directory -> `nautilus <dir>`
+/// - File -> `nautilus --select <file>`
+/// - Missing path -> walks up to the nearest existing parent directory in `nautilus`
+/// Falls back to `gio open` / `xdg-open` if `nautilus` is unavailable.
+pub fn open_in_files(raw: &str, cwd: Option<&std::path::Path>) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Ruta local invalida".into());
+    }
+    let decoded = if trimmed.starts_with("file:") {
+        let (path, host) = glib::filename_from_uri(trimmed).map_err(|_| "Ruta local invalida")?;
+        if host
+            .as_ref()
+            .is_some_and(|h| !h.is_empty() && h.as_str() != "localhost")
+        {
+            return Err("Ruta local invalida".into());
+        }
+        path.to_string_lossy().into_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    let mut cleaned = decoded.as_str();
+    if !std::path::Path::new(cleaned).exists() {
+        cleaned = crate::term::links::trim_trailing_punctuation(cleaned);
+    }
+    for _ in 0..2 {
+        if std::path::Path::new(cleaned).exists() {
+            break;
+        }
+        if let Some((head, _)) = cleaned
+            .rsplit_once(':')
+            .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            cleaned = head;
+        } else {
+            break;
+        }
+    }
+    let expanded = if let Some(tail) = cleaned.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(tail))
+            .ok_or("Sin HOME")?
+    } else if cleaned == "~" {
+        std::env::var_os("HOME").map(PathBuf::from).ok_or("Sin HOME")?
+    } else {
+        let p = PathBuf::from(cleaned);
+        if p.is_absolute() {
+            p
+        } else if let Some(base) = cwd.filter(|b| b.is_absolute()) {
+            base.join(&p)
+        } else {
+            return Err("Carpeta del panel inválida".into());
+        }
+    };
+    let (target, select_file) = if expanded.is_dir() {
+        (expanded, false)
+    } else if expanded.exists() {
+        (expanded, true)
+    } else {
+        let mut cur = expanded.as_path();
+        let mut found = None;
+        while let Some(parent) = cur.parent() {
+            if parent.exists() {
+                found = Some(parent.to_path_buf());
+                break;
+            }
+            cur = parent;
+        }
+        (found.ok_or("Ruta local invalida")?, false)
+    };
+    let nautilus_args: Vec<OsString> = if select_file {
+        vec![OsString::from("--select"), target.clone().into_os_string()]
+    } else {
+        vec![target.clone().into_os_string()]
+    };
+    if crate::proc::spawn_detached("nautilus", &nautilus_args).is_ok() {
+        return Ok(());
+    }
+    let dir_fallback = if select_file {
+        target.parent().unwrap_or(&target).to_path_buf()
+    } else {
+        target
+    };
+    if crate::proc::spawn_detached(
+        "gio",
+        &[OsString::from("open"), dir_fallback.clone().into_os_string()],
+    )
+    .is_ok()
+    {
+        return Ok(());
+    }
+    crate::proc::spawn_detached("xdg-open", &[dir_fallback.into_os_string()])
+        .map_err(|e| format!("{e:?}"))
+}
+
 pub fn link_rows(
     local: bool,
     english: bool,
