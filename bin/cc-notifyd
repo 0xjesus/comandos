@@ -89,7 +89,7 @@ def theme_tokens():
     except Exception:
         pass
     base = {"bg": "#0A0D13", "panel": "#121722", "panel2": "#161C29", "line": "#222A3A", "line2": "#2E3852",
-            "text": "#EAF0FB", "dim": "#9AA6BF", "faint": "#5E6980", "brand": "#8B7CFF",
+            "text": "#EAF0FB", "dim": "#9AA6BF", "faint": "#7A86A0", "brand": "#8B7CFF",
             "waiting": "#FFAE1A", "done": "#2EE59D", "working": "#7AA5FF"}
     tokens = dict(base, **(themes.get(name) or themes.get("noche") or {}))
     tokens["name"] = name
@@ -201,7 +201,7 @@ window.ccpop { background-color: rgba(0,0,0,0); }
 .btn.primary { background-color: #E4AE49; color: #0A0D13; border-color: #E4AE49; }
 .btn.primary:hover { background-color: #EFC26A; }
 .btn.open { color: #7AA5FF; }
-.close { background: none; border: none; color: #5E6980; padding: 0px 4px; font-size: 13px; }
+.close { background: none; border: none; color: #7A86A0; padding: 0px 4px; font-size: 13px; }
 .close:hover { color: #EAF0FB; }
 """
 

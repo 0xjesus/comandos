@@ -2,7 +2,7 @@
 pub const THEMES: &[(&str, &str)] = &[
     (
         "noche",
-        r##"{"background":"#0A0D13","foreground":"#EAF0FB","cursor":"#FFAE1A","cursorAccent":"#0A0D13","selectionBackground":"#2E3852","panel":"#121722","panel2":"#161C29","line":"#222A3A","line2":"#2E3852","dim":"#9AA6BF","faint":"#5E6980","brand":"#8B7CFF"}"##,
+        r##"{"background":"#0A0D13","foreground":"#EAF0FB","cursor":"#FFAE1A","cursorAccent":"#0A0D13","selectionBackground":"#2E3852","panel":"#121722","panel2":"#161C29","line":"#222A3A","line2":"#2E3852","dim":"#9AA6BF","faint":"#7A86A0","brand":"#8B7CFF"}"##,
     ),
     (
         "dia",
@@ -10,11 +10,11 @@ pub const THEMES: &[(&str, &str)] = &[
     ),
     (
         "calido",
-        r##"{"background":"#161009","foreground":"#F2E5D0","cursor":"#FFB454","cursorAccent":"#161009","selectionBackground":"#36291A","panel":"#1F1811","panel2":"#261D14","line":"#36291A","line2":"#4A3823","dim":"#BCA98C","faint":"#8A7A5F","brand":"#E0A458"}"##,
+        r##"{"background":"#161009","foreground":"#F2E5D0","cursor":"#FFB454","cursorAccent":"#161009","selectionBackground":"#36291A","panel":"#1F1811","panel2":"#261D14","line":"#36291A","line2":"#4A3823","dim":"#BCA98C","faint":"#968668","brand":"#E0A458"}"##,
     ),
     (
         "termius",
-        r##"{"background":"#0E1620","foreground":"#D6E0EA","cursor":"#FFAE1A","cursorAccent":"#0E1620","selectionBackground":"#25384F","panel":"#141E2A","panel2":"#182432","line":"#1C2733","line2":"#25384F","dim":"#8FA0B4","faint":"#5C6B80","brand":"#4CE07A"}"##,
+        r##"{"background":"#0E1620","foreground":"#D6E0EA","cursor":"#FFAE1A","cursorAccent":"#0E1620","selectionBackground":"#25384F","panel":"#141E2A","panel2":"#182432","line":"#1C2733","line2":"#25384F","dim":"#8FA0B4","faint":"#7688A0","brand":"#4CE07A"}"##,
     ),
     (
         "bruno",

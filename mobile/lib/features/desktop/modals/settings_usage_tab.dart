@@ -131,7 +131,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Text(_error!, style: TextStyle(color: pal.err, fontSize: 12.5)),
+            Text(_error!, style: TextStyle(color: pal.err, fontSize: 12)),
             const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: () => unawaited(_load()),
@@ -176,7 +176,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                       'Tablero de consumos · últimos $_days días',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -201,7 +201,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                     Padding(
                       padding: const EdgeInsets.only(right: 4),
                       child: ChoiceChip(
-                        label: Text('${d}d', style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
+                        label: Text('${d}d', style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10)),
                         selected: _days == d,
                         onSelected: (bool sel) {
                           if (!sel || _days == d) return;
@@ -215,7 +215,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                     key: const ValueKey<String>('usage-refresh-btn'),
                     onPressed: _loading ? null : () => unawaited(_load()),
                     icon: const Icon(Icons.refresh_rounded, size: 14),
-                    label: Text(_loading ? 'Actualizando…' : 'Actualizar', style: const TextStyle(fontSize: 11.5)),
+                    label: Text(_loading ? 'Actualizando…' : 'Actualizar', style: const TextStyle(fontSize: 11)),
                   ),
                 ],
               ),
@@ -248,7 +248,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontFamily: Orbita.sans,
-                              fontSize: 12.5,
+                              fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: pal.text,
                             ),
@@ -375,7 +375,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               title,
               style: TextStyle(
                 fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
-                fontSize: isNarrative ? 11.5 : 10,
+                fontSize: isNarrative ? 11 : 10,
                 fontWeight: isNarrative ? FontWeight.w700 : FontWeight.w500,
                 color: isNarrative ? accent : pal.dim,
               ),
@@ -387,7 +387,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
-                fontSize: isNarrative ? 11.5 : 15,
+                fontSize: isNarrative ? 11 : 14.5,
                 fontWeight: isNarrative ? FontWeight.w400 : FontWeight.w700,
                 height: isNarrative ? 1.38 : 1.2,
                 color: isNarrative ? pal.text : accent,
@@ -438,7 +438,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               const SizedBox(width: 6),
               Text(
                 'Dónde hay cupo',
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text),
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
               ),
             ],
           ),
@@ -486,7 +486,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text)),
+                          Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w700, color: pal.text)),
                           const SizedBox(width: 6),
                           Text('$avail% libre', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: c)),
                           if (reset.isNotEmpty) ...<Widget>[
@@ -503,7 +503,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
             const SizedBox(height: 6),
             Text(
               'Bloqueadas temporalmente: ${blocked.map((Map<String, Object?> b) => readString(b, 'label', readString(b, 'alias', friendlyNames[readString(b, 'account')] ?? readString(b, 'account')))).join(', ')}',
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.waiting),
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.waiting),
             ),
           ],
         ],
@@ -534,7 +534,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               const Spacer(),
               Text(
                 'Pico ${_fmtTok(maxVal)} tok/h',
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
               ),
             ],
           ),
@@ -597,21 +597,21 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               children: <Widget>[
                 Expanded(
                   flex: 4,
-                  child: Text('Proyecto / Sesión', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                  child: Text('Proyecto / Sesión', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
                 ),
                 Expanded(
                   flex: 2,
-                  child: Text('Tokens', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                  child: Text('Tokens', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   flex: 3,
-                  child: Text('Reparto cuentas', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                  child: Text('Reparto cuentas', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
                 ),
                 const SizedBox(width: 12),
                 SizedBox(
                   width: 84,
-                  child: Text('Tendencia', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                  child: Text('Tendencia', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
                 ),
               ],
             ),
@@ -689,7 +689,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                               name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: pal.text),
+                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: pal.text),
                             ),
                             if (last.isNotEmpty || turns > 0 || sessionsCount > 0 || hrs > 0)
                               Text(
@@ -910,9 +910,9 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               if (h5.isNotEmpty && h5Pct > 0)
                 Text('5h: $h5Pct%', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
               if (estimated)
-                Text('estimado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.faint)),
+                Text('estimado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
               if (stale)
-                Text('desactualizado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.waiting)),
+                Text('desactualizado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.waiting)),
             ],
           ),
         ],

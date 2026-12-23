@@ -437,7 +437,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
       for (final String cli in _clis)
         ChoiceChip(
           key: ValueKey<String>('ext-cli-$cli'),
-          label: Text(cli, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
+          label: Text(cli, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10)),
           selected: _harness == cli,
           visualDensity: VisualDensity.compact,
           onSelected: (bool sel) {
@@ -561,7 +561,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                   ),
                   child: Text(
                     '${selected.length} sel · ${_fmtTokBudget(selectedTokens)}',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.brand),
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.brand),
                   ),
                 ),
                 if (opPending) ...<Widget>[
@@ -742,7 +742,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
               Expanded(
                 child: Text(
                   'Plantillas',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.text),
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.text),
                 ),
               ),
               InkWell(
@@ -806,7 +806,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                           readString(t, 'name', readString(t, 'id')),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11.5, color: pal.text),
+                          style: TextStyle(fontSize: 11, color: pal.text),
                         ),
                       ),
                     ),
@@ -853,7 +853,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                         padding: const EdgeInsets.only(top: 4, bottom: 4),
                         child: Text(
                           g.key.toUpperCase(),
-                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, fontWeight: FontWeight.w700, color: pal.faint),
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.faint),
                         ),
                       ),
                       for (final _ExtRow r in g.value)

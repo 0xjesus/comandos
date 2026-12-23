@@ -18,6 +18,7 @@ import 'package:comandos_mobile/features/chat/ask_card.dart';
 import 'package:comandos_mobile/features/chat/chat_media.dart';
 import 'package:comandos_mobile/features/chat/markdown.dart';
 import 'package:comandos_mobile/features/chat/message_view.dart';
+import 'package:comandos_mobile/features/chat/session_view.dart';
 import 'package:comandos_mobile/features/desktop/context_guard_banner.dart';
 import 'package:comandos_mobile/features/desktop/desktop_api.dart';
 import 'package:comandos_mobile/features/desktop/desktop_audio.dart';
@@ -304,13 +305,20 @@ void main() {
       ChatRole.assistant,
       '## Titulo\nTexto normal con `codigo`.\n\n```dart\nfinal x = 42;\n```\n\n> [!TIP]\n> Consejo util',
     );
+    // In Día the desktop chat feed reads on `panel`, not on `bg`: links and
+    // `faint` captions fall under 4.5:1 on `bg` and clear it on `panel`.
+    const DesktopPalette dia = DesktopPalette.dia;
+    expect(desktopChatSurface(dia), dia.panel);
+    expect(desktopChatSurface(DesktopPalette.noche), DesktopPalette.noche.bg);
+    expect(wcagContrastRatio(dia.brand, desktopChatSurface(dia)), greaterThanOrEqualTo(4.5));
+    expect(wcagContrastRatio(dia.faint, desktopChatSurface(dia)), greaterThanOrEqualTo(4.5));
     for (final ChatMarkdownStyle st in ChatMarkdownStyle.values) {
       StylePrefs.instance.setChatStyle(st);
       await tester.pumpWidget(
         MaterialApp(
           theme: DesktopPalette.dia.toThemeData(),
           home: Scaffold(
-            backgroundColor: DesktopPalette.dia.bg,
+            backgroundColor: desktopChatSurface(dia),
             body: SingleChildScrollView(
               child: MessageView(aiMsg, edits: edits, desktop: true),
             ),
@@ -589,6 +597,102 @@ void main() {
     expect(rectLeft.width, lessThan(600));
     expect(rectRight.width, lessThan(600));
     expect(rectLeft.right, lessThanOrEqualTo(rectRight.left + 2));
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('Per-split Guard bars never cover terminal text: reserved strip on the first row, one cell on a separator row',
+      (WidgetTester tester) async {
+    sl.reset();
+    DesktopPaletteController.instance.resetForTest();
+
+    final StreamController<Uint8List> ptyOut = StreamController<Uint8List>.broadcast();
+    final Completer<int> ptyExit = Completer<int>();
+    addTearDown(() async {
+      await ptyOut.close();
+      sl.reset();
+      DesktopPaletteController.instance.resetForTest();
+    });
+
+    const PaneGuardInfo leftGuard = PaneGuardInfo(
+      session: 'local',
+      pane: '%0',
+      project: 'PropuestaCura',
+      tokens: 245000,
+      threshold: 350000,
+      sleepActive: false,
+      urgent: false,
+      critical: false,
+      eventKey: 'warn-0',
+      costMultiplier: 2.5,
+    );
+    const PaneGuardInfo rightGuard = PaneGuardInfo(
+      session: 'local',
+      pane: '%108',
+      project: 'PropuestaCura',
+      tokens: 290000,
+      threshold: 350000,
+      sleepActive: false,
+      urgent: false,
+      critical: false,
+      eventKey: 'warn-108',
+      costMultiplier: 2.9,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: SizedBox(
+            width: 1000,
+            height: 500,
+            child: NativeTerminalPane(
+              session: 'local',
+              pane: '%108',
+              label: 'local',
+              ptyStarter: ({required String session, required int rows, required int cols}) =>
+                  _FakePty(ptyOut.stream, ptyExit.future),
+              paneGeometryLoader: (String _) async => const <TmuxPaneGeometry>[
+                TmuxPaneGeometry(id: '%0', left: 0, top: 0, width: 80, height: 10, active: false),
+                TmuxPaneGeometry(id: '%108', left: 0, top: 11, width: 80, height: 10, active: true),
+              ],
+              splitPaneCount: 2,
+              guardInfo: rightGuard,
+              splitGuards: const <String, PaneGuardInfo>{
+                '%0': leftGuard,
+                '%108': rightGuard,
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final Finder posTop = find.byKey(const ValueKey<String>('desktop-split-guard-pos:%0'));
+    final Finder posLower = find.byKey(const ValueKey<String>('desktop-split-guard-pos:%108'));
+    expect(posTop, findsOneWidget);
+    expect(posLower, findsOneWidget);
+    final Finder barTop = find.descendant(of: posTop, matching: find.byKey(const ValueKey<String>('desktop-guard-bar')));
+    final Finder barLower =
+        find.descendant(of: posLower, matching: find.byKey(const ValueKey<String>('desktop-guard-bar')));
+    final Rect top = tester.getRect(barTop);
+    final Rect lower = tester.getRect(barLower);
+    final Rect term = tester.getRect(find.byWidgetPredicate((Widget w) => w.runtimeType.toString() == 'TerminalView'));
+
+    // First row: the terminal starts right under the 28 px bar instead of below it.
+    expect(top.height, 28);
+    expect(term.top, top.bottom);
+    // Lower pane: the bar is one cell high and sits on the separator row
+    // (row 10), so it ends where the pane's first row (row 11) begins.
+    expect(lower.height, inInclusiveRange(14, 28));
+    expect(lower.height, lessThan(28));
+    final double cellH = lower.height;
+    expect(lower.top, closeTo(term.top + 10 * cellH, 0.6));
+    expect(lower.bottom, closeTo(term.top + 11 * cellH, 0.6));
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());

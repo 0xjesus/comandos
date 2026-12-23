@@ -2,7 +2,7 @@
   .npos.on{color:var(--on-brand) !important;background:var(--brand) !important;border-color:var(--brand) !important}
   :root{
     --bg:#0A0D13; --panel:#121722; --panel2:#161C29; --line:#222A3A; --line2:#2E3852;
-    --text:#EAF0FB; --dim:#9AA6BF; --faint:#5E6980;
+    --text:#EAF0FB; --dim:#9AA6BF; --faint:#7A86A0;
     --brand:#8B7CFF; --on-brand:#080B11; --waiting:#FFAE1A; --done:#2EE59D; --working:#7AA5FF;
     --err:#FF7580; --warn:#FFAE1A; --ok:#2EE59D;
     --glow:#141B2E; --code:#A3C0FF; --shadow:rgba(0,0,0,.35);
@@ -23,7 +23,7 @@
   /* Calido: oscuro sepia, poco azul (sesiones nocturnas) */
   :root[data-theme="calido"]{
     --bg:#161009; --panel:#1F1811; --panel2:#261D14; --line:#36291A; --line2:#4A3823;
-    --text:#F2E5D0; --dim:#BCA98C; --faint:#8A7A5F;
+    --text:#F2E5D0; --dim:#BCA98C; --faint:#968668;
     --brand:#E0A458; --on-brand:#201308; --waiting:#FFB454; --done:#8FD48A; --working:#89A7E0;
     --err:#FF7F78; --warn:#FFB454; --ok:#8FD48A;
     --glow:#241A0F; --code:#E5C68F; --shadow:rgba(0,0,0,.45);
@@ -32,7 +32,7 @@
      Termius. Chrome ligeramente más oscuro que el terminal para dar profundidad. */
   :root[data-theme="termius"]{
     --bg:#0E1620; --panel:#141E2A; --panel2:#182432; --line:#1C2733; --line2:#25384F;
-    --text:#D6E0EA; --dim:#8FA0B4; --faint:#5C6B80;
+    --text:#D6E0EA; --dim:#8FA0B4; --faint:#7688A0;
     --brand:#4CE07A; --on-brand:#07160E; --waiting:#FFAE1A; --done:#4CE07A; --working:#7DB4E6;
     --err:#FF7580; --warn:#FFAE1A; --ok:#4CE07A;
     --glow:#0B131C; --code:#7DB4E6; --shadow:rgba(0,0,0,.55);
@@ -40,7 +40,7 @@
   :root[data-theme="bruno"]{
     --bg:#1A1A1A;--panel:#222224;--panel2:#26292B;--line:#333333;--line2:#444444;
     --text:#CCCCCC;--dim:#AAAAAA;--faint:#999999;--brand:#E4AE49;--on-brand:#17120A;
-    --waiting:#D08770;--done:#A3BE8C;--working:#81A1C1;--err:#BF616A;--warn:#D08770;--ok:#A3BE8C;
+    --waiting:#D08770;--done:#A3BE8C;--working:#81A1C1;--err:#D9828A;--warn:#D08770;--ok:#A3BE8C;
     --glow:#1A1A1A;--code:#8BC2F9;--shadow:rgba(0,0,0,.5);
   }
   :root[data-theme="superglass"]{
@@ -64,7 +64,7 @@
   :root[data-theme="ubuntu"]{
     --bg:#300A24;--panel:#3C1531;--panel2:#48193C;--line:#5C2A4F;--line2:#7A4069;
     --text:#FFFFFF;--dim:#E8DCE4;--faint:#BBA5B5;--brand:#E95420;--on-brand:#1E0D08;
-    --waiting:#FCE94F;--done:#8AE234;--working:#729FCF;--err:#EF2929;--warn:#FCE94F;--ok:#8AE234;
+    --waiting:#FCE94F;--done:#8AE234;--working:#729FCF;--err:#FF6B6B;--warn:#FCE94F;--ok:#8AE234;
     --glow:#4A1240;--code:#34E2E2;--shadow:rgba(0,0,0,.45);
   }
   *{box-sizing:border-box;margin:0;padding:0}

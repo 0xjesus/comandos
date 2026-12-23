@@ -30,6 +30,7 @@ import '../shell/catch_up.dart';
 import '../shell/shell_controller.dart';
 import '../shell/tabs_controller.dart';
 import '../usage/usage_logos.dart';
+import 'ai_control_badge.dart';
 import 'context_guard_banner.dart';
 import 'desktop_api.dart';
 import 'desktop_sidebar.dart';
@@ -107,7 +108,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   double _sidebarWidth = 380;
   bool _covered = false;
   bool _mosaicMode = false;
-  bool _splitView = false;
   bool _focusShelfOpen = false;
   double _focusShelfWidth = 320;
   bool _extensionsShelfOpen = false;
@@ -319,7 +319,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                   children: <Widget>[
                     Text(
                       'Se cerrarán ${shellTabs.length} pestañas sin sesión de IA:',
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.dim),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.dim),
                     ),
                     const SizedBox(height: 8),
                     for (final TabEntry t in shellTabs.take(10))
@@ -503,7 +503,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     try {
       await api.splitPane(session: s, pane: p, horizontal: horizontal);
       _feed.poke();
-      if (mounted) setState(() => _splitView = true);
     } catch (e) {
       _toast('No se pudo dividir el pane: $e');
     }
@@ -530,7 +529,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         ),
         title: Text(
           '¿Cerrar split «$label»?',
-          style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
         ),
         content: Text(
           'Termina el proceso de este panel. Los demás splits siguen abiertos.',
@@ -580,13 +579,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         ),
         title: Text(
           'Renombrar pestaña',
-          style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
         ),
         content: TextField(
           controller: ctrl,
           autofocus: true,
           onSubmitted: (String v) => Navigator.of(ctx).pop(v.trim()),
-          style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, color: pal.text),
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
           decoration: const InputDecoration(hintText: 'Nombre de la pestaña'),
         ),
         actions: <Widget>[
@@ -625,11 +624,11 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         ),
         title: Text(
           '¿Cerrar pestaña «${tab.label}»?',
-          style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
         ),
         content: Text(
           'La sesión tmux sigue viva en segundo plano; solo se cierra la pestaña.',
-          style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.dim),
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.dim),
         ),
         actions: <Widget>[
           TextButton(
@@ -665,7 +664,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   void _adjustTerminalZoom(double delta) {
     final DesktopTerminalPrefs cur = DesktopPaletteController.instance.terminalPrefs.value;
     DesktopPaletteController.instance.setTerminalPrefs(
-      cur.copyWith(fontSize: delta == 0 ? 13.5 : (cur.fontSize + delta).clamp(8.0, 28.0)),
+      cur.copyWith(fontSize: delta == 0 ? 13 : (cur.fontSize + delta).clamp(8.0, 28.0)),
     );
   }
 
@@ -699,6 +698,14 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       const SingleActivator(LogicalKeyboardKey.keyG, control: true): () =>
           setState(() => _mosaicMode = !_mosaicMode),
       const SingleActivator(LogicalKeyboardKey.keyT, control: true): () => unawaited(_newSession()),
+      // Ctrl+letter belongs to tmux/readline while the terminal has focus, so
+      // each of those has a Ctrl+Shift twin that works everywhere.
+      const SingleActivator(LogicalKeyboardKey.keyB, control: true, shift: true): () =>
+          setState(() => _sidebarOpen = !_sidebarOpen),
+      const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): _openQuickSwitcher,
+      const SingleActivator(LogicalKeyboardKey.keyG, control: true, shift: true): () =>
+          setState(() => _mosaicMode = !_mosaicMode),
+      const SingleActivator(LogicalKeyboardKey.keyN, control: true, shift: true): () => unawaited(_newSession()),
       const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true): _startAiHere,
       const SingleActivator(LogicalKeyboardKey.keyW, control: true, shift: true): () {
         final String? s = _shell.active;
@@ -1026,8 +1033,8 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                   Icon(Icons.grid_view_rounded, size: 15, color: pal.brand),
                   const SizedBox(width: 8),
                   Text(
-                    'Vista Mosaico · ${sessions.length} sesiones (Ctrl+G)',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text),
+                    'Vista Mosaico · ${sessions.length} sesiones (Ctrl+Shift+G)',
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.text),
                   ),
                   const Spacer(),
                   TextButton(
@@ -1104,9 +1111,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                                       feedVerb(s),
                                       style: TextStyle(
                                         fontFamily: Orbita.mono,
-                                        fontSize: 10.5,
+                                        fontSize: 10,
                                         fontWeight: mark == FeedMark.waiting ? FontWeight.w700 : FontWeight.w500,
-                                        color: mark == FeedMark.waiting ? pal.brand : pal.dim,
+                                        color: mark == FeedMark.waiting ? pal.waiting : pal.dim,
                                       ),
                                     ),
                                     const Spacer(),
@@ -1127,7 +1134,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                                     quote.isNotEmpty ? quote : (s.prompt.isNotEmpty ? 'Tú: ${s.prompt}' : 'Sin actividad reciente.'),
                                     maxLines: 4,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, height: 1.38, color: pal.dim),
+                                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, height: 1.38, color: pal.dim),
                                   ),
                                 ),
                               ],
@@ -1175,21 +1182,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
               children: <Widget>[
                 Text(
                   'FOCO + REPISA',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.dim),
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.dim),
                 ),
                 const Spacer(),
-                if (panes.length > 1)
-                  InkWell(
-                    onTap: () => setState(() => _splitView = !_splitView),
-                    borderRadius: BorderRadius.circular(5),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                      child: Text(
-                        _splitView ? '1 pane' : 'Splits (${panes.length})',
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.brand),
-                      ),
-                    ),
-                  ),
                 IconButton(
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
@@ -1233,7 +1228,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontFamily: Orbita.mono,
-                                    fontSize: 11.5,
+                                    fontSize: 11,
                                     color: p.pane == activePane ? pal.brand : pal.text,
                                   ),
                                 ),
@@ -1274,14 +1269,14 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                             children: <Widget>[
                               Text(
                                 w.label,
-                                style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text),
+                                style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
                               ),
                               const SizedBox(height: 2),
                               Text(
                                 feedQuote(w).isNotEmpty ? feedQuote(w) : feedVerb(w),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: pal.dim),
+                                style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: pal.dim),
                               ),
                             ],
                           ),
@@ -1388,7 +1383,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                               badgeText,
                               style: TextStyle(
                                 fontFamily: Orbita.mono,
-                                fontSize: pal.isLight ? 9.5 : 8.5,
+                                fontSize: pal.isLight ? 10 : 8.5,
                                 fontWeight: FontWeight.w800,
                                 color: motorInk(pal, mc),
                                 height: 1,
@@ -1424,12 +1419,12 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
                                 Icon(Icons.shield_outlined, size: 10, color: guardTone),
-                                const SizedBox(width: 3),
+                                const SizedBox(width: 4),
                                 Text(
                                   paneGuard.sleepActive ? 'sleep' : '${paneGuard.tokens ~/ 1000}k',
                                   style: TextStyle(
                                     fontFamily: Orbita.mono,
-                                    fontSize: 9.5,
+                                    fontSize: 10,
                                     fontWeight: FontWeight.w700,
                                     color: guardTone,
                                   ),
@@ -1474,7 +1469,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
             const SizedBox(height: 12),
             Text(
               'Selecciona una sesión en la barra lateral o crea una nueva.',
-              style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, color: pal.dim),
+              style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.dim),
             ),
             const SizedBox(height: 14),
             OutlinedButton.icon(
@@ -1539,66 +1534,8 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     );
 
     if (!_shell.chatMode) {
-      if (_splitView && panes.length > 1) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            _buildPaneSubTabs(pal, session, panes, activePane),
-            Expanded(
-              child: Row(
-                key: ValueKey<String>('desktop-split-container:$session'),
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  for (int i = 0; i < panes.length && i < 3; i++) ...<Widget>[
-                    if (i > 0) Container(width: 1, color: pal.line),
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => _openSession(session, pane: panes[i].pane),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color: panes[i].pane == activePane ? pal.brand : Colors.transparent,
-                              width: 1.2,
-                            ),
-                          ),
-                          child: NativeTerminalPane(
-                            key: ValueKey<String>('desktop-term:$session:${panes[i].pane}'),
-                            session: session,
-                            pane: panes[i].pane,
-                            label: title,
-                            ptyStarter: widget.ptyStarter,
-                            paneRow: PaneRow(
-                              pane: panes[i].pane,
-                              agent: panes[i].agent,
-                              model: panes[i].model,
-                              account: panes[i].accountLabel,
-                              guardHealth: panes[i].guardHealth,
-                            ),
-                            guardHealth: panes[i].guardHealth,
-                            guardInfo: splitGuards[panes[i].pane],
-                            canCloseSplit: panes.length > 1,
-                            onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
-                            onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
-                            onCloseSplit: () => unawaited(_closeSplitPane(session, panes[i].pane)),
-                            onRenameTab: () => unawaited(_renameActiveTab()),
-                            onStartAiHere: _startAiHere,
-                            onOpenExtensions: _openExtensions,
-                            onActionDone: () {
-                              _feed.poke();
-                              _tabs.poke();
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        );
-      }
-
+      // One terminal attached to the tmux window: its native splits are the
+      // split view. (A column per pane attached the whole window N times.)
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -1688,12 +1625,10 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           sessionTitle: title,
           row: activePaneRow,
           guardHealth: activeGuard,
-          canCloseSplit: panes.length > 1,
+          // No × here: in chat the pane is closed from its sub-tab, the one
+          // control for it (the header and the pane chips repeated it).
           onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
           onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
-          onCloseSplit: activePane != null && panes.length > 1
-              ? () => unawaited(_closeSplitPane(session, activePane))
-              : null,
           onStartAiHere: _startAiHere,
           onOpenExtensions: _openExtensions,
           onActionDone: () {
@@ -1885,7 +1820,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
         _StripIconBtn(
           key: const ValueKey<String>('desktop-top-new-tab'),
           icon: Icons.add_rounded,
-          tooltip: 'Nueva sesión (Ctrl+T)',
+          tooltip: 'Nueva sesión (Ctrl+Shift+N)',
           onTap: onNewSession,
         ),
         _StripIconBtn(
@@ -1920,8 +1855,9 @@ class _WorkspaceTabStrip extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (BuildContext _, BoxConstraints outer) {
-          // Estimate center tab area width (minus left toggle ~44px and right actions ~232px)
-          final double centerW = (outer.maxWidth - 276).clamp(160.0, 2400.0);
+          // Estimate center tab area width (minus left toggle ~44px and right
+          // actions ~232px, plus the ‹ › pair that shares their row in rows mode)
+          final double centerW = (outer.maxWidth - (rowsMode ? 336 : 276)).clamp(160.0, 2400.0);
           final int cols = centerW >= 720 ? 4 : (centerW >= 480 ? 3 : 2);
           final int rowCount = tabs.isEmpty ? 1 : (tabs.length / cols).ceil();
           return Row(
@@ -1935,7 +1871,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     Tooltip(
-                      message: sidebarOpen ? 'Ocultar barra lateral (Ctrl+B)' : 'Mostrar barra lateral (Ctrl+B)',
+                      message: sidebarOpen ? 'Ocultar barra lateral (Ctrl+Shift+B)' : 'Mostrar barra lateral (Ctrl+Shift+B)',
                       child: InkWell(
                         key: const ValueKey<String>('desktop-toggle-sidebar'),
                         onTap: onToggleSidebar,
@@ -1971,7 +1907,12 @@ class _WorkspaceTabStrip extends StatelessWidget {
               // Center: Open tabs in either `rows` (4-col homogeneous grid) or `row` (single-row scroll)
               Expanded(
                 child: rowsMode
-                    ? Padding(
+                    // Four rows at most (4×28 + gaps + padding = 136); more
+                    // tabs scroll here instead of eating the terminal.
+                    ? ConstrainedBox(
+                        key: const ValueKey<String>('desktop-tab-rows'),
+                        constraints: const BoxConstraints(maxHeight: 136),
+                        child: SingleChildScrollView(
                         padding: const EdgeInsets.all(6),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -1992,6 +1933,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
                               ),
                             ],
                           ],
+                        ),
                         ),
                       )
                     : SizedBox(
@@ -2026,44 +1968,39 @@ class _WorkspaceTabStrip extends StatelessWidget {
                 decoration: BoxDecoration(
                   border: Border(left: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
                 ),
-                child: Column(
+                // ‹ › sit on the icons' row: stacked under them they forced a
+                // 74 px strip even with a single row of tabs.
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
                   children: <Widget>[
                     actionIcons,
                     if (rowsMode) ...<Widget>[
-                      const SizedBox(height: 6),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Tooltip(
-                            message: 'Pestaña anterior (Ctrl+Shift+Tab)',
-                            child: InkWell(
-                              key: const ValueKey<String>('desktop-tab-prev'),
-                              onTap: () => onStepTab(-1),
-                              borderRadius: BorderRadius.circular(6),
-                              child: SizedBox(
-                                width: 34,
-                                height: 24,
-                                child: Icon(Icons.chevron_left_rounded, size: 17, color: pal.dim),
-                              ),
-                            ),
+                      const SizedBox(width: 4),
+                      Tooltip(
+                        message: 'Pestaña anterior (Ctrl+Shift+Tab)',
+                        child: InkWell(
+                          key: const ValueKey<String>('desktop-tab-prev'),
+                          onTap: () => onStepTab(-1),
+                          borderRadius: BorderRadius.circular(6),
+                          child: SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: Icon(Icons.chevron_left_rounded, size: 17, color: pal.dim),
                           ),
-                          const SizedBox(width: 8),
-                          Tooltip(
-                            message: 'Pestaña siguiente (Ctrl+Tab)',
-                            child: InkWell(
-                              key: const ValueKey<String>('desktop-tab-next'),
-                              onTap: () => onStepTab(1),
-                              borderRadius: BorderRadius.circular(6),
-                              child: SizedBox(
-                                width: 34,
-                                height: 24,
-                                child: Icon(Icons.chevron_right_rounded, size: 17, color: pal.dim),
-                              ),
-                            ),
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Pestaña siguiente (Ctrl+Tab)',
+                        child: InkWell(
+                          key: const ValueKey<String>('desktop-tab-next'),
+                          onTap: () => onStepTab(1),
+                          borderRadius: BorderRadius.circular(6),
+                          child: SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: Icon(Icons.chevron_right_rounded, size: 17, color: pal.dim),
                           ),
-                        ],
+                        ),
                       ),
                     ],
                   ],
@@ -2156,6 +2093,18 @@ class _SessionTabChipState extends State<_SessionTabChip> {
   bool _hovered = false;
 
   @override
+  void didUpdateWidget(_SessionTabChip old) {
+    super.didUpdateWidget(old);
+    // The multi-row grid scrolls past four rows: keep the tab that just
+    // became active in view.
+    if (widget.rowsMode && widget.active && !old.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Scrollable.ensureVisible(context, alignment: 0.5);
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     final bool waiting = widget.mark == FeedMark.waiting;
@@ -2165,7 +2114,7 @@ class _SessionTabChipState extends State<_SessionTabChip> {
         : widget.active || unread
             ? pal.text
             : pal.dim;
-    final Color metaInk = waiting ? pal.onBrand.withValues(alpha: 0.78) : pal.faint;
+    final Color metaInk = waiting ? pal.onBrand : pal.faint;
     final Widget? agMark = agentMark(widget.agent, size: 10);
 
     return ProjectIconsBuilder(
@@ -2189,12 +2138,13 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                 mark: widget.mark,
                 ptint: ptint,
                 rowsMode: widget.rowsMode,
+                hovered: _hovered,
               ),
               child: Stack(
                 alignment: Alignment.center,
                 children: <Widget>[
                   Padding(
-                    padding: EdgeInsets.symmetric(horizontal: widget.rowsMode ? 7 : 12),
+                    padding: EdgeInsets.symmetric(horizontal: widget.rowsMode ? 8 : 12),
                     child: LayoutBuilder(
                       builder: (BuildContext context, BoxConstraints box) {
                         // Narrow chips (multi-row grid, many tabs) drop the
@@ -2225,7 +2175,7 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                                   working: widget.mark == FeedMark.working,
                                   hovered: _hovered,
                                 ),
-                                const SizedBox(width: 7),
+                                const SizedBox(width: 8),
                                 Expanded(
                                   flex: 3,
                                   child: Text(
@@ -2234,59 +2184,23 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontFamily: Orbita.sans,
-                                      fontSize: 12.5,
+                                      fontSize: 12,
                                       fontWeight: (widget.active || waiting || unread) ? FontWeight.w600 : FontWeight.w500,
                                       color: ink,
                                     ),
                                   ),
                                 ),
                                 if (widget.aiControl != null) ...<Widget>[
-                                  const SizedBox(width: 5),
-                                  Tooltip(
-                                    message: widget.aiControl!.tooltip,
-                                    child: Container(
-                                      key: ValueKey<String>('desktop-tab-ai-control-${widget.tab.session}'),
-                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                                      decoration: BoxDecoration(
-                                        color: waiting
-                                            ? pal.onBrand.withValues(alpha: 0.22)
-                                            : pal.brand.withValues(alpha: 0.16),
-                                        borderRadius: BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: waiting
-                                              ? pal.onBrand.withValues(alpha: 0.65)
-                                              : pal.brand.withValues(alpha: 0.7),
-                                          width: 1,
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: <Widget>[
-                                          Icon(
-                                            Icons.smart_toy_outlined,
-                                            size: 10.5,
-                                            color: waiting ? pal.onBrand : pal.brand,
-                                          ),
-                                          if (!aiIconOnly) ...<Widget>[
-                                            const SizedBox(width: 3),
-                                            Text(
-                                              'IA',
-                                              style: TextStyle(
-                                                fontFamily: Orbita.mono,
-                                                fontSize: 9.5,
-                                                fontWeight: FontWeight.w800,
-                                                height: 1.1,
-                                                color: waiting ? pal.onBrand : pal.brand,
-                                              ),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                    ),
+                                  const SizedBox(width: 4),
+                                  AiControlBadge(
+                                    key: ValueKey<String>('desktop-tab-ai-control-${widget.tab.session}'),
+                                    tooltip: widget.aiControl!.tooltip,
+                                    onBrandSurface: waiting,
+                                    iconOnly: aiIconOnly,
                                   ),
                                 ],
                                 if (showModel || showAccount) ...<Widget>[
-                                  const SizedBox(width: 5),
+                                  const SizedBox(width: 4),
                                   Flexible(
                                     flex: 2,
                                     child: Row(
@@ -2295,7 +2209,7 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                                         if (showModel) ...<Widget>[
                                           if (agMark != null) ...<Widget>[
                                             agMark,
-                                            const SizedBox(width: 3),
+                                            const SizedBox(width: 4),
                                           ],
                                           Flexible(
                                             child: Text(

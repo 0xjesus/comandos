@@ -165,7 +165,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Text(_error!, style: TextStyle(color: pal.err, fontSize: 12.5)),
+            Text(_error!, style: TextStyle(color: pal.err, fontSize: 12)),
             const SizedBox(height: 8),
             OutlinedButton(onPressed: () => unawaited(_load()), child: const Text('Reintentar')),
           ],
@@ -235,9 +235,9 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(title, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text)),
+                    Text(title, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text)),
                     const SizedBox(height: 2),
-                    Text(subtitle, style: TextStyle(fontSize: 11.5, color: pal.dim)),
+                    Text(subtitle, style: TextStyle(fontSize: 11, color: pal.dim)),
                   ],
                 ),
               ),
@@ -260,7 +260,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: c.withValues(alpha: 0.45)),
       ),
-      child: Text(text, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: c)),
+      child: Text(text, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: c)),
     );
   }
 
@@ -277,7 +277,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
         children: <Widget>[
           Text(label, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
           const SizedBox(height: 3),
-          Text(value, style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text)),
+          Text(value, style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text)),
         ],
       ),
     );
@@ -322,7 +322,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
             key: const ValueKey<String>('health-run-doctor-btn'),
             onPressed: _runningDoctor ? null : () => unawaited(_runDoctor()),
             icon: const Icon(Icons.medical_services_outlined, size: 14),
-            label: Text(_runningDoctor ? 'Corriendo…' : 'Correr doctor ahora (0 tok)', style: const TextStyle(fontSize: 11.5)),
+            label: Text(_runningDoctor ? 'Corriendo…' : 'Correr doctor ahora (0 tok)', style: const TextStyle(fontSize: 11)),
           ),
         ],
       ),
@@ -355,7 +355,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                   ),
                   child: Text(
                     '${readString(p, 'comm')} · ${readDouble(p, 'mb').toStringAsFixed(0)} MB',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
                   ),
                 ),
             ],
@@ -366,7 +366,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
           for (final Object? iss in issues.take(6))
             Padding(
               padding: const EdgeInsets.only(top: 3),
-              child: Text('• $iss', style: TextStyle(fontSize: 11.5, color: pal.waiting)),
+              child: Text('• $iss', style: TextStyle(fontSize: 11, color: pal.waiting)),
             ),
         ],
       ],
@@ -421,7 +421,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
           for (final Object? iss in perfIssues.take(6))
             Padding(
               padding: const EdgeInsets.only(top: 3),
-              child: Text('• $iss', style: TextStyle(fontSize: 11.5, color: pal.waiting)),
+              child: Text('• $iss', style: TextStyle(fontSize: 11, color: pal.waiting)),
             ),
         ],
       ],
@@ -465,7 +465,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
         ),
         if (handoffs.isNotEmpty) ...<Widget>[
           const SizedBox(height: 10),
-          Text('Handoffs recientes', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+          Text('Handoffs recientes', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
           const SizedBox(height: 4),
           for (final Map<String, Object?> h in handoffs.take(6))
             Padding(
@@ -518,7 +518,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                 children: <Widget>[
                   SizedBox(
                     width: 150,
-                    child: Text(readString(r, 'scope'), style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: pal.text)),
+                    child: Text(readString(r, 'scope'), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: pal.text)),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -531,15 +531,15 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
               ),
             )
         else
-          Text('Sin reglas protegidas configuradas.', style: TextStyle(fontSize: 11.5, color: pal.faint)),
+          Text('Sin reglas protegidas configuradas.', style: TextStyle(fontSize: 11, color: pal.faint)),
         const SizedBox(height: 10),
         Text(
           'Solicitudes MCP pendientes (${pending.length})',
-          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pending.isNotEmpty ? pal.waiting : pal.dim),
+          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pending.isNotEmpty ? pal.waiting : pal.dim),
         ),
         const SizedBox(height: 6),
         if (pending.isEmpty)
-          Text('Sin solicitudes pendientes por aprobar.', style: TextStyle(fontSize: 11.5, color: pal.faint))
+          Text('Sin solicitudes pendientes por aprobar.', style: TextStyle(fontSize: 11, color: pal.faint))
         else
           ConstrainedBox(
             key: const ValueKey<String>('health-mcp-pending-list'),
@@ -572,7 +572,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                           Expanded(
                             child: Text(
                               '$server/$tool',
-                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text),
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.text),
                             ),
                           ),
                           _badge(pal, 'pending', ok: false, warn: true),
@@ -582,7 +582,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                         const SizedBox(height: 4),
                         SelectableText(
                           preview,
-                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
                         ),
                       ],
                       const SizedBox(height: 8),
@@ -594,13 +594,13 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                             key: ValueKey<String>('health-mcp-approve-$id'),
                             onPressed: (busy || id.isEmpty) ? null : () => unawaited(_decideApproval(id, approve: true)),
                             icon: const Icon(Icons.check_rounded, size: 14),
-                            label: const Text('Aprobar 1 vez', style: TextStyle(fontSize: 11.5)),
+                            label: const Text('Aprobar 1 vez', style: TextStyle(fontSize: 11)),
                           ),
                           OutlinedButton.icon(
                             key: ValueKey<String>('health-mcp-deny-$id'),
                             onPressed: (busy || id.isEmpty) ? null : () => unawaited(_decideApproval(id, approve: false)),
                             icon: Icon(Icons.close_rounded, size: 14, color: pal.err),
-                            label: Text('Rechazar', style: TextStyle(fontSize: 11.5, color: pal.err)),
+                            label: Text('Rechazar', style: TextStyle(fontSize: 11, color: pal.err)),
                           ),
                         ],
                       ),
@@ -611,10 +611,10 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
             ),
           ),
         const SizedBox(height: 10),
-        Text('Decisiones 1-Clic recientes', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+        Text('Decisiones 1-Clic recientes', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
         const SizedBox(height: 4),
         if (history.isEmpty)
-          Text('Sin decisiones recientes en esta sesión.', style: TextStyle(fontSize: 11.5, color: pal.faint))
+          Text('Sin decisiones recientes en esta sesión.', style: TextStyle(fontSize: 11, color: pal.faint))
         else
           for (final Map<String, Object?> item in history.take(12))
             Padding(
@@ -681,7 +681,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
         ),
         if (timers.isNotEmpty) ...<Widget>[
           const SizedBox(height: 10),
-          Text('Timers systemd', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+          Text('Timers systemd', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
           const SizedBox(height: 4),
           for (final Map<String, Object?> t in timers)
             Padding(
@@ -696,17 +696,17 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                   const SizedBox(width: 10),
                   Expanded(
                     flex: 3,
-                    child: Text(readString(t, 'next'), textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                    child: Text(readString(t, 'next'), textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
                   ),
                 ],
               ),
             ),
         ],
         const SizedBox(height: 10),
-        Text('Historial de revisiones', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+        Text('Historial de revisiones', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
         const SizedBox(height: 4),
         if (history.isEmpty)
-          Text('Aún no hay corridas registradas.', style: TextStyle(fontSize: 11.5, color: pal.faint))
+          Text('Aún no hay corridas registradas.', style: TextStyle(fontSize: 11, color: pal.faint))
         else
           for (final Map<String, Object?> row in history.take(12))
             Builder(builder: (BuildContext _) {
@@ -719,19 +719,19 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                   children: <Widget>[
                     SizedBox(
                       width: 120,
-                      child: Text(_shortTs(readString(row, 'ts')), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                      child: Text(_shortTs(readString(row, 'ts')), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
                     ),
                     Expanded(
                       child: Text(
                         readString(row, 'kind', readString(row, 'models', readString(row, 'summary'))),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11.5, color: pal.text),
+                        style: TextStyle(fontSize: 11, color: pal.text),
                       ),
                     ),
                     SizedBox(
                       width: 68,
-                      child: Text(_fmtK(toks), textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                      child: Text(_fmtK(toks), textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
                     ),
                     const SizedBox(width: 8),
                     _badge(pal, verdict, ok: ok || verdict == 'VERDE'),

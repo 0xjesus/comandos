@@ -187,7 +187,7 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                 onSubmitted: (_) {
                   if (items.isNotEmpty) widget.onSelect(items[idx]);
                 },
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, color: pal.text),
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
                 decoration: InputDecoration(
                   hintText: 'Ir a sesión… (↑/↓ Enter abrir · Ctrl+W cerrar)',
                   prefixIcon: Icon(Icons.search_rounded, size: 17, color: pal.brand),
@@ -201,7 +201,7 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                   ? Center(
                       child: Text(
                         'Sin coincidencias.',
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.faint),
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
                       ),
                     )
                   : ListView.builder(
@@ -253,7 +253,7 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                                         '${feedVerb(s)}${s.agentModel.isNotEmpty ? ' · ${s.agentModel}' : ''}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint),
+                                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                                       ),
                                     ],
                                   ),

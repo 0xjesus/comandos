@@ -486,10 +486,10 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
                   child: Text(
                     widget.isConfigureMode
                         ? 'Iniciar IA aquí · ${widget.configureSession} ${widget.configurePane ?? ''}'
-                        : 'Nueva sesión (Ctrl+T)',
+                        : 'Nueva sesión (Ctrl+Shift+N)',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
                   ),
                 ),
                 IconButton(
@@ -590,7 +590,7 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
                             key: const ValueKey<String>('wizard-save-profile-toggle'),
                             onPressed: () => setState(() => _showSaveProfile = !_showSaveProfile),
                             icon: const Icon(Icons.bookmark_add_outlined, size: 14),
-                            label: const Text('Guardar perfil', style: TextStyle(fontSize: 11.5)),
+                            label: const Text('Guardar perfil', style: TextStyle(fontSize: 11)),
                           ),
                         ],
                       ),
@@ -812,7 +812,7 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
                         ),
                         subtitle: Text(
                           'Inicia el agente sin pedir confirmación interactiva para comandos.',
-                          style: TextStyle(fontSize: 11.5, color: pal.dim),
+                          style: TextStyle(fontSize: 11, color: pal.dim),
                         ),
                         value: _danger,
                         onChanged: (bool v) => setState(() => _danger = v),
@@ -860,7 +860,7 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
         padding: const EdgeInsets.only(bottom: 6),
         child: Text(
           text,
-          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.dim),
+          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.dim),
         ),
       );
 }

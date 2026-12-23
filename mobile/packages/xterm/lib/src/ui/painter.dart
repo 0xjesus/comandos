@@ -98,7 +98,9 @@ class TerminalPainter {
 
     if (!hasFocus) {
       paint.style = PaintingStyle.stroke;
-      canvas.drawRect(offset & _cellSize, paint);
+      // Inset by half the stroke so the 1 px outline lands on whole pixels
+      // instead of straddling the cell edge (a blurred 2 px line).
+      canvas.drawRect((offset & _cellSize).deflate(0.5), paint);
       return;
     }
 

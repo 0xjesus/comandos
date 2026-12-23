@@ -344,7 +344,7 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontFamily: Orbita.sans,
-                                fontSize: 11.5,
+                                fontSize: 11,
                                 fontWeight: ask ? FontWeight.w700 : FontWeight.w500,
                                 color: ask ? pal.brand : pal.dim,
                               ),
@@ -361,7 +361,7 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
                           else
                             Text(
                               feedAgo(widget.now, e.ts),
-                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint),
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                             ),
                         ],
                       ),
@@ -381,7 +381,7 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
                 ),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, height: 1.35),
+                style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, height: 1.35),
               ),
             ],
             if (quote.isNotEmpty) ...<Widget>[
@@ -402,7 +402,7 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: Orbita.sans,
-                    fontSize: 12.5,
+                    fontSize: 12,
                     height: 1.4,
                     color: pal.text,
                   ),
@@ -438,7 +438,7 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
                               opt.key,
                               style: TextStyle(
                                 fontFamily: Orbita.mono,
-                                fontSize: 10.5,
+                                fontSize: 10,
                                 fontWeight: FontWeight.w700,
                                 color: pal.brand,
                               ),

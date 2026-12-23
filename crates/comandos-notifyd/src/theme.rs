@@ -16,7 +16,7 @@ const BASE: [(&str, &str); 12] = [
     ("line2", "#2E3852"),
     ("text", "#EAF0FB"),
     ("dim", "#9AA6BF"),
-    ("faint", "#5E6980"),
+    ("faint", "#7A86A0"),
     ("brand", "#8B7CFF"),
     ("waiting", "#FFAE1A"),
     ("done", "#2EE59D"),

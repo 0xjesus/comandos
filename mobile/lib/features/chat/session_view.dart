@@ -65,6 +65,11 @@ int swipeStep(double dx, double dy) {
   return 0;
 }
 
+/// Background of the desktop chat feed and its dock. Light themes read on
+/// `panel`: on Día's `bg` links give 3.86:1 and `faint` 3.75:1, on `panel`
+/// about 5.9:1. Dark themes keep `bg`.
+Color desktopChatSurface(DesktopPalette pal) => pal.isLight ? pal.panel : pal.bg;
+
 /// One session as the mobile web shows it (`#cv-head`, `#chat-view`,
 /// `#cv-dock`): the header with ‹ title ›, the agent's conversation (or the
 /// live terminal), and the dock with the pane chips, the key row and the
@@ -648,26 +653,38 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   Future<void> _confirmClosePane(PaneRow row) async {
     final String label = paneWord(row);
+    // Desktop themes the dialog with its palette; the phone keeps the fixed
+    // Orbita colours it always had.
+    final DesktopPalette? pal = w.desktopPalette;
+    final Color ink = pal?.text ?? Orbita.text;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color danger = pal?.err ?? const Color(0xFFF85149);
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        backgroundColor: Orbita.panel,
+        backgroundColor: pal?.panel2 ?? Orbita.panel,
+        shape: pal == null
+            ? null
+            : RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: pal.line2),
+              ),
         title: Text(
           '¿Cerrar split «$label»?',
-          style: const TextStyle(fontFamily: Orbita.sans, color: Orbita.text, fontSize: 16, fontWeight: FontWeight.w700),
+          style: TextStyle(fontFamily: Orbita.sans, color: ink, fontSize: 16, fontWeight: FontWeight.w700),
         ),
-        content: const Text(
+        content: Text(
           'Termina el proceso de este panel. Los demás splits siguen abiertos.',
-          style: TextStyle(fontFamily: Orbita.sans, color: Orbita.dim, fontSize: 13.5),
+          style: TextStyle(fontFamily: Orbita.sans, color: dim, fontSize: 13.5),
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancelar', style: TextStyle(color: Orbita.dim)),
+            child: Text('Cancelar', style: TextStyle(color: dim)),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Cerrar split', style: TextStyle(color: Color(0xFFF85149), fontWeight: FontWeight.w700)),
+            child: Text('Cerrar split', style: TextStyle(color: danger, fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -675,11 +692,20 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (confirmed != true || !mounted) return;
     final ComandosApi? api = sl.maybe<Connection>()?.api;
     if (api == null) return;
-    final Map<String, Object?> res = await api.exitPane(
-      session: session,
-      pane: row.pane,
-      closeTerminal: true,
-    );
+    final Map<String, Object?> res;
+    try {
+      res = await api.exitPane(
+        session: session,
+        pane: row.pane,
+        closeTerminal: true,
+      );
+    } on ApiException catch (e) {
+      if (mounted) showWebToast(context, 'No se pudo cerrar el split: ${e.userMessage}', error: true);
+      return;
+    } catch (_) {
+      if (mounted) showWebToast(context, 'No se pudo cerrar el split', error: true);
+      return;
+    }
     if (!mounted) return;
     if (res['ok'] == true) {
       showWebToast(context, 'Split cerrado');
@@ -1095,7 +1121,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             alerts: w.contextAlerts,
             warnings: w.contextWarnings,
           );
-    final Color surfaceBg = isDesktop ? pal.bg : Orbita.bg;
+    final Color surfaceBg = isDesktop ? desktopChatSurface(pal) : Orbita.bg;
     return ColoredBox(
       color: surfaceBg,
       child: Column(
@@ -1359,7 +1385,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// + centered hint caption below.
   Widget _desktopDock(DesktopPalette pal) {
     return ColoredBox(
-      color: pal.bg,
+      color: desktopChatSurface(pal),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 794),
@@ -1634,14 +1660,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           children: <Widget>[
             if (w.queue case final QueueBar bar)
               QueueBarView(bar: bar, onPrev: () => w.onPrev?.call(), onNext: () => w.onNext?.call()),
-            PaneChips(
-              rows: rows,
-              pane: pane,
-              onSelect: _selectPane,
-              summaryOf: (String p) => _ext.summary(session, p),
-              onAccount: _openAccount,
-              onClosePane: (PaneRow r) => unawaited(_confirmClosePane(r)),
-            ),
+            // The desktop shell has its own pane sub-tabs (each with its ×):
+            // a second set of chips here would duplicate them.
+            if (pal == null)
+              PaneChips(
+                rows: rows,
+                pane: pane,
+                onSelect: _selectPane,
+                summaryOf: (String p) => _ext.summary(session, p),
+                onAccount: _openAccount,
+                onClosePane: (PaneRow r) => unawaited(_confirmClosePane(r)),
+              ),
             if (w.terminal || _direct || _dockKeysOpen)
               DockKeys(
                 onKey: (DockKey k) => unawaited(_onKey(k)),
@@ -2048,9 +2077,9 @@ class _DesktopStyleBar extends StatelessWidget {
       valueListenable: StylePrefs.instance.chatStyle,
       builder: (BuildContext _, ChatMarkdownStyle current, Widget? _) => Container(
         key: const ValueKey<String>('desktop-chat-stylebar'),
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
         decoration: BoxDecoration(
-          color: pal.bg,
+          color: desktopChatSurface(pal),
           border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
         ),
         child: Center(

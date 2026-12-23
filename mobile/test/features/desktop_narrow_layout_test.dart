@@ -1,8 +1,11 @@
 import 'package:comandos_mobile/core/models/session_feed.dart';
 import 'package:comandos_mobile/features/chat/pane_rows.dart';
 import 'package:comandos_mobile/features/chat/queue_bar.dart';
+import 'package:comandos_mobile/features/desktop/ai_control_badge.dart';
 import 'package:comandos_mobile/features/desktop/context_guard_banner.dart';
 import 'package:comandos_mobile/features/desktop/pane_header_bar.dart';
+import 'package:comandos_mobile/features/desktop/project_avatar.dart';
+import 'package:comandos_mobile/features/sessions/sections.dart';
 import 'package:comandos_mobile/features/notifications/pane_guard.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
 import 'package:flutter/material.dart';
@@ -179,6 +182,151 @@ void main() {
     );
     expect(tester.widget<Text>(find.text('Al día 3 de 9')).style!.color, isNot(dia.text));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PaneHeaderBar draws the two split keys, and drops them on a narrow pane', (WidgetTester tester) async {
+    const PaneRow row = PaneRow(pane: '%1', agent: 'claude', model: 'claude-fable-5-2');
+    int right = 0, down = 0;
+    Widget app(double width) => MaterialApp(
+          theme: DesktopPalette.noche.toThemeData(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: PaneHeaderBar(
+                  session: 'local',
+                  row: row,
+                  guardHealth: const GuardHealth(),
+                  extSummary: const <String, Object?>{},
+                  onSplitHorizontal: () => right++,
+                  onSplitVertical: () => down++,
+                ),
+              ),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(app(760));
+    await tester.tap(find.byKey(const ValueKey<String>('pane-split-h-%1')));
+    await tester.tap(find.byKey(const ValueKey<String>('pane-split-v-%1')));
+    expect((right, down), (1, 1));
+    expect(find.byTooltip('Dividir a la derecha'), findsOneWidget);
+    expect(find.byTooltip('Dividir abajo'), findsOneWidget);
+    // No × unless the caller asks for one (the chat closes panes from the sub-tab).
+    expect(find.byTooltip('Cerrar split'), findsNothing);
+
+    await tester.pumpWidget(app(300));
+    expect(find.byKey(const ValueKey<String>('pane-split-h-%1')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('A per-split Guard bar fits one terminal cell and shrinks to icon + expand under 120 px',
+      (WidgetTester tester) async {
+    const PaneGuardInfo info = PaneGuardInfo(
+      session: 'local',
+      pane: '%7',
+      project: 'ComandOS',
+      tokens: 245000,
+      threshold: 350000,
+      sleepActive: false,
+      urgent: false,
+      critical: false,
+      eventKey: 'warn-7',
+      costMultiplier: 2.5,
+    );
+    Widget app(double width, double barHeight) => MaterialApp(
+          theme: DesktopPalette.noche.toThemeData(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                height: 240,
+                child: ContextGuardBanner(info: info, overlayOnly: true, barHeight: barHeight),
+              ),
+            ),
+          ),
+        );
+
+    // One cell high (a tmux separator row): nothing overflows the bar.
+    for (final double width in <double>[500, 330, 200]) {
+      await tester.pumpWidget(app(width, 17));
+      expect(tester.takeException(), isNull, reason: 'barra de 17 px a $width px');
+      expect(tester.getSize(find.byKey(const ValueKey<String>('desktop-guard-bar'))).height, 17);
+    }
+    expect(find.byKey(const ValueKey<String>('desktop-guard-quick-handoff')), findsOneWidget);
+
+    // Under 120 px only the alert icon and the expand key remain.
+    for (final double width in <double>[110, 60]) {
+      await tester.pumpWidget(app(width, 28));
+      expect(tester.takeException(), isNull, reason: 'barra a $width px');
+      expect(find.byKey(const ValueKey<String>('desktop-guard-quick-handoff')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('desktop-guard-expand-btn')), findsOneWidget);
+    }
+
+    // The keys are their own Material, so hover and focus ink is visible.
+    await tester.pumpWidget(app(500, 28));
+    expect(
+      find.ancestor(
+        of: find.text('Handoff'),
+        matching: find.byWidgetPredicate((Widget w) => w is Material && w.color != null && w.color!.a > 0),
+      ),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('AiControlBadge is one spec: 10 px letters, or the robot alone', (WidgetTester tester) async {
+    Widget app(Widget child) => MaterialApp(
+          theme: DesktopPalette.noche.toThemeData(),
+          home: Scaffold(body: Center(child: child)),
+        );
+    await tester.pumpWidget(app(const AiControlBadge(tooltip: 'Controlada por AGY')));
+    final Text ia = tester.widget<Text>(find.text('IA'));
+    expect(ia.style!.fontSize, 10);
+    expect(ia.style!.color, DesktopPalette.noche.brand);
+    expect(find.byTooltip('Controlada por AGY'), findsOneWidget);
+
+    await tester.pumpWidget(app(const AiControlBadge(tooltip: 't', onBrandSurface: true)));
+    expect(tester.widget<Text>(find.text('IA')).style!.color, DesktopPalette.noche.onBrand);
+
+    await tester.pumpWidget(app(const AiControlBadge(tooltip: 't', iconOnly: true)));
+    expect(find.text('IA'), findsNothing);
+    expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);
+  });
+
+  test('A hovered tab is lifted by 6% of the text color; the active one is not', () {
+    final DesktopPalette pal = DesktopPalette.noche;
+    for (final bool rows in <bool>[true, false]) {
+      final BoxDecoration rest =
+          projectTabDecoration(pal: pal, active: false, mark: FeedMark.none, rowsMode: rows);
+      final BoxDecoration hover =
+          projectTabDecoration(pal: pal, active: false, mark: FeedMark.none, rowsMode: rows, hovered: true);
+      expect(hover.color, Color.alphaBlend(pal.text.withValues(alpha: 0.06), rest.color!));
+      expect(
+        projectTabDecoration(pal: pal, active: true, mark: FeedMark.none, rowsMode: rows, hovered: true).color,
+        projectTabDecoration(pal: pal, active: true, mark: FeedMark.none, rowsMode: rows).color,
+      );
+    }
+  });
+
+  test('faint and err read as text on their own surfaces after the contrast pass', () {
+    for (final DesktopPalette p in <DesktopPalette>[DesktopPalette.noche, DesktopPalette.calido]) {
+      for (final Color surface in <Color>[p.bar, p.panel, p.panel2, p.bg]) {
+        expect(contrast(p.faint, surface), greaterThanOrEqualTo(4.5), reason: '${p.id} faint');
+      }
+    }
+    for (final DesktopPalette p in <DesktopPalette>[DesktopPalette.ubuntu, DesktopPalette.bruno]) {
+      for (final Color surface in <Color>[p.panel, p.panel2, p.bg]) {
+        expect(contrast(p.err, surface), greaterThanOrEqualTo(4.5), reason: '${p.id} err');
+      }
+    }
+    // Termius: 4.34 on panel2 (large-text level), 4.5+ on the rest.
+    final DesktopPalette t = DesktopPalette.termius;
+    expect(contrast(t.faint, t.panel2), greaterThanOrEqualTo(4.3));
+    for (final Color surface in <Color>[t.bar, t.panel, t.bg]) {
+      expect(contrast(t.faint, surface), greaterThanOrEqualTo(4.5), reason: 'termius faint');
+    }
   });
 }
 

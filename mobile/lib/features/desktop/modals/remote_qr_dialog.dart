@@ -180,7 +180,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
                     'Acceso Remoto & QR',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -195,7 +195,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
                     remoteOn ? 'ACTIVO' : 'APAGADO',
                     style: TextStyle(
                       fontFamily: Orbita.mono,
-                      fontSize: 10.5,
+                      fontSize: 10,
                       fontWeight: FontWeight.w700,
                       color: remoteOn ? pal.done : pal.dim,
                     ),
@@ -241,7 +241,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
                         key: const ValueKey<String>('remote-toggle-switch'),
                         contentPadding: EdgeInsets.zero,
                         title: Text('Acceso remoto Tailscale', style: TextStyle(fontWeight: FontWeight.w600, color: pal.text)),
-                        subtitle: Text('Expone el tablero en tu red privada Tailscale.', style: TextStyle(fontSize: 11.5, color: pal.dim)),
+                        subtitle: Text('Expone el tablero en tu red privada Tailscale.', style: TextStyle(fontSize: 11, color: pal.dim)),
                         value: remoteOn,
                         onChanged: _busy ? null : (bool v) => unawaited(_toggleRemote(v)),
                       ),
@@ -253,7 +253,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
                           webtermDegraded
                               ? 'Activa en modo respaldo (degraded).'
                               : 'Permite abrir terminal interactiva desde el navegador móvil.',
-                          style: TextStyle(fontSize: 11.5, color: webtermDegraded ? pal.waiting : pal.dim),
+                          style: TextStyle(fontSize: 11, color: webtermDegraded ? pal.waiting : pal.dim),
                         ),
                         value: webtermOn,
                         onChanged: _busy ? null : (bool v) => unawaited(_toggleWebterm(v)),
@@ -329,7 +329,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
               children: <Widget>[
                 Text(label, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
                 const SizedBox(height: 2),
-                SelectableText(url, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.text)),
+                SelectableText(url, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text)),
               ],
             ),
           ),

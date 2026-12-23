@@ -296,7 +296,11 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
             color: pal.panel,
             border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
           ),
-          child: Row(
+          // A Material of its own: without it the ink of every key below
+          // painted under this opaque header and hover/focus were invisible.
+          child: Material(
+            type: MaterialType.transparency,
+            child: Row(
             children: <Widget>[
               Expanded(
                 child: LayoutBuilder(
@@ -324,9 +328,11 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                     onOpenExtensions: widget.onOpenExtensions,
                   )),
                   borderRadius: BorderRadius.circular(999),
-                  child: Container(
+                  hoverColor: guardColor.withValues(alpha: 0.14),
+                  focusColor: guardColor.withValues(alpha: 0.22),
+                  child: Ink(
                     height: 24,
-                    padding: EdgeInsets.symmetric(horizontal: compactChip ? 8 : 10, vertical: 2),
+                    padding: EdgeInsets.symmetric(horizontal: compactChip ? 8 : 12, vertical: 2),
                     decoration: BoxDecoration(
                       color: pal.isLight ? pal.panel2 : pal.bg.withValues(alpha: 0.65),
                       borderRadius: BorderRadius.circular(999),
@@ -347,7 +353,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                           guardShort,
                           style: TextStyle(
                             fontFamily: Orbita.mono,
-                            fontSize: 10.5,
+                            fontSize: 10,
                             fontWeight: FontWeight.w700,
                             color: guardColor,
                           ),
@@ -356,7 +362,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                           Container(
                             width: 1,
                             height: 11,
-                            margin: const EdgeInsets.symmetric(horizontal: 7),
+                            margin: const EdgeInsets.symmetric(horizontal: 8),
                             color: pal.line2,
                           ),
                           Icon(Icons.auto_awesome_rounded, size: 10.5, color: pal.dim),
@@ -371,7 +377,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontFamily: Orbita.mono,
-                                fontSize: 10.5,
+                                fontSize: 10,
                                 color: pal.dim,
                               ),
                             ),
@@ -382,8 +388,28 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                   ),
                 ),
               ),
+              // Splitting was only reachable from the terminal's context
+              // menu; panes too narrow to split again keep just the chip.
+              if (paneW >= 360 && widget.onSplitHorizontal != null) ...<Widget>[
+                const SizedBox(width: 4),
+                _PaneBtn(
+                  key: ValueKey<String>('pane-split-h-${r.pane}'),
+                  tooltip: 'Dividir a la derecha',
+                  icon: Icons.vertical_split_outlined,
+                  color: pal.dim,
+                  onTap: widget.onSplitHorizontal!,
+                ),
+              ],
+              if (paneW >= 360 && widget.onSplitVertical != null)
+                _PaneBtn(
+                  key: ValueKey<String>('pane-split-v-${r.pane}'),
+                  tooltip: 'Dividir abajo',
+                  icon: Icons.horizontal_split_outlined,
+                  color: pal.dim,
+                  onTap: widget.onSplitVertical!,
+                ),
               if (widget.canCloseSplit && widget.onCloseSplit != null) ...<Widget>[
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 _PaneBtn(
                   tooltip: 'Cerrar split',
                   icon: Icons.close_rounded,
@@ -392,6 +418,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                 ),
               ],
             ],
+            ),
           ),
         );
       },
@@ -412,7 +439,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     required double width,
   }) {
     const double dividerW = 21; // 1 px rule + 10 px margin on each side
-    const double modelChromeW = 46; // badge 16 + gaps 11 + check 12.5 + padding 6
+    const double modelChromeW = 48; // badge 16 + gaps 12 + check 12 + padding 8
     const double startAiW = 140;
     final double w = width.isFinite ? width : 600;
     final double controlMin = isShell ? startAiW : modelChromeW + 56;
@@ -428,8 +455,10 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
           key: ValueKey<String>('pane-start-ai-${r.pane}'),
           onTap: widget.onStartAiHere,
           borderRadius: BorderRadius.circular(6),
-          child: Container(
-            padding: EdgeInsets.symmetric(horizontal: startAiIconOnly ? 5 : 8, vertical: 3),
+          hoverColor: pal.brand.withValues(alpha: 0.16),
+          focusColor: pal.brand.withValues(alpha: 0.24),
+          child: Ink(
+            padding: EdgeInsets.symmetric(horizontal: startAiIconOnly ? 4 : 8, vertical: 4),
             decoration: BoxDecoration(
               color: pal.brand.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(6),
@@ -469,8 +498,10 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
           key: ValueKey<String>('pane-model-switcher-${r.pane}'),
           onTap: _switchingModel ? null : () => unawaited(_openModelSwitcher()),
           borderRadius: BorderRadius.circular(6),
+          hoverColor: pal.text.withValues(alpha: 0.08),
+          focusColor: pal.text.withValues(alpha: 0.14),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
@@ -487,7 +518,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                     motorLetters(r.agent),
                     style: TextStyle(
                       fontFamily: Orbita.mono,
-                      fontSize: pal.isLight ? 9.5 : 8.5,
+                      fontSize: pal.isLight ? 10 : 8.5,
                       fontWeight: FontWeight.w800,
                       color: motorInk(pal, mc),
                       height: 1,
@@ -512,8 +543,8 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 5),
-                  Icon(Icons.check_rounded, size: 12.5, color: pal.done),
+                  const SizedBox(width: 4),
+                  Icon(Icons.check_rounded, size: 12, color: pal.done),
                 ],
               ],
             ),
@@ -554,7 +585,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
 }
 
 class _PaneBtn extends StatelessWidget {
-  const _PaneBtn({required this.tooltip, required this.icon, required this.onTap, this.color});
+  const _PaneBtn({super.key, required this.tooltip, required this.icon, required this.onTap, this.color});
 
   final String tooltip;
   final IconData icon;
@@ -569,6 +600,8 @@ class _PaneBtn extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(5),
+        hoverColor: pal.text.withValues(alpha: 0.10),
+        focusColor: pal.text.withValues(alpha: 0.16),
         child: Padding(
           padding: const EdgeInsets.all(4),
           child: Icon(icon, size: 14, color: color ?? pal.dim),
@@ -607,7 +640,7 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
     return AlertDialog(
       backgroundColor: pal.panel,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: pal.line2)),
-      title: Text('Cambiar modelo / esfuerzo', style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: pal.text)),
+      title: Text('Cambiar modelo / esfuerzo', style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, color: pal.text)),
       content: SizedBox(
         width: 380,
         height: 320,
@@ -643,7 +676,7 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
                   ? Center(
                       child: Text(
                         'Sin modelos que coincidan.',
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.faint),
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
                       ),
                     )
                   : ListView.builder(

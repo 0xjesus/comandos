@@ -1,5 +1,6 @@
 import 'package:flutter/painting.dart';
 
+import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 
 /// What a piece of highlighted code is (`comandos_core::chat_markdown::Tok`).
@@ -553,11 +554,77 @@ List<(Tok, String)> codeTokens(String langName, String body) {
   return out;
 }
 
+/// Surface a fenced code block paints on: `panel` in a light desktop theme,
+/// `bg` in a dark one, the phone's fixed `Orbita.bg` without a palette.
+Color codeBlockSurface(DesktopPalette? palette) =>
+    palette == null ? Orbita.bg : (palette.isLight ? palette.panel : palette.bg);
+
+/// Syntax inks of one dark desktop palette, each legible on its code surface.
+class _CodeInk {
+  _CodeInk(DesktopPalette p)
+      : keyword = _legible(p.brand, p),
+        string = _legible(p.done, p),
+        number = _legible(p.waiting, p),
+        comment = _legible(p.faint, p),
+        function = _legible(p.working, p),
+        kind = _legible(p.code, p),
+        removed = _legible(p.err, p);
+
+  final Color keyword;
+  final Color string;
+  final Color number;
+  final Color comment;
+  final Color function;
+  final Color kind;
+  final Color removed;
+
+  /// [ink] as is when it reaches 4.5:1 on the code surface; otherwise the
+  /// smallest 5 % step towards the palette's text colour that does.
+  static Color _legible(Color ink, DesktopPalette p) {
+    final Color surface = codeBlockSurface(p);
+    for (int step = 0; step < 20; step++) {
+      final Color c = step == 0 ? ink : Color.lerp(ink, p.text, step / 20)!;
+      if (wcagContrastRatio(c, surface) >= 4.5) return c;
+    }
+    return p.text;
+  }
+}
+
+DesktopPalette? _inkPalette;
+_CodeInk? _ink;
+
+/// One palette is live at a time: its inks are worked out once, not per token.
+_CodeInk _codeInk(DesktopPalette palette) {
+  final _CodeInk? cached = _ink;
+  if (cached != null && identical(_inkPalette, palette)) return cached;
+  _inkPalette = palette;
+  return _ink = _CodeInk(palette);
+}
+
 /// Token styles matching `.tk-*` in `index_page.css` and `chat_page.html`.
-/// When [light] is true (e.g. `Día Mineral` desktop theme), uses high-contrast
-/// light-surface syntax colors.
-TextStyle codeTokenStyle(Tok kind, TextStyle base, {bool light = false}) {
-  if (light) {
+/// When [light] is true or [palette] is a light desktop theme (e.g. `Día
+/// Mineral`), uses high-contrast light-surface syntax colors. A dark desktop
+/// [palette] gives its own colours (comment from `faint`, keyword `brand`,
+/// string `done`, number `waiting`, function and meta `working`, type `code`,
+/// removed `err`), each raised to 4.5:1 on the code surface when it falls
+/// short. Without a palette: the phone's fixed Noche colours.
+TextStyle codeTokenStyle(Tok kind, TextStyle base, {bool light = false, DesktopPalette? palette}) {
+  if (!light && palette != null && !palette.isLight) {
+    final _CodeInk ink = _codeInk(palette);
+    return switch (kind) {
+      Tok.plain => base,
+      Tok.keyword => base.copyWith(color: ink.keyword, fontWeight: FontWeight.w600),
+      Tok.string => base.copyWith(color: ink.string),
+      Tok.number => base.copyWith(color: ink.number),
+      Tok.comment => base.copyWith(color: ink.comment, fontStyle: FontStyle.italic),
+      Tok.function => base.copyWith(color: ink.function),
+      Tok.kind => base.copyWith(color: ink.kind),
+      Tok.meta => base.copyWith(color: ink.function),
+      Tok.added => base.copyWith(color: ink.string, backgroundColor: palette.done.withValues(alpha: 0.125)),
+      Tok.removed => base.copyWith(color: ink.removed, backgroundColor: palette.err.withValues(alpha: 0.125)),
+    };
+  }
+  if (light || palette?.isLight == true) {
     return switch (kind) {
       Tok.plain => base,
       Tok.keyword => base.copyWith(color: const Color(0xFF5B21B6), fontWeight: FontWeight.w600),
@@ -589,10 +656,10 @@ TextStyle codeTokenStyle(Tok kind, TextStyle base, {bool light = false}) {
 const int kHighlightLimit = 65536;
 
 /// Highlighted `TextSpan`s for a code block.
-List<InlineSpan> codeSpans(String lang, String body, TextStyle base, {bool light = false}) {
+List<InlineSpan> codeSpans(String lang, String body, TextStyle base, {bool light = false, DesktopPalette? palette}) {
   if (body.length > kHighlightLimit) return <InlineSpan>[TextSpan(text: body, style: base)];
   return <InlineSpan>[
     for (final (Tok kind, String piece) in codeTokens(lang, body))
-      TextSpan(text: piece, style: codeTokenStyle(kind, base, light: light)),
+      TextSpan(text: piece, style: codeTokenStyle(kind, base, light: light, palette: palette)),
   ];
 }

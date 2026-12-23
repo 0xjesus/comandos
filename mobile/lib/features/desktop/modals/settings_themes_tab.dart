@@ -314,7 +314,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
             final DesktopPalette pal = DesktopPalette.of(ctx);
             return AlertDialog(
               backgroundColor: pal.panel2,
-              title: Text('Color · $label', style: TextStyle(fontSize: 14, color: pal.text)),
+              title: Text('Color · $label', style: TextStyle(fontSize: 14.5, color: pal.text)),
               content: SizedBox(
                 width: 300,
                 child: Column(
@@ -541,7 +541,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                   key: const ValueKey<String>('theme-editor-toggle'),
                   onPressed: () => setState(() => _editorOpen = !_editorOpen),
                   icon: Icon(_editorOpen ? Icons.expand_less_rounded : Icons.palette_outlined, size: 15),
-                  label: Text(_editorOpen ? 'Ocultar editor' : 'Personalizar tema', style: const TextStyle(fontSize: 11.5)),
+                  label: Text(_editorOpen ? 'Ocultar editor' : 'Personalizar tema', style: const TextStyle(fontSize: 11)),
                 ),
               ],
             ),
@@ -598,7 +598,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                             p.desc,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: p.dim),
+                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: p.dim),
                           ),
                         ],
                       ),
@@ -624,7 +624,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                       final Widget finishSection = Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Text('Acabado visual', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                          Text('Acabado visual', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
                           const SizedBox(height: 6),
                           Wrap(
                             spacing: 6,
@@ -633,7 +633,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                               for (final PaletteTreatment t in PaletteTreatment.values)
                                 ChoiceChip(
                                   key: ValueKey<String>('theme-treatment-${t.id}'),
-                                  label: Text(t.label, style: const TextStyle(fontSize: 11.5)),
+                                  label: Text(t.label, style: const TextStyle(fontSize: 11)),
                                   selected: _draft.treatment == t,
                                   onSelected: (bool sel) {
                                     if (!sel) return;
@@ -651,7 +651,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                         builder: (BuildContext _, DesktopButtonStyle bs, Widget? _) => Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Text('Estilo de botones', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                            Text('Estilo de botones', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
                             const SizedBox(height: 6),
                             Wrap(
                               spacing: 6,
@@ -660,7 +660,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                                 for (final DesktopButtonStyle s in DesktopButtonStyle.values)
                                   ChoiceChip(
                                     key: ValueKey<String>('theme-btnstyle-${s.id}'),
-                                    label: Text(s.label, style: const TextStyle(fontSize: 11.5)),
+                                    label: Text(s.label, style: const TextStyle(fontSize: 11)),
                                     selected: bs == s,
                                     onSelected: (bool sel) {
                                       if (!sel) return;
@@ -704,11 +704,11 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                       dense: true,
                       title: Text(
                         'Tinte de proyecto',
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: pal.text),
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: pal.text),
                       ),
                       subtitle: Text(
                         'Tiñe filas activas/trabajando y pestañas con el color propio del ícono de cada proyecto.',
-                        style: TextStyle(fontSize: 11.5, color: pal.dim),
+                        style: TextStyle(fontSize: 11, color: pal.dim),
                       ),
                       value: tintOn,
                       onChanged: (bool next) {
@@ -798,7 +798,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                       ],
                     ),
                     const SizedBox(height: 10),
-                    Text('Tokens UI (10) + Terminal (fg / cursor)', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                    Text('Tokens UI (10) + Terminal (fg / cursor)', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 8,
@@ -817,7 +817,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    Text('Paleta ANSI 16 colores (pal0..15)', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                    Text('Paleta ANSI 16 colores (pal0..15)', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
                     const SizedBox(height: 6),
                     Builder(builder: (BuildContext _) {
                       final List<Color> ansi = _effectiveAnsi(_draft);
@@ -861,7 +861,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
       ),
       child: Text(
         '$label: ${ratio.toStringAsFixed(1)}:1 · $badge',
-        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: c),
+        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: c),
       ),
     );
   }
@@ -893,7 +893,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
             const SizedBox(width: 6),
             Text(label, style: TextStyle(fontSize: 11, color: pal.text)),
             const SizedBox(width: 5),
-            Text(colorToHex(color), style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.faint)),
+            Text(colorToHex(color), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
           ],
         ),
       ),
@@ -980,7 +980,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                 ])
                   ChoiceChip(
                     key: ValueKey<String>('icon-kind-$id'),
-                    label: Text(lbl, style: const TextStyle(fontSize: 11.5)),
+                    label: Text(lbl, style: const TextStyle(fontSize: 11)),
                     selected: _iconKind == id,
                     onSelected: (bool sel) {
                       if (sel) setState(() => _iconKind = id);
@@ -1034,9 +1034,9 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
               ),
             ] else if (_iconKind == 'file') ...<Widget>[
               if (_loadingCandidates)
-                Text('Buscando íconos en el repositorio…', style: TextStyle(fontSize: 11.5, color: pal.faint))
+                Text('Buscando íconos en el repositorio…', style: TextStyle(fontSize: 11, color: pal.faint))
               else if (_candidates.isEmpty)
-                Text('No se encontraron favicons o logos en el proyecto.', style: TextStyle(fontSize: 11.5, color: pal.faint))
+                Text('No se encontraron favicons o logos en el proyecto.', style: TextStyle(fontSize: 11, color: pal.faint))
               else
                 Wrap(
                   spacing: 6,
@@ -1046,7 +1046,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                       ChoiceChip(
                         label: Text(
                           readString(c, 'file', readString(c, 'rel', readString(c, 'path'))),
-                          style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5),
+                          style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10),
                         ),
                         selected: _selectedCandidatePath == readString(c, 'path'),
                         onSelected: (bool sel) {

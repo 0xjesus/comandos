@@ -413,6 +413,10 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     final effectFirstLine = firstLine.clamp(0, lines.length - 1);
     final effectLastLine = lastLine.clamp(0, lines.length - 1);
 
+    // Lines are painted at a truncated y; the cursor and the composing text
+    // use the same rounding or they sit up to 1 px off the glyphs.
+    final cursorPaintOffset = Offset(cursorOffset.dx, cursorOffset.dy.truncateToDouble());
+
     for (var i = effectFirstLine; i <= effectLastLine; i++) {
       _painter.paintLine(
         canvas,
@@ -424,13 +428,13 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     if (_terminal.buffer.absoluteCursorY >= effectFirstLine &&
         _terminal.buffer.absoluteCursorY <= effectLastLine) {
       if (_isComposingText) {
-        _paintComposingText(canvas, offset + cursorOffset);
+        _paintComposingText(canvas, offset + cursorPaintOffset);
       }
 
       if (_shouldShowCursor) {
         _painter.paintCursor(
           canvas,
-          offset + cursorOffset,
+          offset + cursorPaintOffset,
           cursorType: _cursorType,
           hasFocus: _focusNode.hasFocus,
         );

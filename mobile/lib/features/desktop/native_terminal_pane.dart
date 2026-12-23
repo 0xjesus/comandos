@@ -441,10 +441,13 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     return true;
   }
 
-  Size _measureCellSize(DesktopTerminalPrefs prefs, TerminalVisualStyle vista) {
+  /// Same recipe as xterm's own painter (ten glyphs, the ambient text
+  /// scaler), so the per-split bars land on the cells xterm really paints.
+  Size _measureCellSize(DesktopTerminalPrefs prefs, TerminalVisualStyle vista, TextScaler scaler) {
+    const int probe = 10;
     final TextPainter tp = TextPainter(
       text: TextSpan(
-        text: 'M',
+        text: 'mmmmmmmmmm',
         style: TextStyle(
           fontFamily: prefs.fontFamily,
           fontSize: prefs.fontSize,
@@ -459,9 +462,54 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         ),
       ),
       textDirection: TextDirection.ltr,
+      textScaler: scaler,
       maxLines: 1,
     )..layout();
-    return Size(tp.width > 0 ? tp.width : 8.0, tp.height > 0 ? tp.height : 16.0);
+    final Size cell = Size(tp.width > 0 ? tp.width / probe : 8.0, tp.height > 0 ? tp.height : 16.0);
+    tp.dispose();
+    return cell;
+  }
+
+  DesktopPalette? _themePalette;
+  TerminalTheme? _baseTheme;
+  TerminalTheme? _dimCursorTheme;
+
+  /// The two themes the terminal alternates between while the cursor blinks.
+  /// xterm drops its whole glyph cache when it gets a theme instance it has
+  /// not seen, so both are built once per palette instead of on every tick.
+  TerminalTheme _terminalTheme(DesktopPalette pal, {bool dimCursor = false}) {
+    if (_baseTheme == null || _themePalette != pal) {
+      _themePalette = pal;
+      _baseTheme = pal.toTerminalTheme();
+      _dimCursorTheme = null;
+    }
+    final TerminalTheme base = _baseTheme!;
+    if (!dimCursor) return base;
+    return _dimCursorTheme ??= TerminalTheme(
+      cursor: base.cursor.withValues(alpha: 0.25),
+      selection: base.selection,
+      foreground: base.foreground,
+      background: base.background,
+      black: base.black,
+      red: base.red,
+      green: base.green,
+      yellow: base.yellow,
+      blue: base.blue,
+      magenta: base.magenta,
+      cyan: base.cyan,
+      white: base.white,
+      brightBlack: base.brightBlack,
+      brightRed: base.brightRed,
+      brightGreen: base.brightGreen,
+      brightYellow: base.brightYellow,
+      brightBlue: base.brightBlue,
+      brightMagenta: base.brightMagenta,
+      brightCyan: base.brightCyan,
+      brightWhite: base.brightWhite,
+      searchHitBackground: base.searchHitBackground,
+      searchHitBackgroundCurrent: base.searchHitBackgroundCurrent,
+      searchHitForeground: base.searchHitForeground,
+    );
   }
 
   @override
@@ -655,7 +703,11 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
               k == LogicalKeyboardKey.keyK ||
               k == LogicalKeyboardKey.keyA ||
               k == LogicalKeyboardKey.keyW ||
-              k == LogicalKeyboardKey.keyM);
+              k == LogicalKeyboardKey.keyM ||
+              k == LogicalKeyboardKey.keyN ||
+              k == LogicalKeyboardKey.keyP ||
+              k == LogicalKeyboardKey.keyB ||
+              k == LogicalKeyboardKey.keyG);
       if (isShellShiftChord || k == LogicalKeyboardKey.tab || k == LogicalKeyboardKey.comma || isTabDigit) {
         return KeyEventResult.skipRemainingHandlers;
       }
@@ -675,7 +727,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         final DesktopPalette pal = DesktopPalette.of(context);
         final DesktopTerminalPrefs prefs = DesktopPaletteController.instance.terminalPrefs.value;
         final TerminalVisualStyle vista = StylePrefs.instance.terminalStyle.value;
-        final TerminalTheme baseTermTheme = pal.toTerminalTheme();
+        final TerminalTheme baseTermTheme = _terminalTheme(pal);
         final TerminalCursorType cursorType = switch (prefs.cursorStyle) {
           DesktopCursorStyle.block => TerminalCursorType.block,
           DesktopCursorStyle.ibeam => TerminalCursorType.verticalBar,
@@ -715,33 +767,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                 listenable: SteppedPulseClock.instance,
                 builder: (BuildContext _, Widget? _) {
                   final bool dimCursor = ((SteppedPulseClock.instance.tick ~/ 2) % 2) == 1;
-                  final TerminalTheme blinked = dimCursor
-                      ? TerminalTheme(
-                          cursor: baseTermTheme.cursor.withValues(alpha: 0.25),
-                          selection: baseTermTheme.selection,
-                          foreground: baseTermTheme.foreground,
-                          background: baseTermTheme.background,
-                          black: baseTermTheme.black,
-                          red: baseTermTheme.red,
-                          green: baseTermTheme.green,
-                          yellow: baseTermTheme.yellow,
-                          blue: baseTermTheme.blue,
-                          magenta: baseTermTheme.magenta,
-                          cyan: baseTermTheme.cyan,
-                          white: baseTermTheme.white,
-                          brightBlack: baseTermTheme.brightBlack,
-                          brightRed: baseTermTheme.brightRed,
-                          brightGreen: baseTermTheme.brightGreen,
-                          brightYellow: baseTermTheme.brightYellow,
-                          brightBlue: baseTermTheme.brightBlue,
-                          brightMagenta: baseTermTheme.brightMagenta,
-                          brightCyan: baseTermTheme.brightCyan,
-                          brightWhite: baseTermTheme.brightWhite,
-                          searchHitBackground: baseTermTheme.searchHitBackground,
-                          searchHitBackgroundCurrent: baseTermTheme.searchHitBackgroundCurrent,
-                          searchHitForeground: baseTermTheme.searchHitForeground,
-                        )
-                      : baseTermTheme;
+                  final TerminalTheme blinked = _terminalTheme(pal, dimCursor: dimCursor);
                   return buildTerminalView(blinked);
                 },
               )
@@ -754,17 +780,29 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           // no bars to draw: a per-split alert coming or going must not
           // remount the TerminalView (flicker, lost scroll position).
           final bool wantsBars = perSplitOverlayMode && widget.splitGuards.isNotEmpty && _tmuxPanes.isNotEmpty;
-          final Size measuredCell = wantsBars ? _measureCellSize(prefs, vista) : Size.zero;
+          final Size measuredCell =
+              wantsBars ? _measureCellSize(prefs, vista, MediaQuery.textScalerOf(context)) : Size.zero;
           return LayoutBuilder(
             builder: (BuildContext _, BoxConstraints box) {
               final bool bounded = box.maxWidth.isFinite && box.maxHeight.isFinite;
+              // A pane on the first row has no separator row above it to
+              // hold its bar, so the terminal gives up one bar of height
+              // instead of having its first lines covered.
+              const double barMax = 28.0;
+              final bool reserveTop = wantsBars &&
+                  _tmuxPanes.any((TmuxPaneGeometry p) => p.top == 0 && widget.splitGuards[p.id] != null);
+              final double reserve = reserveTop && box.maxHeight.isFinite && box.maxHeight > barMax * 3 ? barMax : 0.0;
               Widget frame(List<Widget> bars) => Stack(
                     fit: bounded ? StackFit.expand : StackFit.loose,
-                    children: <Widget>[view, ...bars],
+                    children: <Widget>[
+                      Padding(padding: EdgeInsets.only(top: reserve), child: view),
+                      ...bars,
+                    ],
                   );
               final double maxW = box.maxWidth.isFinite ? box.maxWidth : 0.0;
               final double maxH = box.maxHeight.isFinite ? box.maxHeight : 0.0;
               if (!wantsBars || maxW <= 0 || maxH <= 0) return frame(const <Widget>[]);
+              final double termH = maxH - reserve;
 
               int maxRight = _terminal.viewWidth;
               int maxBottom = _terminal.viewHeight;
@@ -777,22 +815,26 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
               if (maxRight > 0 && cellW * maxRight > maxW + 2.0) {
                 cellW = maxW / maxRight;
               }
-              if (maxBottom > 0 && cellH * maxBottom > maxH + 2.0) {
-                cellH = maxH / maxBottom;
+              if (maxBottom > 0 && cellH * maxBottom > termH + 2.0) {
+                cellH = termH / maxBottom;
               }
 
               final List<Widget> overlays = <Widget>[];
               for (final TmuxPaneGeometry p in _tmuxPanes) {
                 final PaneGuardInfo? info = widget.splitGuards[p.id];
                 if (info == null) continue;
+                final bool firstRow = p.top == 0;
+                // First row: the bar lives in the reserved strip. Lower rows:
+                // it sits on the tmux separator line above the pane, one cell
+                // high, so it covers no terminal text.
+                if (firstRow && reserve == 0) continue;
+                final double barH = firstRow ? barMax : cellH.clamp(14.0, barMax);
                 final double x = (p.left * cellW).clamp(0.0, maxW);
-                final int topRow = p.top > 0 ? p.top - 1 : 0;
-                final int spanRows = p.top > 0 ? p.height + 1 : p.height;
-                final double y = (topRow * cellH).clamp(0.0, maxH);
+                final double y = firstRow ? 0.0 : (reserve + (p.top - 1) * cellH).clamp(0.0, maxH);
                 final double w = (p.width * cellW).clamp(0.0, maxW - x);
-                final double availH = (maxH - y).clamp(0.0, maxH);
-                final double h = (spanRows * cellH).clamp(availH < 28.0 ? availH : 28.0, availH);
-                if (w < 60.0 || h < 24.0) continue;
+                final double paneH = firstRow ? reserve + p.height * cellH : (p.height + 1) * cellH;
+                final double h = paneH.clamp(0.0, maxH - y);
+                if (w < 48.0 || h < barH) continue;
                 overlays.add(
                   Positioned(
                     key: ValueKey<String>('desktop-split-guard-pos:${p.id}'),
@@ -805,6 +847,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                         key: ValueKey<String>('desktop-guard:${widget.session}:${p.id}'),
                         info: info,
                         overlayOnly: true,
+                        barHeight: barH,
                         onActionDone: widget.onActionDone,
                       ),
                     ),
@@ -888,7 +931,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                       Expanded(
                         child: Text(
                           _statusNote!,
-                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.text),
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
                         ),
                       ),
                       TextButton(
@@ -898,7 +941,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           foregroundColor: pal.brand,
                         ),
-                        child: const Text('Reconectar', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5)),
+                        child: const Text('Reconectar', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
                       ),
                     ],
                   ),

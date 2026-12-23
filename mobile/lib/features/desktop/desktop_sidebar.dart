@@ -20,6 +20,7 @@ import '../sessions/feed_row.dart';
 import '../sessions/sections.dart';
 import '../sessions/sessions_controller.dart';
 import '../usage/usage_logos.dart';
+import 'ai_control_badge.dart';
 import 'desktop_api.dart';
 import 'hover_peek_card.dart';
 import 'project_avatar.dart';
@@ -236,7 +237,7 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
         borderRadius: BorderRadius.circular(7),
         child: Container(
           constraints: const BoxConstraints(minHeight: 24),
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: bg,
@@ -247,7 +248,7 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
             label,
             style: TextStyle(
               fontFamily: Orbita.sans,
-              fontSize: 10.5,
+              fontSize: 10,
               fontWeight: FontWeight.w600,
               color: ink,
             ),
@@ -275,7 +276,7 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
                   pill(
                     key: const ValueKey<String>('desktop-sidebar-new'),
                     label: '+ Nueva',
-                    tooltip: 'Nueva sesión (Ctrl+T)',
+                    tooltip: 'Nueva sesión (Ctrl+Shift+N)',
                     onTap: widget.onNewSession,
                     primary: true,
                   ),
@@ -304,13 +305,13 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
             key: const ValueKey<String>('desktop-sb-clock'),
             style: TextStyle(
               fontFamily: Orbita.mono,
-              fontSize: 10.5,
+              fontSize: 10,
               fontWeight: FontWeight.w600,
               color: pal.faint,
               fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
             ),
           ),
-          const SizedBox(width: 5),
+          const SizedBox(width: 4),
           Tooltip(
             message: 'Ajustes (Ctrl+,)',
             child: InkWell(
@@ -319,7 +320,7 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
               borderRadius: BorderRadius.circular(7),
               child: Container(
                 constraints: const BoxConstraints(minWidth: 26, minHeight: 24),
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(7),
@@ -468,7 +469,7 @@ class _SesionesPane extends StatelessWidget {
             return Center(
               child: Text(
                 'Cargando sesiones…',
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.faint),
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.faint),
               ),
             );
           }
@@ -483,7 +484,7 @@ class _SesionesPane extends StatelessWidget {
                   Text(
                     err.userMessage,
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.dim),
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.dim),
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton(
@@ -525,7 +526,7 @@ class _SesionesPane extends StatelessWidget {
                         onTap: () => onChip(c),
                         borderRadius: BorderRadius.circular(999),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
                             color: c == chip
                                 ? Color.alphaBlend(pal.text.withValues(alpha: 0.10), pal.panel2)
@@ -543,12 +544,12 @@ class _SesionesPane extends StatelessWidget {
                                 _chipLabel(c),
                                 style: TextStyle(
                                   fontFamily: Orbita.sans,
-                                  fontSize: 11.5,
+                                  fontSize: 11,
                                   fontWeight: c == chip ? FontWeight.w600 : FontWeight.w500,
                                   color: c == chip ? pal.text : pal.dim,
                                 ),
                               ),
-                              const SizedBox(width: 5),
+                              const SizedBox(width: 4),
                               Text(
                                 '${counts.of(c)}',
                                 style: TextStyle(
@@ -650,7 +651,7 @@ class _SesionesPane extends StatelessWidget {
                   ? Center(
                       child: Text(
                         query.isNotEmpty ? 'Sin coincidencias para «$query».' : 'Nada por aquí.',
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.faint),
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
                       ),
                     )
                   : ListView.builder(
@@ -695,7 +696,7 @@ class _GroupTitle extends StatelessWidget {
           text,
           style: TextStyle(
             fontFamily: Orbita.sans,
-            fontSize: 10.5,
+            fontSize: 10,
             fontWeight: FontWeight.w600,
             letterSpacing: 0.85,
             color: color,
@@ -761,7 +762,7 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
             borderRadius: BorderRadius.circular(10),
             child: Container(
               constraints: const BoxConstraints(minHeight: 56),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
               decoration: projectRowDecoration(
                 pal: pal,
                 active: widget.active,
@@ -800,7 +801,7 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontFamily: Orbita.sans,
-                                        fontSize: 12.5,
+                                        fontSize: 12,
                                         height: 1.35,
                                         fontWeight: (unread || ask || widget.active) ? FontWeight.w600 : FontWeight.w500,
                                         color: strong ? pal.text : pal.text.withValues(alpha: 0.78),
@@ -808,46 +809,21 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                                     ),
                                   ),
                                   if (e.aiControl != null) ...<Widget>[
-                                    const SizedBox(width: 5),
-                                    Tooltip(
-                                      message: e.aiControl!.tooltip,
-                                      child: Container(
-                                        key: ValueKey<String>('desktop-row-ai-control-${e.session}'),
-                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                        decoration: BoxDecoration(
-                                          color: pal.brand.withValues(alpha: 0.16),
-                                          borderRadius: BorderRadius.circular(999),
-                                          border: Border.all(color: pal.brand.withValues(alpha: 0.65)),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: <Widget>[
-                                            Icon(Icons.smart_toy_outlined, size: 10, color: pal.brand),
-                                            const SizedBox(width: 3),
-                                            Text(
-                                              'IA',
-                                              style: TextStyle(
-                                                fontFamily: Orbita.mono,
-                                                fontSize: 9,
-                                                fontWeight: FontWeight.w800,
-                                                height: 1.1,
-                                                color: pal.brand,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
+                                    const SizedBox(width: 4),
+                                    AiControlBadge(
+                                      key: ValueKey<String>('desktop-row-ai-control-${e.session}'),
+                                      tooltip: e.aiControl!.tooltip,
                                     ),
                                   ],
                                   if (ask) ...<Widget>[
-                                    const SizedBox(width: 5),
+                                    const SizedBox(width: 4),
                                     Text(
                                       feedVerb(e),
                                       maxLines: 1,
                                       softWrap: false,
                                       style: TextStyle(
                                         fontFamily: Orbita.sans,
-                                        fontSize: 11.5,
+                                        fontSize: 11,
                                         height: 1.35,
                                         fontWeight: FontWeight.w600,
                                         color: pal.brand,
@@ -858,7 +834,7 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                               ),
                             ),
                             if (e.guardHealth.isWarn || e.guardHealth.isDanger || e.guardHealth.sleepActive) ...<Widget>[
-                              const SizedBox(width: 5),
+                              const SizedBox(width: 4),
                               Tooltip(
                                 message: GuardVisual.of(e.guardHealth).tooltip,
                                 child: SvgPicture.string(
@@ -886,13 +862,13 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                                 ago,
                                 style: TextStyle(
                                   fontFamily: Orbita.sans,
-                                  fontSize: 11.5,
+                                  fontSize: 11,
                                   fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
                                   color: e.unread ? pal.text : pal.faint,
                                 ),
                               ),
                               if (unread) ...<Widget>[
-                                const SizedBox(width: 5),
+                                const SizedBox(width: 4),
                                 Container(
                                   width: 6,
                                   height: 6,
@@ -915,7 +891,7 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, height: 1.35),
+                              style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, height: 1.35),
                             )
                           else
                             Text(
@@ -927,9 +903,9 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                         ],
                         // Line 3: up to 3 lines ask.question or reply, with 2px left border + 9px left pad
                         if (quote.isNotEmpty) ...<Widget>[
-                          const SizedBox(height: 5),
+                          const SizedBox(height: 4),
                           Container(
-                            padding: const EdgeInsets.fromLTRB(9, 1, 0, 1),
+                            padding: const EdgeInsets.fromLTRB(8, 1, 0, 1),
                             decoration: BoxDecoration(
                               border: Border(
                                 left: BorderSide(
@@ -948,7 +924,7 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontFamily: Orbita.sans,
-                                fontSize: 12.5,
+                                fontSize: 12,
                                 height: 1.4,
                                 color: strong ? pal.text.withValues(alpha: 0.90) : pal.dim,
                               ),
@@ -1185,7 +1161,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
       return Center(
         child: Text(
           'Cargando consumos…',
-          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.faint),
+          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.faint),
         ),
       );
     }
@@ -1212,7 +1188,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                     'Uso de tus cuentas',
                     style: TextStyle(
                       fontFamily: Orbita.sans,
-                      fontSize: 12.5,
+                      fontSize: 12,
                       fontWeight: FontWeight.w700,
                       color: pal.text,
                     ),
@@ -1246,7 +1222,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                   ),
                   child: Text(
                     '↻',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 13.5, color: pal.dim),
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 13, color: pal.dim),
                   ),
                 ),
               ),
@@ -1257,7 +1233,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Text(_error!, style: TextStyle(fontSize: 11.5, color: pal.err)),
+            child: Text(_error!, style: TextStyle(fontSize: 11, color: pal.err)),
           ),
         // Per-account quota cards with 20-segment discrete bars
         if (_quotaAccounts.isEmpty)
@@ -1308,7 +1284,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                     tokenText(_totalTokens),
                     style: TextStyle(
                       fontFamily: Orbita.mono,
-                      fontSize: 17,
+                      fontSize: 16,
                       fontWeight: FontWeight.w700,
                       color: pal.text,
                     ),
@@ -1319,7 +1295,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                       'tokens medidos',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: pal.dim),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: pal.dim),
                     ),
                   ),
                 ],
@@ -1344,7 +1320,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                           '${p.provider} · ${tokenText(p.tokens)}${p.activePanes > 0 ? ' (${p.activePanes})' : ''}',
                           style: TextStyle(
                             fontFamily: Orbita.mono,
-                            fontSize: 10.5,
+                            fontSize: 10,
                             color: p.activePanes > 0 ? pal.text : pal.dim,
                           ),
                         ),
@@ -1385,7 +1361,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                   },
                   borderRadius: BorderRadius.circular(6),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
                       color: _selectedHarness == h ? pal.brand.withValues(alpha: 0.16) : pal.panel2,
                       borderRadius: BorderRadius.circular(6),
@@ -1447,7 +1423,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                           ),
                         if (opt.limits.isNotEmpty)
                           Padding(
-                            padding: const EdgeInsets.only(top: 3),
+                            padding: const EdgeInsets.only(top: 4),
                             child: Text(
                               opt.limits.map(((String, int) e) => '${e.$1} ${e.$2}%').join(' · '),
                               style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
@@ -1462,7 +1438,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                       onTap: _switching ? null : () => unawaited(_switchToAlias(opt.alias)),
                       borderRadius: BorderRadius.circular(7),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
                           color: pal.brand.withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(7),
@@ -1472,7 +1448,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                           _switching ? '…' : 'Usar',
                           style: TextStyle(
                             fontFamily: Orbita.mono,
-                            fontSize: 10.5,
+                            fontSize: 10,
                             fontWeight: FontWeight.w700,
                             color: pal.brand,
                           ),
@@ -1524,7 +1500,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                 onTap: () => setState(() => _editingOrKey = !_editingOrKey),
                 borderRadius: BorderRadius.circular(5),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                   child: Text(
                     _editingOrKey ? 'Cerrar' : (connected ? 'Cambiar' : 'Conectar'),
                     style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.brand, fontWeight: FontWeight.w600),
@@ -1534,7 +1510,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
             ],
           ),
           if (_editingOrKey) ...<Widget>[
-            const SizedBox(height: 7),
+            const SizedBox(height: 8),
             Row(
               children: <Widget>[
                 Expanded(
@@ -1547,9 +1523,9 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                       style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
                       decoration: InputDecoration(
                         hintText: 'sk-or-v1-… (management key)',
-                        hintStyle: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint),
+                        hintStyle: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                         isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       ),
                     ),
                   ),
@@ -1561,7 +1537,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                   borderRadius: BorderRadius.circular(6),
                   child: Container(
                     height: 28,
-                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: pal.brand,
@@ -1571,7 +1547,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                       _savingOrKey ? '…' : 'Guardar',
                       style: TextStyle(
                         fontFamily: Orbita.mono,
-                        fontSize: 10.5,
+                        fontSize: 10,
                         fontWeight: FontWeight.w700,
                         color: pal.onBrand,
                       ),
@@ -1683,9 +1659,9 @@ class _SegmentedQuotaCard extends StatelessWidget {
                             ),
                           ),
                           if (isCurrentPane) ...<Widget>[
-                            const SizedBox(width: 5),
+                            const SizedBox(width: 4),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                               decoration: BoxDecoration(
                                 color: pal.done.withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(4),
@@ -1695,7 +1671,7 @@ class _SegmentedQuotaCard extends StatelessWidget {
                                 'este pane',
                                 style: TextStyle(
                                   fontFamily: Orbita.mono,
-                                  fontSize: 9,
+                                  fontSize: 10,
                                   fontWeight: FontWeight.w700,
                                   color: pal.done,
                                 ),
@@ -1727,7 +1703,7 @@ class _SegmentedQuotaCard extends StatelessWidget {
                       ),
                       Text(
                         account.mainCaption,
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 9, color: pal.faint),
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                       ),
                     ],
                   )
@@ -1742,7 +1718,7 @@ class _SegmentedQuotaCard extends StatelessWidget {
                       'sin cuota',
                       style: TextStyle(
                         fontFamily: Orbita.mono,
-                        fontSize: 9.5,
+                        fontSize: 10,
                         fontWeight: FontWeight.w700,
                         color: pal.done,
                       ),
@@ -1761,29 +1737,29 @@ class _SegmentedQuotaCard extends StatelessWidget {
                   dimColor: pal.dim,
                   faintColor: pal.faint,
                 ),
-                const SizedBox(height: 5),
+                const SizedBox(height: 4),
               ],
             ] else ...<Widget>[
               const SizedBox(height: 6),
               Text(
                 '${account.sessions} ses · ${account.tokens} tokens (semana)',
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
               ),
             ],
             if (open) ...<Widget>[
               Divider(height: 14, color: pal.line),
               for (final (String k, String v) in account.details)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 3),
+                  padding: const EdgeInsets.only(bottom: 4),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       SizedBox(
                         width: 68,
-                        child: Text(k, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                        child: Text(k, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
                       ),
                       Expanded(
-                        child: Text(v, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.text)),
+                        child: Text(v, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.text)),
                       ),
                     ],
                   ),
@@ -1795,7 +1771,7 @@ class _SegmentedQuotaCard extends StatelessWidget {
                   onTap: switching ? null : onSwitch,
                   borderRadius: BorderRadius.circular(7),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: pal.brand,
@@ -1854,7 +1830,7 @@ class _TwentySegmentMeter extends StatelessWidget {
                 limit.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: dimColor),
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: dimColor),
               ),
             ),
             const SizedBox(width: 6),
@@ -1887,7 +1863,7 @@ class _TwentySegmentMeter extends StatelessWidget {
                 textAlign: TextAlign.right,
                 style: TextStyle(
                   fontFamily: Orbita.mono,
-                  fontSize: 10.5,
+                  fontSize: 10,
                   fontWeight: FontWeight.w700,
                   fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
                   color: textColor,
@@ -1903,7 +1879,7 @@ class _TwentySegmentMeter extends StatelessWidget {
               limit.resetLine,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: faintColor),
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: faintColor),
             ),
           ),
       ],
@@ -2039,7 +2015,7 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
                   child: TextField(
                     key: const ValueKey<String>('desktop-ssh-search'),
                     controller: _search,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.text),
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.text),
                     decoration: InputDecoration(
                       hintText: 'Filtrar hosts SSH…',
                       hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
@@ -2099,7 +2075,7 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
               ? Center(
                   child: Text(
                     'Cargando hosts SSH…',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.faint),
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.faint),
                   ),
                 )
               : _error != null
@@ -2120,7 +2096,7 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
                       ? Center(
                           child: Text(
                             _query.isNotEmpty ? 'Sin servidores para «$_query».' : 'No hay hosts en ~/.ssh/config.',
-                            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.faint),
+                            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
                           ),
                         )
                       : ListenableBuilder(
@@ -2217,7 +2193,7 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
                                           onTap: busy ? null : () => unawaited(_connect(h, newTab: true)),
                                           borderRadius: BorderRadius.circular(7),
                                           child: Padding(
-                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 10),
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                                             child: Icon(Icons.add_rounded, size: 15, color: pal.dim),
                                           ),
                                         ),
@@ -2240,7 +2216,7 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
             icon: Icon(Icons.settings_ethernet_rounded, size: 14, color: pal.brand),
             label: Text(
               'Gestionar',
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.text),
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
             ),
             style: OutlinedButton.styleFrom(
               side: BorderSide(color: pal.line),

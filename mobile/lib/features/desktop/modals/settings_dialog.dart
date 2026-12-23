@@ -295,7 +295,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                                 _tabs[i].$2,
                                 style: TextStyle(
                                   fontFamily: Orbita.sans,
-                                  fontSize: 12.5,
+                                  fontSize: 12,
                                   fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
                                   color: _tabIndex == i ? pal.text : pal.dim,
                                 ),
@@ -316,7 +316,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                           _statusMsg!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.brand),
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.brand),
                         ),
                       ),
                     ),
@@ -433,7 +433,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
               key: const ValueKey<String>('term-blink-switch'),
               contentPadding: EdgeInsets.zero,
               dense: true,
-              title: Text('Parpadeo del cursor', style: TextStyle(fontSize: 12.5, color: pal.text)),
+              title: Text('Parpadeo del cursor', style: TextStyle(fontSize: 12, color: pal.text)),
               value: prefs.cursorBlink,
               onChanged: (bool v) => _updateTerminalPrefs(prefs.copyWith(cursorBlink: v)),
             ),
@@ -441,7 +441,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
               key: const ValueKey<String>('term-ligatures-switch'),
               contentPadding: EdgeInsets.zero,
               dense: true,
-              title: Text('Ligaduras tipográficas (=>, !=, ===)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+              title: Text('Ligaduras tipográficas (=>, !=, ===)', style: TextStyle(fontSize: 12, color: pal.text)),
               value: prefs.ligatures,
               onChanged: (bool v) => _updateTerminalPrefs(prefs.copyWith(ligatures: v)),
             ),
@@ -472,7 +472,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
               key: const ValueKey<String>('term-tmux-mouse-switch'),
               contentPadding: EdgeInsets.zero,
               dense: true,
-              title: Text('Mouse en tmux (scroll y selección)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+              title: Text('Mouse en tmux (scroll y selección)', style: TextStyle(fontSize: 12, color: pal.text)),
               subtitle: Text('Sincronizado con GET/POST /tmux-mouse', style: TextStyle(fontSize: 11, color: pal.faint)),
               value: _tmuxMouse,
               onChanged: (bool v) => unawaited(_setTmuxMouse(v)),
@@ -624,7 +624,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
             key: const ValueKey<String>('notices-mute-switch'),
             contentPadding: EdgeInsets.zero,
             title: Text('Silenciar todos los avisos', style: TextStyle(fontWeight: FontWeight.w700, color: pal.text)),
-            subtitle: Text('Pausa sonido, voz y popups sin cambiar tus preferencias.', style: TextStyle(fontSize: 11.5, color: pal.dim)),
+            subtitle: Text('Pausa sonido, voz y popups sin cambiar tus preferencias.', style: TextStyle(fontSize: 11, color: pal.dim)),
             value: _noticesMuted,
             onChanged: (bool v) => unawaited(_setNoticesMuted(v)),
           ),
@@ -650,7 +650,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           key: const ValueKey<String>('notices-done-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: Text('Avisar cuando un agente termina (NOTIFY_ON_DONE)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+          title: Text('Avisar cuando un agente termina (NOTIFY_ON_DONE)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _notifyDone,
           onChanged: (bool v) {
             setState(() => _notifyDone = v);
@@ -661,7 +661,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           key: const ValueKey<String>('notices-attention-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: Text('Avisar cuando pide permiso o atención (NOTIFY_ON_ATTENTION)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+          title: Text('Avisar cuando pide permiso o atención (NOTIFY_ON_ATTENTION)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _notifyAttention,
           onChanged: (bool v) {
             setState(() => _notifyAttention = v);
@@ -672,7 +672,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           key: const ValueKey<String>('notices-sound-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: Text('Sonido activado (SOUND_ENABLED)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+          title: Text('Sonido activado (SOUND_ENABLED)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _soundEnabled,
           onChanged: (bool v) {
             setState(() => _soundEnabled = v);
@@ -683,7 +683,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           key: const ValueKey<String>('notices-desktop-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: Text('Notificación de escritorio (DESKTOP_NOTIFY)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+          title: Text('Notificación de escritorio (DESKTOP_NOTIFY)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _desktopNotify,
           onChanged: (bool v) {
             setState(() => _desktopNotify = v);
@@ -694,7 +694,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           key: const ValueKey<String>('notices-speak-done-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: Text('Leer en voz alta al terminar (SPEAK_DONE)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+          title: Text('Leer en voz alta al terminar (SPEAK_DONE)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _speakDone,
           onChanged: (bool v) {
             setState(() => _speakDone = v);
@@ -705,7 +705,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           key: const ValueKey<String>('notices-speak-attn-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: Text('Leer en voz alta si espera permiso (SPEAK_ATTENTION)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+          title: Text('Leer en voz alta si espera permiso (SPEAK_ATTENTION)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _speakAttention,
           onChanged: (bool v) {
             setState(() => _speakAttention = v);
@@ -800,7 +800,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           title: Text('Auto-Worktree al abrir sesión duplicada (AUTO_WORKTREE)', style: TextStyle(color: pal.text)),
           subtitle: Text(
             'Crea automáticamente un git worktree aislado si ya hay un agente en esa carpeta.',
-            style: TextStyle(fontSize: 11.5, color: pal.dim),
+            style: TextStyle(fontSize: 11, color: pal.dim),
           ),
           value: _autoWorktree,
           onChanged: (bool v) {
@@ -867,9 +867,9 @@ class _SettingsDialogState extends State<SettingsDialog> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            Text(label, style: TextStyle(fontSize: 12.5, color: pal.text)),
+            Text(label, style: TextStyle(fontSize: 12, color: pal.text)),
             const Spacer(),
-            Text(valueLabel, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.brand)),
+            Text(valueLabel, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.brand)),
           ],
         ),
         Slider(

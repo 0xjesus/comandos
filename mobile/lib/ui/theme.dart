@@ -10,7 +10,7 @@ abstract final class Orbita {
   static const Color line2 = Color(0xFF2E3852);
   static const Color text = Color(0xFFEAF0FB);
   static const Color dim = Color(0xFF9AA6BF);
-  static const Color faint = Color(0xFF5E6980);
+  static const Color faint = Color(0xFF7A86A0);
   static const Color brand = Color(0xFF8B7CFF);
   static const Color waiting = Color(0xFFFFAE1A);
   static const Color done = Color(0xFF2EE59D);

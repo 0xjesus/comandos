@@ -260,7 +260,7 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
                 const SizedBox(width: 8),
                 Text(
                   'Gestor de Servidores SSH',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
                 ),
                 const Spacer(),
                 FilledButton.icon(
@@ -310,7 +310,7 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
       children: <Widget>[
         Text(
           isEdit ? 'Editar servidor «$_editingOrig»' : 'Nuevo servidor SSH',
-          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text),
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
         ),
         const SizedBox(height: 12),
         Row(
@@ -433,13 +433,13 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
                 key: ValueKey<String>('server-key-${h.host}'),
                 style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
                 onPressed: _busy ? null : () => unawaited(_setupKey(h.host)),
-                child: const Text('Recordar llave', style: TextStyle(fontSize: 11.5)),
+                child: const Text('Recordar llave', style: TextStyle(fontSize: 11)),
               ),
               FilledButton(
                 key: ValueKey<String>('server-connect-${h.host}'),
                 style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
                 onPressed: _busy ? null : () => unawaited(_connect(h.host, newTab: false)),
-                child: const Text('Conectar', style: TextStyle(fontSize: 11.5)),
+                child: const Text('Conectar', style: TextStyle(fontSize: 11)),
               ),
               IconButton(
                 key: ValueKey<String>('server-newtab-${h.host}'),
@@ -459,7 +459,7 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
                 child: Text(
                   confirm ? 'Confirmar' : 'Borrar',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 11,
                     color: confirm ? pal.err : pal.dim,
                     fontWeight: confirm ? FontWeight.w700 : FontWeight.w500,
                   ),

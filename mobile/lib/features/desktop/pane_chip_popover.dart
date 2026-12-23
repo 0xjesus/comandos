@@ -323,7 +323,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
         final DesktopPalette pal = DesktopPalette.of(ctx);
         return AlertDialog(
           backgroundColor: pal.panel2,
-          title: Text('Renombrar cuenta «$oldAlias»', style: TextStyle(fontSize: 14, color: pal.text)),
+          title: Text('Renombrar cuenta «$oldAlias»', style: TextStyle(fontSize: 14.5, color: pal.text)),
           content: TextField(
             controller: ctrl,
             autofocus: true,
@@ -414,7 +414,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                     '${paneLabel(widget.row)} · ${widget.row.pane}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w700, color: pal.text),
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
                   ),
                 ),
                 IconButton(
@@ -431,7 +431,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
             unselectedLabelColor: pal.dim,
             indicatorColor: pal.brand,
             dividerColor: pal.line,
-            labelStyle: const TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w700),
+            labelStyle: const TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700),
             tabs: <Widget>[
               const Tab(text: 'Guard'),
               const Tab(text: 'Cuenta'),
@@ -504,10 +504,10 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                   Expanded(
                     child: Text(
                       v.statusLabel,
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: statusColor),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: statusColor),
                     ),
                   ),
-                  Text('${tokK}k / 350k', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: statusColor)),
+                  Text('${tokK}k / 350k', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: statusColor)),
                 ],
               ),
               const SizedBox(height: 8),
@@ -571,11 +571,11 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
           children: <Widget>[
             Text(
               'CUENTAS · ${_harness.toUpperCase()}',
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.faint),
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.faint),
             ),
             const Spacer(),
             if (_loadingAccounts)
-              Text('Cargando…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+              Text('Cargando…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
           ],
         ),
         const SizedBox(height: 8),
@@ -584,7 +584,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
             widget.row.account.isNotEmpty
                 ? 'Cuenta activa: ${widget.row.account}'
                 : 'Sin cuentas configuradas para $_harness.',
-            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.dim),
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.dim),
           )
         else
           for (final AccountEntry acc in _accounts)
@@ -611,7 +611,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                                 acc.alias,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text),
+                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
                               ),
                             ),
                             if (acc.active || acc.alias == widget.row.account) ...<Widget>[
@@ -704,18 +704,18 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
         if (_loadingExt)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text('Cargando MCPs…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.dim)),
+            child: Text('Cargando MCPs…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
           ),
         if (down.isNotEmpty) ...<Widget>[
-          Text('SIN CONECTAR (${down.length})', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.err)),
+          Text('SIN CONECTAR (${down.length})', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.err)),
           const SizedBox(height: 6),
           for (final String n in down) _dotRow(pal, n, pal.err),
           const SizedBox(height: 12),
         ],
-        Text('CONECTADOS (${up.length})', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+        Text('CONECTADOS (${up.length})', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
         const SizedBox(height: 6),
         if (up.isEmpty && down.isEmpty && !_loadingExt)
-          Text('Sin MCPs reportados para este pane.', style: TextStyle(fontSize: 12.5, color: pal.dim))
+          Text('Sin MCPs reportados para este pane.', style: TextStyle(fontSize: 12, color: pal.dim))
         else
           for (final String n in up) _dotRow(pal, n, pal.done),
       ],
@@ -750,7 +750,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
             padding: const EdgeInsets.fromLTRB(14, 6, 14, 14),
             children: <Widget>[
               if (filtered.isEmpty)
-                Text('Sin skills activas.', style: TextStyle(fontSize: 12.5, color: pal.dim))
+                Text('Sin skills activas.', style: TextStyle(fontSize: 12, color: pal.dim))
               else
                 for (final String s in filtered) _dotRow(pal, s, pal.brand),
             ],

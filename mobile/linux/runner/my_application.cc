@@ -53,6 +53,12 @@ static void my_application_activate(GApplication* application) {
   }
 
   gtk_window_set_default_size(window, 1440, 900);
+  // Below 900x600 the sidebar, the workspace and the docks no longer fit
+  // side by side (the Focus shelf alone asks for 300 px).
+  GdkGeometry min_geometry;
+  min_geometry.min_width = 900;
+  min_geometry.min_height = 600;
+  gtk_window_set_geometry_hints(window, nullptr, &min_geometry, GDK_HINT_MIN_SIZE);
   gtk_window_set_default_icon_name("comandos");
   gtk_window_set_icon_name(window, "comandos");
   {

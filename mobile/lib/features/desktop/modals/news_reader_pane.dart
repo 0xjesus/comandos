@@ -609,7 +609,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                       _statusMsg!,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, color: _statusIsError ? pal.err : pal.text),
+                      style: TextStyle(fontSize: 11, color: _statusIsError ? pal.err : pal.text),
                     ),
                   ),
                   InkWell(
@@ -680,7 +680,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                       ),
                       child: Text(
                         '← Volver',
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: pal.text),
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: pal.text),
                       ),
                     ),
                   ),
@@ -760,7 +760,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
             label,
             style: TextStyle(
               fontFamily: Orbita.sans,
-              fontSize: 11.5,
+              fontSize: 11,
               fontWeight: active ? FontWeight.w700 : FontWeight.w500,
               color: active ? pal.onBrand : pal.dim,
             ),
@@ -796,7 +796,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
               key: const ValueKey<String>('news-calendar-btn'),
               onPressed: () => unawaited(_pickCalendarDate()),
               icon: const Icon(Icons.calendar_today_rounded, size: 13),
-              label: Text(_selectedDate, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11.5)),
+              label: Text(_selectedDate, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
             ),
             IconButton(
               key: const ValueKey<String>('news-next-day'),
@@ -818,7 +818,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                   padding: const EdgeInsets.only(right: 6),
                   child: ChoiceChip(
                     key: ValueKey<String>('news-slot-$slot'),
-                    label: Text(slot, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11.5)),
+                    label: Text(slot, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
                     selected: selected,
                     onSelected: exists ? (_) => unawaited(_loadEdition(id)) : null,
                   ),
@@ -835,7 +835,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
       return Center(child: Text('Cargando edición…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.dim)));
     }
     if (_error != null && _edition == null) {
-      return Center(child: Text(_error!, style: TextStyle(color: pal.dim, fontSize: 12.5)));
+      return Center(child: Text(_error!, style: TextStyle(color: pal.dim, fontSize: 12)));
     }
     final Map<String, Object?> ed = _edition ?? const <String, Object?>{};
     final Map<String, Object?> edMeta = asMap(ed['edition']) ?? ed;
@@ -903,7 +903,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                 const SizedBox(height: 6),
                 Text(
                   'Edición: ${_selectedEditionId ?? 'latest'} · Modelos: ${models.isEmpty ? 'automático' : models}',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint),
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                 ),
                 for (final Object? note in edNotes.take(4))
                   Padding(
@@ -951,7 +951,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
           if (topic.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
-              child: Text(topic.toUpperCase(), style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, fontWeight: FontWeight.w700, color: pal.brand)),
+              child: Text(topic.toUpperCase(), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.brand)),
             ),
           Text(
             title,
@@ -997,7 +997,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
       key: const ValueKey<String>('news-saved-list'),
       padding: const EdgeInsets.all(14),
       children: <Widget>[
-        Text('Historias guardadas (${_savedStories.length})', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text)),
+        Text('Historias guardadas (${_savedStories.length})', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: pal.text)),
         const SizedBox(height: 10),
         if (_savedStories.isEmpty)
           Text('Todavía no tienes historias guardadas.', style: TextStyle(color: pal.faint))
@@ -1066,7 +1066,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                                   padding: const EdgeInsets.only(bottom: 4),
                                   child: Text(
                                     readString(n, 'storyTitle', readString(n, 'headline')),
-                                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.brand),
+                                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.brand),
                                   ),
                                 ),
                               Text(readString(n, 'text'), style: TextStyle(fontSize: _fontSize - 1, color: pal.text)),
@@ -1439,7 +1439,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                     child: Text(
                                       starred ? '★' : '☆',
-                                      style: TextStyle(fontSize: 15, color: starred ? pal.waiting : pal.dim),
+                                      style: TextStyle(fontSize: 14.5, color: starred ? pal.waiting : pal.dim),
                                     ),
                                   ),
                                 ),

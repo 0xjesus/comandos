@@ -208,7 +208,7 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                 const SizedBox(width: 8),
                 Text(
                   'Snippets (Ctrl+Shift+K)',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w700, color: pal.text),
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
                 ),
                 const Spacer(),
                 FilledButton.icon(
@@ -258,7 +258,7 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                     TextField(
                       controller: _tagsCtrl,
                       onSubmitted: (_) => unawaited(_save()),
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.text),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.text),
                       decoration: const InputDecoration(hintText: 'Etiquetas separadas por coma', isDense: true),
                     ),
                     const SizedBox(height: 10),
@@ -301,7 +301,7 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                             _query.isNotEmpty
                                 ? 'Sin snippets para «$_query».'
                                 : 'Sin snippets todavía. Crea uno con «Nuevo».',
-                            style: TextStyle(color: pal.faint, fontSize: 12.5),
+                            style: TextStyle(color: pal.faint, fontSize: 12),
                           ),
                         )
                       : ListView.separated(
@@ -373,7 +373,7 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                                     s.body,
                                     maxLines: 3,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.dim),
+                                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
                                   ),
                                   if (s.tags.isNotEmpty) ...<Widget>[
                                     const SizedBox(height: 6),

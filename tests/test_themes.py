@@ -29,7 +29,7 @@ BRUNO_DASHBOARD_DECLARATIONS = {
     "--line": "#333333", "--line2": "#444444", "--text": "#CCCCCC",
     "--dim": "#AAAAAA", "--faint": "#999999", "--brand": "#E4AE49", "--on-brand": "#17120A",
     "--waiting": "#D08770", "--done": "#A3BE8C", "--working": "#81A1C1",
-    "--err": "#BF616A", "--warn": "#D08770", "--ok": "#A3BE8C",
+    "--err": "#D9828A", "--warn": "#D08770", "--ok": "#A3BE8C",
     "--glow": "#1A1A1A", "--code": "#8BC2F9", "--shadow": "rgba(0,0,0,.5)",
 }
 

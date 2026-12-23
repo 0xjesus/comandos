@@ -24,6 +24,7 @@ class ContextGuardBanner extends StatefulWidget {
     required this.info,
     this.child,
     this.overlayOnly = false,
+    this.barHeight = 28,
     this.onActionDone,
   });
 
@@ -35,6 +36,10 @@ class ContextGuardBanner extends StatefulWidget {
   /// area so clicks below pass through to the terminal; while expanded the veil
   /// covers strictly this split pane's bounds.
   final bool overlayOnly;
+
+  /// Height of the folded bar. A per-split overlay that sits on a tmux
+  /// separator row passes one cell, so the bar covers no terminal text.
+  final double barHeight;
   final VoidCallback? onActionDone;
 
   @override
@@ -201,18 +206,30 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
     final int tokK = info.tokens ~/ 1000;
 
     Widget buildCollapsedBar(double availWidth) {
+      final double barH = widget.barHeight;
+      // A bar squeezed onto a tmux separator row (one cell high).
+      final bool slim = barH < 24;
       final bool compact = availWidth < 460;
       final bool ultraCompact = availWidth < 320;
+      // Under 120 px the fixed pieces no longer fit: icon and expand key only.
+      final bool micro = availWidth < 120;
       final String summary = info.sleepActive
           ? (compact ? '${info.pane} · sleep' : '${info.project} (${info.pane}) · sleep detectado')
           : compact
               ? '${info.pane.isNotEmpty ? '${info.pane} · ' : ''}${tokK}k (~${info.costMultiplier.toStringAsFixed(1)}×)'
               : '${info.project}${info.pane.isNotEmpty ? ' (${info.pane})' : ''} · ${tokK}k tokens (~${info.costMultiplier.toStringAsFixed(1)}×)';
+      final String? feedback = _feedback;
+      final Color feedbackInk = _feedbackError ? pal.err : pal.done;
+      final double borderV = (isOverlay ? 1 : 0) + 1.2;
+      final Widget alertIcon = Icon(
+        info.urgent || info.sleepActive ? Icons.error_outline_rounded : Icons.warning_amber_rounded,
+        size: slim ? 12 : 13.5,
+        color: accent,
+      );
 
       return Container(
         key: const ValueKey<String>('desktop-guard-bar'),
-        height: 28,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 10),
+        constraints: BoxConstraints(minHeight: barH),
         decoration: BoxDecoration(
           color: isOverlay ? pal.panel2.withValues(alpha: 0.96) : accent.withValues(alpha: 0.14),
           border: Border(
@@ -222,124 +239,152 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
             bottom: BorderSide(color: accent.withValues(alpha: 0.78), width: 1.2),
           ),
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Icon(
-              info.urgent || info.sleepActive ? Icons.error_outline_rounded : Icons.warning_amber_rounded,
-              size: 13.5,
-              color: accent,
-            ),
-            const SizedBox(width: 5),
-            Expanded(
-              child: Text(
-                summary,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: compact ? 10.5 : 11, fontWeight: FontWeight.w700, color: accent),
+            SizedBox(
+              height: barH - borderV,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: micro ? 4 : (compact ? 8 : 12)),
+                child: Row(
+                  children: <Widget>[
+                    if (micro)
+                      Tooltip(message: feedback == null ? summary : '$summary · $feedback', child: alertIcon)
+                    else
+                      alertIcon,
+                    if (micro)
+                      const Spacer()
+                    else ...<Widget>[
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          summary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: Orbita.mono,
+                            fontSize: compact ? 10 : 11,
+                            fontWeight: FontWeight.w700,
+                            color: accent,
+                          ),
+                        ),
+                      ),
+                      if (feedback != null && !compact)
+                        Flexible(
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Text(
+                              feedback,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 10, color: feedbackInk),
+                            ),
+                          ),
+                        ),
+                      _GuardKey(
+                        key: const ValueKey<String>('desktop-guard-quick-handoff'),
+                        label: _busy == 'handoff'
+                            ? '…'
+                            : (_forceHandoffArmed ? (compact ? 'Forzar' : 'Forzar Handoff') : 'Handoff'),
+                        onTap: _busy != null ? null : () => unawaited(_handoff(info)),
+                        fill: _forceHandoffArmed ? pal.err : accent,
+                        ink: pal.onBrand,
+                        weight: FontWeight.w800,
+                        compact: compact,
+                        slim: slim,
+                      ),
+                      if (!ultraCompact) ...<Widget>[
+                        const SizedBox(width: 4),
+                        _GuardKey(
+                          key: const ValueKey<String>('desktop-guard-quick-exit'),
+                          label: _quickExitArmed
+                              ? (compact ? 'Sí, salir' : 'Confirmar salir')
+                              : (compact ? 'Salir' : 'Terminar'),
+                          onTap: _busy != null
+                              ? null
+                              : () {
+                                  if (!_quickExitArmed) {
+                                    setState(() => _quickExitArmed = true);
+                                    _armTimer(() => _quickExitArmed = false);
+                                    return;
+                                  }
+                                  setState(() => _quickExitArmed = false);
+                                  unawaited(_exitPane(info, closeTerminal: false));
+                                },
+                          fill: _quickExitArmed ? pal.waiting.withValues(alpha: 0.22) : pal.panel2,
+                          ink: pal.text,
+                          border: _quickExitArmed ? pal.waiting : pal.line2,
+                          weight: FontWeight.w600,
+                          compact: compact,
+                          slim: slim,
+                        ),
+                        const SizedBox(width: 4),
+                        _GuardKey(
+                          key: const ValueKey<String>('desktop-guard-quick-close'),
+                          label: _confirmCloseArmed ? (compact ? 'Sí, cerrar' : 'Confirmar cierre') : 'Cerrar',
+                          onTap: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: true)),
+                          fill: _confirmCloseArmed ? pal.err : pal.err.withValues(alpha: 0.14),
+                          ink: _confirmCloseArmed ? pal.onBrand : pal.err,
+                          border: pal.err.withValues(alpha: 0.55),
+                          compact: compact,
+                          slim: slim,
+                        ),
+                      ],
+                      const SizedBox(width: 4),
+                    ],
+                    Tooltip(
+                      message: _expanded ? 'Plegar Guard' : 'Expandir opciones Guard',
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          key: const ValueKey<String>('desktop-guard-expand-btn'),
+                          onTap: () => setState(() => _expanded = !_expanded),
+                          borderRadius: BorderRadius.circular(5),
+                          hoverColor: accent.withValues(alpha: 0.18),
+                          focusColor: accent.withValues(alpha: 0.26),
+                          child: Padding(
+                            padding: EdgeInsets.all(slim ? 0 : 2),
+                            child: Icon(
+                              _expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                              size: slim ? 14 : 16,
+                              color: accent,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            if (_feedback != null && !compact)
-              Flexible(
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Text(
-                    _feedback!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: Orbita.sans,
-                      fontSize: 10.5,
-                      color: _feedbackError ? pal.err : pal.done,
+            // Narrow panes have no room for the result inline: it gets its own
+            // line, whole (a 409 explains why the key now reads «Forzar»).
+            if (feedback != null && compact && !micro)
+              Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  key: const ValueKey<String>('desktop-guard-feedback'),
+                  onTap: () => setState(() => _feedback = null),
+                  hoverColor: feedbackInk.withValues(alpha: 0.10),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+                    child: Tooltip(
+                      message: 'Clic para ocultar',
+                      child: Text(
+                        feedback,
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 11,
+                          height: 1.3,
+                          fontWeight: FontWeight.w600,
+                          color: feedbackInk,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            InkWell(
-              key: const ValueKey<String>('desktop-guard-quick-handoff'),
-              onTap: _busy != null ? null : () => unawaited(_handoff(info)),
-              borderRadius: BorderRadius.circular(5),
-              child: Container(
-                padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: _forceHandoffArmed ? pal.err : accent,
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Text(
-                  _busy == 'handoff'
-                      ? '…'
-                      : (_forceHandoffArmed ? (compact ? 'Forzar' : 'Forzar Handoff') : 'Handoff'),
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w800, color: pal.onBrand),
-                ),
-              ),
-            ),
-            if (!ultraCompact) ...<Widget>[
-              const SizedBox(width: 4),
-              InkWell(
-                key: const ValueKey<String>('desktop-guard-quick-exit'),
-                onTap: _busy != null
-                    ? null
-                    : () {
-                        if (!_quickExitArmed) {
-                          setState(() => _quickExitArmed = true);
-                          _armTimer(() => _quickExitArmed = false);
-                          return;
-                        }
-                        setState(() => _quickExitArmed = false);
-                        unawaited(_exitPane(info, closeTerminal: false));
-                      },
-                borderRadius: BorderRadius.circular(5),
-                child: Container(
-                  padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: _quickExitArmed ? pal.waiting.withValues(alpha: 0.22) : pal.panel2,
-                    borderRadius: BorderRadius.circular(5),
-                    border: Border.all(color: _quickExitArmed ? pal.waiting : pal.line2),
-                  ),
-                  child: Text(
-                    _quickExitArmed
-                        ? (compact ? 'Sí, salir' : 'Confirmar salir')
-                        : (compact ? 'Salir' : 'Terminar'),
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: pal.text),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              InkWell(
-                key: const ValueKey<String>('desktop-guard-quick-close'),
-                onTap: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: true)),
-                borderRadius: BorderRadius.circular(5),
-                child: Container(
-                  padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: _confirmCloseArmed ? pal.err : pal.err.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(5),
-                    border: Border.all(color: pal.err.withValues(alpha: 0.55)),
-                  ),
-                  child: Text(
-                    _confirmCloseArmed ? (compact ? 'Sí, cerrar' : 'Confirmar cierre') : 'Cerrar',
-                    style: TextStyle(
-                      fontFamily: Orbita.mono,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: _confirmCloseArmed ? pal.onBrand : pal.err,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(width: 4),
-            Tooltip(
-              message: _expanded ? 'Plegar Guard' : 'Expandir opciones Guard',
-              child: InkWell(
-                key: const ValueKey<String>('desktop-guard-expand-btn'),
-                onTap: () => setState(() => _expanded = !_expanded),
-                borderRadius: BorderRadius.circular(5),
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Icon(_expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16, color: accent),
-                ),
-              ),
-            ),
           ],
         ),
       );
@@ -368,7 +413,7 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
                   info.sleepActive
                       ? 'Proceso sleep activo (${info.pane})'
                       : 'Contexto en ${tokK}k tokens${info.pane.isNotEmpty ? ' · ${info.pane}' : ''}',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 13.5, fontWeight: FontWeight.w800, color: accent),
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 13, fontWeight: FontWeight.w800, color: accent),
                 ),
                 const SizedBox(height: 6),
                 Text(
@@ -444,7 +489,7 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
 
         if (isOverlay) {
           if (!_expanded) {
-            // Only the 28px bar occupies hit-test area; clicks below pass through to TerminalView.
+            // Only the bar occupies hit-test area; clicks below pass through to TerminalView.
             return Align(
               alignment: Alignment.topCenter,
               child: collapsedBar,
@@ -480,10 +525,59 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
         ),
         if (veil != null)
           Positioned.fill(
-            top: 28,
+            top: widget.barHeight,
             child: veil,
           ),
       ],
+    );
+  }
+}
+
+/// A key of the folded bar. A [Material] of its own, so hover, focus and the
+/// press splash paint over its fill (an [InkWell] around an opaque box hid them).
+class _GuardKey extends StatelessWidget {
+  const _GuardKey({
+    super.key,
+    required this.label,
+    required this.onTap,
+    required this.fill,
+    required this.ink,
+    required this.compact,
+    required this.slim,
+    this.border,
+    this.weight = FontWeight.w700,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final Color fill;
+  final Color ink;
+  final Color? border;
+  final bool compact;
+  final bool slim;
+  final FontWeight weight;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: fill,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(5),
+        side: border == null ? BorderSide.none : BorderSide(color: border!),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        hoverColor: ink.withValues(alpha: 0.12),
+        focusColor: ink.withValues(alpha: 0.20),
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 8, vertical: slim ? 0 : 2),
+          child: Text(
+            label,
+            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, height: 1.2, fontWeight: weight, color: ink),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -1788,7 +1788,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
   Widget build(BuildContext context) {
     final DesktopPalette? pal = _mdPal(context);
     final bool isLight = pal?.isLight == true;
-    final Color codeBg = isLight ? pal!.panel : (pal?.bg ?? Orbita.bg);
+    final Color codeBg = codeBlockSurface(pal);
     final Color headBg = pal?.panel2 ?? Orbita.panel2;
     final Color line = pal?.line ?? Orbita.line;
     final Color line2 = pal?.line2 ?? Orbita.line2;
@@ -1801,9 +1801,9 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final String mdSource =
         widget.rawMarkdown.isNotEmpty ? widget.rawMarkdown : '```${widget.lang}\n${widget.code}\n```';
     final TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 13, height: 1.55, color: textCol);
-    final List<InlineSpan> spans = codeSpans(widget.lang, widget.code, mono, light: isLight);
+    final List<InlineSpan> spans = codeSpans(widget.lang, widget.code, mono, light: isLight, palette: pal);
     final Widget codeWidget = widget.showLineNumbers
-        ? _numberedCode(mono, faint, isLight)
+        ? _numberedCode(mono, faint, isLight, pal)
         : Text.rich(TextSpan(style: mono, children: spans), softWrap: _wrap);
 
     return Container(
@@ -1882,7 +1882,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     );
   }
 
-  Widget _numberedCode(TextStyle mono, Color faint, bool isLight) {
+  Widget _numberedCode(TextStyle mono, Color faint, bool isLight, DesktopPalette? pal) {
     final List<String> lines = widget.code.split('\n');
     final int digits = lines.length.toString().length;
     final double gutterW = (digits * 8.5 + 14).clamp(24, 52);
@@ -1894,7 +1894,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
       }
     } else {
       for (final (Tok kind, String piece) in codeTokens(widget.lang, widget.code)) {
-        final TextStyle st = codeTokenStyle(kind, mono, light: isLight);
+        final TextStyle st = codeTokenStyle(kind, mono, light: isLight, palette: pal);
         final List<String> parts = piece.split('\n');
         for (int p = 0; p < parts.length; p++) {
           if (p > 0) perLine.add(<InlineSpan>[]);

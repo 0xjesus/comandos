@@ -278,6 +278,7 @@ BoxDecoration projectTabDecoration({
   required FeedMark mark,
   Color? ptint,
   bool rowsMode = true,
+  bool hovered = false,
 }) {
   if (mark == FeedMark.waiting) {
     return BoxDecoration(
@@ -292,9 +293,13 @@ BoxDecoration projectTabDecoration({
   final Color? tint = lit ? ptint : null;
   final Color inactiveBase = rowsMode ? pal.panel : Colors.transparent;
   final Color activeBase = rowsMode ? pal.panel2 : Color.lerp(pal.bar, pal.line2, 0.35)!;
-  final Color fill = tint != null
+  final Color restFill = tint != null
       ? Color.alphaBlend(tint.withValues(alpha: 0.16), active ? activeBase : inactiveBase)
       : (active ? activeBase : inactiveBase);
+  // Hover lifts an inactive tab by 6% of the text color (the active one is
+  // already the lit one).
+  final Color fill =
+      hovered && !active ? Color.alphaBlend(pal.text.withValues(alpha: 0.06), restFill) : restFill;
   if (!rowsMode) {
     return BoxDecoration(
       color: fill,
