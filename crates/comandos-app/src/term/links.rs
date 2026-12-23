@@ -103,6 +103,61 @@ pub fn url_from_wrapped_text(
 /// joins tmux soft wraps and excludes neighbouring panes). Agent hard wraps are joined
 /// too, but a local path is only extended when `exists` confirms the longer path, so an
 /// unrelated next line never gets glued on. `None` keeps the caller's fragment.
+/// Whether `next_line` (after a `\n`) can legitimately continue an `http(s)://` URL `acc`.
+/// Prevents gluing the next terminal line onto a bare domain/TLD (e.g.
+/// `https://app.example.io\npython3/` -> `https://app.example.iopython3/`).
+fn url_allows_next_line(acc: &str, raw_next_line: &str, require_indent: bool) -> bool {
+    if require_indent && !raw_next_line.starts_with([' ', '\t']) {
+        return false;
+    }
+    let next_trimmed = raw_next_line.trim_start_matches([' ', '\t']);
+    let mut words = next_trimmed.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if first.starts_with("http://")
+        || first.starts_with("https://")
+        || first.starts_with(['-', '*', '•', '❯', '$', '#'])
+    {
+        return false;
+    }
+    let after_scheme = acc
+        .strip_prefix("https://")
+        .or_else(|| acc.strip_prefix("http://"))
+        .unwrap_or("");
+    // Never glue arbitrary text onto a bare host/TLD without a path/query/port boundary.
+    if !after_scheme.contains('/') {
+        let starts_boundary = first.starts_with(['/', '?', '#', ':']);
+        let broken_host = acc.ends_with(['.', '-']);
+        if !starts_boundary && !broken_host {
+            return false;
+        }
+    }
+    let has_component = first
+        .trim_end_matches(['.', ',', ';', '!'])
+        .contains(['/', '?', '&', '=', '#', '%', '_', '-', ':']);
+    let acc_ends_delim = acc.ends_with(['/', '?', '&', '=', '#', '%', '_', '-', '.']);
+    has_component || (acc_ends_delim && words.next().is_none())
+}
+
+/// Joins an `http(s)://` regex match line-by-line, stopping at the first `\n` that does
+/// not pass [`url_allows_next_line`].
+fn join_url_match(raw_match: &str, require_indent: bool) -> String {
+    let mut lines = raw_match.split('\n');
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    let mut acc = first.trim_end_matches(['\r', ' ', '\t']).to_owned();
+    for next in lines {
+        let next = next.trim_end_matches('\r');
+        if !url_allows_next_line(&acc, next, require_indent) {
+            break;
+        }
+        acc.push_str(next.trim_start_matches([' ', '\t']));
+    }
+    trim_trailing_punctuation(&acc).to_owned()
+}
+
 pub fn complete_from_pane(
     text: &str,
     fragment: &str,
@@ -131,13 +186,18 @@ pub fn complete_from_pane(
     };
     for (index, pattern) in patterns.iter().enumerate() {
         for m in pattern.find_iter(text) {
+            if index == 0 {
+                // `capture-pane -p -J` already joined tmux soft wraps; any remaining `\n`
+                // is a hard break unless an agent TUI indented the continuation of a URL.
+                let joined = join_url_match(m.as_str(), true);
+                if joined.contains(&frag) {
+                    keep(joined);
+                }
+                continue;
+            }
             let joined =
                 trim_trailing_punctuation(&wrap.replace_all(m.as_str(), "")).to_owned();
             if !joined.contains(&frag) {
-                continue;
-            }
-            if index == 0 {
-                keep(joined);
                 continue;
             }
             // A hard wrap may glue the next line onto the path («notes.md» + «- item»):
@@ -326,6 +386,11 @@ pub fn link_in_cells(
         let Some((previous, next)) = lines.get(index).zip(lines.get(index + 1)) else {
             return false;
         };
+        let prev_trim = previous.trim_end();
+        let prev_last = prev_trim.split_whitespace().last().unwrap_or_default();
+        if prev_last.starts_with("http://") || prev_last.starts_with("https://") {
+            return url_allows_next_line(prev_last, next, true);
+        }
         let mut words = next.split_whitespace();
         let fragment = words.next().unwrap_or_default();
         let has_component = fragment
@@ -338,8 +403,7 @@ pub fn link_in_cells(
             && !fragment.starts_with("https://")
             && (has_component
                 || (words.next().is_none()
-                    && previous
-                        .trim_end()
+                    && prev_trim
                         .ends_with(['/', '?', '&', '=', '#', '%', '_', '-', '.'])))
     };
     let mut top = clicked;

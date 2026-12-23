@@ -63,6 +63,16 @@ fn history_rows_find_the_link_drawn_there() {
     assert_eq!(link_in_cells(&rows, 1, 10, None, |_| false), link);
     assert_eq!(link_in_cells(&rows, 2, 4, None, |_| false), link);
     assert_eq!(link_in_cells(&rows, 3, 2, None, |_| false), None);
+
+    // Indented next line starting with `python3/` after a bare host must NOT glue onto the TLD.
+    let host_rows = vec![
+        row("  https://app.example.io"),
+        row("  python3/"),
+    ];
+    assert_eq!(
+        link_in_cells(&host_rows, 0, 10, None, |_| false),
+        Some("https://app.example.io".to_string())
+    );
 }
 
 #[test]
@@ -322,6 +332,23 @@ fn link_split_across_two_lines_is_completed_from_the_clicked_pane() {
     let url = "https://example.org/a/very/long/path?with=query&and=more";
     let text = format!("ver {}\n  {} listo\n", &url[..30], &url[30..]);
     assert_eq!(complete_from_pane(&text, &url[..30], |_| false), Some(url.into()));
+    // Hard-break next line after a bare host/URL must NEVER glue onto the TLD
+    // (e.g. `https://app.example.io\npython3/` -> must stay `https://app.example.io`).
+    let bare_unindented = "https://app.example.io\npython3/ script.py\n";
+    assert_eq!(
+        complete_from_pane(bare_unindented, "https://app.example.io", |_| false),
+        Some("https://app.example.io".into())
+    );
+    let bare_indented = "  https://app.example.io\n  python3/ script.py\n";
+    assert_eq!(
+        complete_from_pane(bare_indented, "https://app.example.io", |_| false),
+        Some("https://app.example.io".into())
+    );
+    let slash_unindented = "https://app.example.io/\npython3/ script.py\n";
+    assert_eq!(
+        complete_from_pane(slash_unindented, "https://app.example.io/", |_| false),
+        Some("https://app.example.io/".into())
+    );
     // A local path is never extended into something that does not exist.
     let wrong = "  /home/test/notes.md\n  src/other.rs\n";
     assert_eq!(complete_from_pane(wrong, "/home/test/notes.md", |_| false), None);
