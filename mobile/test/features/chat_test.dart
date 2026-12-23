@@ -410,6 +410,7 @@ void main() {
     final List<(String, Map<String, Object?>)> calls = <(String, Map<String, Object?>)>[];
     late List<Map<String, Object?>> messages;
     Map<String, Object?>? ask;
+    Map<String, Object?>? hubApproval;
     late List<Map<String, Object?>> stateRows;
 
     setUp(() async {
@@ -417,6 +418,7 @@ void main() {
       calls.clear();
       savedPanes.clear();
       ask = null;
+      hubApproval = null;
       messages = <Map<String, Object?>>[
         <String, Object?>{'r': 'u', 't': 'primera pregunta'},
         <String, Object?>{'r': 'a', 't': 'Respuesta vieja'},
@@ -442,7 +444,11 @@ void main() {
               'ok': true, 'agent': 'claude', 'pane': body['pane'] ?? '%1', 'token': 't-${messages.length}', 'age': 500,
               'messages': messages,
               'ask': ask,
+              'hubApproval': hubApproval,
             });
+          case '/api/hub/approval-decide':
+            hubApproval = null;
+            return _json(<String, Object?>{'ok': true, 'id': body['id'], 'status': body['decision'] == 'approve' ? 'approved' : 'denied'});
           case '/session-seen' || '/key':
             return _json(<String, Object?>{'ok': true});
           case '/session/message':
@@ -793,6 +799,35 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('chat-style-opt-lectura')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('ai-card-lectura')), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('Camino B: inline hub approval card approves in-session via /api/hub/approval-decide',
+        (WidgetTester tester) async {
+      hubApproval = <String, Object?>{
+        'id': 'ha-1234',
+        'server': 'whatsapp',
+        'tool': 'send_message',
+        'preview': 'whatsapp/send_message\nPara: +5212220000000\nMensaje: Hola de prueba',
+        'actionLabel': 'Enviar ahora',
+        'remainingSecs': 85,
+      };
+      await pumpView(tester);
+      expect(find.text('CONFIRMAR ENVÍO'), findsOneWidget);
+      expect(find.text('whatsapp/send_message'), findsOneWidget);
+      expect(find.text('Enviar ahora'), findsOneWidget);
+      expect(find.text('Cancelar'), findsOneWidget);
+
+      calls.clear();
+      await tester.ensureVisible(find.byKey(const ValueKey<String>('hub-approve-btn')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey<String>('hub-approve-btn')));
+      await settle(tester);
+
+      final Map<String, Object?> decide =
+          calls.firstWhere(((String, Map<String, Object?>) c) => c.$1 == '/api/hub/approval-decide').$2;
+      expect(decide, <String, Object?>{'id': 'ha-1234', 'decision': 'approve'});
+      expect(find.byKey(const ValueKey<String>('hub-approve-btn')), findsNothing);
       await leave(tester);
     });
   });

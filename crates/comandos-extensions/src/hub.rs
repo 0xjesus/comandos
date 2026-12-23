@@ -470,12 +470,12 @@ async fn request_interactive_approval(
             Some("approved") => return Some(Ok(())),
             Some("denied") => {
                 return Some(Err(format!(
-                    "Acción rechazada por el usuario en la notificación: {server}/{tool}."
+                    "Acción cancelada por el usuario en el chat o notificación: {server}/{tool}."
                 )));
             }
             Some("expired") => {
                 return Some(Err(format!(
-                    "Tiempo de aprobación agotado para {server}/{tool}. Reintenta para volver a pedir aprobación en 1 clic o usa: cc-approve {server} 120"
+                    "Tiempo de aprobación agotado para {server}/{tool}. Reintenta para volver a mostrar la tarjeta en el chat o usa: cc-approve {server} 120"
                 )));
             }
             _ => {}

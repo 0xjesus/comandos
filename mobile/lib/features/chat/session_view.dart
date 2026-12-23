@@ -774,6 +774,19 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     return err == null;
   }
 
+  Future<void> _decideHub(HubApproval approval, {required bool approve}) async {
+    if (_answering) return;
+    setState(() => _answering = true);
+    final String? err = await _chat.decideHubApproval(approval, approve: approve);
+    if (!mounted) return;
+    setState(() => _answering = false);
+    if (err != null) {
+      _say(err);
+    } else {
+      _say(approve ? 'Confirmado' : 'Cancelado');
+    }
+  }
+
   /// "Editar" on a failed message: the text goes back to the composer. If
   /// later messages of this session wait behind it, the item stays in the
   /// queue holding them until the edited text is sent (it takes the item's
@@ -933,7 +946,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final List<OutboxItem> mine =
         all.where((OutboxItem i) => !i.editing && Outbox.showsInPane(i, _pane, live)).toList();
     final AskPrompt? ask = _chat.ask;
-    final bool working = _chat.working && ask == null;
+    final HubApproval? hubApproval = _chat.hubApproval;
+    final bool working = _chat.working && ask == null && hubApproval == null;
     final int folded = foldIndex(msgs);
     final int from = _expanded ? 0 : folded;
     final bool more = folded > 0;
@@ -999,6 +1013,16 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           },
         ),
         key: ValueKey<String>(ask.signature),
+      );
+    }
+    if (hubApproval != null) {
+      add(
+        HubApprovalCard(
+          approval: hubApproval,
+          busy: _answering,
+          onDecide: (bool approve) => unawaited(_decideHub(hubApproval, approve: approve)),
+        ),
+        key: ValueKey<String>('hub:${hubApproval.id}'),
       );
     }
     if (working) add(const TypingBubble(), key: const ValueKey<String>('cv-typing'));

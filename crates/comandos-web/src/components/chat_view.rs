@@ -12,7 +12,7 @@ pub use web::{install, on_tab_switch, tab_agent, tab_detail, tab_pane};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-use super::{CatchCard, PaneRow, Verdict, chip_tooltip, pane_word, pill_text, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, mcp_short_summary, md_style_select_html, normalize_md_style, pane_label, pane_number, remaining, restore, split_label, split_tabs_html, swipe, verdict, working, MD_STYLE_KEY};
+use super::{CatchCard, PaneRow, Verdict, chip_tooltip, pane_word, pill_text, ext_harness, ask_drawn, ask_html, ask_signature, catch_bar, catch_next, catch_up_deck, choose, cut, fallback_id, hub_approval_html, mcp_short_summary, md_style_select_html, normalize_md_style, pane_label, pane_number, remaining, restore, split_label, split_tabs_html, swipe, verdict, working, MD_STYLE_KEY};
 use comandos_web_view::escape::text as esc;
 use comandos_web_view::session_feed as sf_view;
 use crate::components::session_feed as sf;
@@ -73,6 +73,10 @@ struct Chat {
     ask_drawn: RefCell<String>,
     /// An answer to it is on its way.
     answering: Cell<bool>,
+    /// Active MCP hub approval id drawn under the messages (empty: none).
+    hub_id: RefCell<String>,
+    /// A hub approval decision is in flight.
+    hub_busy: Cell<bool>,
     /// The pane the drawn menu is on (the transcript's).
     ask_pane: RefCell<String>,
     /// «Type something» as it is written on the card: the pending fill (a
@@ -824,6 +828,7 @@ impl Chat {
             attr(&query(&el(), ".cv-more"), "hidden", "");
             let _ = set(&query(&el(), ".cv-typing"), "hidden", &true.into());
             self.ask_card(&serde_json::Value::Null);
+            self.hub_card(&serde_json::Value::Null);
         }
         let started = self.busy.get();
         if started > 0. && js_sys::Date::now() - started < STUCK_MS || !(force || moved || self.ticks.get() % 2 == 0) {
@@ -853,6 +858,9 @@ impl Chat {
             if !me.answering.get() {
                 me.ask_pane.replace(v["pane"].as_str().unwrap_or("").to_owned());
                 me.ask_card(&v["ask"]);
+            }
+            if !me.hub_busy.get() {
+                me.hub_card(&v["hubApproval"]);
             }
             if v["unchanged"] == true {
                 me.typing();
@@ -1045,6 +1053,63 @@ impl Chat {
             me.tick(true);
         });
     }
+    /// Inline confirmation card for a pending MCP hub approval (e.g. sending a
+    /// WhatsApp/Telegram/Gmail message) so the user approves right inside the chat.
+    fn hub_card(&self, hub: &serde_json::Value) {
+        let id = hub["id"].as_str().unwrap_or("").to_owned();
+        if *self.hub_id.borrow() == id {
+            return;
+        }
+        let host = query(&el(), ".cv-hub");
+        let feed = query(&el(), ".cv-feed");
+        let near = number(&get(&feed, "scrollHeight"))
+            - number(&get(&feed, "scrollTop"))
+            - number(&get(&feed, "clientHeight"))
+            < 120.;
+        let _ = set(&host, "innerHTML", &hub_approval_html(hub).into());
+        let _ = set(&host, "hidden", &id.is_empty().into());
+        self.hub_id.replace(id);
+        self.typing();
+        if near {
+            let _ = set(&feed, "scrollTop", &get(&feed, "scrollHeight"));
+        }
+    }
+    fn decide_hub(self: &Rc<Self>, id: String, decision: String) {
+        if self.hub_busy.get() || id.is_empty() || !matches!(decision.as_str(), "approve" | "deny") {
+            return;
+        }
+        self.hub_busy.set(true);
+        for b in all(&query(&el(), ".cv-hub"), "button") {
+            let _ = set(&b, "disabled", &true.into());
+        }
+        let me = self.clone();
+        spawn_local(async move {
+            let body = json!({"id": id, "decision": decision});
+            let reply = request(
+                "POST",
+                "/api/hub/approval-decide",
+                from_json(&body).unwrap_or(JsValue::NULL),
+            )
+            .await;
+            me.hub_busy.set(false);
+            match reply {
+                Ok(r) if number(&get(&r, "status")) < 300. => {
+                    me.hub_card(&serde_json::Value::Null);
+                    toast(if decision == "approve" { "Confirmado" } else { "Cancelado" });
+                }
+                Ok(r) => {
+                    let why = text(&get(&get(&r, "body"), "error"));
+                    toast(if why.is_empty() { "No se pudo confirmar." } else { &why });
+                    me.hub_id.replace(String::new());
+                }
+                Err(_) => {
+                    toast("Sin conexión con tu equipo: no confirmé.");
+                    me.hub_id.replace(String::new());
+                }
+            }
+            me.tick(true);
+        });
+    }
     /// «Type something» as the person writes it: the row in the terminal fills
     /// with the same text a moment after the last key (no Enter).
     fn fill_later(self: &Rc<Self>, row: usize, typed: String) {
@@ -1211,7 +1276,9 @@ impl Chat {
     }
     fn typing(&self) {
         // A prompt waiting for an answer is not «working».
-        let busy = working(&self.messages.borrow(), self.age.get()) && self.ask.borrow().is_empty();
+        let busy = working(&self.messages.borrow(), self.age.get())
+            && self.ask.borrow().is_empty()
+            && self.hub_id.borrow().is_empty();
         let _ = set(&query(&el(), ".cv-typing"), "hidden", &(!busy).into());
     }
     fn toggle_more(&self) {
@@ -1521,7 +1588,7 @@ pub fn install() -> Result<(), JsValue> {
     if !truthy(&area) || truthy(&el()) {
         return Ok(());
     }
-    call(&area, "insertAdjacentHTML", &["beforeend".into(), r#"<section id="chat-view" hidden aria-label="Sesión como chat"><div class="cv-feed"><button type="button" class="cv-more" data-cv="more" hidden></button><div class="cv-list" aria-live="polite"></div><div class="cv-ask" role="group" aria-label="Permiso pendiente" hidden></div><div class="cv-typing" role="status" aria-label="El agente está trabajando" hidden><i></i><i></i><i></i></div></div></section>"#.into()])?;
+    call(&area, "insertAdjacentHTML", &["beforeend".into(), r#"<section id="chat-view" hidden aria-label="Sesión como chat"><div class="cv-feed"><button type="button" class="cv-more" data-cv="more" hidden></button><div class="cv-list" aria-live="polite"></div><div class="cv-ask" role="group" aria-label="Permiso pendiente" hidden></div><div class="cv-hub" role="group" aria-label="Confirmación pendiente" hidden></div><div class="cv-typing" role="status" aria-label="El agente está trabajando" hidden><i></i><i></i><i></i></div></div></section>"#.into()])?;
     call(&area, "insertAdjacentHTML", &["afterend".into(), BARS.into()])?;
     // Initialize the 5-style Markdown switcher (persisted in localStorage; default: Lectura 1D).
     let initial_style = comandos_web_dom::storage::get(MD_STYLE_KEY).unwrap_or_default();
@@ -1647,6 +1714,12 @@ pub fn install() -> Result<(), JsValue> {
         if let Ok(row) = text(&get(&data, "cvAsk")).parse::<usize>() {
             me.stay.set(truthy(&get(&data, "cvStay")));
             me.answer(row, None);
+            return Ok(JsValue::UNDEFINED);
+        }
+        let hub_dec = text(&get(&data, "cvHub"));
+        if !hub_dec.is_empty() {
+            let id = text(&get(&data, "cvHubId"));
+            me.decide_hub(id, hub_dec);
             return Ok(JsValue::UNDEFINED);
         }
         if let Ok(row) = text(&get(&data, "cvAskFree")).parse::<usize>() {
@@ -2353,6 +2426,45 @@ pub fn ask_html(ask: &serde_json::Value) -> String {
     }
     html
 }
+
+/// Inline card for a pending MCP hub approval (Camino B): preview + primary action + Cancel.
+pub fn hub_approval_html(hub: &serde_json::Value) -> String {
+    use comandos_web_view::escape::text as esc;
+    let id = hub["id"].as_str().unwrap_or("");
+    if id.is_empty() {
+        return String::new();
+    }
+    let server = hub["server"].as_str().unwrap_or("");
+    let tool = hub["tool"].as_str().unwrap_or("");
+    let preview = hub["preview"].as_str().unwrap_or("");
+    let label = hub["actionLabel"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Aprobar 1 vez");
+    let heading = if label == "Enviar ahora" {
+        "Confirmar envío"
+    } else {
+        "Confirmar acción"
+    };
+    let meta = if tool.is_empty() {
+        server.to_owned()
+    } else {
+        format!("{server}/{tool}")
+    };
+    let mut html = format!(
+        "<div class=\"cv-hub-head\"><p class=\"cv-hub-title\">{heading}</p><span class=\"cv-hub-meta\">{}</span></div>",
+        esc(&meta)
+    );
+    if !preview.is_empty() {
+        html += &format!("<pre class=\"cv-hub-prev\">{}</pre>", esc(preview));
+    }
+    let eid = esc(id);
+    html += &format!(
+        "<div class=\"cv-hub-acts\"><button type=\"button\" class=\"cv-hub-btn go\" data-flat data-cv-hub=\"approve\" data-cv-hub-id=\"{eid}\">{}</button><button type=\"button\" class=\"cv-hub-btn no\" data-flat data-cv-hub=\"deny\" data-cv-hub-id=\"{eid}\">Cancelar</button></div><p class=\"cv-hub-hint\">Confirmación de 1 uso en esta sesión. No necesitas ejecutar cc-approve.</p>",
+        esc(label)
+    );
+    html
+}
 /// «Claude · opus-5.5», «Codex · gpt-6-astra», «Terminal».
 pub fn pane_label(row: &PaneRow) -> String {
     let agent = match row.agent.as_str() {
@@ -2704,5 +2816,21 @@ mod tests {
         assert!(working(&list, 5.));
         assert!(!working(&list, 600.));
         assert!(!working(&list[..5], 5.));
+    }
+    #[test]
+    fn hub_approval_card_renders_send_and_cancel_actions() {
+        let html = hub_approval_html(&serde_json::json!({
+            "id": "ha-42",
+            "server": "whatsapp",
+            "tool": "send_message",
+            "preview": "Para: <contacto>\nMensaje: Hola",
+            "actionLabel": "Enviar ahora"
+        }));
+        assert!(html.contains("Confirmar envío"), "{html}");
+        assert!(html.contains("whatsapp/send_message"), "{html}");
+        assert!(html.contains("Para: &lt;contacto&gt;"), "{html}");
+        assert!(html.contains("data-cv-hub=\"approve\" data-cv-hub-id=\"ha-42\">Enviar ahora<"), "{html}");
+        assert!(html.contains("data-cv-hub=\"deny\" data-cv-hub-id=\"ha-42\">Cancelar<"), "{html}");
+        assert!(hub_approval_html(&serde_json::Value::Null).is_empty());
     }
 }

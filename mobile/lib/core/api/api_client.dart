@@ -257,6 +257,19 @@ class ComandosApi {
     await key(session: session, pane: pane, key: 'Enter');
   }
 
+  /// `POST /api/hub/approval-decide`: approves or cancels a pending 1-use MCP
+  /// hub tool call directly from the chat feed. Null on success, else Spanish error.
+  Future<String?> decideHubApproval({required String id, required bool approve}) async {
+    final ApiResponse r = await request('POST', '/api/hub/approval-decide', body: <String, Object?>{
+      'id': id,
+      'decision': approve ? 'approve' : 'deny',
+    });
+    if (r.ok) return null;
+    if (r.status == 401) throw const UnauthorizedException();
+    final Object? why = r.map['error'];
+    return why is String && why.isNotEmpty ? why : 'No se pudo confirmar.';
+  }
+
   /// `POST /api/session/handoff-terminate`: saves handoff (0600), terminates
   /// the agent cleanly, and optionally reopens a fresh 0k session with handoff.
   Future<Map<String, Object?>> handoffTerminate({

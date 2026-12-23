@@ -52,6 +52,7 @@ class ChatController extends ChangeNotifier {
   int? _age;
   int _ageAtMs = 0;
   AskPrompt? _ask;
+  HubApproval? _hubApproval;
   String? _agent;
   bool _loaded = false;
   bool _gone = false;
@@ -72,6 +73,7 @@ class ChatController extends ChangeNotifier {
   /// The server's latest window (≤ 80 messages), oldest first.
   List<ChatMessage> get messages => _messages;
   AskPrompt? get ask => _ask;
+  HubApproval? get hubApproval => _hubApproval;
   String? get agent => _agent;
   bool get loaded => _loaded;
 
@@ -127,6 +129,7 @@ class ChatController extends ChangeNotifier {
     _gaps = 0;
     _loaded = false;
     _ask = null;
+    _hubApproval = null;
     _agent = null;
     _age = null;
     _error = null;
@@ -190,6 +193,9 @@ class ChatController extends ChangeNotifier {
     final String? oldAsk = _ask?.look;
     _ask = r.ask;
     if (oldAsk != _ask?.look) notify = true;
+    final String? oldHub = _hubApproval?.id;
+    _hubApproval = r.hubApproval;
+    if (oldHub != _hubApproval?.id) notify = true;
     _token = r.token;
 
     if (!r.unchanged) {
@@ -311,6 +317,23 @@ class ChatController extends ChangeNotifier {
     try {
       final String? why =
           await api.answerRow(session: session, pane: _pane, sig: shown.sig, row: option.row, text: text, fill: true);
+      poke();
+      return why;
+    } on ApiException catch (e) {
+      return e.userMessage;
+    }
+  }
+
+  /// Approves or cancels a pending inline MCP hub approval card.
+  Future<String?> decideHubApproval(HubApproval approval, {required bool approve}) async {
+    final ComandosApi? api = _connection.api;
+    if (api == null) return 'Sin vincular.';
+    try {
+      final String? why = await api.decideHubApproval(id: approval.id, approve: approve);
+      if (why == null && _hubApproval?.id == approval.id) {
+        _hubApproval = null;
+      }
+      notifyListeners();
       poke();
       return why;
     } on ApiException catch (e) {

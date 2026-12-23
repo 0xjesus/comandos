@@ -563,6 +563,10 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     {
         result["ask"] = ask(&screen.stdout).unwrap_or(Value::Null);
     }
+    let resolved_pane = result["pane"].as_str().unwrap_or(wanted.as_str());
+    result["hubApproval"] =
+        super::context_guard::pending_hub_approval_for_pane(session, resolved_pane)
+            .unwrap_or(Value::Null);
     reply(StatusCode::OK, &result)
 }
 

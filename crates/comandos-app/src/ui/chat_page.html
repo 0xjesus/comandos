@@ -295,6 +295,22 @@ html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln::before{counter-incre
 #ask .free kbd{flex:none;display:inline-grid;place-items:center;width:24px;height:24px;border-radius:7px;border:1px solid var(--line2);font:600 12px var(--mono);color:var(--dim);background:var(--panel)}
 #ask .free input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font:inherit;padding:8px 0}
 #ask .free .send{width:auto;min-height:34px;padding:4px 14px;background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+/* Inline MCP hub approval card */
+#hub{border:1px solid color-mix(in srgb,var(--waiting) 55%,var(--line));background:color-mix(in srgb,var(--waiting) 6%,var(--panel));border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+#hub[hidden]{display:none}
+#hub .head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#hub .who{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--waiting)}
+#hub .who::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--waiting);box-shadow:0 0 0 4px color-mix(in srgb,var(--waiting) 20%,transparent)}
+#hub .meta{font:600 11.5px var(--mono);color:var(--dim)}
+#hub pre{margin:0;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font:12.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);max-height:220px;overflow:auto}
+#hub .acts{display:flex;flex-wrap:wrap;gap:10px}
+#hub .act{flex:1 1 140px;min-height:44px;padding:8px 16px;border-radius:12px;border:1px solid var(--line2);background:var(--bg);color:var(--text);font:700 14px/1.2 var(--sans);cursor:pointer}
+#hub .act.go{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+#hub .act.go:hover{filter:brightness(1.08)}
+#hub .act.no{color:var(--dim)}
+#hub .act.no:hover{border-color:var(--err);color:var(--err)}
+#hub .act:disabled{opacity:.55;cursor:default;filter:none}
+#hub .hint{font-size:12px;color:var(--faint)}
 .cv-body .cv-img{display:inline-block;max-width:100%}
 .cv-body .cv-video{display:block;max-width:100%;max-height:480px;border-radius:12px;margin:6px 0;background:#000}
 .cv-body .cv-pdf{display:inline-flex;flex-direction:column;gap:6px;max-width:min(460px,100%);padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);vertical-align:top}
@@ -396,6 +412,7 @@ html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln::before{counter-incre
   </div>
   <div id="note" hidden></div>
   <div id="ask" hidden></div>
+  <div id="hub" hidden></div>
   <div id="typing" hidden><i></i><i></i><i></i><span>Trabajando…</span></div>
 </div></div>
 <div id="dock">
@@ -419,7 +436,7 @@ html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln::before{counter-incre
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const feed = $("feed"), list = $("list"), more = $("more"), note = $("note"), ask = $("ask"),
+  const feed = $("feed"), list = $("list"), more = $("more"), note = $("note"), ask = $("ask"), hub = $("hub"),
         typing = $("typing"), ta = $("ta"), send = $("send"), stop = $("stop"), atts = $("atts"), box = $("box");
   const post = (msg) => { try { window.webkit.messageHandlers.chat.postMessage(JSON.stringify(msg)); } catch (e) {} };
   const MD_STYLES = ["lectura", "documento", "terminal", "tarjetas", "denso"];
@@ -615,14 +632,52 @@ html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln::before{counter-incre
     note.classList.toggle("loading", isLoading);
     setBusy(!!s.busy);
     if ("ask" in s) setAsk(s.ask);
+    if ("hubApproval" in s) setHubApproval(s.hubApproval);
     if (s.keepScroll) feed.scrollTop = feed.scrollHeight - fromBottom;
     else if (pinned) toBottom();
   }
 
   function setBusy(on) {
     busy = on;
-    typing.hidden = !on || !ask.hidden;
+    typing.hidden = !on || !ask.hidden || !hub.hidden;
     stop.hidden = !on;
+  }
+
+  function setHubApproval(h) {
+    const pinned = nearBottom();
+    const id = (h && h.id) || "";
+    if (id === (hub.dataset.id || "")) return;
+    hub.dataset.id = id;
+    hub.textContent = "";
+    hub.hidden = !id;
+    if (id) {
+      const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+      const label = h.actionLabel || "Aprobar 1 vez";
+      const heading = label === "Enviar ahora" ? "Confirmar envío" : "Confirmar acción";
+      const head = el("div", "head");
+      head.append(
+        el("div", "who", heading),
+        el("span", "meta", (h.server || "") + (h.tool ? "/" + h.tool : ""))
+      );
+      hub.appendChild(head);
+      if (h.preview) hub.appendChild(el("pre", "", h.preview));
+      const acts = el("div", "acts");
+      const decide = (decision) => {
+        hub.querySelectorAll("button").forEach((b) => (b.disabled = true));
+        post({ type: "hub_approval", id, decision });
+      };
+      const go = el("button", "act go", label);
+      go.type = "button";
+      go.onclick = () => decide("approve");
+      const no = el("button", "act no", "Cancelar");
+      no.type = "button";
+      no.onclick = () => decide("deny");
+      acts.append(go, no);
+      hub.appendChild(acts);
+      hub.appendChild(el("div", "hint", "Confirmación de 1 uso en esta sesión. No necesitas ejecutar cc-approve."));
+    }
+    typing.hidden = !busy || !ask.hidden || !hub.hidden;
+    if (pinned) toBottom();
   }
 
   function setAsk(a) {
@@ -690,7 +745,7 @@ html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln::before{counter-incre
       ask.appendChild(opts);
       ask.appendChild(el("div", "hint", a.multi ? "Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final pulsa el botón azul." : "Toca una opción: se elige igual que con las flechas en la terminal."));
     }
-    typing.hidden = !busy || !ask.hidden;
+    typing.hidden = !busy || !ask.hidden || !hub.hidden;
     if (pinned) toBottom();
   }
 
@@ -837,6 +892,7 @@ html[data-md="denso"] .cv-code pre code.cv-numbered .cv-ln::before{counter-incre
   window.CV = {
     update,
     ask: setAsk,
+    hubApproval: setHubApproval,
     busy: setBusy,
     queue: setQueue,
     assetBase(url) { window.__cvAssetBase = typeof url === "string" ? url : ""; },

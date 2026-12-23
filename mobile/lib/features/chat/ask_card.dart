@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../../core/models/ask_prompt.dart';
+import '../../core/models/transcript.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 
@@ -97,6 +98,99 @@ class AskCard extends StatelessWidget {
       if (ask.multi)
         const Text('Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
             style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.faint)),
+    ]);
+  }
+}
+
+/// Inline confirmation card for a pending 1-use MCP hub approval (Camino B):
+/// lets the user approve (e.g. "Enviar ahora") or cancel right inside the chat.
+class HubApprovalCard extends StatelessWidget {
+  const HubApprovalCard({
+    super.key,
+    required this.approval,
+    required this.onDecide,
+    this.busy = false,
+  });
+
+  final HubApproval approval;
+  final void Function(bool approve) onDecide;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final String heading = approval.actionLabel == 'Enviar ahora' ? 'Confirmar envío' : 'Confirmar acción';
+    final String meta = approval.tool.isEmpty ? approval.server : '${approval.server}/${approval.tool}';
+    return _Frame(children: <Widget>[
+      Row(
+        children: <Widget>[
+          Expanded(child: _Title(heading)),
+          if (meta.isNotEmpty)
+            Flexible(
+              child: Text(
+                meta,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: Orbita.dim, fontWeight: FontWeight.w600),
+              ),
+            ),
+        ],
+      ),
+      if (approval.preview.trim().isNotEmpty)
+        Container(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          decoration: BoxDecoration(
+            color: Orbita.bg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Orbita.line),
+          ),
+          child: Text(
+            approval.preview.trim(),
+            maxLines: 10,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: Orbita.text),
+          ),
+        ),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: SizedBox(
+              height: 44,
+              child: FilledButton(
+                key: const ValueKey<String>('hub-approve-btn'),
+                onPressed: busy ? null : () => onDecide(true),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Orbita.brand,
+                  foregroundColor: Orbita.onBrand,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  textStyle: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+                child: Text(approval.actionLabel),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SizedBox(
+              height: 44,
+              child: OutlinedButton(
+                key: const ValueKey<String>('hub-cancel-btn'),
+                onPressed: busy ? null : () => onDecide(false),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Orbita.dim,
+                  side: const BorderSide(color: Orbita.line2),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  textStyle: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+                child: const Text('Cancelar'),
+              ),
+            ),
+          ),
+        ],
+      ),
+      const Text(
+        'Confirmación de 1 uso en esta sesión. No necesitas ejecutar cc-approve.',
+        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.faint),
+      ),
     ]);
   }
 }

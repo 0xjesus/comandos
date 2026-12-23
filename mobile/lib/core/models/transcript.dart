@@ -43,6 +43,43 @@ class ChatMessage {
   }
 }
 
+/// Pending MCP hub 1-use approval rendered inline inside the chat feed
+/// (`POST /api/hub/approval-decide`).
+class HubApproval {
+  const HubApproval({
+    required this.id,
+    required this.server,
+    required this.tool,
+    required this.preview,
+    required this.actionLabel,
+    this.remainingSecs,
+  });
+
+  final String id;
+  final String server;
+  final String tool;
+  final String preview;
+  final String actionLabel;
+  final int? remainingSecs;
+
+  static HubApproval? tryParse(Object? json) {
+    final Map<String, Object?>? m = asMap(json);
+    if (m == null) return null;
+    final String id = readString(m, 'id');
+    if (id.isEmpty) return null;
+    final Object? rem = m['remainingSecs'];
+    final String label = readString(m, 'actionLabel');
+    return HubApproval(
+      id: id,
+      server: readString(m, 'server'),
+      tool: readString(m, 'tool'),
+      preview: readString(m, 'preview'),
+      actionLabel: label.isEmpty ? 'Aprobar 1 vez' : label,
+      remainingSecs: rem is num ? rem.toInt() : null,
+    );
+  }
+}
+
 /// `POST /chat/transcript` answer.
 class TranscriptResponse {
   const TranscriptResponse({
@@ -53,6 +90,7 @@ class TranscriptResponse {
     this.agent,
     this.age,
     this.ask,
+    this.hubApproval,
   });
 
   /// True when `since` equalled the current token: nothing moved.
@@ -65,6 +103,7 @@ class TranscriptResponse {
   /// Seconds since the transcript file changed.
   final int? age;
   final AskPrompt? ask;
+  final HubApproval? hubApproval;
 
   static TranscriptResponse? tryParse(Object? json) {
     final Map<String, Object?>? m = asMap(json);
@@ -78,6 +117,7 @@ class TranscriptResponse {
       agent: readStringOrNull(m, 'agent'),
       age: age is num ? age.toInt() : null,
       ask: AskPrompt.tryParse(m['ask']),
+      hubApproval: HubApproval.tryParse(m['hubApproval']),
       messages: <ChatMessage>[
         for (final Map<String, Object?> e in readMapList(m, 'messages'))
           if (ChatMessage.tryParse(e) case final ChatMessage msg) msg,

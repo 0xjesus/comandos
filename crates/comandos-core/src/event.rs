@@ -7,6 +7,7 @@ pub const KINDS: &[&str] = &[
     "turn_started",
     "input_requested",
     "permission_requested",
+    "hub_approval",
     "turn_completed",
     "turn_cancelled",
     "turn_failed",

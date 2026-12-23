@@ -44,7 +44,7 @@ pub fn merge_prefs(current: &Value, update: &Value) -> Result<Value, String> {
 pub fn classify(event: &Value) -> Value {
     let kind = event["kind"].as_str().unwrap_or("");
     let category = match kind {
-        "permission_requested" | "input_requested" => "attention",
+        "permission_requested" | "hub_approval" | "input_requested" => "attention",
         "turn_failed" => "error",
         "turn_completed" | "turn_cancelled" => "done",
         "focus_completed" => "focus",
@@ -53,14 +53,14 @@ pub fn classify(event: &Value) -> Value {
         _ => "info",
     };
     let cue = match category {
-        "attention" if kind == "permission_requested" => "permission",
+        "attention" if matches!(kind, "permission_requested" | "hub_approval") => "permission",
         "error" => "error",
         "focus" | "news" => "complete",
         "done" => "success",
         "usage" => "warning",
         _ => "attention",
     };
-    json!({"category":category,"needsHuman":matches!(kind,"permission_requested"|"input_requested"|"context_limit"),"cue":cue,"notice":!matches!(kind,"prompt_accepted"|"turn_started")})
+    json!({"category":category,"needsHuman":matches!(kind,"permission_requested"|"hub_approval"|"input_requested"|"context_limit"),"cue":cue,"notice":!matches!(kind,"prompt_accepted"|"turn_started")})
 }
 fn integer(value: &Value) -> i64 {
     value
@@ -122,7 +122,7 @@ pub fn route_event(
     let sound = route["notice"] == true
         && prefs["modes"][category] == "sound"
         && !truthy(&prefs["muted"])
-        && (!focus_active || event["kind"] == "permission_requested");
+        && (!focus_active || matches!(event["kind"].as_str(), Some("permission_requested" | "hub_approval")));
     let last = last_visible_ms(clients);
     let at = if truthy(&event["occurredAtMs"]) {
         integer(&event["occurredAtMs"])

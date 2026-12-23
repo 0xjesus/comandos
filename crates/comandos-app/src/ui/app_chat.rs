@@ -37,6 +37,8 @@ pub(super) struct Owned {
     age: Cell<u64>,
     /// What the agent waits on (approval card), as last sent to the page.
     ask: RefCell<Value>,
+    /// Active MCP hub approval id currently shown inline (empty: none).
+    hub_approval: RefCell<String>,
     /// Scripts for the page before it finished loading.
     queue: RefCell<Vec<String>>,
     ready: Cell<bool>,
@@ -591,6 +593,40 @@ impl App {
                         body["text"] = text.into();
                     }
                     self.chat_post("/chat/answer", body);
+                }
+            }
+            "hub_approval" => {
+                if let (Some(id), Some(decision)) = (
+                    message["id"].as_str().filter(|s| !s.is_empty()),
+                    message["decision"]
+                        .as_str()
+                        .filter(|d| matches!(*d, "approve" | "deny")),
+                ) {
+                    let dash = self.dash.clone();
+                    let body = json!({"id": id, "decision": decision});
+                    let weak = Rc::downgrade(self);
+                    self.jobs.spawn(
+                        move || dash.post("/api/hub/approval-decide", &body, Duration::from_secs(5)),
+                        move |result| {
+                            let Some(app) = weak.upgrade() else { return };
+                            match result {
+                                Ok((status, _)) if status < 300 => {
+                                    app.chat.hub_approval.replace(String::new());
+                                    app.chat_js("hubApproval", &Value::Null);
+                                }
+                                Ok((_, body)) => {
+                                    let why = body["error"].as_str().unwrap_or("No se pudo confirmar.");
+                                    app.status.set_text(why);
+                                    app.chat.hub_approval.replace(String::new());
+                                }
+                                Err(error) => {
+                                    app.status.set_text(&format!("Chat: {error:?}"));
+                                    app.chat.hub_approval.replace(String::new());
+                                }
+                            }
+                            app.chat_tick(true);
+                        },
+                    );
                 }
             }
             // The queue bar over the message box: ‹ and «Siguiente».
@@ -1215,10 +1251,11 @@ impl App {
             self.chat.messages.borrow_mut().clear();
             self.chat.expanded.set(false);
             self.chat.ask.replace(Value::Null);
+            self.chat.hub_approval.replace(String::new());
             if let Some(view) = &*self.chat.view.borrow() {
                 view.title.set_text(&self.chat_title(&session));
             }
-            self.chat_js("update", &json!({"reset": true, "messages": [], "note": "Cargando conversación…", "ask": null}));
+            self.chat_js("update", &json!({"reset": true, "messages": [], "note": "Cargando conversación…", "ask": null, "hubApproval": null}));
         }
         self.chat_chips();
         if self.chat.busy.replace(true) {
@@ -1246,6 +1283,12 @@ impl App {
                 if *app.chat.ask.borrow() != ask {
                     app.chat.ask.replace(ask.clone());
                     app.chat_js("ask", &ask);
+                }
+                let hub = v.get("hubApproval").cloned().unwrap_or(Value::Null);
+                let hub_id = hub["id"].as_str().unwrap_or("").to_owned();
+                if *app.chat.hub_approval.borrow() != hub_id {
+                    app.chat.hub_approval.replace(hub_id);
+                    app.chat_js("hubApproval", &hub);
                 }
                 if v["unchanged"] == true {
                     app.chat_js("busy", &json!(app.chat_busy()));

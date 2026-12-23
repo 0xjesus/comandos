@@ -1668,6 +1668,9 @@ struct PendingHubApproval {
     id: String,
     server: String,
     tool: String,
+    preview: String,
+    session: String,
+    pane: String,
     status: String, // "pending" | "approved" | "denied"
     expires_at_secs: u64,
 }
@@ -1675,13 +1678,86 @@ struct PendingHubApproval {
 static HUB_APPROVALS: LazyLock<Mutex<HashMap<String, PendingHubApproval>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+fn hub_action_label(server: &str, tool: &str) -> &'static str {
+    let s = server.to_ascii_lowercase();
+    let t = tool.to_ascii_lowercase();
+    let is_send = matches!(
+        s.as_str(),
+        "whatsapp" | "telegram" | "messenger" | "gmail" | "mail" | "resend" | "mandrill"
+    ) || t.contains("send")
+        || t.contains("reply")
+        || t.contains("post")
+        || t.contains("publish")
+        || t.contains("tweet");
+    if is_send {
+        "Enviar ahora"
+    } else if t.contains("delete")
+        || t.contains("remove")
+        || t.contains("destroy")
+        || t.contains("cancel")
+        || t.contains("kill")
+    {
+        "Confirmar acción"
+    } else {
+        "Aprobar 1 vez"
+    }
+}
+
+/// Returns the active pending MCP hub approval (if any) matching a chat's `(session, pane)`.
+/// Priority:
+/// 1. Exact `pane` match.
+/// 2. Same `session` match when the request did not include a pane.
+/// 3. Unattributed request (`pane == ""` and default `"comandos-hub"` session), so approvals
+///    triggered by an MCP client without `TMUX_PANE` can still be confirmed inline.
+pub(super) fn pending_hub_approval_for_pane(session: &str, pane: &str) -> Option<Value> {
+    let now = now_epoch_secs();
+    let mut map = HUB_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_approvals(&mut map, now);
+    let active: Vec<&PendingHubApproval> = map
+        .values()
+        .filter(|v| v.status == "pending" && now < v.expires_at_secs)
+        .collect();
+    let pick = if !pane.is_empty() {
+        active.iter().find(|v| v.pane == pane).copied()
+    } else {
+        None
+    }
+    .or_else(|| {
+        if !session.is_empty() {
+            active
+                .iter()
+                .find(|v| v.pane.is_empty() && v.session == session)
+                .copied()
+        } else {
+            None
+        }
+    })
+    .or_else(|| {
+        active
+            .iter()
+            .find(|v| v.pane.is_empty() && (v.session.is_empty() || v.session == "comandos-hub"))
+            .copied()
+    })?;
+    let remaining = pick.expires_at_secs.saturating_sub(now);
+    Some(json!({
+        "id": pick.id,
+        "server": pick.server,
+        "tool": pick.tool,
+        "preview": pick.preview,
+        "actionLabel": hub_action_label(&pick.server, &pick.tool),
+        "expiresAtSecs": pick.expires_at_secs,
+        "remainingSecs": remaining,
+    }))
+}
+
 fn prune_expired_approvals(map: &mut HashMap<String, PendingHubApproval>, now: u64) {
     // Keep decided items for 120s so the polling hub reads the decision; drop stale entries.
     map.retain(|_, v| v.expires_at_secs.saturating_add(120) > now);
 }
 
 /// `POST /api/hub/approval-request` (`{ server, tool, preview, session?, pane?, ttlSecs? }`):
-/// Registers a pending 1-use MCP hub approval and pops an interactive 1-click notice in `cc-notifyd`.
+/// Registers a pending 1-use MCP hub approval and pops an interactive 1-click notice in `cc-notifyd`
+/// plus inline card in chat (`POST /chat/transcript` -> `hubApproval`).
 async fn hub_approval_request(native: &Arc<Native>, request: &Request) -> Answer {
     let data = light::data(request)?;
     let server = data
@@ -1708,18 +1784,35 @@ async fn hub_approval_request(native: &Arc<Native>, request: &Request) -> Answer
         .chars()
         .take(1200)
         .collect::<String>();
-    let session = data
-        .get("session")
-        .and_then(Value::as_str)
-        .filter(|s| py::is_session(s))
-        .unwrap_or("comandos-hub")
-        .to_owned();
     let pane = data
         .get("pane")
         .and_then(Value::as_str)
         .filter(|p| py::is_pane(p) == Some(true))
         .unwrap_or("")
         .to_owned();
+    let mut session = data
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|s| py::is_session(s))
+        .unwrap_or("")
+        .to_owned();
+    if (session.is_empty() || session == "comandos-hub")
+        && !pane.is_empty()
+        && let Ok(out) = native
+            .options()
+            .tmux
+            .run(&["display-message", "-p", "-t", &pane, "#{session_name}"])
+            .await
+        && out.ok
+    {
+        let resolved = out.stdout.trim();
+        if py::is_session(resolved) {
+            session = resolved.to_owned();
+        }
+    }
+    if session.is_empty() {
+        session = "comandos-hub".to_owned();
+    }
     let ttl_secs = data
         .get("ttlSecs")
         .and_then(Value::as_u64)
@@ -1747,6 +1840,9 @@ async fn hub_approval_request(native: &Arc<Native>, request: &Request) -> Answer
                 id: id.clone(),
                 server: server.to_owned(),
                 tool: tool.to_owned(),
+                preview: body.clone(),
+                session: session.clone(),
+                pane: pane.clone(),
                 status: "pending".into(),
                 expires_at_secs: now.saturating_add(ttl_secs),
             },
@@ -4655,6 +4751,23 @@ mod tests {
         assert_eq!(posts[0]["kind"], "hub_approval");
         assert_eq!(posts[0]["eventId"], id);
 
+        // Verify hub_approval normalizes cleanly in comandos-core (fixes kind desconocido)
+        let norm = comandos_core::event::normalize(
+            &json!({"kind": "hub_approval", "source": "dash"}),
+            1_700_000_000_000,
+            "ev-hub-1",
+        );
+        assert!(norm.is_ok(), "hub_approval must be a valid event kind: {norm:?}");
+        let cls = comandos_core::notifications::classify(&json!({"kind": "hub_approval"}));
+        assert_eq!(cls["category"], "attention");
+        assert_eq!(cls["cue"], "permission");
+        assert_eq!(cls["needsHuman"], true);
+
+        // Verify inline chat lookup sees pending approval before decide
+        let inline = pending_hub_approval_for_pane("demo", "%99").expect("unattributed pending approval");
+        assert_eq!(inline["id"], id);
+        assert_eq!(inline["actionLabel"], "Enviar ahora");
+
         // 2. Poll status -> pending
         let get_req = Request {
             method: Method::GET,
@@ -4671,12 +4784,13 @@ mod tests {
         let crate::ReplyBody::Bytes(sb) = st_rep.body else { panic!() };
         assert_eq!(serde_json::from_slice::<Value>(&sb).unwrap()["status"], "pending");
 
-        // 3. User clicks Approve -> status becomes approved
+        // 3. User clicks Approve -> status becomes approved and inline lookup clears
         let dec_req = test_post("/api/hub/approval-decide", json!({"id": id, "decision": "approve"}));
         let Ok(dec_rep) = answer(&native, ContextGuardRoute::HubApprovalDecide, &dec_req).await else {
             panic!("decide failed");
         };
         assert_eq!(dec_rep.status, StatusCode::OK);
+        assert!(pending_hub_approval_for_pane("demo", "%99").is_none());
         let Ok(st_rep2) = answer(&native, ContextGuardRoute::HubApprovalStatus, &get_req).await else {
             panic!("status 2 failed");
         };
