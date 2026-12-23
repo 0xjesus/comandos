@@ -830,5 +830,35 @@ void main() {
       expect(find.byKey(const ValueKey<String>('hub-approve-btn')), findsNothing);
       await leave(tester);
     });
+
+    testWidgets('scrolling up in a short-overflow feed unpins and stays at top without snapping back',
+        (WidgetTester tester) async {
+      messages = <Map<String, Object?>>[
+        <String, Object?>{'r': 'u', 't': 'pregunta anterior'},
+        <String, Object?>{'r': 'a', 't': 'respuesta anterior'},
+        <String, Object?>{
+          'r': 'a',
+          't': List<String>.generate(18, (int i) => 'Línea ${i + 1} de una respuesta moderada para desbordar poco el viewport.').join('\n\n'),
+        },
+      ];
+      await pumpView(tester);
+      final ScrollableState scrollable = tester.state<ScrollableState>(
+        find.descendant(of: find.byKey(const ValueKey<String>('cv-feed')), matching: find.byType(Scrollable)).first,
+      );
+      final double initialMax = scrollable.position.maxScrollExtent;
+      expect(initialMax, greaterThan(20));
+
+      // Drag down (scroll UP toward older messages / top of message).
+      await tester.drag(find.byKey(const ValueKey<String>('cv-feed')), const Offset(0, 300));
+      await tester.pumpAndSettle();
+      final double afterScroll = scrollable.position.pixels;
+      expect(afterScroll, lessThan(initialMax - 15), reason: 'must stay scrolled up and never snap back to bottom');
+
+      // Simulate another poll tick; view must NOT snap back to bottom.
+      await tester.pump(const Duration(seconds: 3));
+      await settle(tester);
+      expect(scrollable.position.pixels, closeTo(afterScroll, 2.0));
+      await leave(tester);
+    });
   });
 }

@@ -1,7 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show SelectedContent;
+import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
 import 'package:flutter/services.dart';
 
 import '../../app_navigator.dart';
@@ -569,10 +570,22 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   bool get _atBottom {
     if (!_scroll.hasClients) return true;
     final ScrollPosition p = _scroll.position;
-    return p.pixels >= p.maxScrollExtent - 120;
+    if (!p.hasContentDimensions || p.maxScrollExtent <= 0) return true;
+    // Cap the stickiness slop to 25% of maxScrollExtent so feeds with small
+    // overflow (<120 px) can always unpin when the user scrolls up.
+    final double slop = math.min(48.0, math.max(4.0, p.maxScrollExtent * 0.25));
+    return p.pixels >= p.maxScrollExtent - slop;
   }
 
-  void _onScroll() => _stick = _atBottom;
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final ScrollPosition p = _scroll.position;
+    if (p.userScrollDirection == ScrollDirection.forward) {
+      _stick = false;
+      return;
+    }
+    _stick = _atBottom;
+  }
 
   void _onListChanged() {
     final int v = _chat.listVersion.value;
@@ -610,8 +623,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// message just went out, the keyboard came up).
   void _jumpToBottomSoon() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients) return;
+      if (!mounted || !_scroll.hasClients || !_stick) return;
       final ScrollPosition p = _scroll.position;
+      if (p.isScrollingNotifier.value) return;
       if (p.pixels != p.maxScrollExtent) _scroll.jumpTo(p.maxScrollExtent);
     });
   }
@@ -840,8 +854,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   bool _onInnerScroll(ScrollNotification n) {
-    // Scrolling code or a table sideways is not a swipe.
+    // Scrolling code/table sideways or actively scrolling vertically is not a session swipe.
     if (n.metrics.axis == Axis.horizontal && n is ScrollStartNotification) _swipeCancelled = true;
+    if (n.metrics.axis == Axis.vertical && n is ScrollUpdateNotification && (n.scrollDelta?.abs() ?? 0) > 4) {
+      _swipeCancelled = true;
+    }
     return false;
   }
 

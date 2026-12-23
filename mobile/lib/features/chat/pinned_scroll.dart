@@ -48,10 +48,22 @@ class _PinnedPosition extends ScrollPositionWithSingleContext {
   });
 
   final PinnedScrollController _owner;
+  double? _lastMax;
+  double? _lastViewport;
+
+  bool get _userMoving => activity is DragScrollActivity || activity is BallisticScrollActivity;
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
-    if (hasPixels) {
+    final bool hasKeep = _owner._keepFromBottom != null;
+    final bool sizeChanged = _lastMax == null ||
+        (maxScrollExtent - _lastMax!).abs() > 0.5 ||
+        _lastViewport == null ||
+        (viewportDimension - _lastViewport!).abs() > 0.5;
+    _lastMax = maxScrollExtent;
+    _lastViewport = viewportDimension;
+
+    if (hasPixels && (hasKeep || (sizeChanged && !_userMoving))) {
       final double? target = _owner._target(minScrollExtent, maxScrollExtent);
       if (target != null && (target - pixels).abs() > 0.01) {
         correctPixels(target);
