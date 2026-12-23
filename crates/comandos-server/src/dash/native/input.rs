@@ -306,6 +306,17 @@ async fn send(
         );
     }
     mutate(fx, opts, &["send-keys", "-t", &pt.pane, "Enter"]).await?;
+    if let Some(controller) = data
+        .get("aiController")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let now = (opts.clock_seconds)().max(0.0) as u64;
+        native
+            .context_guard
+            .set_ai_control(&pt.sess, &pt.pane, controller, true, now, 1800);
+    }
     let _ = super::context_guard::on_user_prompt_event(native, &pt.sess, &pt.pane).await;
     ok_reply()
 }
@@ -331,7 +342,20 @@ async fn paste(
     }
     match snippet_paste_to_pane(opts, fx, &pt.pane, &text).await? {
         Some(error) => error_reply(StatusCode::INTERNAL_SERVER_ERROR, &error),
-        None => ok_reply(),
+        None => {
+            if let Some(controller) = data
+                .get("aiController")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let now = (opts.clock_seconds)().max(0.0) as u64;
+                native
+                    .context_guard
+                    .set_ai_control(&pt.sess, &pt.pane, controller, true, now, 1800);
+            }
+            ok_reply()
+        }
     }
 }
 

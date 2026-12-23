@@ -1446,15 +1446,43 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final String title = _tabs.find(session)?.label ?? e?.label ?? session;
     final String? activePane = savedPanes[session] ?? _shell.pane ?? e?.pane;
     final List<PaneSummary> panes = e?.paneList ?? const <PaneSummary>[];
+    final int effectivePaneCount = panes.length > (e?.panes ?? 1) ? panes.length : (e?.panes ?? 1);
+    final List<ContextLimitAlert> feedAlerts = _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[];
+    final List<ContextLimitAlert> feedWarnings = _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[];
     final GuardHealth activeGuard = e == null ? const GuardHealth() : splitGuardHealth(e, activePane);
     final PaneGuardInfo? guardInfo = PaneGuardInfo.resolve(
       session: session,
       pane: activePane,
       project: title,
       guardHealth: activeGuard,
-      alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
-      warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
+      alerts: feedAlerts,
+      warnings: feedWarnings,
     );
+    final Map<String, PaneGuardInfo> splitGuards = <String, PaneGuardInfo>{};
+    for (final PaneSummary p in panes) {
+      final PaneGuardInfo? pg = PaneGuardInfo.resolve(
+        session: session,
+        pane: p.pane,
+        project: title,
+        guardHealth: p.guardHealth,
+        alerts: feedAlerts,
+        warnings: feedWarnings,
+      );
+      if (pg != null) splitGuards[p.pane] = pg;
+    }
+    for (final ContextLimitAlert a in <ContextLimitAlert>[...feedAlerts, ...feedWarnings]) {
+      if (a.session == session && a.pane.isNotEmpty && !splitGuards.containsKey(a.pane)) {
+        final PaneGuardInfo? pg = PaneGuardInfo.resolve(
+          session: session,
+          pane: a.pane,
+          project: title,
+          guardHealth: const GuardHealth(),
+          alerts: feedAlerts,
+          warnings: feedWarnings,
+        );
+        if (pg != null) splitGuards[a.pane] = pg;
+      }
+    }
 
     final PaneSummary? activePaneSummary = panes.where((PaneSummary p) => p.pane == activePane).firstOrNull;
     final PaneRow activePaneRow = PaneRow(
@@ -1502,14 +1530,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                               guardHealth: panes[i].guardHealth,
                             ),
                             guardHealth: panes[i].guardHealth,
-                            guardInfo: PaneGuardInfo.resolve(
-                              session: session,
-                              pane: panes[i].pane,
-                              project: title,
-                              guardHealth: panes[i].guardHealth,
-                              alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
-                              warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
-                            ),
+                            guardInfo: splitGuards[panes[i].pane],
                             canCloseSplit: panes.length > 1,
                             onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
                             onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
@@ -1547,7 +1568,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
               paneRow: activePaneRow,
               guardHealth: activeGuard,
               guardInfo: guardInfo,
-              canCloseSplit: panes.length > 1,
+              splitPaneCount: effectivePaneCount,
+              splitGuards: splitGuards,
+              canCloseSplit: effectivePaneCount > 1,
               onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
               onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
               onCloseSplit: activePane != null && panes.length > 1
@@ -1789,6 +1812,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
         model: model,
         account: account,
         workFor: workFor,
+        aiControl: sum?.aiControl,
         onTap: () => onSelectTab(tab.session),
         onClose: tab.closable ? () => onCloseTab(tab) : null,
       );
@@ -2063,6 +2087,7 @@ class _SessionTabChip extends StatefulWidget {
     required this.account,
     required this.onTap,
     this.workFor,
+    this.aiControl,
     this.onClose,
   });
 
@@ -2074,6 +2099,7 @@ class _SessionTabChip extends StatefulWidget {
   final String model;
   final String account;
   final String? workFor;
+  final AiControlInfo? aiControl;
   final VoidCallback onTap;
   final VoidCallback? onClose;
 
@@ -2149,6 +2175,49 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                             ),
                           ),
                         ),
+                        if (widget.aiControl != null) ...<Widget>[
+                          const SizedBox(width: 5),
+                          Tooltip(
+                            message: widget.aiControl!.tooltip,
+                            child: Container(
+                              key: ValueKey<String>('desktop-tab-ai-control-${widget.tab.session}'),
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: waiting
+                                    ? pal.onBrand.withValues(alpha: 0.22)
+                                    : pal.brand.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: waiting
+                                      ? pal.onBrand.withValues(alpha: 0.65)
+                                      : pal.brand.withValues(alpha: 0.7),
+                                  width: 1,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.smart_toy_outlined,
+                                    size: 10.5,
+                                    color: waiting ? pal.onBrand : pal.brand,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'IA',
+                                    style: TextStyle(
+                                      fontFamily: Orbita.mono,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.1,
+                                      color: waiting ? pal.onBrand : pal.brand,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                         if (widget.model.isNotEmpty || widget.account.isNotEmpty) ...<Widget>[
                           const SizedBox(width: 5),
                           Flexible(

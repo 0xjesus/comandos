@@ -140,6 +140,42 @@ class PaneSummary {
   }
 }
 
+/// Active AI-piloted control metadata emitted by `GET /session-feed` when
+/// another AI agent is controlling this session via `enviar_a_sesion` or
+/// `POST /api/session/ai-control`.
+class AiControlInfo {
+  const AiControlInfo({
+    required this.by,
+    this.pane = '',
+    this.since = 0,
+    this.lastAt = 0,
+  });
+
+  final String by;
+  final String pane;
+  final int since;
+  final int lastAt;
+
+  String get tooltip => by.isEmpty || by.toUpperCase() == 'IA'
+      ? 'Sesión controlada por IA'
+      : 'Controlada por IA ($by)';
+
+  String get signature => '$by|$pane|$lastAt';
+
+  static AiControlInfo? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final Map<String, Object?> m = raw.cast<String, Object?>();
+    final String by = readString(m, 'by');
+    if (by.isEmpty) return null;
+    return AiControlInfo(
+      by: by,
+      pane: readString(m, 'pane'),
+      since: readInt(m, 'since', 0),
+      lastAt: readInt(m, 'lastAt', 0),
+    );
+  }
+}
+
 /// One card of the sessions list.
 class SessionSummary {
   const SessionSummary({
@@ -159,6 +195,7 @@ class SessionSummary {
     this.ask,
     this.workSince,
     this.guardHealth = const GuardHealth(),
+    this.aiControl,
     this.paneList = const <PaneSummary>[],
   });
 
@@ -185,6 +222,7 @@ class SessionSummary {
   /// clock); null when it is not working.
   final double? workSince;
   final GuardHealth guardHealth;
+  final AiControlInfo? aiControl;
   final List<PaneSummary> paneList;
 
   /// "claude · opus-5", or whichever part is known.
@@ -195,7 +233,7 @@ class SessionSummary {
   String get signature =>
       '$label\u0001${state.name}\u0001$unread\u0001${ts.floor()}\u0001$agent\u0001$model'
       '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince\u0001$accountLabel'
-      '\u0001${guardHealth.signature}';
+      '\u0001${guardHealth.signature}\u0001${aiControl?.signature ?? ''}';
 
   static SessionSummary? tryParse(Map<String, Object?> m) {
     final String session = readString(m, 'session');
@@ -218,6 +256,7 @@ class SessionSummary {
       ask: AskPrompt.tryParse(m['ask']),
       workSince: readDoubleOrNull(m, 'workSince'),
       guardHealth: GuardHealth.tryParse(m['guardHealth']),
+      aiControl: AiControlInfo.tryParse(m['aiControl']),
       paneList: <PaneSummary>[
         for (final Map<String, Object?> p in readMapList(m, 'paneList'))
           if (PaneSummary.tryParse(p) case final PaneSummary ps) ps,

@@ -807,6 +807,38 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                                       ),
                                     ),
                                   ),
+                                  if (e.aiControl != null) ...<Widget>[
+                                    const SizedBox(width: 5),
+                                    Tooltip(
+                                      message: e.aiControl!.tooltip,
+                                      child: Container(
+                                        key: ValueKey<String>('desktop-row-ai-control-${e.session}'),
+                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: pal.brand.withValues(alpha: 0.16),
+                                          borderRadius: BorderRadius.circular(999),
+                                          border: Border.all(color: pal.brand.withValues(alpha: 0.65)),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: <Widget>[
+                                            Icon(Icons.smart_toy_outlined, size: 10, color: pal.brand),
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              'IA',
+                                              style: TextStyle(
+                                                fontFamily: Orbita.mono,
+                                                fontSize: 9,
+                                                fontWeight: FontWeight.w800,
+                                                height: 1.1,
+                                                color: pal.brand,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   if (ask) ...<Widget>[
                                     const SizedBox(width: 5),
                                     Text(

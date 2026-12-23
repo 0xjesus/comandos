@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,7 @@ import 'package:comandos_mobile/core/config/credential_store.dart';
 import 'package:comandos_mobile/core/config/paired_server.dart';
 import 'package:comandos_mobile/core/connection.dart';
 import 'package:comandos_mobile/core/locator.dart';
+import 'package:comandos_mobile/core/models/session_feed.dart';
 import 'package:comandos_mobile/core/models/transcript.dart';
 import 'package:comandos_mobile/core/outbox/drafts.dart';
 import 'package:comandos_mobile/core/outbox/message_transport.dart';
@@ -19,6 +21,7 @@ import 'package:comandos_mobile/features/chat/message_view.dart';
 import 'package:comandos_mobile/features/desktop/context_guard_banner.dart';
 import 'package:comandos_mobile/features/desktop/desktop_api.dart';
 import 'package:comandos_mobile/features/desktop/desktop_shell.dart';
+import 'package:comandos_mobile/features/desktop/native_terminal_pane.dart';
 import 'package:comandos_mobile/features/desktop/quick_switcher_dialog.dart';
 import 'package:comandos_mobile/features/desktop/snippets_dialog.dart';
 import 'package:comandos_mobile/features/notifications/pane_guard.dart';
@@ -503,4 +506,132 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  testWidgets('NativeTerminalPane renders independent per-split-pane Handoff bars scoped to each tmux pane rect',
+      (WidgetTester tester) async {
+    sl.reset();
+    DesktopPaletteController.instance.resetForTest();
+
+    final StreamController<Uint8List> ptyOut = StreamController<Uint8List>.broadcast();
+    final Completer<int> ptyExit = Completer<int>();
+    addTearDown(() async {
+      await ptyOut.close();
+      sl.reset();
+      DesktopPaletteController.instance.resetForTest();
+    });
+
+    const PaneGuardInfo leftGuard = PaneGuardInfo(
+      session: 'local',
+      pane: '%0',
+      project: 'PropuestaCura',
+      tokens: 245000,
+      threshold: 350000,
+      sleepActive: false,
+      urgent: false,
+      critical: false,
+      eventKey: 'warn-0',
+      costMultiplier: 2.5,
+    );
+    const PaneGuardInfo rightGuard = PaneGuardInfo(
+      session: 'local',
+      pane: '%108',
+      project: 'PropuestaCura',
+      tokens: 290000,
+      threshold: 350000,
+      sleepActive: false,
+      urgent: false,
+      critical: false,
+      eventKey: 'warn-108',
+      costMultiplier: 2.9,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: SizedBox(
+            width: 1000,
+            height: 500,
+            child: NativeTerminalPane(
+              session: 'local',
+              pane: '%108',
+              label: 'local',
+              ptyStarter: ({required String session, required int rows, required int cols}) =>
+                  _FakePty(ptyOut.stream, ptyExit.future),
+              paneGeometryLoader: (String _) async => const <TmuxPaneGeometry>[
+                TmuxPaneGeometry(id: '%0', left: 0, top: 1, width: 60, height: 24, active: false),
+                TmuxPaneGeometry(id: '%108', left: 61, top: 1, width: 60, height: 24, active: true),
+              ],
+              splitPaneCount: 2,
+              guardInfo: rightGuard,
+              splitGuards: const <String, PaneGuardInfo>{
+                '%0': leftGuard,
+                '%108': rightGuard,
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final Finder posLeft = find.byKey(const ValueKey<String>('desktop-split-guard-pos:%0'));
+    final Finder posRight = find.byKey(const ValueKey<String>('desktop-split-guard-pos:%108'));
+    expect(posLeft, findsOneWidget);
+    expect(posRight, findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('desktop-guard:local:%0')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('desktop-guard:local:%108')), findsOneWidget);
+
+    final Rect rectLeft = tester.getRect(posLeft);
+    final Rect rectRight = tester.getRect(posRight);
+    expect(rectLeft.width, lessThan(600));
+    expect(rectRight.width, lessThan(600));
+    expect(rectLeft.right, lessThanOrEqualTo(rectRight.left + 2));
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  test('SessionSummary parses aiControl metadata and updates signature', () {
+    final SessionSummary? parsed = SessionSummary.tryParse(<String, Object?>{
+      'session': 'term-r49708',
+      'label': 'ComandOS',
+      'state': 'working',
+      'unread': false,
+      'ts': 1700000000.0,
+      'aiControl': <String, Object?>{
+        'by': 'agy',
+        'pane': '%131',
+        'since': 1700000000,
+        'lastAt': 1700000010,
+      },
+    });
+    expect(parsed, isNotNull);
+    expect(parsed!.aiControl, isNotNull);
+    expect(parsed.aiControl!.by, 'agy');
+    expect(parsed.aiControl!.pane, '%131');
+    expect(parsed.aiControl!.tooltip, 'Controlada por IA (agy)');
+    expect(parsed.signature, contains('agy|%131|1700000010'));
+  });
+}
+
+class _FakePty implements DesktopPtyHandle {
+  _FakePty(this.output, this.exitCode);
+
+  @override
+  final Stream<Uint8List> output;
+
+  @override
+  final Future<int> exitCode;
+
+  @override
+  void write(Uint8List data) {}
+
+  @override
+  void resize(int rows, int cols) {}
+
+  @override
+  void kill() {}
 }

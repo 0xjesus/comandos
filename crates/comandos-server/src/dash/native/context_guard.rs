@@ -59,9 +59,15 @@ pub enum ContextGuardRoute {
     HubApprovalDecide,
     SystemHealth,
     RunDoctor,
+    AiControl,
 }
 
 pub const ROUTES: &[Entry] = &[
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/session/ai-control"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::AiControl),
+    },
     Entry {
         verb: Verb::Post,
         key: Key::Path("/api/session/handoff-terminate"),
@@ -310,13 +316,82 @@ pub struct ContextGuardState {
     inner: Mutex<GuardInner>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct AiControlLease {
+    pub controller: String,
+    pub pane: String,
+    pub since: u64,
+    pub last_at: u64,
+    pub expires_at: u64,
+}
+
 #[derive(Debug, Default)]
 struct GuardInner {
     panes: HashMap<(String, String), PaneRecord>,
     last_poll: Option<Instant>,
+    ai_controls: HashMap<String, AiControlLease>,
 }
 
 impl ContextGuardState {
+    /// Marks or clears AI-piloted control of [session] (e.g. when another AI
+    /// controls this session via `enviar_a_sesion` or `POST /api/session/ai-control`).
+    pub fn set_ai_control(
+        &self,
+        session: &str,
+        pane: &str,
+        controller: &str,
+        active: bool,
+        now_secs: u64,
+        ttl_secs: u64,
+    ) {
+        let sess = session.trim();
+        if sess.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !active {
+            inner.ai_controls.remove(sess);
+            return;
+        }
+        let by: String = controller
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(24)
+            .collect();
+        let by = if by.is_empty() { "IA".to_owned() } else { by };
+        let ttl = ttl_secs.clamp(30, 7200);
+        let since = inner
+            .ai_controls
+            .get(sess)
+            .filter(|prev| prev.expires_at >= now_secs && prev.controller == by)
+            .map(|prev| prev.since)
+            .unwrap_or(now_secs);
+        inner.ai_controls.insert(
+            sess.to_owned(),
+            AiControlLease {
+                controller: by,
+                pane: pane.trim().to_owned(),
+                since,
+                last_at: now_secs,
+                expires_at: now_secs.saturating_add(ttl),
+            },
+        );
+    }
+
+    /// Returns active AI-control JSON metadata for [session], pruning expired leases.
+    pub fn active_ai_control_json(&self, session: &str, now_secs: u64) -> Option<Value> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.ai_controls.retain(|_, v| v.expires_at >= now_secs);
+        inner.ai_controls.get(session).map(|v| {
+            json!({
+                "by": v.controller,
+                "pane": v.pane,
+                "since": v.since,
+                "lastAt": v.last_at,
+            })
+        })
+    }
     /// Ignores the active popup for the CURRENT prompt ONLY (`mode: "this_prompt"`).
     /// Increments `ignored_count`, hides the active popup for `current_prompt_seq`,
     /// and leaves the pane visible in `contextWarnings` (red banner until next prompt).
@@ -1624,7 +1699,44 @@ pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Re
         ContextGuardRoute::HubApprovalDecide => hub_approval_decide(request).await,
         ContextGuardRoute::SystemHealth => super::system_health::get_health().await,
         ContextGuardRoute::RunDoctor => super::system_health::run_doctor().await,
+        ContextGuardRoute::AiControl => ai_control(native, request).await,
     }
+}
+
+async fn ai_control(native: &Arc<Native>, request: &Request) -> Answer {
+    let data: Map<String, Value> = serde_json::from_slice(&request.body).unwrap_or_default();
+    let session = data
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if session.is_empty() || session.len() > 120 {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "session invalida"}),
+        );
+    }
+    let pane = data.get("pane").and_then(Value::as_str).unwrap_or("").trim();
+    let controller = data
+        .get("controller")
+        .and_then(Value::as_str)
+        .unwrap_or("IA");
+    let active = data.get("active").and_then(Value::as_bool).unwrap_or(true);
+    let ttl_secs = data.get("ttlSecs").and_then(Value::as_u64).unwrap_or(1800);
+    let now = (native.options().clock_seconds)().max(0.0) as u64;
+    native
+        .context_guard
+        .set_ai_control(session, pane, controller, active, now, ttl_secs);
+    let current = native.context_guard.active_ai_control_json(session, now);
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "session": session,
+            "active": current.is_some(),
+            "aiControl": current,
+        }),
+    )
 }
 
 pub(super) fn sleep_guard_enabled_pub() -> bool {

@@ -808,6 +808,12 @@ async fn send_to_comandos_session(home: &Path, args: &Value) -> Value {
     if let Some(p) = pane {
         body.insert("pane".into(), json!(p));
     }
+    let controller = std::env::var("COMANDOS_AI_CONTROLLER")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "IA".to_owned());
+    body.insert("aiController".into(), json!(controller));
     let (dash_base, token) = dash_http_config(home);
     let Ok(client) = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(2))

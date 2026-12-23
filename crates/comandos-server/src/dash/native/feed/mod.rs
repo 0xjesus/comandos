@@ -642,11 +642,10 @@ async fn feed(native: &Native) -> Answer {
         .unwrap_or_default();
     let now = (native.options().clock_seconds)();
     super::context_guard::poll_if_due(native).await;
-    let health_map = native.context_guard.health_snapshot(now.max(0.0) as u64);
+    let now_u64 = now.max(0.0) as u64;
+    let health_map = native.context_guard.health_snapshot(now_u64);
     let mut body = feed_json(now, &drafts, &seen);
-    if !health_map.is_empty()
-        && let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut)
-    {
+    if let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut) {
         for sess_val in sessions.iter_mut() {
             let Some(sobj) = sess_val.as_object_mut() else {
                 continue;
@@ -656,6 +655,12 @@ async fn feed(native: &Native) -> Answer {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            if let Some(ai_ctrl) = native.context_guard.active_ai_control_json(&sname, now_u64) {
+                sobj.insert("aiControl".into(), ai_ctrl);
+            }
+            if health_map.is_empty() {
+                continue;
+            }
             let mut worst: Option<Value> = None;
             if let Some(panes) = sobj.get_mut("paneList").and_then(Value::as_array_mut) {
                 for pval in panes.iter_mut() {

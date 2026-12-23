@@ -37,6 +37,42 @@ typedef DesktopPtyStarter = DesktopPtyHandle Function({
   required int cols,
 });
 
+/// Cell-space bounding box of one tmux split pane returned by
+/// `POST /terminal-panes` (`action: 'list'`).
+@immutable
+class TmuxPaneGeometry {
+  const TmuxPaneGeometry({
+    required this.id,
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+    this.active = false,
+  });
+
+  final String id;
+  final int left;
+  final int top;
+  final int width;
+  final int height;
+  final bool active;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TmuxPaneGeometry &&
+      other.id == id &&
+      other.left == left &&
+      other.top == top &&
+      other.width == width &&
+      other.height == height &&
+      other.active == active;
+
+  @override
+  int get hashCode => Object.hash(id, left, top, width, height, active);
+}
+
+typedef TmuxPaneGeometryLoader = Future<List<TmuxPaneGeometry>> Function(String session);
+
 class _FlutterPtyHandle implements DesktopPtyHandle {
   _FlutterPtyHandle(this._pty);
 
@@ -101,9 +137,12 @@ class NativeTerminalPane extends StatefulWidget {
     this.pane,
     this.label,
     this.ptyStarter,
+    this.paneGeometryLoader,
     this.paneRow,
     this.guardHealth,
     this.guardInfo,
+    this.splitPaneCount = 1,
+    this.splitGuards = const <String, PaneGuardInfo>{},
     this.extSummary,
     this.canCloseSplit = false,
     this.onSplitHorizontal,
@@ -122,10 +161,20 @@ class NativeTerminalPane extends StatefulWidget {
   /// Optional test hook to avoid spawning real tmux processes in unit tests.
   final DesktopPtyStarter? ptyStarter;
 
+  /// Optional test hook overriding `POST /terminal-panes` geometry lookup.
+  final TmuxPaneGeometryLoader? paneGeometryLoader;
+
   /// Optional M5 pane chrome metadata.
   final PaneRow? paneRow;
   final GuardHealth? guardHealth;
   final PaneGuardInfo? guardInfo;
+
+  /// Total tmux split panes inside this terminal viewport. When `> 1`,
+  /// [ContextGuardBanner] is NEVER shown as a single full-width bar across all
+  /// splits; instead each pane in [splitGuards] renders its own independent
+  /// Handoff/Guard bar anchored to its exact tmux split-pane rectangle.
+  final int splitPaneCount;
+  final Map<String, PaneGuardInfo> splitGuards;
   final Map<String, Object?>? extSummary;
   final bool canCloseSplit;
   final VoidCallback? onSplitHorizontal;
@@ -149,6 +198,10 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   StreamSubscription<Uint8List>? _outSub;
   bool _connected = false;
   String? _statusNote;
+  List<TmuxPaneGeometry> _tmuxPanes = const <TmuxPaneGeometry>[];
+  Timer? _panePollTimer;
+  Timer? _resizeGeomDebounce;
+  bool _loadingPanes = false;
 
   static final RegExp _urlRe = RegExp(r'https?://[^\s<>"\x27\)\]]+');
   static final RegExp _pathRe = RegExp(r'(?:file://)?(/[A-Za-z0-9._/@+\-]+(?::\d+(?::\d+)?)?)');
@@ -158,6 +211,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     super.initState();
     _initTerminal();
     _connect(fromInit: true);
+    _syncPanePolling();
   }
 
   void _initTerminal() {
@@ -180,6 +234,12 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       final DesktopPtyHandle? pty = _pty;
       if (pty != null && w > 0 && h > 0) {
         pty.resize(h, w);
+      }
+      if (widget.splitPaneCount > 1) {
+        _resizeGeomDebounce?.cancel();
+        _resizeGeomDebounce = Timer(const Duration(milliseconds: 140), () {
+          if (mounted) unawaited(_refreshTmuxPanes());
+        });
       }
     };
   }
@@ -308,21 +368,128 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     pty?.kill();
   }
 
+  void _syncPanePolling() {
+    _panePollTimer?.cancel();
+    _panePollTimer = null;
+    if (widget.splitPaneCount > 1) {
+      unawaited(_refreshTmuxPanes());
+      _panePollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+        if (mounted && widget.splitPaneCount > 1) {
+          unawaited(_refreshTmuxPanes());
+        }
+      });
+    } else if (_tmuxPanes.isNotEmpty) {
+      _tmuxPanes = const <TmuxPaneGeometry>[];
+    }
+  }
+
+  Future<void> _refreshTmuxPanes() async {
+    if (_loadingPanes || !mounted) return;
+    _loadingPanes = true;
+    final String sess = widget.session;
+    try {
+      List<TmuxPaneGeometry> loaded;
+      if (widget.paneGeometryLoader != null) {
+        loaded = await widget.paneGeometryLoader!(sess);
+      } else {
+        final ComandosApi? api = sl.maybe<Connection>()?.api;
+        if (api == null) return;
+        final ApiResponse list = await api.request(
+          'POST',
+          '/terminal-panes',
+          body: <String, Object?>{'session': sess, 'action': 'list'},
+        );
+        final Object? raw = list.map['panes'];
+        if (!list.ok || raw is! List) return;
+        loaded = <TmuxPaneGeometry>[];
+        for (final Object? item in raw) {
+          if (item is! Map) continue;
+          final String id = (item['id'] as String?) ?? '';
+          final int? left = (item['left'] as num?)?.toInt();
+          final int? top = (item['top'] as num?)?.toInt();
+          final int? width = (item['width'] as num?)?.toInt();
+          final int? height = (item['height'] as num?)?.toInt();
+          if (id.isEmpty || left == null || top == null || width == null || height == null || width <= 0 || height <= 0) {
+            continue;
+          }
+          loaded.add(TmuxPaneGeometry(
+            id: id,
+            left: left,
+            top: top,
+            width: width,
+            height: height,
+            active: item['active'] == true,
+          ));
+        }
+      }
+      if (!mounted || widget.session != sess) return;
+      if (!_samePaneList(_tmuxPanes, loaded)) {
+        setState(() => _tmuxPanes = loaded);
+      }
+    } catch (_) {
+      // Best-effort tmux geometry refresh.
+    } finally {
+      _loadingPanes = false;
+    }
+  }
+
+  static bool _samePaneList(List<TmuxPaneGeometry> a, List<TmuxPaneGeometry> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  Size _measureCellSize(DesktopTerminalPrefs prefs, TerminalVisualStyle vista) {
+    final TextPainter tp = TextPainter(
+      text: TextSpan(
+        text: 'M',
+        style: TextStyle(
+          fontFamily: prefs.fontFamily,
+          fontSize: prefs.fontSize,
+          height: vista.lineHeight,
+          fontFamilyFallback: const <String>[
+            'JetBrainsMono Nerd Font Mono',
+            'JetBrains Mono',
+            'Ubuntu Mono',
+            'DejaVu Sans Mono',
+            'monospace',
+          ],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    return Size(tp.width > 0 ? tp.width : 8.0, tp.height > 0 ? tp.height : 16.0);
+  }
+
   @override
   void didUpdateWidget(NativeTerminalPane old) {
     super.didUpdateWidget(old);
     if (old.session != widget.session) {
+      _tmuxPanes = const <TmuxPaneGeometry>[];
       _disconnect();
       _controller.dispose();
       _initTerminal();
       _connect();
-    } else if (old.pane != widget.pane && widget.pane != null && widget.pane!.startsWith('%')) {
-      unawaited(_focusTmuxPane(widget.pane!));
+      _syncPanePolling();
+    } else {
+      if (old.pane != widget.pane && widget.pane != null && widget.pane!.startsWith('%')) {
+        unawaited(_focusTmuxPane(widget.pane!));
+      }
+      if (old.splitPaneCount != widget.splitPaneCount) {
+        _syncPanePolling();
+      } else if (widget.splitPaneCount > 1 && old.splitGuards.length != widget.splitGuards.length) {
+        unawaited(_refreshTmuxPanes());
+      }
     }
   }
 
   @override
   void dispose() {
+    _panePollTimer?.cancel();
+    _resizeGeomDebounce?.cancel();
     _disconnect();
     _controller.dispose();
     _focusNode.dispose();
@@ -580,6 +747,76 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
               )
             : buildTerminalView(baseTermTheme);
 
+        final bool perSplitOverlayMode = widget.splitPaneCount > 1;
+
+        Widget buildSplitGuardedView() {
+          if (!perSplitOverlayMode || widget.splitGuards.isEmpty || _tmuxPanes.isEmpty) {
+            return view;
+          }
+          final Size measuredCell = _measureCellSize(prefs, vista);
+          return LayoutBuilder(
+            builder: (BuildContext _, BoxConstraints box) {
+              final double maxW = box.maxWidth.isFinite ? box.maxWidth : 0.0;
+              final double maxH = box.maxHeight.isFinite ? box.maxHeight : 0.0;
+              if (maxW <= 0 || maxH <= 0) return view;
+
+              int maxRight = _terminal.viewWidth;
+              int maxBottom = _terminal.viewHeight;
+              for (final TmuxPaneGeometry p in _tmuxPanes) {
+                if (p.left + p.width > maxRight) maxRight = p.left + p.width;
+                if (p.top + p.height > maxBottom) maxBottom = p.top + p.height;
+              }
+              double cellW = measuredCell.width;
+              double cellH = measuredCell.height;
+              if (maxRight > 0 && cellW * maxRight > maxW + 2.0) {
+                cellW = maxW / maxRight;
+              }
+              if (maxBottom > 0 && cellH * maxBottom > maxH + 2.0) {
+                cellH = maxH / maxBottom;
+              }
+
+              final List<Widget> overlays = <Widget>[];
+              for (final TmuxPaneGeometry p in _tmuxPanes) {
+                final PaneGuardInfo? info = widget.splitGuards[p.id];
+                if (info == null) continue;
+                final double x = (p.left * cellW).clamp(0.0, maxW);
+                final int topRow = p.top > 0 ? p.top - 1 : 0;
+                final int spanRows = p.top > 0 ? p.height + 1 : p.height;
+                final double y = (topRow * cellH).clamp(0.0, maxH);
+                final double w = (p.width * cellW).clamp(0.0, maxW - x);
+                final double availH = (maxH - y).clamp(0.0, maxH);
+                final double h = (spanRows * cellH).clamp(availH < 28.0 ? availH : 28.0, availH);
+                if (w < 60.0 || h < 24.0) continue;
+                overlays.add(
+                  Positioned(
+                    key: ValueKey<String>('desktop-split-guard-pos:${p.id}'),
+                    left: x,
+                    top: y,
+                    width: w,
+                    height: h,
+                    child: ClipRect(
+                      child: ContextGuardBanner(
+                        key: ValueKey<String>('desktop-guard:${widget.session}:${p.id}'),
+                        info: info,
+                        overlayOnly: true,
+                        onActionDone: widget.onActionDone,
+                      ),
+                    ),
+                  ),
+                );
+              }
+              if (overlays.isEmpty) return view;
+              return Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  view,
+                  ...overlays,
+                ],
+              );
+            },
+          );
+        }
+
         final Widget terminalSurface = Container(
           padding: vista.padding,
           color: pal.bg,
@@ -600,11 +837,11 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                       ),
                     ),
             ),
-            child: view,
+            child: buildSplitGuardedView(),
           ),
         );
 
-        final Widget guardedBody = widget.guardInfo != null
+        final Widget guardedBody = (!perSplitOverlayMode && widget.guardInfo != null)
             ? ContextGuardBanner(
                 key: ValueKey<String>('desktop-guard:${widget.session}:${widget.guardInfo!.pane}'),
                 info: widget.guardInfo,
