@@ -46,6 +46,10 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
   String? _busy;
   bool _forceHandoffArmed = false;
   bool _confirmCloseArmed = false;
+
+  /// The folded bar's «Terminar» sits right over the terminal: it asks for a
+  /// second click before sending `/exit`, like «Cerrar» does.
+  bool _quickExitArmed = false;
   Timer? _armReset;
   String? _feedback;
   bool _feedbackError = false;
@@ -65,6 +69,7 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
       _expanded = widget.info?.urgent ?? false;
       _forceHandoffArmed = false;
       _confirmCloseArmed = false;
+      _quickExitArmed = false;
       _feedback = null;
     }
   }
@@ -183,7 +188,14 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
   Widget build(BuildContext context) {
     final PaneGuardInfo? info = widget.info;
     final bool isOverlay = widget.overlayOnly || widget.child == null;
-    if (info == null) return widget.child ?? const SizedBox.shrink();
+    if (info == null) {
+      if (isOverlay) return widget.child ?? const SizedBox.shrink();
+      // Same tree shape as with an alert, so the body keeps its state
+      // (terminal scrollback, chat scroll and focus) when one comes or goes.
+      return LayoutBuilder(
+        builder: (BuildContext _, BoxConstraints _) => _frame(bar: const SizedBox.shrink()),
+      );
+    }
     final DesktopPalette pal = DesktopPalette.of(context);
     final Color accent = (info.urgent || info.sleepActive) ? pal.err : pal.waiting;
     final int tokK = info.tokens ~/ 1000;
@@ -264,17 +276,29 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
               const SizedBox(width: 4),
               InkWell(
                 key: const ValueKey<String>('desktop-guard-quick-exit'),
-                onTap: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: false)),
+                onTap: _busy != null
+                    ? null
+                    : () {
+                        if (!_quickExitArmed) {
+                          setState(() => _quickExitArmed = true);
+                          _armTimer(() => _quickExitArmed = false);
+                          return;
+                        }
+                        setState(() => _quickExitArmed = false);
+                        unawaited(_exitPane(info, closeTerminal: false));
+                      },
                 borderRadius: BorderRadius.circular(5),
                 child: Container(
                   padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 2),
                   decoration: BoxDecoration(
-                    color: pal.panel2,
+                    color: _quickExitArmed ? pal.waiting.withValues(alpha: 0.22) : pal.panel2,
                     borderRadius: BorderRadius.circular(5),
-                    border: Border.all(color: pal.line2),
+                    border: Border.all(color: _quickExitArmed ? pal.waiting : pal.line2),
                   ),
                   child: Text(
-                    compact ? 'Salir' : 'Terminar',
+                    _quickExitArmed
+                        ? (compact ? 'Sí, salir' : 'Confirmar salir')
+                        : (compact ? 'Salir' : 'Terminar'),
                     style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: pal.text),
                   ),
                 ),
@@ -292,7 +316,7 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
                     border: Border.all(color: pal.err.withValues(alpha: 0.55)),
                   ),
                   child: Text(
-                    _confirmCloseArmed ? 'Sí' : 'Cerrar',
+                    _confirmCloseArmed ? (compact ? 'Sí, cerrar' : 'Confirmar cierre') : 'Cerrar',
                     style: TextStyle(
                       fontFamily: Orbita.mono,
                       fontSize: 10,
@@ -435,34 +459,31 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
           );
         }
 
-        final Widget bodyChild = widget.child!;
-        if (!_expanded) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              collapsedBar,
-              Expanded(child: bodyChild),
-            ],
-          );
-        }
-
-        return Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                collapsedBar,
-                Expanded(child: bodyChild),
-              ],
-            ),
-            Positioned.fill(
-              top: 28,
-              child: veilBody,
-            ),
-          ],
-        );
+        return _frame(bar: collapsedBar, veil: _expanded ? veilBody : null);
       },
+    );
+  }
+
+  /// Bar over the body, veil on top while expanded. Always a [Stack] over a
+  /// [Column] with the body in the same slot: folding, expanding or losing the
+  /// alert never remounts the body.
+  Widget _frame({required Widget bar, Widget? veil}) {
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            bar,
+            Expanded(child: widget.child!),
+          ],
+        ),
+        if (veil != null)
+          Positioned.fill(
+            top: 28,
+            child: veil,
+          ),
+      ],
     );
   }
 }

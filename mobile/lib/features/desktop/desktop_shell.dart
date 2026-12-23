@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -511,6 +512,44 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   Future<void> _closeSplitPane(String session, String pane) async {
     final DesktopApi? api = _api;
     if (api == null || session.isEmpty || pane.isEmpty) return;
+    // Closing a split kills its process (often a working agent) and the × is a
+    // 20 px target: ask first, as the mobile chat already does.
+    final List<PaneSummary> list = _feed.entry(session)?.paneList ?? const <PaneSummary>[];
+    final int at = list.indexWhere((PaneSummary p) => p.pane == pane);
+    final String label =
+        at < 0 ? pane : '${at + 1} · ${list[at].agent.isEmpty ? 'Terminal' : list[at].agent}';
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final bool? yes = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        key: const ValueKey<String>('desktop-close-split-confirm'),
+        backgroundColor: pal.panel2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: pal.line2),
+        ),
+        title: Text(
+          '¿Cerrar split «$label»?',
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+        ),
+        content: Text(
+          'Termina el proceso de este panel. Los demás splits siguen abiertos.',
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.dim),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancelar', style: TextStyle(color: pal.dim)),
+          ),
+          TextButton(
+            key: const ValueKey<String>('desktop-close-split-confirm-yes'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('Cerrar split', style: TextStyle(color: pal.err, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
     try {
       await api.closeSplitPane(session: session, pane: pane);
       if (savedPanes[session] == pane) {
@@ -862,36 +901,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 ),
               );
 
-    final Widget upperRow = Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Expanded(child: mainArea),
-        if (_focusShelfOpen && !_isNewsOpen) ...<Widget>[
-          MouseRegion(
-            cursor: SystemMouseCursors.resizeColumn,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onHorizontalDragUpdate: (DragUpdateDetails d) {
-                setState(() {
-                  _focusShelfWidth = (_focusShelfWidth - d.delta.dx).clamp(300.0, 440.0);
-                });
-              },
-              child: Container(width: 4, color: Colors.transparent),
-            ),
-          ),
-          SizedBox(
-            width: _focusShelfWidth,
-            child: ListenableBuilder(
-              listenable: Listenable.merge(<Listenable>[_shell, _feed, panePicks]),
-              builder: (BuildContext context, Widget? _) => _buildFocusShelf(pal),
-            ),
-          ),
-        ],
-      ],
-    );
-
-    if (!_extensionsShelfOpen) return upperRow;
-
     final String activeSession =
         _shell.active ?? (_feed.feed?.sessions.isNotEmpty == true ? _feed.feed!.sessions.first.session : 'local');
     final SessionSummary? e = _feed.entry(activeSession);
@@ -899,49 +908,96 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final String agent = e == null ? 'claude' : splitAgent(e, activePane);
     final String account = e == null ? '' : splitAccount(e, activePane);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Expanded(child: upperRow),
-        // Bottom resizable Extensions Shelf drawer (min 180px, default 320px, 6px drag handle)
-        MouseRegion(
-          cursor: SystemMouseCursors.resizeRow,
-          child: GestureDetector(
-            key: const ValueKey<String>('desktop-extensions-drag-handle'),
-            behavior: HitTestBehavior.opaque,
-            onVerticalDragUpdate: (DragUpdateDetails d) {
-              setState(() {
-                _extensionsShelfHeight = (_extensionsShelfHeight - d.delta.dy).clamp(180.0, 560.0);
-              });
-            },
-            child: Container(
-              height: 6,
-              decoration: BoxDecoration(
-                color: pal.bar,
-                border: Border(top: BorderSide(color: pal.line)),
-              ),
-              alignment: Alignment.center,
-              child: Container(
-                width: 36,
-                height: 2,
-                decoration: BoxDecoration(color: pal.line2, borderRadius: BorderRadius.circular(2)),
+    // Both docks give way to the workspace: the Focus shelf leaves it at least
+    // 480 px (and hides under 260 px of its own), the Extensions drawer leaves
+    // it at least 240 px. The tree shape is the same with either dock open or
+    // closed, so toggling them never remounts the terminal.
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints box) {
+        final double focusW = box.maxWidth.isFinite
+            ? math.min(_focusShelfWidth, box.maxWidth - 480)
+            : _focusShelfWidth;
+        final bool showFocus = _focusShelfOpen && !_isNewsOpen && focusW >= 260;
+        final double extMax = box.maxHeight.isFinite
+            ? math.max(0.0, math.min(math.max(180.0, box.maxHeight - 240), box.maxHeight - 6))
+            : 560.0;
+        final double extH = math.min(_extensionsShelfHeight, extMax);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(child: mainArea),
+                  if (showFocus) ...<Widget>[
+                    MouseRegion(
+                      cursor: SystemMouseCursors.resizeColumn,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onHorizontalDragUpdate: (DragUpdateDetails d) {
+                          setState(() {
+                            _focusShelfWidth = (focusW - d.delta.dx).clamp(300.0, 440.0);
+                          });
+                        },
+                        child: Container(width: 4, color: Colors.transparent),
+                      ),
+                    ),
+                    SizedBox(
+                      width: focusW,
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge(<Listenable>[_shell, _feed, panePicks]),
+                        builder: (BuildContext context, Widget? _) => _buildFocusShelf(pal),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-          ),
-        ),
-        SizedBox(
-          height: _extensionsShelfHeight,
-          child: ExtensionsShelfDialog(
-            key: ValueKey<String>('docked-ext:$activeSession:$activePane'),
-            session: activeSession,
-            pane: activePane,
-            initialHarness: agent.isEmpty ? 'claude' : agent,
-            account: account,
-            docked: true,
-            onClose: () => setState(() => _extensionsShelfOpen = false),
-          ),
-        ),
-      ],
+            if (_extensionsShelfOpen) ...<Widget>[
+              // Bottom resizable Extensions Shelf drawer (min 180px, default 320px, 6px drag handle)
+              MouseRegion(
+                cursor: SystemMouseCursors.resizeRow,
+                child: GestureDetector(
+                  key: const ValueKey<String>('desktop-extensions-drag-handle'),
+                  behavior: HitTestBehavior.opaque,
+                  onVerticalDragUpdate: (DragUpdateDetails d) {
+                    setState(() {
+                      _extensionsShelfHeight =
+                          (extH - d.delta.dy).clamp(math.min(180.0, extMax), math.min(560.0, extMax));
+                    });
+                  },
+                  child: Container(
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: pal.bar,
+                      border: Border(top: BorderSide(color: pal.line)),
+                    ),
+                    alignment: Alignment.center,
+                    child: Container(
+                      width: 36,
+                      height: 2,
+                      decoration: BoxDecoration(color: pal.line2, borderRadius: BorderRadius.circular(2)),
+                    ),
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: extH,
+                child: ExtensionsShelfDialog(
+                  key: ValueKey<String>('docked-ext:$activeSession:$activePane'),
+                  session: activeSession,
+                  pane: activePane,
+                  initialHarness: agent.isEmpty ? 'claude' : agent,
+                  account: account,
+                  docked: true,
+                  onClose: () => setState(() => _extensionsShelfOpen = false),
+                ),
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -1266,8 +1322,8 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                   SessionState.work => pal.brand,
                   SessionState.idle => pal.done,
                 };
-                final Color mc = _motorColor(pal, p.agent);
-                final String badgeText = _motorLetters(p.agent);
+                final Color mc = motorColor(pal, p.agent);
+                final String badgeText = motorLetters(p.agent);
                 final String agentDisplay = switch (p.agent) {
                   'claude' => 'Claude',
                   'codex' => 'Codex',
@@ -1302,10 +1358,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                       color: on ? pal.panel : (guardTone != null ? guardTone.withValues(alpha: 0.08) : Colors.transparent),
                       borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                       border: on
+                          // One color on the three sides: a rounded border
+                          // with two visible colors asserts in debug and
+                          // paints square corners in release.
                           ? Border(
                               top: BorderSide(color: guardTone ?? pal.line2),
-                              left: BorderSide(color: pal.line2),
-                              right: BorderSide(color: pal.line2),
+                              left: BorderSide(color: guardTone ?? pal.line2),
+                              right: BorderSide(color: guardTone ?? pal.line2),
                             )
                           : (guardTone != null
                               ? Border(top: BorderSide(color: guardTone.withValues(alpha: 0.65)))
@@ -1327,7 +1386,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                             ),
                             child: Text(
                               badgeText,
-                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 8.5, fontWeight: FontWeight.w800, color: mc, height: 1),
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                fontSize: pal.isLight ? 9.5 : 8.5,
+                                fontWeight: FontWeight.w800,
+                                color: motorInk(pal, mc),
+                                height: 1,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -1397,26 +1462,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     );
   }
 
-  static Color _motorColor(DesktopPalette pal, String agent) => switch (agent) {
-        'claude' => const Color(0xFFD97757),
-        'codex' => const Color(0xFF10A37F),
-        'opencode' => const Color(0xFF7AA5FF),
-        'agy' => const Color(0xFF8B7CFF),
-        'grok' => const Color(0xFFE5C68F),
-        'omp' || 'muse' => const Color(0xFF53F2A7),
-        _ => pal.dim,
-      };
-
-  static String _motorLetters(String agent) => switch (agent) {
-        'claude' => 'A',
-        'codex' => 'O',
-        'agy' => 'AG',
-        'grok' => 'G',
-        'opencode' => 'OC',
-        'omp' => 'π',
-        'muse' => 'M',
-        _ => 'SH',
-      };
 
   Widget _buildWorkspace(DesktopPalette pal) {
     final String? session = _shell.active;
@@ -1622,17 +1667,17 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       onDone: _catchUp.on ? () => _stepCatchUp(1) : null,
     );
 
-    final Widget guardedChat = guardInfo != null
-        ? ContextGuardBanner(
-            key: ValueKey<String>('desktop-guard:$session:${guardInfo.pane}'),
-            info: guardInfo,
-            onActionDone: () {
-              _feed.poke();
-              _tabs.poke();
-            },
-            child: chat,
-          )
-        : chat;
+    // Always wrapped and keyed by session only: an alert coming, folding or
+    // going away must not remount the chat (reload, lost scroll and focus).
+    final Widget guardedChat = ContextGuardBanner(
+      key: ValueKey<String>('desktop-guard:$session'),
+      info: guardInfo,
+      onActionDone: () {
+        _feed.poke();
+        _tabs.poke();
+      },
+      child: chat,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2150,140 +2195,164 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                 children: <Widget>[
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: widget.rowsMode ? 7 : 12),
-                    child: Row(
-                      children: <Widget>[
-                        ProjectAvatar(
-                          session: widget.tab.session,
-                          label: widget.tab.label,
-                          size: widget.rowsMode ? 18 : 20,
-                          active: widget.active || waiting,
-                          working: widget.mark == FeedMark.working,
-                          hovered: _hovered,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          flex: 3,
-                          child: Text(
-                            widget.tab.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: Orbita.sans,
-                              fontSize: 12.5,
-                              fontWeight: (widget.active || waiting || unread) ? FontWeight.w600 : FontWeight.w500,
-                              color: ink,
-                            ),
-                          ),
-                        ),
-                        if (widget.aiControl != null) ...<Widget>[
-                          const SizedBox(width: 5),
-                          Tooltip(
-                            message: widget.aiControl!.tooltip,
-                            child: Container(
-                              key: ValueKey<String>('desktop-tab-ai-control-${widget.tab.session}'),
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                              decoration: BoxDecoration(
-                                color: waiting
-                                    ? pal.onBrand.withValues(alpha: 0.22)
-                                    : pal.brand.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: waiting
-                                      ? pal.onBrand.withValues(alpha: 0.65)
-                                      : pal.brand.withValues(alpha: 0.7),
-                                  width: 1,
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  Icon(
-                                    Icons.smart_toy_outlined,
-                                    size: 10.5,
-                                    color: waiting ? pal.onBrand : pal.brand,
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    'IA',
-                                    style: TextStyle(
-                                      fontFamily: Orbita.mono,
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.w800,
-                                      height: 1.1,
-                                      color: waiting ? pal.onBrand : pal.brand,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (widget.model.isNotEmpty || widget.account.isNotEmpty) ...<Widget>[
-                          const SizedBox(width: 5),
-                          Flexible(
-                            flex: 2,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
+                    child: LayoutBuilder(
+                      builder: (BuildContext context, BoxConstraints box) {
+                        // Narrow chips (multi-row grid, many tabs) drop the
+                        // account, then the model, then the "IA" letters, so
+                        // the fixed icons of the metadata block never get
+                        // squeezed below their own width.
+                        final bool hasAi = widget.aiControl != null;
+                        final bool hasModel = widget.model.isNotEmpty;
+                        final bool hasAccount = widget.account.isNotEmpty;
+                        final double inner = box.maxWidth.isFinite ? box.maxWidth : 206;
+                        final double fixedW = (widget.rowsMode ? 18 : 20) +
+                            7 +
+                            (hasAi ? 47 : 0) +
+                            (widget.mark == FeedMark.working ? 52 : (unread ? 12 : 0)) +
+                            (widget.onClose != null && _hovered ? 20 : 0);
+                        // The metadata block is the flex-2 of a 3:2 split.
+                        final double metaW = (inner - fixedW - 5) * 2 / 5;
+                        final bool showModel = hasModel && metaW >= 30;
+                        final bool showAccount = hasAccount && metaW >= (hasModel ? 56 : 30);
+                        final bool aiIconOnly = hasAi && inner - fixedW < 64;
+                        return Row(
                               children: <Widget>[
-                                if (widget.model.isNotEmpty) ...<Widget>[
-                                  if (agMark != null) ...<Widget>[
-                                    agMark,
-                                    const SizedBox(width: 3),
-                                  ],
-                                  Flexible(
-                                    child: Text(
-                                      widget.model,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: metaInk),
+                                ProjectAvatar(
+                                  session: widget.tab.session,
+                                  label: widget.tab.label,
+                                  size: widget.rowsMode ? 18 : 20,
+                                  active: widget.active || waiting,
+                                  working: widget.mark == FeedMark.working,
+                                  hovered: _hovered,
+                                ),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  flex: 3,
+                                  child: Text(
+                                    widget.tab.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: Orbita.sans,
+                                      fontSize: 12.5,
+                                      fontWeight: (widget.active || waiting || unread) ? FontWeight.w600 : FontWeight.w500,
+                                      color: ink,
+                                    ),
+                                  ),
+                                ),
+                                if (widget.aiControl != null) ...<Widget>[
+                                  const SizedBox(width: 5),
+                                  Tooltip(
+                                    message: widget.aiControl!.tooltip,
+                                    child: Container(
+                                      key: ValueKey<String>('desktop-tab-ai-control-${widget.tab.session}'),
+                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                      decoration: BoxDecoration(
+                                        color: waiting
+                                            ? pal.onBrand.withValues(alpha: 0.22)
+                                            : pal.brand.withValues(alpha: 0.16),
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: waiting
+                                              ? pal.onBrand.withValues(alpha: 0.65)
+                                              : pal.brand.withValues(alpha: 0.7),
+                                          width: 1,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          Icon(
+                                            Icons.smart_toy_outlined,
+                                            size: 10.5,
+                                            color: waiting ? pal.onBrand : pal.brand,
+                                          ),
+                                          if (!aiIconOnly) ...<Widget>[
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              'IA',
+                                              style: TextStyle(
+                                                fontFamily: Orbita.mono,
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w800,
+                                                height: 1.1,
+                                                color: waiting ? pal.onBrand : pal.brand,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ],
-                                if (widget.account.isNotEmpty) ...<Widget>[
-                                  const SizedBox(width: 4),
-                                  Icon(Icons.person_outline_rounded, size: 10, color: metaInk),
-                                  const SizedBox(width: 2),
+                                if (showModel || showAccount) ...<Widget>[
+                                  const SizedBox(width: 5),
                                   Flexible(
-                                    child: Text(
-                                      widget.account,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: metaInk),
+                                    flex: 2,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        if (showModel) ...<Widget>[
+                                          if (agMark != null) ...<Widget>[
+                                            agMark,
+                                            const SizedBox(width: 3),
+                                          ],
+                                          Flexible(
+                                            child: Text(
+                                              widget.model,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: metaInk),
+                                            ),
+                                          ),
+                                        ],
+                                        if (showAccount) ...<Widget>[
+                                          if (showModel) const SizedBox(width: 4),
+                                          Icon(Icons.person_outline_rounded, size: 10, color: metaInk),
+                                          const SizedBox(width: 2),
+                                          Flexible(
+                                            child: Text(
+                                              widget.account,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: metaInk),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                if (widget.mark == FeedMark.working) ...<Widget>[
+                                  const SizedBox(width: 6),
+                                  WorkClock(
+                                    color: waiting ? pal.onBrand : (widget.active ? pal.brand : pc),
+                                    ringSize: 8.5,
+                                    time: widget.workFor,
+                                    stepped: true,
+                                  ),
+                                ] else if (unread) ...<Widget>[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(color: pal.brand, shape: BoxShape.circle),
+                                  ),
+                                ],
+                                if (widget.onClose != null && _hovered) ...<Widget>[
+                                  const SizedBox(width: 4),
+                                  InkWell(
+                                    onTap: widget.onClose,
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(2),
+                                      child: Icon(Icons.close_rounded, size: 12, color: waiting ? pal.onBrand : pal.dim),
                                     ),
                                   ),
                                 ],
                               ],
-                            ),
-                          ),
-                        ],
-                        if (widget.mark == FeedMark.working) ...<Widget>[
-                          const SizedBox(width: 6),
-                          WorkClock(
-                            color: waiting ? pal.onBrand : (widget.active ? pal.brand : pc),
-                            ringSize: 8.5,
-                            time: widget.workFor,
-                            stepped: true,
-                          ),
-                        ] else if (unread) ...<Widget>[
-                          const SizedBox(width: 6),
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(color: pal.brand, shape: BoxShape.circle),
-                          ),
-                        ],
-                        if (widget.onClose != null && _hovered) ...<Widget>[
-                          const SizedBox(width: 4),
-                          InkWell(
-                            onTap: widget.onClose,
-                            borderRadius: BorderRadius.circular(4),
-                            child: Padding(
-                              padding: const EdgeInsets.all(2),
-                              child: Icon(Icons.close_rounded, size: 12, color: waiting ? pal.onBrand : pal.dim),
-                            ),
-                          ),
-                        ],
-                      ],
+                            );
+                      },
                     ),
                   ),
                   if (!widget.rowsMode && widget.active && !waiting)

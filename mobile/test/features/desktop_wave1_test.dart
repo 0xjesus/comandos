@@ -20,6 +20,7 @@ import 'package:comandos_mobile/features/chat/markdown.dart';
 import 'package:comandos_mobile/features/chat/message_view.dart';
 import 'package:comandos_mobile/features/desktop/context_guard_banner.dart';
 import 'package:comandos_mobile/features/desktop/desktop_api.dart';
+import 'package:comandos_mobile/features/desktop/desktop_audio.dart';
 import 'package:comandos_mobile/features/desktop/desktop_shell.dart';
 import 'package:comandos_mobile/features/desktop/native_terminal_pane.dart';
 import 'package:comandos_mobile/features/desktop/quick_switcher_dialog.dart';
@@ -614,6 +615,68 @@ void main() {
     expect(parsed.aiControl!.pane, '%131');
     expect(parsed.aiControl!.tooltip, 'Controlada por IA (agy)');
     expect(parsed.signature, contains('agy|%131|1700000010'));
+  });
+
+  testWidgets('Rendered Markdown makes file://, local paths, ~/ paths & web URLs clickable',
+      (WidgetTester tester) async {
+    final List<String> fileTaps = <String>[];
+    final List<String> webTaps = <String>[];
+    final void Function(String) prevFile = markdownFileTap;
+    final void Function(String) prevWeb = markdownLinkTap;
+    markdownFileTap = fileTaps.add;
+    markdownLinkTap = webTaps.add;
+    addTearDown(() {
+      markdownFileTap = prevFile;
+      markdownLinkTap = prevWeb;
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                MarkdownView(parseMarkdown('[notes.md](file:///home/someguy/notes.md#L10-L20)')),
+                const SizedBox(height: 8),
+                MarkdownView(parseMarkdown('Ver `/home/someguy/codebase/app.dart`')),
+                const SizedBox(height: 8),
+                MarkdownView(parseMarkdown('Abrir ~/docs/plan.md')),
+                const SizedBox(height: 8),
+                MarkdownView(parseMarkdown('Sitio https://example.com/docs')),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    Future<void> tapSpan(String text, {double dx = 16}) async {
+      final Offset topLeft = tester.getTopLeft(find.textContaining(text));
+      await tester.tapAt(topLeft + Offset(dx, 8));
+    }
+
+    await tapSpan('notes.md', dx: 20);
+    await tester.tap(find.text('/home/someguy/codebase/app.dart'));
+    await tapSpan('~/docs/plan.md', dx: 120);
+    await tapSpan('https://example.com/docs', dx: 140);
+    await tester.pump();
+
+    expect(fileTaps, contains('/home/someguy/notes.md:10-20'));
+    expect(fileTaps, contains('/home/someguy/codebase/app.dart'));
+    expect(fileTaps, contains('~/docs/plan.md'));
+    expect(webTaps, contains('https://example.com/docs'));
+    expect(
+      DesktopAudio.resolveLocalPath('file:///home/someguy/notes.md#L10-L20'),
+      '/home/someguy/notes.md',
+    );
+    expect(
+      DesktopAudio.resolveLocalPath('/home/someguy/app.dart:10-20'),
+      '/home/someguy/app.dart',
+    );
   });
 }
 

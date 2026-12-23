@@ -21,6 +21,33 @@ const String _kHeaderShieldSvg =
     '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
     '</svg>';
 
+/// Brand hue of each agent motor; shared by the pane header and the sub-tabs.
+Color motorColor(DesktopPalette pal, String agent) => switch (agent) {
+      'claude' => const Color(0xFFD97757),
+      'codex' => const Color(0xFF10A37F),
+      'opencode' => const Color(0xFF7AA5FF),
+      'agy' => const Color(0xFF8B7CFF),
+      'grok' => const Color(0xFFE5C68F),
+      'omp' || 'muse' => const Color(0xFF53F2A7),
+      _ => pal.dim,
+    };
+
+/// Letter color of the motor badge. On light themes the brand hue over its own
+/// tint drops to ~1.1:1, so the letters blend toward the text color there.
+Color motorInk(DesktopPalette pal, Color motor) =>
+    pal.isLight ? Color.lerp(pal.text, motor, 0.35)! : motor;
+
+String motorLetters(String agent) => switch (agent) {
+      'claude' => 'A',
+      'codex' => 'O',
+      'agy' => 'AG',
+      'grok' => 'G',
+      'opencode' => 'OC',
+      'omp' => 'π',
+      'muse' => 'M',
+      _ => 'SH',
+    };
+
 /// Zone C — Single Clean Workspace Context Header (`minHeight: 34`, `padding: 5px 14px`, `bg: panel`):
 /// - Left: Session title (`13px/700`) + `|` + `[14×14` colored motor badge `AG`/`A`/`O`/`G]`
 ///   + clickable `model effort ✓` (`11px mono bold`) (or `Iniciar IA aquí` pill on bare shell).
@@ -123,26 +150,6 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     }());
   }
 
-  static Color motorColor(DesktopPalette pal, String agent) => switch (agent) {
-        'claude' => const Color(0xFFD97757),
-        'codex' => const Color(0xFF10A37F),
-        'opencode' => const Color(0xFF7AA5FF),
-        'agy' => const Color(0xFF8B7CFF),
-        'grok' => const Color(0xFFE5C68F),
-        'omp' || 'muse' => const Color(0xFF53F2A7),
-        _ => pal.dim,
-      };
-
-  static String motorLetters(String agent) => switch (agent) {
-        'claude' => 'A',
-        'codex' => 'O',
-        'agy' => 'AG',
-        'grok' => 'G',
-        'opencode' => 'OC',
-        'omp' => 'π',
-        'muse' => 'M',
-        _ => 'SH',
-      };
 
   Future<void> _openModelSwitcher() async {
     final ComandosApi? raw = sl.maybe<Connection>()?.api;
@@ -273,206 +280,275 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
         ? widget.sessionTitle!
         : widget.session;
 
-    return Container(
-      key: ValueKey<String>('pane-header-${widget.session}-${r.pane}'),
-      constraints: const BoxConstraints(minHeight: 34),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-      decoration: BoxDecoration(
-        color: pal.panel,
-        border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-      ),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    titleText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: Orbita.sans,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: pal.text,
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints box) {
+        // Narrow split panes: the chip drops to shield + tokens under 420 px
+        // and the side padding tightens under 300 px, so the row never
+        // overflows however many splits share the window.
+        final double paneW = box.maxWidth.isFinite ? box.maxWidth : 1200;
+        final bool compactChip = paneW < 420;
+        final bool tight = paneW < 300;
+        return Container(
+          key: ValueKey<String>('pane-header-${widget.session}-${r.pane}'),
+          constraints: const BoxConstraints(minHeight: 34),
+          padding: EdgeInsets.symmetric(horizontal: tight ? 8 : 14, vertical: 5),
+          decoration: BoxDecoration(
+            color: pal.panel,
+            border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints left) =>
+                      _buildIdentity(pal, r, isShell: isShell, mc: mc, titleText: titleText, width: left.maxWidth),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Unified 2B Chip: [🛡 145k | ✨ · 1/1 MCP · 77 sk]
+              Tooltip(
+                message: compactChip
+                    ? (isShell
+                        ? 'Guard · ${r.account.isNotEmpty ? r.account : 'sin cuenta'}'
+                        : 'Guard · $mcpTxt · $skillTxt')
+                    : 'Guard · Cuenta · MCPs · Skills',
+                child: InkWell(
+                  key: ValueKey<String>('pane-2b-chip-${r.pane}'),
+                  onTap: () => unawaited(showPaneChipPopover(
+                    context,
+                    session: widget.session,
+                    row: r,
+                    guardHealth: widget.guardHealth,
+                    extSummary: summary,
+                    onActionDone: widget.onActionDone,
+                    onOpenExtensions: widget.onOpenExtensions,
+                  )),
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    height: 24,
+                    padding: EdgeInsets.symmetric(horizontal: compactChip ? 8 : 10, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: pal.isLight ? pal.panel2 : pal.bg.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: guardColor.withValues(alpha: 0.55)),
                     ),
-                  ),
-                  Container(
-                    width: 1,
-                    height: 14,
-                    margin: const EdgeInsets.symmetric(horizontal: 10),
-                    color: pal.line2,
-                  ),
-                  if (isShell)
-                    InkWell(
-                      key: ValueKey<String>('pane-start-ai-${r.pane}'),
-                      onTap: widget.onStartAiHere,
-                      borderRadius: BorderRadius.circular(6),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: pal.brand.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: pal.brand.withValues(alpha: 0.55)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        SvgPicture.string(
+                          _kHeaderShieldSvg,
+                          width: 11.5,
+                          height: 11.5,
+                          colorFilter: ColorFilter.mode(guardColor, BlendMode.srcIn),
+                          excludeFromSemantics: true,
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(Icons.auto_awesome_rounded, size: 12, color: pal.brand),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Iniciar IA aquí',
-                              style: TextStyle(
-                                fontFamily: Orbita.mono,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: pal.brand,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else
-                    // [14x14 colored motor badge] + clickable `model ✓`
-                    Tooltip(
-                      message: 'Cambiar modelo / esfuerzo',
-                      child: InkWell(
-                        key: ValueKey<String>('pane-model-switcher-${r.pane}'),
-                        onTap: _switchingModel ? null : () => unawaited(_openModelSwitcher()),
-                        borderRadius: BorderRadius.circular(6),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Container(
-                                width: 16,
-                                height: 16,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: mc.withValues(alpha: 0.22),
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(color: mc.withValues(alpha: 0.6)),
-                                ),
-                                child: Text(
-                                  motorLetters(r.agent),
-                                  style: TextStyle(
-                                    fontFamily: Orbita.mono,
-                                    fontSize: 8.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: mc,
-                                    height: 1,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 220),
-                                child: Text(
-                                  _switchingModel ? 'Cambiando…' : (r.model.isNotEmpty ? r.model : r.agent),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily: Orbita.mono,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: pal.text,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 5),
-                              Icon(Icons.check_rounded, size: 12.5, color: pal.done),
-                            ],
+                        const SizedBox(width: 4),
+                        Text(
+                          guardShort,
+                          style: TextStyle(
+                            fontFamily: Orbita.mono,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: guardColor,
                           ),
                         ),
-                      ),
+                        if (!compactChip) ...<Widget>[
+                          Container(
+                            width: 1,
+                            height: 11,
+                            margin: const EdgeInsets.symmetric(horizontal: 7),
+                            color: pal.line2,
+                          ),
+                          Icon(Icons.auto_awesome_rounded, size: 10.5, color: pal.dim),
+                          const SizedBox(width: 4),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 200),
+                            child: Text(
+                              isShell
+                                  ? (r.account.isNotEmpty ? r.account : 'Guard')
+                                  : '· $mcpTxt · $shortSkillTxt',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                fontSize: 10.5,
+                                color: pal.dim,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          // Unified 2B Chip: [🛡 145k | ✨ · 1/1 MCP · 77 sk]
-          Tooltip(
-            message: 'Guard · Cuenta · MCPs · Skills',
-            child: InkWell(
-              key: ValueKey<String>('pane-2b-chip-${r.pane}'),
-              onTap: () => unawaited(showPaneChipPopover(
-                context,
-                session: widget.session,
-                row: r,
-                guardHealth: widget.guardHealth,
-                extSummary: summary,
-                onActionDone: widget.onActionDone,
-                onOpenExtensions: widget.onOpenExtensions,
-              )),
-              borderRadius: BorderRadius.circular(999),
-              child: Container(
-                height: 24,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                decoration: BoxDecoration(
-                  color: pal.isLight ? pal.panel2 : pal.bg.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: guardColor.withValues(alpha: 0.55)),
+                  ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    SvgPicture.string(
-                      _kHeaderShieldSvg,
-                      width: 11.5,
-                      height: 11.5,
-                      colorFilter: ColorFilter.mode(guardColor, BlendMode.srcIn),
-                      excludeFromSemantics: true,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      guardShort,
+              ),
+              if (widget.canCloseSplit && widget.onCloseSplit != null) ...<Widget>[
+                const SizedBox(width: 6),
+                _PaneBtn(
+                  tooltip: 'Cerrar split',
+                  icon: Icons.close_rounded,
+                  color: pal.dim,
+                  onTap: widget.onCloseSplit!,
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// Left side of the header: session title, divider and the motor badge with
+  /// the model switcher (or the "Iniciar IA aquí" pill on a bare shell).
+  /// [width] is what the row really has left. Title and control share it 2:3
+  /// and both ellipsize, so no font or label length can overflow the row; under
+  /// the thresholds the title goes away, then the control keeps only its icon.
+  Widget _buildIdentity(
+    DesktopPalette pal,
+    PaneRow r, {
+    required bool isShell,
+    required Color mc,
+    required String titleText,
+    required double width,
+  }) {
+    const double dividerW = 21; // 1 px rule + 10 px margin on each side
+    const double modelChromeW = 46; // badge 16 + gaps 11 + check 12.5 + padding 6
+    const double startAiW = 140;
+    final double w = width.isFinite ? width : 600;
+    final double controlMin = isShell ? startAiW : modelChromeW + 56;
+    final bool showTitle = w >= controlMin + dividerW + 48;
+    final bool showModelText = showTitle || w - modelChromeW >= 28;
+    final bool startAiIconOnly = isShell && !showTitle && w < startAiW;
+
+    final Widget control;
+    if (isShell) {
+      control = Tooltip(
+        message: startAiIconOnly ? 'Iniciar IA aquí' : '',
+        child: InkWell(
+          key: ValueKey<String>('pane-start-ai-${r.pane}'),
+          onTap: widget.onStartAiHere,
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            padding: EdgeInsets.symmetric(horizontal: startAiIconOnly ? 5 : 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: pal.brand.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: pal.brand.withValues(alpha: 0.55)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(Icons.auto_awesome_rounded, size: 12, color: pal.brand),
+                if (!startAiIconOnly) ...<Widget>[
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      'Iniciar IA aquí',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontFamily: Orbita.mono,
-                        fontSize: 10.5,
+                        fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: guardColor,
+                        color: pal.brand,
                       ),
                     ),
-                    Container(
-                      width: 1,
-                      height: 11,
-                      margin: const EdgeInsets.symmetric(horizontal: 7),
-                      color: pal.line2,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    } else {
+      // [16x16 colored motor badge] + clickable `model ✓`
+      final String modelText = _switchingModel ? 'Cambiando…' : (r.model.isNotEmpty ? r.model : r.agent);
+      control = Tooltip(
+        message: showModelText ? 'Cambiar modelo / esfuerzo' : '$modelText · cambiar modelo / esfuerzo',
+        child: InkWell(
+          key: ValueKey<String>('pane-model-switcher-${r.pane}'),
+          onTap: _switchingModel ? null : () => unawaited(_openModelSwitcher()),
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  width: 16,
+                  height: 16,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: mc.withValues(alpha: 0.22),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: mc.withValues(alpha: 0.6)),
+                  ),
+                  child: Text(
+                    motorLetters(r.agent),
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: pal.isLight ? 9.5 : 8.5,
+                      fontWeight: FontWeight.w800,
+                      color: motorInk(pal, mc),
+                      height: 1,
                     ),
-                    Icon(Icons.auto_awesome_rounded, size: 10.5, color: pal.dim),
-                    const SizedBox(width: 4),
-                    Text(
-                      isShell
-                          ? (r.account.isNotEmpty ? r.account : 'Guard')
-                          : '· $mcpTxt · $shortSkillTxt',
-                      style: TextStyle(
-                        fontFamily: Orbita.mono,
-                        fontSize: 10.5,
-                        color: pal.dim,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
+                if (showModelText) ...<Widget>[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 220),
+                      child: Text(
+                        modelText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: pal.text,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Icon(Icons.check_rounded, size: 12.5, color: pal.done),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (w < 24) return const SizedBox.shrink();
+    return Row(
+      children: <Widget>[
+        if (showTitle) ...<Widget>[
+          Flexible(
+            flex: 2,
+            child: Text(
+              titleText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: Orbita.sans,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: pal.text,
               ),
             ),
           ),
-          if (widget.canCloseSplit && widget.onCloseSplit != null) ...<Widget>[
-            const SizedBox(width: 6),
-            _PaneBtn(
-              tooltip: 'Cerrar split',
-              icon: Icons.close_rounded,
-              color: pal.dim,
-              onTap: widget.onCloseSplit!,
-            ),
-          ],
+          Container(
+            width: 1,
+            height: 14,
+            margin: const EdgeInsets.symmetric(horizontal: 10),
+            color: pal.line2,
+          ),
         ],
-      ),
+        Flexible(flex: 3, child: control),
+      ],
     );
   }
 }

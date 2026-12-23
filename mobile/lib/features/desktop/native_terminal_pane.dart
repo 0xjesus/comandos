@@ -750,15 +750,21 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         final bool perSplitOverlayMode = widget.splitPaneCount > 1;
 
         Widget buildSplitGuardedView() {
-          if (!perSplitOverlayMode || widget.splitGuards.isEmpty || _tmuxPanes.isEmpty) {
-            return view;
-          }
-          final Size measuredCell = _measureCellSize(prefs, vista);
+          // Always LayoutBuilder > Stack with the terminal first, even with
+          // no bars to draw: a per-split alert coming or going must not
+          // remount the TerminalView (flicker, lost scroll position).
+          final bool wantsBars = perSplitOverlayMode && widget.splitGuards.isNotEmpty && _tmuxPanes.isNotEmpty;
+          final Size measuredCell = wantsBars ? _measureCellSize(prefs, vista) : Size.zero;
           return LayoutBuilder(
             builder: (BuildContext _, BoxConstraints box) {
+              final bool bounded = box.maxWidth.isFinite && box.maxHeight.isFinite;
+              Widget frame(List<Widget> bars) => Stack(
+                    fit: bounded ? StackFit.expand : StackFit.loose,
+                    children: <Widget>[view, ...bars],
+                  );
               final double maxW = box.maxWidth.isFinite ? box.maxWidth : 0.0;
               final double maxH = box.maxHeight.isFinite ? box.maxHeight : 0.0;
-              if (maxW <= 0 || maxH <= 0) return view;
+              if (!wantsBars || maxW <= 0 || maxH <= 0) return frame(const <Widget>[]);
 
               int maxRight = _terminal.viewWidth;
               int maxBottom = _terminal.viewHeight;
@@ -805,14 +811,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                   ),
                 );
               }
-              if (overlays.isEmpty) return view;
-              return Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  view,
-                  ...overlays,
-                ],
-              );
+              return frame(overlays);
             },
           );
         }
@@ -841,14 +840,14 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           ),
         );
 
-        final Widget guardedBody = (!perSplitOverlayMode && widget.guardInfo != null)
-            ? ContextGuardBanner(
-                key: ValueKey<String>('desktop-guard:${widget.session}:${widget.guardInfo!.pane}'),
-                info: widget.guardInfo,
-                onActionDone: widget.onActionDone,
-                child: terminalSurface,
-              )
-            : terminalSurface;
+        // Always wrapped (a null info draws nothing) and keyed by session
+        // only, so the terminal below is never remounted by an alert.
+        final Widget guardedBody = ContextGuardBanner(
+          key: ValueKey<String>('desktop-guard:${widget.session}'),
+          info: perSplitOverlayMode ? null : widget.guardInfo,
+          onActionDone: widget.onActionDone,
+          child: terminalSurface,
+        );
 
         return ColoredBox(
           key: ValueKey<String>('native-terminal-${widget.session}'),

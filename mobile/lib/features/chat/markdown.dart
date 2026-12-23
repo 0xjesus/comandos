@@ -680,7 +680,7 @@ final RegExp _inline = RegExp(
   r'|<((?:https?://|mailto:)[^>\s]+)>' // 13: autolink
   r'|(https?://[^\s<>`"]+)' // 14: bare URL
   r'|(file://[^\s<>`"]+)' // 15: bare file:// link
-  r'|(?<![A-Za-z0-9_./:-])((?:/[A-Za-z0-9._-]+/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10}|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}):\d+(?:[:\-]\d+)?|/(?:home|tmp|etc|var|usr|opt|srv)/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10})', // 16: bare local path(:line)
+  r'|(?<![A-Za-z0-9_./:-])((?:/[A-Za-z0-9._-]+/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10}|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}):\d+(?:[:\-]\d+)?|/(?:home|tmp|etc|var|usr|opt|srv)/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?|~/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?)', // 16: bare local path(:line)
 );
 
 /// Strips markdown markers from inline text for the clipboard.
@@ -775,13 +775,17 @@ Widget _withMedia(MdBlock b, String text, Widget child) {
   );
 }
 
+/// Last global pointer position recorded when tapping a rendered markdown link
+/// so desktop menus (`Ir directo` / `Copiar ruta`) open anchored at the click.
+Offset? markdownLastTapPosition;
+
 /// Called when the user taps an `http(s)://` or `mailto:` link.
-/// Wired by `session_view.dart` to open via Android `Intent.ACTION_VIEW`.
+/// Wired by `session_view.dart` to show the desktop submenu or open on mobile.
 void Function(String url) markdownLinkTap = (String url) {
   unawaited(Clipboard.setData(ClipboardData(text: url)));
 };
 
-/// Called when the user taps a local file link (`file://` or `/path:line`).
+/// Called when the user taps a local file link (`file://`, `/path:line`, `~/...`).
 void Function(String pathTarget) markdownFileTap = (String pathTarget) {
   unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
 };
@@ -876,12 +880,36 @@ List<InlineSpan> inlineSpans(
   int at = 0;
 
   void addWebLink(String label, String url) {
-    final TapGestureRecognizer rec = TapGestureRecognizer()..onTap = () => markdownLinkTap(url);
+    final TapGestureRecognizer rec = TapGestureRecognizer()
+      ..onTapDown = (TapDownDetails d) {
+        markdownLastTapPosition = d.globalPosition;
+      }
+      ..onTap = () => markdownLinkTap(url);
     disposables?.add(rec);
     spans.add(TextSpan(
       text: label,
       recognizer: rec,
+      mouseCursor: SystemMouseCursors.click,
       style: base.copyWith(color: ink.link, decoration: TextDecoration.underline, decorationColor: ink.link),
+    ));
+  }
+
+  void addFileLink(String label, String pathTarget) {
+    final TapGestureRecognizer rec = TapGestureRecognizer()
+      ..onTapDown = (TapDownDetails d) {
+        markdownLastTapPosition = d.globalPosition;
+      }
+      ..onTap = () => markdownFileTap(pathTarget);
+    disposables?.add(rec);
+    spans.add(TextSpan(
+      text: label,
+      recognizer: rec,
+      mouseCursor: SystemMouseCursors.click,
+      style: base.copyWith(
+        color: ink.fileLink,
+        decoration: TextDecoration.underline,
+        decorationColor: ink.fileLink.withValues(alpha: 0.7),
+      ),
     ));
   }
 
@@ -890,7 +918,11 @@ List<InlineSpan> inlineSpans(
     if (m.group(1) != null) {
       spans.add(TextSpan(text: m.group(1)));
     } else if (m.group(2) != null) {
-      spans.add(_codeChip(m.group(2)!, base, ink));
+      final String code = m.group(2)!;
+      final FileRef? codeFile = (code.startsWith('/') || code.startsWith('~/') || code.startsWith('file://'))
+          ? parseFileRef(code)
+          : null;
+      spans.add(_codeChip(code, base, ink, fileTarget: codeFile?.copyTarget));
     } else if (m.group(3) != null) {
       spans.add(_mathChip(formatMathText(m.group(3)!), base, ink));
     } else if (m.group(4) != null || m.group(5) != null) {
@@ -907,10 +939,13 @@ List<InlineSpan> inlineSpans(
       final String label = m.group(10)!.isEmpty ? m.group(11)! : m.group(10)!;
       final String target = m.group(11)!;
       final String? href = safeHref(target);
+      final FileRef? fref = href == null ? parseFileRef(target) : null;
       if (img && href != null && mediaOf(href) != null) {
         // Rendered by `_withMedia` below.
       } else if (href != null) {
         addWebLink(label, href);
+      } else if (fref != null) {
+        addFileLink(label, fref.copyTarget);
       } else {
         spans.add(TextSpan(text: label));
       }
@@ -936,8 +971,14 @@ List<InlineSpan> inlineSpans(
       }
       if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
     } else if (m.group(15) != null || m.group(16) != null) {
-      // On mobile APK, local file/folder paths stay plain text (only web links are clickable).
-      spans.add(TextSpan(text: (m.group(15) ?? m.group(16))!));
+      final (String rawPath, String tail) = _trimUrl((m.group(15) ?? m.group(16))!);
+      final FileRef? fref = parseFileRef(rawPath);
+      if (fref != null) {
+        addFileLink(rawPath, fref.copyTarget);
+      } else {
+        spans.add(TextSpan(text: rawPath));
+      }
+      if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
     }
     at = m.end;
   }
@@ -945,23 +986,44 @@ List<InlineSpan> inlineSpans(
   return spans;
 }
 
-WidgetSpan _codeChip(String text, TextStyle base, MdInk ink) => WidgetSpan(
-      alignment: PlaceholderAlignment.baseline,
-      baseline: TextBaseline.alphabetic,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-        decoration: BoxDecoration(color: ink.codeBg, borderRadius: BorderRadius.circular(5)),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontFamily: Orbita.mono,
-            fontSize: (base.fontSize ?? 14) * .88,
-            height: 1.25,
-            color: ink.codeFg,
-          ),
-        ),
+WidgetSpan _codeChip(String text, TextStyle base, MdInk ink, {String? fileTarget}) {
+  final Widget chip = Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+    decoration: BoxDecoration(
+      color: ink.codeBg,
+      borderRadius: BorderRadius.circular(5),
+      border: fileTarget != null ? Border.all(color: ink.fileLink.withValues(alpha: 0.35), width: 0.8) : null,
+    ),
+    child: Text(
+      text,
+      style: TextStyle(
+        fontFamily: Orbita.mono,
+        fontSize: (base.fontSize ?? 14) * .88,
+        height: 1.25,
+        color: fileTarget != null ? ink.fileLink : ink.codeFg,
+        decoration: fileTarget != null ? TextDecoration.underline : null,
+        decorationColor: fileTarget != null ? ink.fileLink.withValues(alpha: 0.65) : null,
       ),
-    );
+    ),
+  );
+  return WidgetSpan(
+    alignment: PlaceholderAlignment.baseline,
+    baseline: TextBaseline.alphabetic,
+    child: fileTarget == null
+        ? chip
+        : MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (TapDownDetails d) {
+                markdownLastTapPosition = d.globalPosition;
+              },
+              onTap: () => markdownFileTap(fileTarget),
+              child: chip,
+            ),
+          ),
+  );
+}
 
 WidgetSpan _mathChip(String text, TextStyle base, MdInk ink) => WidgetSpan(
       alignment: PlaceholderAlignment.baseline,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/outbox/outbox_item.dart';
+import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import 'message_view.dart';
@@ -20,9 +21,13 @@ class OutboxBubble extends StatefulWidget {
     required this.onEdit,
     required this.onDiscard,
     required this.onArrived,
+    this.palette,
   });
 
   final OutboxItem item;
+
+  /// Desktop theme; null keeps the fixed Noche colours of the mobile chat.
+  final DesktopPalette? palette;
 
   /// Waiting behind an earlier message of the same session.
   final bool blocked;
@@ -43,14 +48,22 @@ class _OutboxBubbleState extends State<OutboxBubble> {
   Widget build(BuildContext context) {
     final OutboxItem item = widget.item;
     final bool promptOpen = item.waitCode == WaitCode.promptOpen;
+    // The status line sits straight on the feed background, so on desktop
+    // it must come from the active theme (on Día the Noche hues drop to ~1.1:1).
+    final DesktopPalette? pal = widget.palette;
+    final Color cFaint = pal?.faint ?? Orbita.faint;
+    final Color cDim = pal?.dim ?? Orbita.dim;
+    final Color cWaiting = pal?.waiting ?? Orbita.waiting;
+    final Color cDone = pal?.done ?? Orbita.done;
+    final Color cErr = pal?.err ?? Orbita.err;
     final (Color color, String status) = switch (item.state) {
-      OutboxState.queued when widget.blocked => (Orbita.faint, 'En cola: espera al anterior'),
-      OutboxState.queued || OutboxState.sending when promptOpen => (Orbita.waiting, kWaitingForPrompt),
-      OutboxState.queued => (Orbita.dim, item.lastError ?? 'En cola'),
-      OutboxState.sending => (Orbita.dim, 'Enviando…'),
-      OutboxState.delivered => (Orbita.done, 'Entregado ✓'),
-      OutboxState.failed => (Orbita.err, outboxFailureMessage(item.failCode)),
-      OutboxState.uncertain => (Orbita.waiting, outboxFailureMessage(FailCode.uncertain)),
+      OutboxState.queued when widget.blocked => (cFaint, 'En cola: espera al anterior'),
+      OutboxState.queued || OutboxState.sending when promptOpen => (cWaiting, kWaitingForPrompt),
+      OutboxState.queued => (cDim, item.lastError ?? 'En cola'),
+      OutboxState.sending => (cDim, 'Enviando…'),
+      OutboxState.delivered => (cDone, 'Entregado ✓'),
+      OutboxState.failed => (cErr, outboxFailureMessage(item.failCode)),
+      OutboxState.uncertain => (cWaiting, outboxFailureMessage(FailCode.uncertain)),
     };
     final bool needsHuman = item.needsHuman;
     // Waiting, not just queued for the next instant: it already tried once
@@ -73,7 +86,7 @@ class _OutboxBubbleState extends State<OutboxBubble> {
               child: Container(
                 padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
                 decoration: BoxDecoration(
-                  color: Orbita.brand,
+                  color: pal?.brand ?? Orbita.brand,
                   border: needsHuman ? Border.all(color: color, width: 2) : null,
                   borderRadius: const BorderRadius.only(
                     topLeft: Radius.circular(18),
@@ -84,7 +97,12 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                 ),
                 child: Text(
                   item.text,
-                  style: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, height: 1.5, color: Colors.white),
+                  style: TextStyle(
+                    fontFamily: Orbita.sans,
+                    fontSize: 14,
+                    height: 1.5,
+                    color: pal?.onBrand ?? Colors.white,
+                  ),
                 ),
               ),
             ),
@@ -113,7 +131,7 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                         item.state == OutboxState.uncertain || item.ambiguous
                             ? '¿Descartar? Puede que ya haya llegado.'
                             : '¿Descartar? No se enviará.',
-                        style: const TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: Orbita.dim),
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: cDim),
                       ),
                     ),
                     CvAct(label: 'No', onTap: () => setState(() => _confirm = false)),
@@ -138,8 +156,9 @@ class _OutboxBubbleState extends State<OutboxBubble> {
 
   Widget _danger(String label, VoidCallback onTap) => WebButton(
         onTap: onTap,
-        face: Orbita.bg,
-        ink: Orbita.err,
+        palette: widget.palette,
+        face: widget.palette?.panel ?? Orbita.bg,
+        ink: widget.palette?.err ?? Orbita.err,
         radius: 12,
         lip: 2,
         padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -150,10 +169,13 @@ class _OutboxBubbleState extends State<OutboxBubble> {
 /// Over the composer while a failed message is being edited: the later
 /// messages of the session wait for the edited text (or for "Descartar").
 class EditHoldNote extends StatelessWidget {
-  const EditHoldNote({super.key, required this.held, required this.onDiscard});
+  const EditHoldNote({super.key, required this.held, required this.onDiscard, this.palette});
 
   final int held;
   final VoidCallback onDiscard;
+
+  /// Desktop theme; null keeps the fixed Noche colours of the mobile dock.
+  final DesktopPalette? palette;
 
   @override
   Widget build(BuildContext context) {
@@ -167,12 +189,16 @@ class EditHoldNote extends StatelessWidget {
       child: Row(
         children: <Widget>[
           Expanded(
-            child: Text(text, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: Orbita.waiting)),
+            child: Text(
+              text,
+              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: palette?.waiting ?? Orbita.waiting),
+            ),
           ),
           WebButton(
             onTap: onDiscard,
-            face: Orbita.bg,
-            ink: Orbita.text,
+            palette: palette,
+            face: palette?.panel ?? Orbita.bg,
+            ink: palette?.text ?? Orbita.text,
             radius: 10,
             lip: 2,
             minHeight: 36,

@@ -127,13 +127,16 @@ class CvAct extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Desktop follows the active theme; without it these keys were Noche
+    // blocks on the light themes.
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
     final Color ink = ok
-        ? Orbita.done
+        ? (pal?.done ?? Orbita.done)
         : primary
-            ? Orbita.onBrand
+            ? (pal?.onBrand ?? Orbita.onBrand)
             : me
                 ? Colors.white
-                : Orbita.text;
+                : (pal?.text ?? Orbita.text);
     final Widget text = Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: ink));
     final Widget? leading = icon != null
         ? WebIcon(icon!, size: 13.5, color: ink)
@@ -141,7 +144,10 @@ class CvAct extends StatelessWidget {
     return SelectionContainer.disabled(
       child: WebButton(
         onTap: onTap,
-        face: primary ? Orbita.brand : (me ? Colors.black.withValues(alpha: .18) : Orbita.bg),
+        palette: pal,
+        face: primary
+            ? (pal?.brand ?? Orbita.brand)
+            : (me ? Colors.black.withValues(alpha: .18) : (pal?.panel ?? Orbita.bg)),
         ink: ink,
         on: ok,
         radius: 8,

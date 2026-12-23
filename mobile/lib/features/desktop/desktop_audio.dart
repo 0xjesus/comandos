@@ -230,16 +230,41 @@ class DesktopAudio {
     return tryX11();
   }
 
+  /// Resolves `file://`, `~/`, and strips `#L..` / `:line[:col|-end]` suffixes.
+  static String resolveLocalPath(String target) {
+    String resolved = target.trim();
+    if (resolved.startsWith('file://')) {
+      final int hash = resolved.indexOf('#');
+      final String withoutFrag = hash > 0 ? resolved.substring(0, hash) : resolved;
+      try {
+        resolved = Uri.parse(withoutFrag).toFilePath();
+      } catch (_) {
+        resolved = withoutFrag.substring(7);
+      }
+    }
+    final int hash = resolved.indexOf('#');
+    if (hash > 0 && !resolved.startsWith('http://') && !resolved.startsWith('https://')) {
+      resolved = resolved.substring(0, hash);
+    }
+    final RegExpMatch? m = RegExp(r'^((?:/|~/)[^:\s]+):\d+(?:[:\-]\d+)?$').firstMatch(resolved);
+    if (m != null) resolved = m.group(1)!;
+    if (resolved == '~' || resolved.startsWith('~/')) {
+      final String home = Platform.environment['HOME'] ?? '';
+      if (home.isNotEmpty) {
+        resolved = resolved == '~' ? home : '$home${resolved.substring(1)}';
+      }
+    }
+    return resolved;
+  }
+
   /// Opens a URL or local file/directory in the desktop's default handler (`xdg-open`).
   static Future<bool> openExternal(String target) async {
     try {
-      String resolved = target.trim();
-      if (resolved.startsWith('file://')) {
-        resolved = Uri.parse(resolved).toFilePath();
-      }
-      // Strip `:line[:col]` suffix when opening in file manager.
-      final RegExpMatch? m = RegExp(r'^(/[^:\s]+):\d+(?::\d+)?$').firstMatch(resolved);
-      if (m != null) resolved = m.group(1)!;
+      final String trimmed = target.trim();
+      final bool isWeb = trimmed.startsWith('http://') ||
+          trimmed.startsWith('https://') ||
+          trimmed.startsWith('mailto:');
+      final String resolved = isWeb ? trimmed : resolveLocalPath(trimmed);
       final String cmd = Platform.isMacOS
           ? 'open'
           : Platform.isWindows
@@ -250,6 +275,22 @@ class DesktopAudio {
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Opens the containing folder of [target] (or [target] itself if it is already a directory).
+  static Future<bool> openParentFolder(String target) async {
+    final String resolved = resolveLocalPath(target);
+    if (resolved.isEmpty) return false;
+    try {
+      final FileSystemEntityType kind = FileSystemEntity.typeSync(resolved);
+      if (kind == FileSystemEntityType.directory) {
+        return openExternal(resolved);
+      }
+      final String parent = File(resolved).parent.path;
+      return openExternal(parent.isNotEmpty ? parent : resolved);
+    } catch (_) {
+      return openExternal(resolved);
     }
   }
 }

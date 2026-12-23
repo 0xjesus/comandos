@@ -11,6 +11,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'palettes.dart';
 import 'theme.dart';
 
 /// `color-mix(in srgb, a p%, b)`.
@@ -46,11 +47,16 @@ class WebButton extends StatefulWidget {
     this.lip = 3,
     this.minHeight = 44,
     this.onLongPress,
+    this.palette,
   });
 
   final Widget child;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+
+  /// Desktop theme to draw the key with. Null keeps the fixed Noche colours
+  /// (mobile, and desktop surfaces that stay dark on every theme).
+  final DesktopPalette? palette;
   final bool on;
   final bool brand;
   final EdgeInsets? padding;
@@ -82,21 +88,25 @@ class _WebButtonState extends State<WebButton> {
   @override
   Widget build(BuildContext context) {
     final bool enabled = widget.onTap != null || widget.onLongPress != null;
-    final Color face = widget.brand ? Orbita.brand : (widget.face ?? Orbita.panel2);
+    final DesktopPalette? p = widget.palette;
+    final Color cBrand = p?.brand ?? Orbita.brand;
+    final Color cLine = p?.line2 ?? Orbita.line;
+    final Color cDone = p?.done ?? Orbita.done;
+    final Color face = widget.brand ? cBrand : (widget.face ?? p?.panel2 ?? Orbita.panel2);
     final Color border = widget.brand
-        ? Orbita.brand
+        ? cBrand
         : widget.on
-            ? webMix(Orbita.done, .45, Orbita.line)
-            : Orbita.line;
+            ? webMix(cDone, .45, cLine)
+            : cLine;
     final Color lip = widget.on
-        ? webMix(Orbita.done, .40, Orbita.line)
-        : (widget.brand ? webMix(Orbita.brand, .55, Orbita.bg) : Orbita.line);
+        ? webMix(cDone, .40, cLine)
+        : (widget.brand ? webMix(cBrand, .55, p?.bg ?? Orbita.bg) : cLine);
     final Color ink = widget.ink ??
         (widget.brand
-            ? Colors.white
+            ? (p?.onBrand ?? Colors.white)
             : widget.on
-                ? Orbita.done
-                : Orbita.dim);
+                ? cDone
+                : (p?.dim ?? Orbita.dim));
     final double dy = _down ? 2 : -1;
     Widget key = AnimatedContainer(
       duration: const Duration(milliseconds: 60),

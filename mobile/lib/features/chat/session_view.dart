@@ -242,15 +242,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _outboxCount = _outboxHere();
     _scroll.addListener(_onScroll);
     markdownLinkTap = (String url) {
-      if (isDesktopPlatform) {
-        unawaited(
-          DesktopAudio.openExternal(url).then((bool opened) {
-            if (!opened) {
-              unawaited(Clipboard.setData(ClipboardData(text: url)));
-              if (mounted) _say('Enlace copiado: $url');
-            }
-          }),
-        );
+      if (isDesktopPlatform && mounted) {
+        unawaited(_showRenderedLinkMenu(target: url, isFile: false));
         return;
       }
       unawaited(
@@ -264,40 +257,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     };
     markdownFileTap = (String pathTarget) {
       if (isDesktopPlatform && mounted) {
-        final DesktopPalette pal = DesktopPalette.of(context);
-        unawaited(showDialog<void>(
-          context: context,
-          builder: (BuildContext ctx) => AlertDialog(
-            backgroundColor: pal.panel,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: BorderSide(color: pal.line2),
-            ),
-            title: Text(
-              pathTarget,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 13, color: pal.text),
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
-                  if (mounted) _say('Ruta copiada: $pathTarget');
-                },
-                child: const Text('Copiar ruta'),
-              ),
-              FilledButton(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  unawaited(DesktopAudio.openExternal(pathTarget));
-                },
-                child: const Text('Abrir en Archivos'),
-              ),
-            ],
-          ),
-        ));
+        unawaited(_showRenderedLinkMenu(target: pathTarget, isFile: true));
         return;
       }
       unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
@@ -305,6 +265,110 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     };
     _syncVisible();
     unawaited(StylePrefs.instance.load());
+  }
+
+  Future<void> _showRenderedLinkMenu({
+    required String target,
+    required bool isFile,
+  }) async {
+    if (!mounted) return;
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final RenderBox? overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    final Size screen = overlay?.size ?? MediaQuery.sizeOf(context);
+    final Offset anchor = markdownLastTapPosition ?? Offset(screen.width / 2, screen.height / 2);
+    final double dx = anchor.dx.clamp(12.0, (screen.width - 12.0).clamp(12.0, double.infinity));
+    final double dy = anchor.dy.clamp(12.0, (screen.height - 12.0).clamp(12.0, double.infinity));
+
+    final String? action = await showMenu<String>(
+      context: context,
+      color: pal.panel2,
+      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: pal.line2),
+      ),
+      position: RelativeRect.fromLTRB(dx, dy + 4, (screen.width - dx).clamp(0.0, screen.width), (screen.height - dy).clamp(0.0, screen.height)),
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          enabled: false,
+          height: 28,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 340),
+            child: Text(
+              target,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
+            ),
+          ),
+        ),
+        const PopupMenuDivider(height: 6),
+        PopupMenuItem<String>(
+          key: const ValueKey<String>('md-link-menu-open'),
+          value: 'open',
+          height: 36,
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.open_in_new_rounded, size: 15, color: pal.brand),
+              const SizedBox(width: 8),
+              Text(
+                'Ir directo',
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: pal.text),
+              ),
+            ],
+          ),
+        ),
+        if (isFile)
+          PopupMenuItem<String>(
+            key: const ValueKey<String>('md-link-menu-folder'),
+            value: 'folder',
+            height: 36,
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.folder_open_rounded, size: 15, color: pal.dim),
+                const SizedBox(width: 8),
+                Text(
+                  'Abrir carpeta',
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
+                ),
+              ],
+            ),
+          ),
+        PopupMenuItem<String>(
+          key: const ValueKey<String>('md-link-menu-copy'),
+          value: 'copy',
+          height: 36,
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.content_copy_rounded, size: 15, color: pal.dim),
+              const SizedBox(width: 8),
+              Text(
+                'Copiar ruta',
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'open':
+        final bool ok = await DesktopAudio.openExternal(target);
+        if (!ok && mounted) {
+          unawaited(Clipboard.setData(ClipboardData(text: target)));
+          _say('No se pudo abrir · ruta copiada: $target');
+        }
+      case 'folder':
+        final bool ok = await DesktopAudio.openParentFolder(target);
+        if (!ok && mounted) {
+          unawaited(Clipboard.setData(ClipboardData(text: target)));
+          _say('No se pudo abrir carpeta · ruta copiada: $target');
+        }
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: target));
+        if (mounted) _say(isFile ? 'Ruta copiada: $target' : 'Enlace copiado: $target');
+    }
   }
 
   @override
@@ -1170,6 +1234,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         OutboxBubble(
           item: item,
           blocked: blocked,
+          palette: w.desktopPalette,
           onRetry: () => _outbox.retry(item.id, pane: _pane),
           onEdit: () => _editOutbox(item),
           onDiscard: () => unawaited(_discardOutbox(item)),
@@ -1305,13 +1370,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 if (w.queue case final QueueBar bar) ...<Widget>[
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: QueueBarView(
-                      bar: bar,
-                      onPrev: () => w.onPrev?.call(),
-                      onNext: () => w.onNext?.call(),
-                    ),
+                  QueueBarView(
+                    bar: bar,
+                    palette: pal,
+                    margin: EdgeInsets.zero,
+                    onPrev: () => w.onPrev?.call(),
+                    onNext: () => w.onNext?.call(),
                   ),
                   const SizedBox(height: 8),
                 ],
@@ -1324,6 +1388,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                       padding: const EdgeInsets.only(bottom: 6),
                       child: EditHoldNote(
                         held: _outbox.heldBehindEdit(session),
+                        palette: pal,
                         onDiscard: () => _outbox.discard(editing.id),
                       ),
                     );
