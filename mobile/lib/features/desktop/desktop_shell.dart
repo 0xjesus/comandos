@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -135,8 +136,18 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _feed.addListener(_onFeed);
     _tabs.addListener(_onTabs);
     _syncVisible();
-    unawaited(_shell.restore());
+    unawaited(_restoreAndApplyStartMode());
     unawaited(_syncServerPrefs());
+  }
+
+  Future<void> _restoreAndApplyStartMode() async {
+    await _shell.restore();
+    final String envMode = (Platform.environment['COMANDOS_START_MODE'] ?? '').trim().toLowerCase();
+    if (envMode == 'terminal') {
+      _setMode(chat: false);
+    } else if (envMode == 'chat') {
+      _setMode(chat: true);
+    }
   }
 
   Future<void> _syncServerPrefs() async {
