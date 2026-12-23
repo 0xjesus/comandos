@@ -6,6 +6,9 @@ import 'package:flutter/material.dart';
 import '../../../core/models/json_read.dart';
 import '../../../ui/palettes.dart';
 import '../../../ui/theme.dart';
+import '../../../ui/widgets/async_view.dart';
+import '../../../ui/widgets/busy_button.dart';
+import '../../../ui/widgets/skeletons.dart';
 import '../desktop_api.dart';
 
 /// Settings Tab 1 — Consumos (`GET /usage/board`).
@@ -33,36 +36,68 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
   final Set<String> _expandedProjects = <String>{};
   int _days = 14;
 
+  /// Generación de la lectura vigente: al cambiar de 7d/14d/30d deprisa, la
+  /// respuesta del periodo anterior se descarta.
+  int _loadGen = 0;
+
+  // Vistas del tablero ya extraídas: se calculan una vez por respuesta, no en
+  // cada `build` (expandir una fila no vuelve a recorrer el JSON).
+  List<Map<String, Object?>> _insights = const <Map<String, Object?>>[];
+  List<Map<String, Object?>> _accounts = const <Map<String, Object?>>[];
+  List<Map<String, Object?>> _projects = const <Map<String, Object?>>[];
+  List<Map<String, Object?>> _free = const <Map<String, Object?>>[];
+  List<double> _byHour = const <double>[];
+  double _maxProjectTokens = 1;
+
   @override
   void initState() {
     super.initState();
     unawaited(_load());
   }
 
+  void _setBoard(Map<String, Object?> board) {
+    _board = board;
+    _insights = readMapList(board, 'insights');
+    _accounts = readMapList(board, 'accounts');
+    _projects = readMapList(board, 'projects');
+    _free = readMapList(board, 'free');
+    _byHour = _extractByHour(board, _projects);
+    _maxProjectTokens = _projects.fold<double>(
+      1,
+      (double m, Map<String, Object?> p) =>
+          math.max(m, readDouble(p, 'newTokens', readDouble(p, 'tokens', readDouble(p, 'total')))),
+    );
+  }
+
+  /// Lee `/usage/board`. Con el tablero ya en pantalla es un refresco
+  /// silencioso: el contenido se queda y un fallo se avisa en una franja.
   Future<void> _load() async {
+    if (!mounted) return;
     final DesktopApi? api = widget.api;
+    final int gen = ++_loadGen;
     if (api == null) {
       setState(() {
         _loading = false;
-        _error = 'Sin conexión al servidor local.';
+        _error = 'Sin conexión con tu equipo.';
       });
       return;
     }
     setState(() {
       _loading = true;
-      _error = null;
+      if (_board == null) _error = null;
     });
     try {
       final Map<String, Object?> data = await api.getUsageBoard(days: _days);
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
-        _board = data;
+        _setBoard(data);
+        _error = null;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
-        _error = 'No se pudo cargar el tablero de consumos: $e';
+        _error = asyncErrorText(e);
         _loading = false;
       });
     }
@@ -85,8 +120,10 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     return readString(m, primary, readString(m, 'text', readString(m, secondary)));
   }
 
-  static String _scrubCurrency(String s) =>
-      s.replaceAll(RegExp(r'\$\s?[0-9.,]+(?:\s*USD)?', caseSensitive: false), '').trim();
+  /// Compilada una sola vez (antes se construía en cada tarjeta y cada build).
+  static final RegExp _currencyRe = RegExp(r'\$\s?[0-9.,]+(?:\s*USD)?', caseSensitive: false);
+
+  static String _scrubCurrency(String s) => s.replaceAll(_currencyRe, '').trim();
 
   static Color _accountColor(Map<String, Object?> acc, DesktopPalette pal) {
     final String cli = readString(acc, 'cli', readString(acc, 'harness')).toLowerCase();
@@ -112,7 +149,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
       }
     }
     if (pal.isLight && wcagContrastRatio(base, pal.panel) < 3.8) {
-      return Color.lerp(base, const Color(0xFF0B1220), 0.36)!;
+      return Color.lerp(base, pal.text, 0.36)!;
     }
     return base;
   }
@@ -120,35 +157,51 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    if (_loading && _board == null) {
-      return Center(
-        key: const ValueKey<String>('settings-usage-loading'),
-        child: Text('Cargando tablero de consumos…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.dim)),
-      );
-    }
-    if (_error != null && _board == null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(_error!, style: TextStyle(color: pal.err, fontSize: 12)),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: () => unawaited(_load()),
-              icon: const Icon(Icons.refresh_rounded, size: 15),
-              label: const Text('Reintentar'),
+    if (_board == null) {
+      if (_loading) {
+        // Primera carga: la forma del tablero (tarjetas + tabla), no un texto.
+        return AsyncLoadingView(
+          key: const ValueKey<String>('settings-usage-loading'),
+          label: 'Cargando tablero de consumos…',
+          padding: EdgeInsets.zero,
+          skeleton: const SingleChildScrollView(
+            physics: NeverScrollableScrollPhysics(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(child: SkeletonCard(lines: 1)),
+                    SizedBox(width: 12),
+                    Expanded(child: SkeletonCard(lines: 1)),
+                    SizedBox(width: 12),
+                    Expanded(child: SkeletonCard(lines: 1)),
+                  ],
+                ),
+                SizedBox(height: 16),
+                SkeletonCard(lines: 2),
+                SizedBox(height: 16),
+                SkeletonList(rows: 6, leading: false, trailing: true),
+              ],
             ),
-          ],
-        ),
+          ),
+        );
+      }
+      return AsyncErrorView(
+        key: const ValueKey<String>('settings-usage-error'),
+        title: 'No se pudo cargar el tablero de consumos',
+        message: _error ?? 'Error desconocido.',
+        onRetry: () => unawaited(_load()),
+        padding: EdgeInsets.zero,
       );
     }
 
-    final Map<String, Object?> board = _board ?? const <String, Object?>{};
-    final List<Map<String, Object?>> insights = readMapList(board, 'insights');
-    final List<Map<String, Object?>> accounts = readMapList(board, 'accounts');
-    final List<Map<String, Object?>> projects = readMapList(board, 'projects');
-    final List<Map<String, Object?>> free = readMapList(board, 'free');
-    final List<double> byHour = _extractByHour(board, projects);
+    final List<Map<String, Object?>> insights = _insights;
+    final List<Map<String, Object?>> accounts = _accounts;
+    final List<Map<String, Object?>> projects = _projects;
+    final List<Map<String, Object?>> free = _free;
+    final List<double> byHour = _byHour;
 
     final Map<String, Color> accountColors = <String, Color>{
       for (final Map<String, Object?> a in accounts)
@@ -211,17 +264,30 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                       ),
                     ),
                   const SizedBox(width: 4),
-                  OutlinedButton.icon(
+                  // Mismo ancho mientras actualiza (antes cambiaba de texto y
+                  // empujaba la barra).
+                  BusyButton(
                     key: const ValueKey<String>('usage-refresh-btn'),
-                    onPressed: _loading ? null : () => unawaited(_load()),
-                    icon: const Icon(Icons.refresh_rounded, size: 14),
-                    label: Text(_loading ? 'Actualizando…' : 'Actualizar', style: const TextStyle(fontSize: 11)),
+                    variant: BusyButtonVariant.neutral,
+                    dense: true,
+                    busy: _loading,
+                    onPressed: _load,
+                    icon: Icons.refresh_rounded,
+                    label: 'Actualizar',
                   ),
                 ],
               ),
             ],
           ),
         ),
+        // Refresco fallido: el tablero anterior sigue visible debajo.
+        if (_error != null)
+          AsyncErrorStrip(
+            key: const ValueKey<String>('settings-usage-refresh-error'),
+            message: 'No se pudo actualizar el tablero (se muestran los últimos datos): $_error',
+            onRetry: _loading ? null : () => unawaited(_load()),
+            margin: const EdgeInsets.only(bottom: 12),
+          ),
         Expanded(
           child: LayoutBuilder(
             builder: (BuildContext _, BoxConstraints constraints) {
@@ -575,18 +641,16 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     List<Map<String, Object?>> projects,
     Map<String, Color> accountColors,
   ) {
-    final double maxTok = projects.fold<double>(
-      1,
-      (double m, Map<String, Object?> p) =>
-          math.max(m, readDouble(p, 'newTokens', readDouble(p, 'tokens', readDouble(p, 'total')))),
-    );
+    final double maxTok = _maxProjectTokens;
 
-    return Container(
+    // Material (no Container opaco): el hover/foco de cada fila se ve.
+    return Material(
       key: const ValueKey<String>('usage-projects-table'),
-      decoration: BoxDecoration(
-        color: pal.panel2,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: pal.line),
+      color: pal.panel2,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: pal.line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

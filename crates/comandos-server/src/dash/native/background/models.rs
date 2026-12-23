@@ -5,14 +5,20 @@
 //! - Un ciclo a la vez: el candado es `CliState::watch` (= `_MODEL_WATCH_LOCK`,
 //!   junto al estado `_model_watch_state`), compartido por el bucle y por
 //!   `?refresh=1` de `/commands/catalog`.
-//! - Cada vuelta: versiones de los CLIs y firma de los catálogos locales; con
+//! - Cada vuelta: versiones de los CLIs y marca de los catálogos locales; con
 //!   `force`, un cambio o 6 h desde el último escaneo completo: calentar el
 //!   catálogo de CLIs (`catalog_cli::warm`), `watch_models`, avisos de
 //!   modelos nuevos, `watch_news` y su aviso, y el latido `heartbeatAt`; si
 //!   no, solo el latido (con `versions` si faltaba).
+//! - «Cambio» de catálogo es cambio de CONTENIDO (`CatalogMark`), no de
+//!   `mtime`: Codex reescribe `models_cache.json` cada ~5 min con los mismos
+//!   modelos y otro `fetched_at`, y Grok el suyo en cada sondeo; con la firma
+//!   `(mtime, tamaño, inodo)` del Python cada vuelta de 600 s era un escaneo
+//!   completo (CLIs, binarios y las siete fuentes de noticias por red).
 //! - Avisos: `notice_emit("announcement", …)` (app-state) y `POST
 //!   127.0.0.1:4778/notify` con plazo de 3 s (`NotifyPost::post_checked`),
-//!   sin mirar `DESKTOP_NOTIFY`, como el Python.
+//!   sin mirar `DESKTOP_NOTIFY`, como el Python. El texto va completo (el
+//!   Python cortaba a 140 caracteres y a 4 modelos).
 //! - `except Exception: pass`: lo que el Python lanzaría y lo que el port no
 //!   reproduce con certeza (`model_watch::Fault`) terminan la vuelta sin
 //!   tocar `_model_watch_state` ni escribir más.
@@ -27,10 +33,10 @@
 //! `urllib` del Python no tiene ni lo uno ni lo otro).
 use super::Stop;
 use crate::dash::native::{Native, NativeOptions, catalog_cli, light, tmux::run_program};
-use comandos_core::json::{indent_dumps, response_dumps};
+use comandos_core::json::{indent_dumps, response_dumps, workspace_loads_bytes};
 use comandos_runtime::{
     hooks::py,
-    model_catalog::{catalog_paths, catalog_signature},
+    model_catalog::{MAX_CACHE_BYTES, Paths as CatalogPaths, catalog_paths},
     model_watch::{self, Host, Paths, Watch, WatchPaths},
     news_watch::{self, Endpoints, Fetch, Fetched, Sources},
     providers,
@@ -38,6 +44,8 @@ use comandos_runtime::{
 use serde_json::{Map, Value, json};
 use std::{
     ffi::{OsStr, OsString},
+    hash::{DefaultHasher, Hasher},
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::Duration,
@@ -56,14 +64,31 @@ const NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
 const FEED_BODY_CAP: usize = 16 * 1024 * 1024;
 /// Plazo total de una petición de feed, en múltiplos del de socket.
 const FEED_DEADLINE_FACTOR: u32 = 4;
+/// Límites reales del transporte de avisos, los de `Notice::from_value` de
+/// cc-notifyd (`crates/comandos-notifyd/src/notice.rs`): `body` se queda en
+/// 400 caracteres y `full` (lo que pinta «Ver TODO») en 60 000. Un texto que
+/// no cabe en `body` viaja además entero en `full`; nada se corta aquí por
+/// debajo de esos topes.
+const NOTIFYD_BODY_CHARS: usize = 400;
+const NOTIFYD_FULL_CHARS: usize = 60_000;
 
-/// `_model_watch_state`: versiones y firma del catálogo de la última vuelta y
-/// hora (`time.time()`) del último escaneo completo.
+/// `_model_watch_state`: versiones y marcas de los catálogos de la última
+/// vuelta y hora (`time.time()`) del último escaneo completo.
 #[derive(Default)]
 pub struct WatchState {
     versions: Map<String, Value>,
     last_full: f64,
-    catalog: Option<Value>,
+    catalog: Option<Vec<CatalogMark>>,
+}
+
+/// Marca de un catálogo local: el sello barato del archivo (`mtime` en ns,
+/// tamaño, inodo) y la huella de lo que el catálogo lee de él. El sello solo
+/// ahorra releer un archivo intacto; lo que decide si hubo cambio es la
+/// huella.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CatalogMark {
+    stamp: Option<(i128, u64, u64)>,
+    digest: Option<u64>,
 }
 
 /// El candado del vigilante (`_MODEL_WATCH_LOCK`) de este frente.
@@ -239,13 +264,102 @@ fn model_paths(opts: &NativeOptions) -> Paths {
     }
 }
 
-fn signature(opts: &NativeOptions) -> Value {
-    catalog_signature(&catalog_paths(
+/// Los bytes que se escriben van a la huella, sin copia intermedia.
+struct Digest(DefaultHasher);
+
+impl io::Write for Digest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Huella de lo que `model_catalog` usa de un catálogo: su lista `models`
+/// (el documento entero si no la trae). `fetched_at`, `etag` y demás
+/// metadatos de la descarga no cuentan. `None`: ilegible ahora mismo (a medio
+/// escribir, p. ej.). Lectura acotada como la del catálogo (`MAX_CACHE_BYTES`).
+fn content_digest(path: &Path) -> Option<u64> {
+    let mut raw = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_CACHE_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    let mut digest = Digest(DefaultHasher::new());
+    if raw.len() > MAX_CACHE_BYTES {
+        // El catálogo lo descarta entero: toda versión gigante vale lo mismo.
+        return Some(digest.0.finish());
+    }
+    let doc = workspace_loads_bytes(&raw)?;
+    let used = doc.get("models").unwrap_or(&doc);
+    serde_json::to_writer(&mut digest, used).ok()?;
+    digest.0.write_u8(1);
+    Some(digest.0.finish())
+}
+
+/// Las marcas de los cinco catálogos locales (`catalog_paths`). Con `known`
+/// (las de la vuelta anterior), un archivo con el mismo sello no se relee, y
+/// uno ilegible conserva su huella y se relee en la siguiente.
+fn catalog_marks(opts: &NativeOptions, known: Option<&[CatalogMark]>) -> Vec<CatalogMark> {
+    let paths = catalog_paths(
         &opts.home,
         &opts.cwd,
         opts.codex_home.as_deref(),
         opts.grok_home.as_deref(),
-    ))
+    );
+    marks_of(&paths, known)
+}
+
+fn marks_of(paths: &CatalogPaths, known: Option<&[CatalogMark]>) -> Vec<CatalogMark> {
+    use std::os::unix::fs::MetadataExt;
+    [
+        &paths.codex,
+        &paths.grok,
+        &paths.omp,
+        &paths.opencode,
+        &paths.refuseless,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, path)| {
+        let path = paths.cwd.join(path);
+        let old = known.and_then(|k| k.get(i));
+        let Some(stamp) = std::fs::metadata(&path).ok().map(|m| {
+            (
+                i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()),
+                m.size(),
+                m.ino(),
+            )
+        }) else {
+            return CatalogMark::default();
+        };
+        if let Some(old) = old.filter(|old| old.stamp == Some(stamp)) {
+            return old.clone();
+        }
+        match content_digest(&path) {
+            Some(digest) => CatalogMark {
+                stamp: Some(stamp),
+                digest: Some(digest),
+            },
+            None => CatalogMark {
+                stamp: None,
+                digest: old.and_then(|old| old.digest),
+            },
+        }
+    })
+    .collect()
+}
+
+/// ¿Cambió el contenido de algún catálogo respecto a la vuelta anterior? Sin
+/// vuelta anterior, sí.
+fn catalog_changed(known: Option<&[CatalogMark]>, marks: &[CatalogMark]) -> bool {
+    known.is_none_or(|known| {
+        known.len() != marks.len() || known.iter().zip(marks).any(|(a, b)| a.digest != b.digest)
+    })
 }
 
 /// `int(time.time())`.
@@ -301,27 +415,29 @@ async fn cycle_locked(native: &Arc<Native>, state: &mut WatchState, force: bool)
         handle: handle.clone(),
         opts: opts.clone(),
     };
-    let (versions, catalog, host) = blocking({
+    let (versions, marks, host) = blocking({
         let opts = opts.clone();
+        let known = state.catalog.clone();
         move || {
             let versions = model_watch::installed_versions(&host).ok();
-            (versions, signature(&opts), host)
+            (versions, catalog_marks(&opts, known.as_deref()), host)
         }
     })
     .await?;
     let versions = versions?;
-    let changed = Value::Object(versions.clone()) != Value::Object(state.versions.clone())
-        || state.catalog.as_ref() != Some(&catalog);
+    let changed = versions != state.versions || catalog_changed(state.catalog.as_deref(), &marks);
     let due = (opts.clock_seconds)() - state.last_full > FULL_EVERY;
     if !(force || changed || due) {
         state.versions = versions.clone();
+        // Sellos al día: un catálogo reescrito sin cambios no se relee otra vez.
+        state.catalog = Some(marks);
         heartbeat(&opts, Some(versions)).await;
         return None;
     }
     // Comandos presentes en cada binario y ayudas: la primera petición de la
     // barra de comandos ya no lee cientos de MB.
     catalog_cli::warm(native).await;
-    let (watch, catalog) = blocking({
+    let (watch, marks) = blocking({
         let opts = opts.clone();
         move || {
             let paths = model_paths(&opts);
@@ -340,13 +456,14 @@ async fn cycle_locked(native: &Arc<Native>, state: &mut WatchState, force: bool)
                 grok_home: Some(&grok),
             };
             let watch = model_watch::watch_models(&host, &at, now_int(&opts));
-            (watch, signature(&opts))
+            // Después del sondeo: `grok models` reescribe su caché.
+            (watch, catalog_marks(&opts, Some(&marks)))
         }
     })
     .await?;
     let watch = watch.ok()?;
     state.last_full = (opts.clock_seconds)();
-    state.catalog = Some(catalog);
+    state.catalog = Some(marks);
     if !watch.news.is_empty() {
         notify_models(native, &watch.news, &versions).await;
     }
@@ -364,15 +481,8 @@ async fn notify_models(
     versions: &Map<String, Value>,
 ) {
     for (prov, models) in news {
-        let mut body = models
-            .iter()
-            .take(4)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        if models.len() > 4 {
-            body.push('…');
-        }
+        // Todos los modelos: el Python dejaba cuatro y «…».
+        let body = models.join(", ");
         let detail = if prov == "claude" {
             "detectados en el binario; disponibilidad sin verificar"
         } else {
@@ -388,8 +498,48 @@ async fn notify_models(
     }
 }
 
-/// `notice_emit("announcement", title, excerpt)` y el POST a cc-notifyd con
-/// `{"title", "kind": "info", "project", "body"}`.
+/// El cuerpo del POST a cc-notifyd: `{"title", "kind": "info", "project",
+/// "body"}` con el texto entero y, si no cabe en el `body` de cc-notifyd,
+/// también en `full`. El único recorte es el tope de `full` del receptor
+/// (lo que pase de ahí no lo guardaría nadie).
+fn notify_payload(title: &str, text: &str, project: &str) -> Value {
+    let fits = text.chars().nth(NOTIFYD_BODY_CHARS).is_none();
+    let text = match text.char_indices().nth(NOTIFYD_FULL_CHARS) {
+        Some((end, _)) => text.get(..end).unwrap_or(text),
+        None => text,
+    };
+    let mut payload = json!({"title": title, "kind": "info", "project": project, "body": text});
+    if !fits {
+        payload["full"] = text.into();
+    }
+    payload
+}
+
+/// El texto del aviso de noticias: una línea por noticia nueva, con su
+/// título entero y su fuente (qué noticias son, no solo cuántas).
+fn news_text(news: &[Value]) -> String {
+    let field = |item: &Value, key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    news.iter()
+        .filter_map(|item| {
+            let (title, source) = (field(item, "title"), field(item, "source"));
+            match (title.is_empty(), source.is_empty()) {
+                (true, _) => None,
+                (false, true) => Some(title),
+                (false, false) => Some(format!("{title} · {source}")),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `notice_emit("announcement", title, excerpt)` y el POST a cc-notifyd
+/// (`notify_payload`).
 async fn notice(native: &Native, title: &str, excerpt: &str, project: &str) {
     crate::dash::native::usage::pane_models::notice_emit(
         native,
@@ -400,7 +550,7 @@ async fn notice(native: &Native, title: &str, excerpt: &str, project: &str) {
         None,
     )
     .await;
-    let payload = json!({"title": title, "kind": "info", "project": project, "body": excerpt});
+    let payload = notify_payload(title, excerpt, project);
     if let Ok(body) = response_dumps(&payload) {
         native
             .options()
@@ -410,7 +560,8 @@ async fn notice(native: &Native, title: &str, excerpt: &str, project: &str) {
     }
 }
 
-/// `watch_news(HOOKS)` y, si hay algo nuevo, su aviso (la primera noticia).
+/// `watch_news(HOOKS)` y, si hay algo nuevo, su aviso con todas las noticias
+/// nuevas (el Python mandaba solo la primera, cortada a 140 caracteres).
 async fn news(native: &Native, opts: &NativeOptions, handle: Handle) {
     let fetch = FrontFetch {
         handle,
@@ -433,18 +584,11 @@ async fn news(native: &Native, opts: &NativeOptions, handle: Handle) {
     let Some(Ok(watched)) = watched else {
         return;
     };
-    let Some(top) = watched.news.first() else {
+    if watched.news.is_empty() {
         return;
-    };
+    }
     let title = format!("Noticias de skills/MCPs ({})", watched.news.len());
-    let excerpt: String = top
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .chars()
-        .take(140)
-        .collect();
-    notice(native, &title, &excerpt, "noticias").await;
+    notice(native, &title, &news_text(&watched.news), "noticias").await;
 }
 
 /// El latido: `snap = _read_json_quiet(MODEL_WATCH_FILE) or {}`,
@@ -528,5 +672,176 @@ async fn run(weak: Weak<Native>, stop: Arc<Stop>, first: Duration, period: Durat
             _ => return,
         }
         wait = period;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "comandos-model-watch-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join(".codex")).unwrap();
+        dir
+    }
+
+    fn cache(fetched_at: &str, models: &[&str]) -> String {
+        let models: Vec<Value> = models.iter().map(|id| json!({"slug": id})).collect();
+        json!({"fetched_at": fetched_at, "etag": fetched_at, "models": models}).to_string()
+    }
+
+    /// Reescribe el archivo en su sitio (mismo inodo) con otro `mtime`.
+    fn rewrite(path: &Path, text: &str, mtime: SystemTime) {
+        std::fs::write(path, text).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    /// La causa del escaneo completo en cada vuelta: Codex reescribe su caché
+    /// cada ~5 min con los mismos modelos y otro `fetched_at`. Eso ya no es
+    /// un cambio; otros modelos, sí.
+    #[test]
+    fn rewritten_catalog_with_same_models_is_not_a_change() {
+        let home = dir("firma");
+        let paths = catalog_paths(&home, &home, None, None);
+        let t0 = SystemTime::now() - Duration::from_secs(3_600);
+        rewrite(&paths.codex, &cache("2026-12-23T20:19:07Z", &["gpt-9"]), t0);
+        let first = marks_of(&paths, None);
+        assert!(
+            catalog_changed(None, &first),
+            "sin vuelta anterior: escaneo"
+        );
+        assert_eq!(first.len(), 5);
+        assert!(first[0].digest.is_some());
+        // Los que no existen: sin marca.
+        assert!(first[1..].iter().all(|m| *m == CatalogMark::default()));
+
+        // Misma lista, otro `fetched_at`/`etag` y otro `mtime`.
+        let t1 = t0 + Duration::from_secs(270);
+        rewrite(&paths.codex, &cache("2026-12-23T20:23:37Z", &["gpt-9"]), t1);
+        let second = marks_of(&paths, Some(&first));
+        assert_ne!(second[0].stamp, first[0].stamp, "el sello sí cambió");
+        assert!(!catalog_changed(Some(&first), &second));
+
+        // Un modelo más: cambio.
+        let t2 = t1 + Duration::from_secs(270);
+        rewrite(
+            &paths.codex,
+            &cache("2026-12-23T20:28:08Z", &["gpt-9", "gpt-10"]),
+            t2,
+        );
+        let third = marks_of(&paths, Some(&second));
+        assert!(catalog_changed(Some(&second), &third));
+
+        // Aparece otro catálogo: cambio.
+        std::fs::create_dir_all(home.join(".grok")).unwrap();
+        rewrite(&paths.grok, &cache("x", &["grok-9"]), t2);
+        let fourth = marks_of(&paths, Some(&third));
+        assert!(catalog_changed(Some(&third), &fourth));
+        // Y desaparece: cambio.
+        std::fs::remove_file(&paths.grok).unwrap();
+        assert!(catalog_changed(
+            Some(&fourth),
+            &marks_of(&paths, Some(&fourth))
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// E/S acotada: un archivo con el mismo sello no se vuelve a leer, y uno
+    /// ilegible (a medio escribir) no cuenta como cambio y se relee después.
+    #[test]
+    fn untouched_catalog_is_not_reread_and_unreadable_keeps_its_digest() {
+        let home = dir("sello");
+        let paths = catalog_paths(&home, &home, None, None);
+        let t0 = SystemTime::now() - Duration::from_secs(3_600);
+        let before = cache("a", &["gpt-9"]);
+        rewrite(&paths.codex, &before, t0);
+        let first = marks_of(&paths, None);
+        // Mismo tamaño, inodo y `mtime` con otro contenido: si se releyera,
+        // la huella cambiaría.
+        let after = cache("a", &["gpt-8"]);
+        assert_eq!(before.len(), after.len());
+        rewrite(&paths.codex, &after, t0);
+        let second = marks_of(&paths, Some(&first));
+        assert_eq!(second, first);
+        // Sin marcas previas sí se lee.
+        assert_ne!(marks_of(&paths, None)[0].digest, first[0].digest);
+
+        // A medio escribir: conserva la huella y queda sin sello.
+        rewrite(
+            &paths.codex,
+            "{\"fetched_at\": \"b\", \"mod",
+            t0 + Duration::from_secs(60),
+        );
+        let torn = marks_of(&paths, Some(&first));
+        assert_eq!(torn[0].digest, first[0].digest);
+        assert_eq!(torn[0].stamp, None);
+        assert!(!catalog_changed(Some(&first), &torn));
+        // Ya entero: se relee (no hay sello que lo evite) y, si es lo mismo
+        // que antes, no hay cambio.
+        rewrite(&paths.codex, &before, t0 + Duration::from_secs(60));
+        let whole = marks_of(&paths, Some(&torn));
+        assert!(whole[0].stamp.is_some());
+        assert!(!catalog_changed(Some(&torn), &whole));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// El aviso de noticias dice qué noticias son, todas y sin cortar a 140.
+    #[test]
+    fn news_notice_lists_every_item_in_full() {
+        let long = "Anthropic publica un paquete de skills para Claude Code ".repeat(3);
+        let long = long.trim();
+        assert!(long.chars().count() > 140);
+        let news = vec![
+            json!({"source": "hackernews", "kind": "skill", "title": long, "url": "https://ex.test/1"}),
+            json!({"source": "devpost", "kind": "hackathon", "title": "Cosmo Hacks 2026", "url": "https://ex.test/2"}),
+            json!({"kind": "mcp", "title": " Sin fuente ", "url": "https://ex.test/3"}),
+            json!({"source": "x", "url": "https://ex.test/4"}),
+        ];
+        let text = news_text(&news);
+        assert_eq!(
+            text,
+            format!("{long} · hackernews\nCosmo Hacks 2026 · devpost\nSin fuente")
+        );
+        let payload = notify_payload("Noticias de skills/MCPs (4)", &text, "noticias");
+        assert_eq!(payload["body"], Value::from(text.clone()));
+        assert_eq!(payload["kind"], "info");
+        assert_eq!(payload["project"], "noticias");
+        // Cabe en el `body` de cc-notifyd: el cuerpo es el del Python, sin `full`.
+        assert!(text.chars().count() <= NOTIFYD_BODY_CHARS);
+        assert!(payload.get("full").is_none());
+    }
+
+    /// Lo que no cabe en el `body` de cc-notifyd viaja entero en `full`.
+    #[test]
+    fn long_notice_travels_whole_in_full() {
+        let text = (1..=40)
+            .map(|i| format!("Noticia número {i} con un título largo · fuente"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.chars().count() > NOTIFYD_BODY_CHARS);
+        let payload = notify_payload("Noticias de skills/MCPs (40)", &text, "noticias");
+        assert_eq!(payload["body"], Value::from(text.clone()));
+        assert_eq!(payload["full"], Value::from(text));
+        // Solo el tope del receptor recorta.
+        let huge = "ñ".repeat(NOTIFYD_FULL_CHARS + 10);
+        let payload = notify_payload("t", &huge, "noticias");
+        assert_eq!(
+            payload["full"].as_str().unwrap().chars().count(),
+            NOTIFYD_FULL_CHARS
+        );
+        assert_eq!(payload["body"], payload["full"]);
     }
 }

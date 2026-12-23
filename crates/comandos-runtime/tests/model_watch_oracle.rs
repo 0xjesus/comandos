@@ -638,8 +638,25 @@ fn history(home: &Path) -> Vec<Vec<String>> {
     .unwrap()
 }
 
+/// El snapshot sin `seenAt`: la fecha de cada URL vista es una desviación
+/// deliberada del port (el Python olvidaba por orden alfabético y repetía
+/// noticias); el resto del archivo sigue siendo el del Python byte a byte.
 fn news_snapshot(home: &Path) -> String {
-    fs::read_to_string(home.join(".claude/hooks/news-watch.json")).unwrap()
+    let text = fs::read_to_string(home.join(".claude/hooks/news-watch.json")).unwrap();
+    let stamps = regex::Regex::new(r#"(?m)^ "seenAt": \[[^\]]*\],\n"#).unwrap();
+    stamps.replace(&text, "").into_owned()
+}
+
+/// `seen` y `seenAt` del snapshot del port van alineadas.
+fn assert_dated(home: &Path) {
+    let text = fs::read_to_string(home.join(".claude/hooks/news-watch.json")).unwrap();
+    let snap: Value = serde_json::from_str(&text).unwrap();
+    let (seen, stamps) = (
+        snap["seen"].as_array().unwrap(),
+        snap["seenAt"].as_array().unwrap(),
+    );
+    assert_eq!(seen.len(), stamps.len(), "{text}");
+    assert!(stamps.iter().all(|at| at.as_i64() == Some(NOW)), "{text}");
 }
 
 #[test]
@@ -654,6 +671,7 @@ fn watch_news_matches_python() {
     // Primer arranque: siembra el panel sin noticias.
     assert_eq!(got["news"], json!([]));
     assert_eq!(news_snapshot(&a), news_snapshot(&b));
+    assert_dated(&a);
     assert_eq!(history(&a), history(&b));
     assert!(news_snapshot(&a).contains("patr\\u00f3n Radar"));
     let sources: std::collections::BTreeSet<String> =
@@ -749,6 +767,16 @@ fn watch_news_odd_previous_snapshots_match_python() {
         if raises {
             assert!(expected.get("raises").is_some(), "{tag}: {expected}");
             assert!(got.get("raises").is_some(), "{tag}: {got}");
+            assert_eq!(got["calls"], expected["calls"], "{tag}");
+        } else if tag == "seen-texto" {
+            // Desviación deliberada: un snapshot previo sin `seenAt` se migra
+            // en una vuelta silenciosa (el Python anunciaría todo lo de la
+            // vuelta). Las peticiones y el snapshot siguen siendo los mismos.
+            assert!(
+                !expected["news"].as_array().unwrap().is_empty(),
+                "{expected}"
+            );
+            assert_eq!(got["news"], json!([]), "{tag}");
             assert_eq!(got["calls"], expected["calls"], "{tag}");
         } else {
             assert_eq!(got, expected, "{tag}");

@@ -1,6 +1,17 @@
 //! Chat view of a session: the last turns of its Claude Code, Codex, Oh My Pi, OpenCode
 //! or Antigravity conversation (`chat_sources`). Read-only,
 //! bounded tail, and cheap to poll: an unchanged transcript answers `unchanged`.
+//!
+//! `POST /chat/transcript` `{session, pane?, since?, before?, limit?, html?}`:
+//! * without `before`, the live window: the latest `limit` messages (80; 1..=200),
+//!   or `unchanged` when `since` is still the token;
+//! * with `before` (the `id` of a message, or an `oldestCursor`), the page of up
+//!   to `limit` messages strictly before it, oldest first, and nothing about the
+//!   live state (no `token`, `age`, `ask`, `hubApproval`, `h`).
+//!
+//! Every message carries `id`; both answers carry `hasMore` and `oldestCursor`
+//! (the `before` of the page above, `null` at the start of the conversation).
+//! `html:false` leaves `h` out of the live window for clients that draw `t`.
 use super::{Answer, Entry, Key, Native, NativeRoute, Verb, chat_sources::{self, Source}, reply};
 use crate::Request;
 use comandos_runtime::{
@@ -15,6 +26,7 @@ use std::{
     fs::File,
     hash::{Hash, Hasher},
     io::{Read, Seek, SeekFrom},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex, OnceLock},
@@ -44,6 +56,8 @@ const TAIL: u64 = 1536 * 1024;
 /// taking them. The window grows (×4) until it holds [`MAX_MESSAGES`], up to this.
 const MAX_TAIL: u64 = 24 * 1024 * 1024;
 pub(super) const MAX_MESSAGES: usize = 80;
+/// The most a client may ask for in one window or page.
+const MAX_LIMIT: usize = 200;
 /// Far above any message a person sends (a 3-hour dictation is ~130 000
 /// characters): the rendered chat shows a dictation whole, never cut.
 const MAX_TEXT: usize = 400_000;
@@ -130,169 +144,534 @@ pub(super) fn tool_line(name: &str, input: &Value) -> String {
     if pick.is_empty() { name.to_owned() } else { format!("{name} · {pick}") }
 }
 
-/// Turns transcript records (Claude Code or Codex rollout) into `(role, text)` pairs.
-pub fn parse(records: &str) -> Vec<(&'static str, String)> {
-    let mut out: Vec<(&'static str, String)> = Vec::new();
-    let mut push = |role: &'static str, text: String| {
-        if role == "t"
+/// One conversation line before grouping. `at` is where it sits in its source
+/// (`<a>.<b>`: byte offset of the record and index of the part in a JSONL, step
+/// and part in Antigravity, time and part row in OpenCode): a source only grows,
+/// so the same line has the same `at` in every poll and in every page.
+pub(super) struct Line {
+    pub role: &'static str,
+    pub text: String,
+    pub at: String,
+}
+
+/// One message of the chat. `id` is `<source key>:<at of its first line>`: stable
+/// between polls and pages, and what a client sends back as `before`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub role: &'static str,
+    pub text: String,
+    pub id: String,
+}
+
+/// A window of the conversation, oldest first. `more`: there is something older;
+/// `cursor`: the `before` that reads it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Page {
+    pub messages: Vec<Message>,
+    pub more: bool,
+    pub cursor: Option<String>,
+}
+
+/// A source read from its end towards its start, a bounded chunk at a time.
+pub(super) trait Backward {
+    /// The next older chunk (oldest line first); `None` at the start of the
+    /// conversation or when this request's read budget is spent.
+    fn older(&mut self) -> Option<Vec<Line>>;
+    /// The start of the conversation was reached.
+    fn at_start(&self) -> bool;
+    /// Where an older read goes on, as `<a>.<b>`.
+    fn resume(&self) -> String;
+}
+
+/// Lines into messages: consecutive tool lines are one message, named after the first.
+pub(super) fn group(key: &str, lines: impl Iterator<Item = Line>) -> Vec<Message> {
+    let mut out: Vec<Message> = Vec::new();
+    for line in lines {
+        if line.role == "t"
             && let Some(last) = out.last_mut()
-            && last.0 == "t"
+            && last.role == "t"
         {
-            last.1.push('\n');
-            last.1.push_str(&text);
-            return;
+            last.text.push('\n');
+            last.text.push_str(&line.text);
+            continue;
         }
-        out.push((role, text));
+        out.push(Message { role: line.role, text: line.text, id: format!("{key}:{}", line.at) });
+    }
+    out
+}
+
+/// The newest `limit` messages `reader` holds, reading only as far back as that
+/// takes. A group of tool lines is only given whole: its id is its first line,
+/// so a window never starts in the middle of one (else the same group would
+/// have two ids, one per window that cut it).
+pub(super) fn collect(key: &str, limit: usize, reader: &mut dyn Backward) -> Page {
+    // Newest chunk first.
+    let mut chunks: Vec<Vec<Line>> = Vec::new();
+    loop {
+        let mut count = 0usize;
+        let mut last = "";
+        let mut first = "";
+        for line in chunks.iter().rev().flatten() {
+            if line.role != "t" || last != "t" {
+                count += 1;
+            }
+            if first.is_empty() {
+                first = line.role;
+            }
+            last = line.role;
+        }
+        // One more than `limit`, or a first message that cannot be a cut group.
+        if count > limit || (count == limit && first != "t") {
+            break;
+        }
+        match reader.older() {
+            Some(lines) => chunks.push(lines),
+            None => break,
+        }
+    }
+    let whole = reader.at_start();
+    let mut messages = group(key, chunks.into_iter().rev().flatten());
+    let mut more = !whole;
+    // Its first lines may be older than what was read. Kept only when it is all
+    // there is (megabytes of tool calls and nothing else): better than an empty chat.
+    if !whole && messages.len() > 1 && messages[0].role == "t" {
+        messages.remove(0);
+    }
+    if messages.len() > limit {
+        messages.drain(..messages.len() - limit);
+        more = true;
+    }
+    let cursor = match messages.first() {
+        Some(first) => Some(first.id.clone()),
+        None if more => Some(format!("{key}:{}", reader.resume())),
+        None => None,
     };
-    for row in records.lines() {
-        let Ok(record) = serde_json::from_str::<Value>(row) else {
-            continue;
-        };
-        // Compaction summaries are context for the model, not something the person said.
-        if record["isSidechain"] == true || record["isMeta"] == true || record["isCompactSummary"] == true {
-            continue;
+    Page { messages, more, cursor }
+}
+
+/// `<key>:<a>.<b>`, as ids and cursors are written. Nothing in it is a path:
+/// the server finds the source from the pane, never from what a client sends.
+pub(super) fn cursor(text: &str) -> Option<(&str, &str, &str)> {
+    if text.len() > 120 {
+        return None;
+    }
+    let (key, at) = text.split_once(':')?;
+    let (a, b) = at.split_once('.')?;
+    let word = |s: &str, max: usize| {
+        !s.is_empty() && s.len() <= max && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    };
+    (word(key, 16) && word(b, 80) && a.len() <= 20 && !a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()))
+        .then_some((key, a, b))
+}
+
+/// The short name of a source in ids: its path and inode (a replaced file is
+/// another conversation), FNV-1a so it is the same after a restart.
+pub(super) fn source_key(parts: &[&[u8]]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for b in part.iter().chain(&[0u8]) {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        if record["type"] == "response_item" {
-            let p = &record["payload"];
-            match p["type"].as_str() {
-                Some("message") => {
-                    let role = match p["role"].as_str() {
-                        Some("user") => "u",
-                        Some("assistant") => "a",
-                        _ => continue,
-                    };
-                    let text: String = p["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|c| c["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if !noise(&text) {
-                        push(role, clip(&text));
-                    }
+    }
+    format!("{:012x}", h & 0xffff_ffff_ffff)
+}
+
+pub(super) fn file_key(path: &str) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(source_key(&[path.as_bytes(), &meta.ino().to_le_bytes(), &meta.dev().to_le_bytes()]))
+}
+
+/// What one transcript record says, a line per part (`part` is its index in the record).
+fn record_lines(record: &Value, emit: &mut dyn FnMut(u32, &'static str, String)) {
+    // Compaction summaries are context for the model, not something the person said.
+    if record["isSidechain"] == true || record["isMeta"] == true || record["isCompactSummary"] == true {
+        return;
+    }
+    if record["type"] == "response_item" {
+        let p = &record["payload"];
+        match p["type"].as_str() {
+            Some("message") => {
+                let role = match p["role"].as_str() {
+                    Some("user") => "u",
+                    Some("assistant") => "a",
+                    _ => return,
+                };
+                let text: String = p["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !noise(&text) {
+                    emit(0, role, clip(&text));
                 }
-                Some("function_call" | "custom_tool_call" | "local_shell_call") => {
-                    let name = p["name"].as_str().unwrap_or("tool");
-                    let args = if p["arguments"].is_null() { &p["input"] } else { &p["arguments"] };
-                    push("t", tool_line(name, args));
-                }
-                _ => {}
             }
-            continue;
-        }
-        // Muse Code: `{"payload_type":"runtime.session","payload":{"event":{"kind":…}}}`;
-        // `started` with a `prompt` is what the person sent, the committed message
-        // the reply.
-        if record["payload_type"] == "runtime.session" {
-            let ev = &record["payload"]["event"];
-            match ev["kind"].as_str() {
-                Some("started") => {
-                    if let Some(text) = ev["prompt"].as_str().filter(|t| !noise(t)) {
-                        push("u", clip(text));
-                    }
-                }
-                Some("assistant_message_committed") => {
-                    if let Some(text) = ev["text"].as_str().filter(|t| !noise(t)) {
-                        push("a", clip(text));
-                    }
-                }
-                _ => {}
+            Some("function_call" | "custom_tool_call" | "local_shell_call") => {
+                let name = p["name"].as_str().unwrap_or("tool");
+                let args = if p["arguments"].is_null() { &p["input"] } else { &p["arguments"] };
+                emit(0, "t", tool_line(name, args));
             }
-            continue;
+            _ => {}
         }
-        // Oh My Pi: `{"type":"message","message":{"role":…,"content":[…]}}`.
-        if record["type"] == "message" {
-            let m = &record["message"];
-            let role = match m["role"].as_str() {
-                Some("user") => "u",
-                Some("assistant") => "a",
-                _ => continue,
-            };
-            match &m["content"] {
-                Value::String(text) if !noise(text) => push(role, clip(text)),
-                Value::Array(parts) => {
-                    for part in parts {
-                        match part["type"].as_str() {
-                            Some("text") => {
-                                if let Some(text) = part["text"].as_str().filter(|t| !noise(t)) {
-                                    push(role, clip(text));
-                                }
-                            }
-                            Some("toolCall") => push(
-                                "t",
-                                tool_line(part["name"].as_str().unwrap_or("tool"), &part["arguments"]),
-                            ),
-                            _ => {}
-                        }
-                    }
+        return;
+    }
+    // Muse Code: `{"payload_type":"runtime.session","payload":{"event":{"kind":…}}}`;
+    // `started` with a `prompt` is what the person sent, the committed message
+    // the reply.
+    if record["payload_type"] == "runtime.session" {
+        let ev = &record["payload"]["event"];
+        match ev["kind"].as_str() {
+            Some("started") => {
+                if let Some(text) = ev["prompt"].as_str().filter(|t| !noise(t)) {
+                    emit(0, "u", clip(text));
                 }
-                _ => {}
             }
-            continue;
-        }
-        let role = match record["type"].as_str() {
-            Some("user") => "u",
-            Some("assistant") => "a",
-            _ => continue,
-        };
-        match &record["message"]["content"] {
-            Value::String(text) if !noise(text) => push(role, clip(text)),
-            Value::Array(parts) => {
-                for part in parts {
-                    match part["type"].as_str() {
-                        Some("text") => {
-                            if let Some(text) = part["text"].as_str().filter(|t| !noise(t)) {
-                                push(role, clip(text));
-                            }
-                        }
-                        Some("tool_use") => push(
-                            "t",
-                            tool_line(part["name"].as_str().unwrap_or("tool"), &part["input"]),
-                        ),
-                        _ => {}
-                    }
+            Some("assistant_message_committed") => {
+                if let Some(text) = ev["text"].as_str().filter(|t| !noise(t)) {
+                    emit(0, "a", clip(text));
                 }
             }
             _ => {}
         }
+        return;
     }
-    let skip = out.len().saturating_sub(MAX_MESSAGES);
-    out.into_iter().skip(skip).collect()
-}
-
-/// The last `tail` bytes from the first whole record on, and whether that reached the start.
-fn read_tail(path: &str, tail: u64) -> Option<(String, bool)> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(tail);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(tail).read_to_end(&mut bytes).ok()?;
-    let slice = if start > 0 {
-        // One record longer than the whole window: nothing whole in it yet.
-        match bytes.iter().position(|b| *b == b'\n') {
-            Some(i) => &bytes[i + 1..],
-            None => &[][..],
-        }
+    // Oh My Pi: `{"type":"message","message":{"role":…,"content":[…]}}`; Claude
+    // Code: `{"type":"user"|"assistant","message":{"content":…}}`.
+    let (role, tool_part, tool_input) = if record["type"] == "message" {
+        (record["message"]["role"].as_str(), "toolCall", "arguments")
     } else {
-        &bytes
+        (record["type"].as_str(), "tool_use", "input")
     };
-    Some((String::from_utf8_lossy(slice).into_owned(), start == 0))
+    let role = match role {
+        Some("user") => "u",
+        Some("assistant") => "a",
+        _ => return,
+    };
+    match &record["message"]["content"] {
+        Value::String(text) if !noise(text) => emit(0, role, clip(text)),
+        Value::Array(parts) => {
+            for (i, part) in parts.iter().enumerate() {
+                match part["type"].as_str() {
+                    Some("text") => {
+                        if let Some(text) = part["text"].as_str().filter(|t| !noise(t)) {
+                            emit(i as u32, role, clip(text));
+                        }
+                    }
+                    Some(kind) if kind == tool_part => emit(
+                        i as u32,
+                        "t",
+                        tool_line(part["name"].as_str().unwrap_or("tool"), &part[tool_input]),
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
-/// The latest messages of a transcript: a full window when the file has one.
-fn recent(path: &str) -> Vec<(&'static str, String)> {
-    let mut tail = TAIL;
-    loop {
-        let Some((records, whole)) = read_tail(path, tail) else {
-            return Vec::new();
-        };
-        let messages = parse(&records);
-        if messages.len() >= MAX_MESSAGES || whole || tail >= MAX_TAIL {
-            return messages;
+/// The lines of whole JSONL records. `base` is the file offset of `records[0]`;
+/// a line at or after `stop` (offset, part) is left out. A row that is not a
+/// record (one still being written, the cut head of a huge one) says nothing.
+fn file_lines(records: &[u8], base: u64, stop: Option<(u64, u32)>) -> Vec<Line> {
+    let mut out = Vec::new();
+    let mut offset = base;
+    for row in records.split(|b| *b == b'\n') {
+        let at = offset;
+        offset += row.len() as u64 + 1;
+        if row.len() < 2 {
+            continue;
         }
-        tail = (tail * 4).min(MAX_TAIL);
+        let Ok(record) = serde_json::from_slice::<Value>(row) else {
+            continue;
+        };
+        record_lines(&record, &mut |part, role, text| {
+            if stop.is_none_or(|stop| (at, part) < stop) {
+                out.push(Line { role, text, at: format!("{at}.{part}") });
+            }
+        });
+    }
+    out
+}
+
+/// Turns transcript records (Claude Code, Codex rollout, Oh My Pi, Muse Code)
+/// into `(role, text)` pairs: the last [`MAX_MESSAGES`] of them.
+pub fn parse(records: &str) -> Vec<(&'static str, String)> {
+    let all = group("", file_lines(records.as_bytes(), 0, None).into_iter());
+    let skip = all.len().saturating_sub(MAX_MESSAGES);
+    all.into_iter().skip(skip).map(|m| (m.role, m.text)).collect()
+}
+
+/// A JSONL transcript read backwards by byte windows that end on a record
+/// boundary: a record is never cut and every byte is read once (a window that
+/// holds no whole record is read again, larger). The cost of a page does not
+/// depend on the size of the file, only on what the page holds; one request
+/// never reads more than [`MAX_TAIL`].
+struct FileBack {
+    file: File,
+    /// Everything from here on was read (or is after the cursor). A record starts here.
+    end: u64,
+    window: u64,
+    spent: u64,
+    stop: Option<(u64, u32)>,
+}
+
+impl FileBack {
+    fn tail(path: &str) -> Option<FileBack> {
+        let file = File::open(path).ok()?;
+        let end = file.metadata().ok()?.len();
+        Some(FileBack { file, end, window: TAIL, spent: 0, stop: None })
+    }
+
+    /// What is strictly before the line `offset.part`. `None` when the file has no such place.
+    fn before(path: &str, offset: u64, part: u32) -> Option<FileBack> {
+        let mut file = File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        if offset > len {
+            return None;
+        }
+        let mut spent = 0;
+        // The earlier parts of the cursor's own record are before it: read it whole.
+        let end = if part == 0 {
+            offset
+        } else {
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            let mut end = offset;
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buffer).ok()?;
+                spent += n as u64;
+                match buffer[..n].iter().position(|b| *b == b'\n') {
+                    Some(i) => break end + i as u64 + 1,
+                    None if n == 0 || spent >= MAX_TAIL => break end + n as u64,
+                    None => end += n as u64,
+                }
+            }
+        };
+        Some(FileBack { file, end, window: TAIL, spent, stop: Some((offset, part)) })
+    }
+}
+
+impl Backward for FileBack {
+    fn older(&mut self) -> Option<Vec<Line>> {
+        loop {
+            if self.end == 0 || self.spent >= MAX_TAIL {
+                return None;
+            }
+            let start = self.end.saturating_sub(self.window.min(MAX_TAIL - self.spent));
+            // One byte more: a newline right before `start` says a record starts there.
+            let from = start.saturating_sub(1);
+            let mut bytes = vec![0u8; (self.end - from) as usize];
+            if self.file.seek(SeekFrom::Start(from)).is_err() || self.file.read_exact(&mut bytes).is_err() {
+                // Truncated under us: nothing more to say about it.
+                self.end = 0;
+                return None;
+            }
+            self.spent += bytes.len() as u64;
+            let first = match start {
+                0 => 0,
+                _ => bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1),
+            };
+            if first >= bytes.len() {
+                // One record longer than the whole window: read it again, larger; past
+                // the budget it is left behind (the chat never drew a record that big).
+                if self.spent >= MAX_TAIL {
+                    self.end = start;
+                    return None;
+                }
+                self.window = self.window.saturating_mul(4);
+                continue;
+            }
+            let base = from + first as u64;
+            let lines = file_lines(&bytes[first..], base, self.stop);
+            self.end = base;
+            self.window = self.window.saturating_mul(4);
+            return Some(lines);
+        }
+    }
+
+    fn at_start(&self) -> bool {
+        self.end == 0
+    }
+
+    fn resume(&self) -> String {
+        format!("{}.0", self.end)
+    }
+}
+
+/// How much of the start of a transcript says where it came from.
+const HEAD_SCAN: u64 = 256 * 1024;
+/// How many earlier transcripts one request follows.
+const CHAIN_MAX: usize = 8;
+const CHAIN_CACHE_CAP: usize = 128;
+
+type ChainCache = Mutex<HashMap<String, (u64, Option<String>)>>;
+fn chain_cache() -> &'static ChainCache {
+    static CACHE: OnceLock<ChainCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 120
+        && !name.starts_with('.')
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+}
+
+/// The transcript this one continues, when the transcript itself says so in
+/// its first [`HEAD_SCAN`] bytes:
+/// * Claude Code's `derived-from` record after `/clear` names the session it
+///   cleared; its transcript is the file of that name in the same folder;
+/// * a session reopened by a handoff starts with «Lee el handoff en
+///   `<hooks>/session-handoffs/<id>.md`…» (`context_guard::fresh_reopen_command`),
+///   and `<id>.meta.json` beside it names the transcript that was closed.
+///
+/// Nothing is guessed from names or dates: without one of these two links the
+/// conversation starts here. The head of a file never changes, so the answer
+/// is kept (bounded) while the scanned length is the same.
+fn previous(home: &Path, path: &str) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let scanned = file.metadata().ok()?.len().min(HEAD_SCAN);
+    if let Ok(cache) = chain_cache().lock()
+        && let Some((at, found)) = cache.get(path)
+        && *at == scanned
+    {
+        return found.clone().filter(|p| Path::new(p).is_file());
+    }
+    let mut head = Vec::new();
+    (&mut file).take(HEAD_SCAN).read_to_end(&mut head).ok()?;
+    let found = previous_in(home, Path::new(path), &head);
+    if let Ok(mut cache) = chain_cache().lock() {
+        if cache.len() >= CHAIN_CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(path.to_owned(), (scanned, found.clone()));
+    }
+    found
+}
+
+fn previous_in(home: &Path, path: &Path, head: &[u8]) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let folder = path.parent()?;
+    let mut first_prompt = true;
+    // The last row may be cut by the scan: it is not a record and says nothing.
+    for row in head.split(|b| *b == b'\n') {
+        let Ok(record) = serde_json::from_slice::<Value>(row) else {
+            continue;
+        };
+        if record["type"] == "derived-from" && record["sessionId"] == stem {
+            // The list is in the order things happened: the last `/clear` is the one before this file.
+            for from in record["sessions"].as_array().into_iter().flatten().rev() {
+                let Some(id) = from["id"].as_str() else { continue };
+                if from["via"] != "clear" || from["type"] != "claude_code_session" || id == stem || !safe_name(id) {
+                    continue;
+                }
+                let before = folder.join(format!("{id}.jsonl"));
+                if plain_file(&before) {
+                    return before.to_str().map(str::to_owned);
+                }
+            }
+            continue;
+        }
+        // Only the prompt the session opened with: the same words typed later are a request, not a link.
+        if first_prompt {
+            let mut prompt = None;
+            record_lines(&record, &mut |_, role, text| {
+                if role == "u" && prompt.is_none() {
+                    prompt = Some(text);
+                }
+            });
+            if let Some(prompt) = prompt {
+                first_prompt = false;
+                if let Some(before) = handoff_source(home, &prompt).filter(|p| Path::new(p) != path) {
+                    return Some(before);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The transcript a handoff closed, from the prompt that reopened the session.
+fn handoff_source(home: &Path, prompt: &str) -> Option<String> {
+    let rest = prompt.strip_prefix("Lee el handoff en ")?;
+    let note = Path::new(&rest[..rest.find(".md")? + 3]);
+    let folder = home.join(".claude/hooks/session-handoffs");
+    let id = note.file_stem()?.to_str()?;
+    if note.parent()? != folder || !safe_name(id) {
+        return None;
+    }
+    let meta = folder.join(format!("{id}.meta.json"));
+    if std::fs::metadata(&meta).ok()?.len() > 64 * 1024 {
+        return None;
+    }
+    let meta: Value = serde_json::from_slice(&std::fs::read(&meta).ok()?).ok()?;
+    // Only what `record_lines` reads; the other agents keep their chat elsewhere.
+    if !matches!(meta["harness"].as_str(), Some("claude" | "codex" | "omp" | "muse")) {
+        return None;
+    }
+    let before = meta["transcriptPath"].as_str()?;
+    (before.ends_with(".jsonl") && Path::new(before).is_absolute() && plain_file(Path::new(before)))
+        .then(|| before.to_owned())
+}
+
+/// A regular file that is not a symlink: the earlier transcript of a chain is
+/// named by data on disk, and a link there must not lead the reader elsewhere.
+fn plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+/// The live window of a transcript: its latest `limit` messages.
+fn file_window(home: &Path, path: &str, limit: usize) -> Page {
+    let (Some(key), Some(mut back)) = (file_key(path), FileBack::tail(path)) else {
+        return Page::default();
+    };
+    let mut page = collect(&key, limit, &mut back);
+    if !page.more && previous(home, path).is_some() {
+        page.more = true;
+        page.cursor.get_or_insert_with(|| format!("{key}:0.0"));
+    }
+    page
+}
+
+/// Up to `limit` messages strictly before `before`, in the transcript of the
+/// pane or in one it continues (the cursor says which by its key). At the start
+/// of a file the page ends there; the next one goes on in the transcript before
+/// it. `None`: the cursor is not of this conversation.
+fn file_before(home: &Path, path: &str, before: &str, limit: usize) -> Option<Page> {
+    let (key, offset, part) = cursor(before)?;
+    let (offset, part) = (offset.parse::<u64>().ok()?, part.parse::<u32>().ok()?);
+    let mut path = path.to_owned();
+    let mut hops = 0;
+    while file_key(&path).as_deref() != Some(key) {
+        hops += 1;
+        if hops > CHAIN_MAX {
+            return None;
+        }
+        path = previous(home, &path)?;
+    }
+    let mut back = FileBack::before(&path, offset, part)?;
+    loop {
+        let mut page = collect(&file_key(&path)?, limit, &mut back);
+        if page.more {
+            return Some(page);
+        }
+        let Some(earlier) = previous(home, &path) else {
+            return Some(page);
+        };
+        hops += 1;
+        if !page.messages.is_empty() || hops > CHAIN_MAX {
+            page.more = hops <= CHAIN_MAX;
+            return Some(page);
+        }
+        // This file gave nothing more: the page is the end of the one before it.
+        let Some(tail) = FileBack::tail(&earlier) else {
+            return Some(page);
+        };
+        back = tail;
+        path = earlier;
     }
 }
 
@@ -431,6 +810,19 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         return error(StatusCode::BAD_REQUEST, "Invalid session");
     }
     let since = body.get("since").and_then(Value::as_str).unwrap_or("").to_owned();
+    // A page of what is above a message: read-only, and nothing of the live state.
+    let before = match body.get("before") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.is_empty() => None,
+        Some(Value::String(text)) if cursor(text).is_some() => Some(text.clone()),
+        Some(_) => return error(StatusCode::BAD_REQUEST, "Invalid cursor"),
+    };
+    let limit = match body.get("limit") {
+        None | Some(Value::Null) => MAX_MESSAGES,
+        Some(n) => n.as_u64().map_or(MAX_MESSAGES, |n| n.clamp(1, MAX_LIMIT as u64) as usize),
+    };
+    let html = before.is_none() && body.get("html") != Some(&Value::Bool(false));
+    let paging = before.is_some();
     // The pane the phone chose among a split; empty or gone falls back to the old order.
     let wanted = body.get("pane").and_then(Value::as_str).unwrap_or("").to_owned();
     let Ok(_permit) = gate().try_acquire_owned() else {
@@ -520,6 +912,10 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                 break;
             }
         }
+        if before.is_some() && found.is_none() {
+            // Nothing to page: no agent here, or one that has not written yet.
+            return json!({"ok":true,"messages":[],"hasMore":false,"oldestCursor":null});
+        }
         if found.is_none()
             && let Some((pane, agent)) = fresh
         {
@@ -528,13 +924,36 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             if since == FRESH {
                 return json!({"ok":true,"unchanged":true,"token":FRESH,"pane":pane,"age":null});
             }
-            return json!({"ok":true,"agent":agent,"pane":pane,"token":FRESH,"age":null,"messages":[]});
+            return json!({"ok":true,"agent":agent,"pane":pane,"token":FRESH,"age":null,"messages":[],"hasMore":false,"oldestCursor":null});
         }
         let Some((pane, path, agent)) = found else {
             let pane = (panes.len() == 1).then(|| panes[0].1.clone());
             return json!({"ok":true,"agent":null,"pane":pane,"messages":[]});
         };
         let source = Source::from_key(&path);
+        let rows = |page: Page| -> (Vec<Value>, bool, Option<String>) {
+            let messages = page
+                .messages
+                .into_iter()
+                .map(|m| match html {
+                    true => json!({"r":m.role,"h":bubble(m.role, &m.text),"t":m.text,"id":m.id}),
+                    false => json!({"r":m.role,"t":m.text,"id":m.id}),
+                })
+                .collect();
+            (messages, page.more, page.cursor)
+        };
+        if let Some(before) = &before {
+            let page = match &source {
+                Source::File(path) => file_before(&home, path, before, limit),
+                Source::OpenCode { db, session } => chat_sources::opencode_page(db, session, Some(before), limit),
+                Source::Agy(db) => chat_sources::agy_page(db, Some(before), limit),
+            };
+            let Some(page) = page else {
+                return json!({"ok":false,"invalidCursor":true});
+            };
+            let (messages, more, oldest) = rows(page);
+            return json!({"ok":true,"agent":agent,"pane":pane,"messages":messages,"hasMore":more,"oldestCursor":oldest});
+        }
         // Seconds since the conversation last moved; clients show «working» while it is fresh.
         let Some((token, age)) = source.stamp() else {
             return json!({"ok":true,"agent":null,"messages":[]});
@@ -542,20 +961,23 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         if token == since {
             return json!({"ok":true,"unchanged":true,"token":token,"pane":pane,"age":age});
         }
-        let turns = match &source {
-            Source::File(path) => recent(path),
-            Source::OpenCode { db, session } => chat_sources::opencode_messages(db, session),
-            Source::Agy(db) => chat_sources::agy_messages(db),
+        let page = match &source {
+            Source::File(path) => file_window(&home, path, limit),
+            Source::OpenCode { db, session } => chat_sources::opencode_page(db, session, None, limit).unwrap_or_default(),
+            Source::Agy(db) => chat_sources::agy_page(db, None, limit).unwrap_or_default(),
         };
-        let messages: Vec<Value> = turns
-            .into_iter()
-            .map(|(r, t)| json!({"r":r,"h":bubble(r, &t),"t":t}))
-            .collect();
-        json!({"ok":true,"agent":agent,"pane":pane,"token":token,"age":age,"messages":messages})
+        let (messages, more, oldest) = rows(page);
+        json!({"ok":true,"agent":agent,"pane":pane,"token":token,"age":age,"messages":messages,"hasMore":more,"oldestCursor":oldest})
     })
     .await
     .map_err(|_| super::Fault::Error(crate::HandlerError::Failure))?;
     let mut result = result;
+    if paging {
+        return match result["invalidCursor"] == true {
+            true => error(StatusCode::BAD_REQUEST, "Invalid cursor"),
+            false => reply(StatusCode::OK, &result),
+        };
+    }
     // What the agent waits on, from its visible screen (read-only, no time formats).
     if let Some(pane) = result["pane"].as_str().filter(|p| p.starts_with('%')).map(str::to_owned)
         && let Ok(screen) = native.options().tmux.run(&["capture-pane", "-p", "-t", &pane]).await
@@ -826,9 +1248,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
         std::fs::write(&path, rows.join("\n") + "\n").unwrap();
-        let got = super::recent(path.to_str().unwrap());
+        let got = super::file_window(&dir, path.to_str().unwrap(), super::MAX_MESSAGES);
         std::fs::remove_dir_all(&dir).unwrap();
-        let texts: Vec<&str> = got.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(!got.more, "the whole file is in the window");
+        let got = got.messages;
+        let texts: Vec<&str> = got.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(texts.first(), Some(&"pregunta 0"), "{texts:?}");
         assert_eq!(texts.last(), Some(&"captura 3"), "{texts:?}");
         assert_eq!(got.len(), 18, "{texts:?}");
@@ -850,5 +1274,302 @@ mod tests {
                 ("a", "Hecho".into()),
             ]
         );
+    }
+    // ---- Paging ---------------------------------------------------------
+
+    use super::{Backward, Line, Message, Page, collect, cursor, file_before, file_key, file_window, group};
+    use std::path::{Path, PathBuf};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("comandos-chat-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `turns` turns: a prompt, an answer with a tool call in the same record,
+    /// two more tool calls (one group with the first) and their results.
+    fn conversation(from: usize, turns: usize) -> String {
+        let mut rows = String::new();
+        for n in from..from + turns {
+            rows += &format!("{{\"type\":\"user\",\"message\":{{\"content\":\"pregunta {n} ñ\"}}}}\n");
+            rows += &format!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"respuesta {n} — é\"}},{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"paso {n}.1\"}}}}]}}}}\n");
+            rows += "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}\n";
+            rows += &format!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{{\"file_path\":\"/a{n}.rs\"}}}}]}}}}\n");
+        }
+        rows
+    }
+
+    /// The whole conversation as the chat names it, read in one go.
+    fn whole(path: &str) -> Vec<Message> {
+        let bytes = std::fs::read(path).unwrap();
+        group(&file_key(path).unwrap(), super::file_lines(&bytes, 0, None).into_iter())
+    }
+
+    /// The live window and every page above it, joined oldest first.
+    fn all_pages(home: &Path, path: &str, limit: usize) -> Vec<Message> {
+        let window = file_window(home, path, limit);
+        assert!(window.messages.len() <= limit);
+        let mut pages = vec![window.messages];
+        let (mut more, mut at) = (window.more, window.cursor);
+        let mut guard = 0;
+        while more {
+            guard += 1;
+            assert!(guard < 10_000, "paging never ends");
+            let before = at.clone().expect("a cursor while there is more");
+            let page = file_before(home, path, &before, limit).expect("a cursor the server gave");
+            assert!(page.messages.len() <= limit);
+            assert!(page.more || page.cursor != Some(before.clone()) || page.messages.is_empty());
+            (more, at) = (page.more, page.cursor);
+            pages.push(page.messages);
+        }
+        pages.into_iter().rev().flatten().collect()
+    }
+
+    #[test]
+    fn pages_join_into_the_whole_conversation_without_holes_or_repeats() {
+        let dir = scratch("pages");
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, conversation(0, 120)).unwrap();
+        let path = path.to_str().unwrap();
+        let all = whole(path);
+        assert_eq!(all.len(), 360, "a prompt, an answer and one tool group per turn");
+        assert_eq!(all[2].text, "Bash · paso 0.1\nRead · /a0.rs");
+        for limit in [1, 7, 80, 200] {
+            assert_eq!(all_pages(&dir, path, limit), all, "limit {limit}");
+        }
+        // The window is the end of it, and says there is more above.
+        let window = file_window(&dir, path, 80);
+        assert_eq!(window.messages[..], all[280..]);
+        assert!(window.more);
+        assert_eq!(window.cursor.as_deref(), Some(all[280].id.as_str()));
+        // The first page of all says nothing is above it.
+        let first = file_before(&dir, path, &all[5].id, 80).unwrap();
+        assert_eq!(first.messages[..], all[..5]);
+        assert!(!first.more);
+        let none = file_before(&dir, path, &all[0].id, 80).unwrap();
+        assert_eq!(none, Page { messages: vec![], more: false, cursor: None });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_message_keeps_its_id_while_the_conversation_grows() {
+        let dir = scratch("ids");
+        let file = dir.join("t.jsonl");
+        std::fs::write(&file, conversation(0, 40)).unwrap();
+        let path = file.to_str().unwrap();
+        let before = file_window(&dir, path, 80);
+        // The agent goes on: the last tool group grows and 10 turns follow.
+        let mut rows = std::fs::read_to_string(path).unwrap();
+        rows += "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"otro\"}}]}}\n";
+        rows += &conversation(40, 10);
+        std::fs::write(&file, rows).unwrap();
+        let after = file_window(&dir, path, 80);
+        let id_of = |page: &Page, text: &str| page.messages.iter().find(|m| m.text == text).map(|m| m.id.clone());
+        for text in ["pregunta 39 ñ", "respuesta 39 — é"] {
+            assert!(id_of(&before, text).is_some());
+            assert_eq!(id_of(&before, text), id_of(&after, text), "{text}");
+        }
+        // The group that grew is the same message with more lines.
+        let grown = after.messages.iter().find(|m| m.text == "Bash · paso 39.1\nRead · /a39.rs\nBash · otro").unwrap();
+        assert_eq!(Some(grown.id.clone()), id_of(&before, "Bash · paso 39.1\nRead · /a39.rs"));
+        // What left the window comes back in the page above it, under the ids it had.
+        let page = file_before(&dir, path, after.cursor.as_deref().unwrap(), 200).unwrap();
+        let old: Vec<&Message> = before.messages.iter().filter(|m| !after.messages.iter().any(|n| n.id == m.id)).collect();
+        assert!(!old.is_empty());
+        for m in old {
+            assert!(page.messages.contains(m), "{m:?}");
+        }
+        assert_eq!(all_pages(&dir, path, 80), whole(path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_record_longer_than_the_read_window_is_crossed() {
+        let dir = scratch("big");
+        let path = dir.join("t.jsonl");
+        // Two megabytes in one record (a screenshot), more than a whole first
+        // window, in the middle of a group of tool calls.
+        let shot = "A".repeat(2 * 1024 * 1024);
+        let head = conversation(0, 3)
+            + &format!("{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":[{{\"type\":\"image\",\"data\":\"{shot}\"}}]}}]}}}}\n");
+        let after_shot = head.len();
+        let rows = head
+            + "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"tras captura\"}}]}}\n"
+            + &conversation(3, 3);
+        std::fs::write(&path, rows).unwrap();
+        let path = path.to_str().unwrap();
+        let all = whole(path);
+        assert_eq!(all.len(), 18);
+        assert_eq!(all[8].text, "Bash · paso 2.1\nRead · /a2.rs\nBash · tras captura", "one group around the screenshot");
+        assert_eq!(all_pages(&dir, path, 4), all);
+        // A page above the prompt that follows reads past the big record to give the group whole.
+        let page = file_before(&dir, path, &all[9].id, 4).unwrap();
+        assert_eq!(page.messages[..], all[5..9]);
+        assert!(page.more);
+        // A window that ends right after the big record holds no whole record: it is read again, larger.
+        let key = file_key(path).unwrap();
+        let page = file_before(&dir, path, &format!("{key}:{after_shot}.0"), 2).unwrap();
+        assert_eq!(page.messages[0], all[7]);
+        assert_eq!(page.messages[1].id, all[8].id);
+        assert_eq!(page.messages[1].text, "Bash · paso 2.1\nRead · /a2.rs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cursor_that_is_not_of_this_conversation_is_refused() {
+        let dir = scratch("cursor");
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, conversation(0, 3)).unwrap();
+        let path = path.to_str().unwrap();
+        let key = file_key(path).unwrap();
+        for bad in ["", "x", "../../etc/passwd", "/tmp/a.jsonl:0.0", &format!("{key}:abc.0"), &format!("{key}:1"), &format!("{key}:0.0 ")] {
+            assert!(cursor(bad).is_none(), "{bad}");
+            assert!(file_before(&dir, path, bad, 80).is_none(), "{bad}");
+        }
+        // Well written, and of another file or past the end of this one.
+        assert!(file_before(&dir, path, "0123456789ab:0.0", 80).is_none());
+        assert!(file_before(&dir, path, &format!("{key}:999999999.0"), 80).is_none());
+        // A place that is no record start reads what is whole before it.
+        let page = file_before(&dir, path, &format!("{key}:20.0"), 80).unwrap();
+        assert!(page.messages.is_empty() && !page.more);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    struct Fake {
+        chunks: Vec<Vec<(&'static str, u32)>>,
+        start: bool,
+    }
+    impl Backward for Fake {
+        fn older(&mut self) -> Option<Vec<Line>> {
+            let chunk = self.chunks.pop()?;
+            Some(chunk.into_iter().map(|(role, at)| Line { role, text: format!("{role}{at}"), at: format!("{at}.0") }).collect())
+        }
+        fn at_start(&self) -> bool {
+            self.start && self.chunks.is_empty()
+        }
+        fn resume(&self) -> String {
+            "7.0".into()
+        }
+    }
+
+    #[test]
+    fn a_tool_group_cut_by_the_read_budget_is_not_given_in_part() {
+        // The budget ran out inside a group of tool lines: its first lines were not read.
+        let mut cut = Fake { chunks: vec![vec![("t", 10), ("t", 11), ("a", 12), ("t", 13)]], start: false };
+        let page = collect("k", 80, &mut cut);
+        assert_eq!(page.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["k:12.0", "k:13.0"]);
+        assert!(page.more);
+        assert_eq!(page.cursor.as_deref(), Some("k:12.0"));
+        // The same lines with the start of the conversation read: the group is whole.
+        let mut whole = Fake { chunks: vec![vec![("t", 10), ("t", 11), ("a", 12), ("t", 13)]], start: true };
+        let page = collect("k", 80, &mut whole);
+        assert_eq!(page.messages[0], Message { role: "t", text: "t10\nt11".into(), id: "k:10.0".into() });
+        assert!(!page.more);
+        // Enough messages read: nothing older is asked for, and the cut is on a whole message.
+        let mut enough = Fake { chunks: vec![vec![("u", 1)], vec![("t", 2), ("a", 3), ("t", 4), ("t", 5), ("u", 6)]], start: true };
+        let page = collect("k", 3, &mut enough);
+        assert_eq!(page.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["k:3.0", "k:4.0", "k:6.0"]);
+        assert!(page.more);
+        assert_eq!(enough.chunks.len(), 1, "the older chunk was never read");
+        // Nothing but noise in a spent budget: an empty page that still moves the cursor.
+        let mut noise = Fake { chunks: vec![vec![]], start: false };
+        let page = collect("k", 80, &mut noise);
+        assert_eq!(page, Page { messages: vec![], more: true, cursor: Some("k:7.0".into()) });
+    }
+
+    #[test]
+    fn a_cleared_or_handed_off_session_goes_on_in_the_transcript_before_it() {
+        let home = scratch("chain");
+        let project = home.join(".claude/projects/-p");
+        let notes = home.join(".claude/hooks/session-handoffs");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&notes).unwrap();
+        // first → (handoff) → second → (/clear) → third, the live one.
+        let first = project.join("first.jsonl");
+        std::fs::write(&first, conversation(0, 4)).unwrap();
+        let note = notes.join("term-r1-p3-1700000000000-aabbccdd.md");
+        std::fs::write(&note, "# handoff").unwrap();
+        std::fs::write(
+            note.with_extension("meta.json"),
+            serde_json::json!({"version":1,"harness":"claude","session":"term-r1","pane":"%3","transcriptPath":first}).to_string(),
+        )
+        .unwrap();
+        let second = project.join("second.jsonl");
+        let opened = format!("Lee el handoff en {} y continúa la tarea desde ahí (sesión limpia 0k).", note.display());
+        std::fs::write(
+            &second,
+            serde_json::json!({"type":"user","message":{"content":opened}}).to_string() + "\n" + &conversation(4, 2),
+        )
+        .unwrap();
+        let third = project.join("third.jsonl");
+        std::fs::write(
+            &third,
+            "{\"type\":\"mode\"}\n{\"type\":\"derived-from\",\"v\":1,\"sessionId\":\"third\",\"sessions\":[{\"type\":\"claude_code_session\",\"id\":\"second\",\"via\":\"clear\"},{\"type\":\"claude_code_session\",\"id\":\"third\",\"via\":\"compact\"}]}\n".to_owned()
+                + &conversation(6, 2),
+        )
+        .unwrap();
+        let (first, second, third) = (first.to_str().unwrap(), second.to_str().unwrap(), third.to_str().unwrap());
+        assert_eq!(super::previous(&home, third).as_deref(), Some(second));
+        assert_eq!(super::previous(&home, second).as_deref(), Some(first));
+        assert_eq!(super::previous(&home, first), None);
+
+        // The whole live file fits the window, and there is more: the files before it.
+        let window = file_window(&home, third, 80);
+        assert_eq!(window.messages, whole(third));
+        assert!(window.more);
+        let joined = all_pages(&home, third, 5);
+        let expected: Vec<Message> = [first, second, third].iter().flat_map(|p| whole(p)).collect();
+        assert_eq!(joined, expected);
+        // A cursor of an earlier file is found from the live one; a page never mixes files.
+        let page = file_before(&home, third, &whole(second)[2].id, 80).unwrap();
+        assert_eq!(page.messages[..], whole(second)[..2]);
+        assert!(page.more, "the first transcript is still above");
+
+        // The same words later in a session, or a note outside the handoff folder, link nothing.
+        let typed = project.join("typed.jsonl");
+        std::fs::write(
+            &typed,
+            conversation(0, 1) + &serde_json::json!({"type":"user","message":{"content":opened}}).to_string() + "\n",
+        )
+        .unwrap();
+        assert_eq!(super::previous(&home, typed.to_str().unwrap()), None);
+        let stray = home.join("x.md");
+        std::fs::write(stray.with_extension("meta.json"), serde_json::json!({"harness":"claude","transcriptPath":first}).to_string()).unwrap();
+        let forged = project.join("forged.jsonl");
+        std::fs::write(
+            &forged,
+            serde_json::json!({"type":"user","message":{"content":format!("Lee el handoff en {} y continúa", stray.display())}}).to_string() + "\n",
+        )
+        .unwrap();
+        assert_eq!(super::previous(&home, forged.to_str().unwrap()), None);
+        assert!(!file_window(&home, forged.to_str().unwrap(), 80).more);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+    /// Read-only timing on a real transcript, nothing of its text printed:
+    /// `COMANDOS_REAL_TRANSCRIPT=<file.jsonl> cargo test -- --ignored real_transcript_pages --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_transcript_pages() {
+        let Ok(path) = std::env::var("COMANDOS_REAL_TRANSCRIPT") else { return };
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let at = std::time::Instant::now();
+        let window = file_window(&home, &path, 80);
+        println!("{size} bytes · window: {} messages, more {}, {} ms", window.messages.len(), window.more, at.elapsed().as_millis());
+        let (mut more, mut cursor, mut seen) = (window.more, window.cursor, window.messages.len());
+        let mut ids: std::collections::HashSet<String> = window.messages.into_iter().map(|m| m.id).collect();
+        for n in 1..=6 {
+            if !more {
+                break;
+            }
+            let at = std::time::Instant::now();
+            let page = file_before(&home, &path, cursor.as_deref().unwrap(), 80).expect("its own cursor");
+            println!("page {n}: {} messages, more {}, {} ms", page.messages.len(), page.more, at.elapsed().as_millis());
+            seen += page.messages.len();
+            (more, cursor) = (page.more, page.cursor);
+            ids.extend(page.messages.into_iter().map(|m| m.id));
+        }
+        assert_eq!(ids.len(), seen, "no message twice");
     }
 }

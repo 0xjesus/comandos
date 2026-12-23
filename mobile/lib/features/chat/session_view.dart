@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
+import 'package:flutter/rendering.dart'
+    show RenderSliverMultiBoxAdaptor, ScrollDirection, SelectedContent, SliverMultiBoxAdaptorParentData;
 import 'package:flutter/services.dart';
 
 import '../../app_navigator.dart';
@@ -42,6 +43,7 @@ import 'queue_bar.dart';
 import 'pinned_scroll.dart';
 import 'term_keys.dart';
 import 'terminal_tools.dart';
+import 'transcript_merge.dart';
 
 /// Where the collapsed view starts (`chat_view.rs` `cut`): the last agent
 /// answer (and what followed it), or the last prompt while no answer exists.
@@ -53,9 +55,61 @@ int foldIndex(List<ChatMessage> messages) {
 }
 
 /// «Ver 9 mensajes anteriores» / «Ver 1 mensaje anterior» / «Ocultar mensajes anteriores».
-String moreLabel(int folded, {required bool expanded}) {
+/// [more]: older ones can still be loaded, so no count is the whole of them.
+String moreLabel(int folded, {required bool expanded, bool more = false}) {
   if (expanded) return 'Ocultar mensajes anteriores';
+  if (more) return 'Ver mensajes anteriores';
   return folded == 1 ? 'Ver 1 mensaje anterior' : 'Ver $folded mensajes anteriores';
+}
+
+/// How the feed was last laid out: which message sat in which sliver slot.
+/// Read when the list changes, to find on screen a message of the old list.
+class _FeedShape {
+  _FeedShape({
+    required this.msgs,
+    required this.index,
+    required this.from,
+    required this.anchor,
+    required this.lead,
+    required this.gapSlot,
+    required this.padTop,
+    required this.padBottom,
+  });
+
+  final List<ChatMessage> msgs;
+  final Map<ChatMessage, int> index;
+
+  /// First message drawn, and the one the lower sliver starts with.
+  final int from;
+  final int anchor;
+
+  /// Slots of the lower sliver before its first message (the «Ver N» pill).
+  final int lead;
+
+  /// Messages of the lower sliver before the «missing messages» row; -1 without one.
+  final int gapSlot;
+
+  /// Top and bottom padding of the lower sliver.
+  final double padTop;
+  final double padBottom;
+
+  int get below => msgs.length - anchor;
+
+  int lowerSlot(int i) {
+    final int j = i - anchor;
+    return lead + j + (gapSlot >= 0 && j >= gapSlot ? 1 : 0);
+  }
+
+  /// The message at a lower slot; null for the pill, the row and the tail.
+  ChatMessage? atLowerSlot(int slot) {
+    int j = slot - lead;
+    if (j < 0) return null;
+    if (gapSlot >= 0) {
+      if (j == gapSlot) return null;
+      if (j > gapSlot) j--;
+    }
+    return j < below ? msgs[anchor + j] : null;
+  }
 }
 
 /// A finger that moved mostly sideways and far enough changes session:
@@ -173,12 +227,16 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   final Outbox _outbox = sl.get<Outbox>();
   final DraftStore _drafts = sl.get<DraftStore>();
   final AppVisibility _appVisible = sl.get<AppVisibility>();
+  bool _inView = true;
+  bool _ownsVisibleChat = false;
 
   late final ChatController _chat = ChatController(
     session: session,
     pane: savedPanes[session],
     connection: _connection,
     outbox: _outbox,
+    maxRetained: w.desktopPalette != null ? ChatHistory.maxRetainedDesktop : ChatHistory.maxRetainedMobile,
+    maxOlderChars: w.desktopPalette != null ? ChatHistory.maxOlderCharsDesktop : ChatHistory.maxOlderCharsMobile,
   );
   late final PaneTracker _panes = PaneTracker(session: session, connection: _connection);
   late final PaneExtensions _ext = PaneExtensions(_connection);
@@ -186,12 +244,41 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   late final TextEditingController _text = TextEditingController(text: _drafts.get(session));
   final FocusNode _focus = FocusNode(debugLabel: 'cv-compose');
   late final PinnedScrollController _scroll =
-      PinnedScrollController(shouldPin: () => _stick && _edits.editing == null);
+      PinnedScrollController(shouldPin: () => _stick && _edits.editing == null, trailingExtent: _afterCentre);
   final BubbleEdits _edits = BubbleEdits();
 
   /// One widget instance per message object: an unchanged message returns
   /// the identical widget, so Flutter skips rebuilding it on every poll.
   final Expando<Widget> _views = Expando<Widget>('cv-views');
+
+  // The feed is two lazy slivers around the viewport's centre: the messages
+  // from [_anchor] on grow down, the ones before it grow up. Older messages
+  // added above never move what is on screen, whatever their height, and no
+  // message is built until it is near the screen.
+  static const Key _centerKey = ValueKey<String>('cv-center');
+  GlobalKey _upperKey = GlobalKey(debugLabel: 'cv-older');
+  final GlobalKey _lowerKey = GlobalKey(debugLabel: 'cv-latest');
+
+  /// The centre the upper sliver was last built around.
+  ChatMessage? _centred;
+
+  /// The first message of the lower sliver: where the feed's offset 0 is.
+  ChatMessage? _anchor;
+  _FeedShape? _shape;
+  List<ChatMessage>? _indexed;
+  Map<ChatMessage, int> _index = Map<ChatMessage, int>.identity();
+  int _olderAskedMs = 0;
+
+  /// Closer than this to the top of what is loaded, the page above is asked for.
+  static const double _olderNear = 600;
+
+  /// At most one automatic page per this long, however the reader scrolls.
+  static const int _olderEveryMs = 700;
+
+  /// Messages between the centre and the first one laid out below it before
+  /// the centre moves next to the reader (a change of the list then walks
+  /// that many messages at most, not hundreds).
+  static const int _recentreAfter = 30;
 
   bool _covered = false;
   bool _stick = true;
@@ -246,28 +333,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     panePicks.addListener(_onPanePick);
     _outboxCount = _outboxHere();
     _scroll.addListener(_onScroll);
-    markdownLinkTap = (String url) {
-      if (isDesktopPlatform && mounted) {
-        unawaited(_showRenderedLinkMenu(target: url, isFile: false));
-        return;
-      }
-      unawaited(
-        NativeChannel.instance.openUrl(url).then((bool opened) {
-          if (!opened) {
-            unawaited(Clipboard.setData(ClipboardData(text: url)));
-            if (mounted) _say('Enlace copiado: $url');
-          }
-        }),
-      );
-    };
-    markdownFileTap = (String pathTarget) {
-      if (isDesktopPlatform && mounted) {
-        unawaited(_showRenderedLinkMenu(target: pathTarget, isFile: true));
-        return;
-      }
-      unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
-      if (mounted) _say('Ruta copiada: $pathTarget');
-    };
+    _claimLinkTaps();
     _syncVisible();
     unawaited(StylePrefs.instance.load());
   }
@@ -381,6 +447,20 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     super.didChangeDependencies();
     final ModalRoute<void>? route = ModalRoute.of(context);
     if (route != null) AppNavigator.routes.subscribe(this, route);
+    // The desktop shell keeps recent chats mounted but hidden, with tickers
+    // off: hidden, this chat stops polling like a covered route does.
+    final bool inView = TickerMode.of(context);
+    if (inView != _inView) {
+      _inView = inView;
+      if (inView) _claimLinkTaps();
+      _syncVisible();
+      if (inView && w.desktopPalette != null) {
+        // Back on screen on desktop: typing goes to the composer again.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _inView && !w.terminal) _focus.requestFocus();
+        });
+      }
+    }
   }
 
   @override
@@ -438,15 +518,48 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     unawaited(StylePrefs.instance.load());
   }
 
+  /// Links and file paths in rendered messages report to two app-wide hooks.
+  /// With several chats mounted (the desktop keeps recent ones alive) they
+  /// must belong to the one on screen, so each chat takes them when it is
+  /// created and again whenever it comes back into view.
+  void _claimLinkTaps() {
+    markdownLinkTap = (String url) {
+      if (isDesktopPlatform && mounted) {
+        unawaited(_showRenderedLinkMenu(target: url, isFile: false));
+        return;
+      }
+      unawaited(
+        NativeChannel.instance.openUrl(url).then((bool opened) {
+          if (!opened) {
+            unawaited(Clipboard.setData(ClipboardData(text: url)));
+            if (mounted) _say('Enlace copiado: $url');
+          }
+        }),
+      );
+    };
+    markdownFileTap = (String pathTarget) {
+      if (isDesktopPlatform && mounted) {
+        unawaited(_showRenderedLinkMenu(target: pathTarget, isFile: true));
+        return;
+      }
+      unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
+      if (mounted) _say('Ruta copiada: $pathTarget');
+    };
+  }
+
   /// Polls only while shown: the transcript in chat mode, the pane rows in both.
   void _syncVisible() {
-    final bool visible = _appVisible.value && !_covered;
+    final bool visible = _appVisible.value && !_covered && _inView;
     _chat.setVisible(visible && !w.terminal);
     _panes.setVisible(visible);
     if (visible) {
       AppNavigator.visibleChat.value = session;
-    } else if (AppNavigator.visibleChat.value == session) {
-      AppNavigator.visibleChat.value = null;
+      _ownsVisibleChat = true;
+    } else if (_ownsVisibleChat) {
+      // Only what this chat claimed: a hidden chat must not clear the mark of
+      // the surface that is on screen for the same session.
+      _ownsVisibleChat = false;
+      if (AppNavigator.visibleChat.value == session) AppNavigator.visibleChat.value = null;
     }
   }
 
@@ -633,6 +746,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (p == null || p == _pushedPane) return;
     _pushedPane = p;
     _expanded = false;
+    _anchor = null;
+    _shape = null;
     _stick = true;
     if (_edits.editing case final ChatMessage m) _edits.restore(m);
     _chat.setPane(p);
@@ -721,11 +836,16 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   bool get _atBottom {
     if (!_scroll.hasClients) return true;
     final ScrollPosition p = _scroll.position;
-    if (!p.hasContentDimensions || p.maxScrollExtent <= 0) return true;
-    // Cap the stickiness slop to 25% of maxScrollExtent so feeds with small
-    // overflow (<120 px) can always unpin when the user scrolls up.
-    final double slop = math.min(48.0, math.max(4.0, p.maxScrollExtent * 0.25));
-    return p.pixels >= p.maxScrollExtent - slop;
+    if (!p.hasContentDimensions) return true;
+    // The feed scrolls from `minScrollExtent`, below 0 while older messages
+    // sit above the centre.
+    final double end = _scroll.bottom;
+    final double reach = end - p.minScrollExtent;
+    if (reach <= 0) return true;
+    // Cap the stickiness slop to 25% of what can be scrolled so feeds with
+    // small overflow (<120 px) can always unpin when the user scrolls up.
+    final double slop = math.min(48.0, math.max(4.0, reach * 0.25));
+    return p.pixels >= end - slop;
   }
 
   void _onScroll() {
@@ -733,16 +853,153 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final ScrollPosition p = _scroll.position;
     if (p.userScrollDirection == ScrollDirection.forward) {
       _stick = false;
-      return;
+    } else {
+      _stick = _atBottom;
     }
-    _stick = _atBottom;
+    if (!_expanded || !p.hasContentDimensions) return;
+    final double above = p.pixels - p.minScrollExtent;
+    // Which end gives way when the kept messages go over their bound.
+    _chat.readingOlder = !_stick && above < p.maxScrollExtent - p.pixels;
+    // Near the top of what is loaded and not going down: the page above, at
+    // most one on its way and one per `_olderEveryMs`.
+    if (above > _olderNear || p.userScrollDirection == ScrollDirection.reverse) return;
+    if (!_chat.hasOlder || _chat.loadingOlder || _chat.olderError != null) return;
+    // Frame time: scrolling only happens in frames, and no clock is read per scroll event.
+    final int now = WidgetsBinding.instance.currentSystemFrameTimeStamp.inMilliseconds;
+    if (_olderAskedMs != 0 && now - _olderAskedMs < _olderEveryMs) return;
+    _olderAskedMs = now;
+    _loadOlder();
+  }
+
+  void _loadOlder() => unawaited(_chat.loadOlder());
+
+  void _backToLatest() {
+    _edits.finishOpen();
+    _anchor = null;
+    _shape = null;
+    _stick = true;
+    _chat.backToLatest();
+    _jumpToBottomSoon();
   }
 
   void _onListChanged() {
     final int v = _chat.listVersion.value;
     if (v == _seenVersion) return;
     _seenVersion = v;
+    _settleAnchor();
     if (_stick && _edits.editing == null) _jumpToBottomSoon();
+  }
+
+  // ---- Feed geometry: the centre follows the reader -------------------------
+
+  int _indexIn(List<ChatMessage> msgs, ChatMessage m) {
+    if (!identical(_indexed, msgs)) {
+      _indexed = msgs;
+      _index = Map<ChatMessage, int>.identity();
+      for (int i = 0; i < msgs.length; i++) {
+        _index[msgs[i]] = i;
+      }
+    }
+    final int? i = _index[m];
+    if (i != null) return i;
+    // The same message with new content (a tool group that grew) is another object.
+    return m.id.isEmpty ? -1 : msgs.indexWhere((ChatMessage x) => x.id == m.id);
+  }
+
+  /// Length of the feed from its centre to its end ([PinnedScrollController.trailingExtent]).
+  double? _afterCentre() {
+    final _FeedShape? s = _shape;
+    final double? extent = _sliver(_lowerKey)?.geometry?.scrollExtent;
+    return s == null || extent == null ? null : s.padTop + extent + s.padBottom;
+  }
+
+  RenderSliverMultiBoxAdaptor? _sliver(GlobalKey key) {
+    final RenderObject? ro = key.currentContext?.findRenderObject();
+    return ro is RenderSliverMultiBoxAdaptor ? ro : null;
+  }
+
+  /// Layout offset and height of the child at [slot], if it is laid out.
+  (double, double)? _laidOut(GlobalKey key, int slot) {
+    final RenderSliverMultiBoxAdaptor? list = _sliver(key);
+    if (list == null) return null;
+    for (RenderBox? c = list.firstChild; c != null; c = list.childAfter(c)) {
+      final SliverMultiBoxAdaptorParentData pd = c.parentData! as SliverMultiBoxAdaptorParentData;
+      if (pd.index != slot) continue;
+      final double? at = pd.layoutOffset;
+      return at == null || !c.hasSize ? null : (at, c.size.height);
+    }
+    return null;
+  }
+
+  /// Where the top of [m] is, in pixels from the feed's offset 0, in the
+  /// layout on screen. Null when it is not laid out (far from the screen).
+  double? _edgeOf(ChatMessage m) {
+    final _FeedShape? s = _shape;
+    final int? i = s?.index[m];
+    if (s == null || i == null || i < s.from) return null;
+    if (i < s.anchor) {
+      // The upper sliver grows up from the centre: slot 0 is right above it.
+      final (double, double)? c = _laidOut(_upperKey, s.anchor - 1 - i);
+      return c == null ? null : -(c.$1 + c.$2);
+    }
+    final (double, double)? c = _laidOut(_lowerKey, s.lowerSlot(i));
+    return c == null ? null : s.padTop + c.$1;
+  }
+
+  /// Makes [m] the centre of the feed without moving what is on screen. Only
+  /// when its place is known: a message far from the screen stays where it is.
+  /// [shift]: how much shorter the gap above [m] gets in the next layout.
+  bool _recentreOn(ChatMessage m, {double shift = 0}) {
+    final double? edge = _edgeOf(m);
+    if (edge == null) return false;
+    _anchor = m;
+    _scroll.moveOrigin(edge + shift);
+    return true;
+  }
+
+  /// A message laid out next to the reader: the first one below the centre,
+  /// else the nearest one above it.
+  ChatMessage? _nearReader(_FeedShape s) {
+    final RenderBox? low = _sliver(_lowerKey)?.firstChild;
+    if (low != null) {
+      final ChatMessage? m = s.atLowerSlot((low.parentData! as SliverMultiBoxAdaptorParentData).index ?? -1);
+      if (m != null) return m;
+    }
+    final RenderBox? up = _sliver(_upperKey)?.firstChild;
+    if (up == null) return null;
+    final int i = s.anchor - 1 - ((up.parentData! as SliverMultiBoxAdaptorParentData).index ?? -1);
+    return i >= s.from && i < s.anchor ? s.msgs[i] : null;
+  }
+
+  /// The list changed (a poll, a page of older messages) and the old layout
+  /// is still on screen: choose the centre of the next one so that nothing
+  /// the reader sees moves and the next layout starts next to them.
+  void _settleAnchor() {
+    final _FeedShape? s = _shape;
+    if (!_expanded || s == null || s.msgs.isEmpty) return;
+    final List<ChatMessage> now = _chat.messages;
+    if (now.isEmpty || identical(now, s.msgs)) return;
+    // Older messages came in above the first one shown: it becomes the
+    // centre and they go above it. (Already the centre: nothing to do.)
+    final ChatMessage top = s.msgs[s.from];
+    final int at = _indexIn(now, top);
+    if (at > 0) {
+      // A tool line under an answer sits closer to it (8 px) than the first
+      // message did to the row above it: its text must not move either.
+      final double gap = w.desktopPalette != null ? 26 : 12;
+      final bool docks = top.role == ChatRole.tool && now[at - 1].role == ChatRole.assistant;
+      if (s.anchor != s.from) {
+        _recentreOn(top, shift: docks ? gap - 8 : 0);
+      } else if (docks) {
+        _scroll.moveOrigin(gap - 8);
+      }
+      return;
+    }
+    final ChatMessage? anchor = _anchor;
+    final bool lost = anchor == null || _indexIn(now, anchor) < 0;
+    final ChatMessage? near = _nearReader(s);
+    if (near == null || _indexIn(now, near) < 0) return;
+    if (lost || (s.index[near] ?? s.anchor) - s.anchor > _recentreAfter) _recentreOn(near);
   }
 
   String? _askSeen;
@@ -777,7 +1034,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       if (!mounted || !_scroll.hasClients || !_stick) return;
       final ScrollPosition p = _scroll.position;
       if (p.isScrollingNotifier.value) return;
-      if (p.pixels != p.maxScrollExtent) _scroll.jumpTo(p.maxScrollExtent);
+      final double end = _scroll.bottom;
+      if (p.pixels != end) _scroll.jumpTo(end);
     });
   }
 
@@ -1023,7 +1281,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (err != null) {
       _say(err);
     } else if (!ChatController.staysOpen(shown, o)) {
-      w.onDone?.call();
+      // Hidden by now (the person moved on while this was sent): stepping
+      // «ponerse al día» from here would skip the session they are on.
+      if (_inView) w.onDone?.call();
     }
     return err == null;
   }
@@ -1071,9 +1331,32 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   void _toggleMore() {
     _edits.finishOpen();
-    // Older messages open above; what is on screen stays where it is.
-    if (!_expanded) _scroll.keepDistanceFromBottomOnce();
-    setState(() => _expanded = !_expanded);
+    final List<ChatMessage> msgs = _chat.messages;
+    if (!_expanded) {
+      // Older messages open above the last answer, which becomes the centre
+      // (the pill and the padding above it leave): it stays where it is.
+      final int folded = foldIndex(msgs);
+      if (msgs.isNotEmpty) {
+        _recentreOn(msgs[folded]);
+        _anchor = msgs[folded];
+      }
+      setState(() => _expanded = true);
+      // Nothing kept above the last answer: the first page comes now.
+      if (folded == 0 && _chat.hasOlder) _loadOlder();
+      return;
+    }
+    // Folded again: the feed starts at the pill above the last answer. Not
+    // pinned while it changes shape: the offset set here is the one.
+    _stick = false;
+    _chat.readingOlder = false;
+    if (_scroll.hasClients) _scroll.position.correctPixels(0);
+    setState(() {
+      _expanded = false;
+      _anchor = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _stick = _atBottom;
+    });
   }
 
   // ---- Swipe between sessions ---------------------------------------------
@@ -1215,41 +1498,92 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final bool working = _chat.working && ask == null && hubApproval == null;
     final int folded = foldIndex(msgs);
     final int from = _expanded ? 0 : folded;
-    final bool more = folded > 0;
+    final bool hasOlder = _chat.hasOlder;
+    final bool more = folded > 0 || hasOlder;
     String? empty;
     if (_chat.noAgent) {
       empty = _split
           ? 'Este pane es una terminal sin agente con historial. Elige otro pane arriba del teclado o usa la terminal.'
           : 'Esta sesión no tiene un agente con conversación (Claude Code, Codex, OpenCode, Oh My Pi o Antigravity). Usa la terminal.';
-    } else if (msgs.isEmpty && mine.isEmpty) {
+    } else if (msgs.isEmpty && mine.isEmpty && _chat.loaded) {
+      // Only once an answer has arrived: with a failed first load the error
+      // strip stands alone instead of beside «Sin conversación todavía».
       empty = 'Sin conversación todavía. Escribe abajo o vuelve a la terminal.';
     }
     // `.cv-feed`: one column, top to bottom, 12 px between its pieces: the
-    // «Ver N anteriores» pill, the server's window from the last answer on,
-    // what this phone is still sending, the open prompt, the typing dots.
-    // Built whole (the window is 80 messages at most and folded to a few):
-    // exact sizes are what keeps the end pinned and the reading place still.
+    // «Ver N anteriores» pill (or, unfolded, the row that loads older
+    // messages), the messages kept from the last answer on (all of them when
+    // unfolded), what this phone is still sending, the open prompt, the
+    // typing dots.
+    //
+    // Messages are built by index, only near the screen: the list may hold
+    // hundreds. Two slivers meet at the viewport's centre: `_anchor` and
+    // what follows grow down, what is before it grows up, so older messages
+    // come in above without moving what is on screen. Folded, everything is
+    // in the lower sliver, as one plain list.
     final bool isDesktop = w.desktopPalette != null;
     final double turnGap = isDesktop ? 26 : 12;
-    final List<Widget> column = <Widget>[];
-    final Map<Key, int> keyIndex = <Key, int>{};
-    void add(Widget child, {required Key key, double? gap, bool alreadyBounded = false}) {
-      keyIndex[key] = column.length;
-      column.add(
-        Padding(
-          key: key,
-          padding: EdgeInsets.only(top: column.isEmpty ? 0 : (gap ?? turnGap)),
-          child: alreadyBounded ? child : RepaintBoundary(child: child),
-        ),
+    final int n = msgs.length;
+    final int? gapAt = _expanded ? _chat.gapIndex : null;
+    int anchor = from;
+    if (_expanded && n > 0) {
+      final ChatMessage? a = _anchor;
+      final int at = a == null ? -1 : _indexIn(msgs, a);
+      // The row of missing messages always lies below the centre.
+      if (at >= from && at < n && (gapAt == null || at < gapAt)) anchor = at;
+    }
+    _anchor = n == 0 ? null : msgs[anchor];
+    // Another centre: every message above it changes slot. The upper sliver
+    // starts anew, because a sliver hands a new child the offset the old
+    // child of its slot had, and from offsets of other messages it would
+    // «correct» the scroll and move the reader.
+    final ChatMessage? centre = _expanded ? _anchor : null;
+    final ChatMessage? was = _centred;
+    final bool sameCentre =
+        identical(centre, was) || (centre != null && was != null && centre.id.isNotEmpty && centre.id == was.id);
+    if (!sameCentre && centre != null && was != null) _upperKey = GlobalKey(debugLabel: 'cv-older');
+    _centred = centre;
+    if (n > 0) _indexIn(msgs, msgs[anchor]);
+    final Map<ChatMessage, int> index = identical(_indexed, msgs) ? _index : Map<ChatMessage, int>.identity();
+    final bool topRow = _expanded && n > 0;
+    final int lead = !_expanded && more ? 1 : 0;
+    final int below = n - anchor;
+    final int gapSlot = gapAt != null && gapAt > anchor && gapAt < n ? gapAt - anchor : -1;
+    final int rows = lead + below + (gapSlot >= 0 ? 1 : 0);
+    final double padTop = isDesktop ? 24 : 14;
+    final double padSide = isDesktop ? 32 : 12;
+    final double padBottom = isDesktop ? 28 : 20;
+
+    Widget item(Widget child, {required Key key, required double gap, bool bounded = false}) {
+      final Widget padded = Padding(
+        padding: EdgeInsets.only(top: gap),
+        child: bounded ? child : RepaintBoundary(child: child),
       );
+      // The key is on what the sliver holds: that is what keeps a message's
+      // element (and its place) when its index moves.
+      return isDesktop
+          ? Center(
+              key: key,
+              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 730), child: padded),
+            )
+          : KeyedSubtree(key: key, child: padded);
     }
-    if (more) {
-      add(_MorePill(label: moreLabel(folded, expanded: _expanded), onTap: _toggleMore), key: const ValueKey<String>('cv-more'));
+
+    Widget message(int i) {
+      final ChatMessage msg = msgs[i];
+      final bool dockedTool = i > from && msg.role == ChatRole.tool && msgs[i - 1].role == ChatRole.assistant;
+      final bool first = i == from && !topRow && lead == 0;
+      return item(_view(msg), key: ObjectKey(msg), gap: first ? 0 : (dockedTool ? 8 : turnGap), bounded: true);
     }
-    for (int i = from; i < msgs.length; i++) {
-      final bool dockedTool = i > from && msgs[i].role == ChatRole.tool && msgs[i - 1].role == ChatRole.assistant;
-      add(_view(msgs[i]), key: ObjectKey(msgs[i]), gap: dockedTool ? 8 : turnGap, alreadyBounded: true);
+
+    // What follows the messages: a handful of pieces, built whole.
+    final List<Widget> tail = <Widget>[];
+    final Map<Key, int> tailIndex = <Key, int>{};
+    void add(Widget child, {required Key key}) {
+      tailIndex[key] = tail.length;
+      tail.add(item(child, key: key, gap: rows == 0 && tail.isEmpty && !topRow ? 0 : turnGap));
     }
+
     if (empty != null) {
       add(_EmptyNote(empty), key: const ValueKey<String>('cv-empty'));
     }
@@ -1295,37 +1629,101 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     }
     if (working) add(TypingBubble(desktop: isDesktop), key: const ValueKey<String>('cv-typing'));
     // Nothing but the note: centred in the feed (`.cv-empty{margin:auto}`).
-    if (empty != null && column.length == 1) {
+    if (empty != null && rows == 0 && tail.length == 1 && !topRow) {
+      _shape = null;
       return Center(child: Padding(padding: const EdgeInsets.all(24), child: _EmptyNote(empty)));
     }
-    final Widget scroll = CustomScrollView(
+    _shape = _FeedShape(msgs: msgs, index: index, from: from, anchor: anchor, lead: lead, gapSlot: gapSlot, padTop: _expanded ? 0 : padTop, padBottom: padBottom);
+
+    const Key moreKey = ValueKey<String>('cv-more');
+    const Key gapKey = ValueKey<String>('cv-gap');
+    Widget lower(BuildContext _, int slot) {
+      int j = slot - lead;
+      if (j < 0) {
+        return item(
+          _MorePill(label: moreLabel(folded, expanded: false, more: hasOlder), onTap: _toggleMore),
+          key: moreKey,
+          gap: 0,
+        );
+      }
+      if (gapSlot >= 0) {
+        if (j == gapSlot) return item(_GapRow(onLatest: _backToLatest), key: gapKey, gap: turnGap);
+        if (j > gapSlot) j--;
+      }
+      return j < below ? message(anchor + j) : tail[j - below];
+    }
+
+    int? lowerIndexOf(Key key) {
+      if (key is ObjectKey) {
+        final Object? m = key.value;
+        final int? i = m is ChatMessage ? index[m] : null;
+        if (i == null || i < anchor) return null;
+        return lead + (i - anchor) + (gapSlot >= 0 && i - anchor >= gapSlot ? 1 : 0);
+      }
+      if (key == moreKey) return lead == 1 ? 0 : null;
+      if (key == gapKey) return gapSlot >= 0 ? lead + gapSlot : null;
+      final int? t = tailIndex[key];
+      return t == null ? null : rows + t;
+    }
+
+    final EdgeInsets sides = EdgeInsets.symmetric(horizontal: padSide);
+    return CustomScrollView(
       key: const ValueKey<String>('cv-feed'),
       controller: _scroll,
       cacheExtent: 1200,
+      center: _centerKey,
       slivers: <Widget>[
+        // Unfolded: the row that hides the older messages or loads more of them.
         SliverPadding(
-          padding: isDesktop
-              ? const EdgeInsets.fromLTRB(32, 24, 32, 28)
-              : const EdgeInsets.fromLTRB(12, 14, 12, 20),
+          padding: EdgeInsets.fromLTRB(padSide, topRow ? padTop : 0, padSide, 0),
+          sliver: SliverToBoxAdapter(
+            child: topRow
+                ? item(
+                    _OlderRow(
+                      hasOlder: hasOlder,
+                      loading: _chat.loadingOlder,
+                      failed: _chat.olderError != null,
+                      onLoad: _loadOlder,
+                      onHide: _toggleMore,
+                    ),
+                    key: const ValueKey<String>('cv-top'),
+                    gap: 0,
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+        // Before the centre, newest first: slot 0 is the message right above it.
+        SliverPadding(
+          padding: sides,
           sliver: SliverList(
+            key: _upperKey,
             delegate: SliverChildBuilderDelegate(
-              (_, int index) => isDesktop
-                  ? Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 730),
-                        child: column[index],
-                      ),
-                    )
-                  : column[index],
-              childCount: column.length,
+              (BuildContext _, int slot) => message(anchor - 1 - slot),
+              childCount: anchor - from,
               addRepaintBoundaries: false,
-              findChildIndexCallback: (Key key) => keyIndex[key],
+              findChildIndexCallback: (Key key) {
+                final Object? m = key is ObjectKey ? key.value : null;
+                final int? i = m is ChatMessage ? index[m] : null;
+                return i == null || i < from || i >= anchor ? null : anchor - 1 - i;
+              },
+            ),
+          ),
+        ),
+        SliverPadding(
+          key: _centerKey,
+          padding: EdgeInsets.fromLTRB(padSide, _expanded ? 0 : padTop, padSide, padBottom),
+          sliver: SliverList(
+            key: _lowerKey,
+            delegate: SliverChildBuilderDelegate(
+              lower,
+              childCount: rows + tail.length,
+              addRepaintBoundaries: false,
+              findChildIndexCallback: lowerIndexOf,
             ),
           ),
         ),
       ],
     );
-    return scroll;
   }
 
   Future<void> _sendDesktopBox() async {
@@ -1372,7 +1770,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       });
       _jumpToBottomSoon();
       _chat.poke();
-      w.onDone?.call();
+      if (_inView) w.onDone?.call();
     } on OutboxRejection catch (e) {
       _say(e.message);
     } catch (_) {
@@ -1760,7 +2158,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                         });
                         _jumpToBottomSoon();
                         _chat.poke();
-                        w.onDone?.call();
+                        if (_inView) w.onDone?.call();
                       },
                     ),
                   ],
@@ -1875,7 +2273,6 @@ class _Head extends StatelessWidget {
   }
 }
 
-/// `.cv-more`: the pill that unfolds the older messages.
 /// `.cv-empty`: why the feed has no conversation.
 class _EmptyNote extends StatelessWidget {
   const _EmptyNote(this.text);
@@ -1895,6 +2292,129 @@ class _EmptyNote extends StatelessWidget {
   }
 }
 
+/// The top of the unfolded feed, one row for the older messages: while more
+/// can be loaded, «Cargar anteriores» (it also loads by itself near the top:
+/// then it says so, or why it could not and retries) next to «Ocultar»; once
+/// the conversation is whole, only «Ocultar mensajes anteriores».
+class _OlderRow extends StatelessWidget {
+  const _OlderRow({
+    required this.hasOlder,
+    required this.loading,
+    required this.failed,
+    required this.onLoad,
+    required this.onHide,
+  });
+  final bool hasOlder;
+  final bool loading;
+  final bool failed;
+  final VoidCallback onLoad;
+  final VoidCallback onHide;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!hasOlder) return _MorePill(label: moreLabel(0, expanded: true), onTap: onHide);
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final Color ink = failed ? Orbita.waiting : (pal?.dim ?? Orbita.dim);
+    const TextStyle style = TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600);
+    return Center(
+      child: SelectionContainer.disabled(
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: <Widget>[
+            WebButton(
+              key: const ValueKey<String>('cv-older'),
+              onTap: loading ? null : onLoad,
+              face: pal?.panel ?? Orbita.panel,
+              ink: ink,
+              radius: 999,
+              lip: 2,
+              minHeight: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (loading) ...<Widget>[
+                    SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.6, color: ink)),
+                    const SizedBox(width: 8),
+                  ],
+                  // Flexible: on a narrow pane the label wraps, whole, instead of overflowing.
+                  Flexible(
+                    child: Text(
+                      loading
+                          ? 'Cargando anteriores…'
+                          : (failed ? 'No se pudieron cargar · Reintentar' : 'Cargar anteriores'),
+                      style: style,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            WebButton(
+              key: const ValueKey<String>('cv-hide'),
+              onTap: onHide,
+              face: pal?.panel ?? Orbita.panel,
+              ink: pal?.dim ?? Orbita.dim,
+              radius: 999,
+              lip: 2,
+              minHeight: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: const Text('Ocultar', style: style),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Between the older messages still kept and the latest ones, when the ones
+/// in between were let go to bound memory: says so, and goes back to the end
+/// (from there they load again going up).
+class _GapRow extends StatelessWidget {
+  const _GapRow({required this.onLatest});
+  final VoidCallback onLatest;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    return Center(
+      child: SelectionContainer.disabled(
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 10,
+          runSpacing: 6,
+          children: <Widget>[
+            Text(
+              'Aquí hay mensajes sin cargar',
+              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal?.dim ?? Orbita.dim),
+            ),
+            WebButton(
+              key: const ValueKey<String>('cv-latest'),
+              onTap: onLatest,
+              face: pal?.panel ?? Orbita.panel,
+              ink: pal?.dim ?? Orbita.dim,
+              radius: 999,
+              lip: 2,
+              minHeight: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: const Text(
+                'Ir a lo más reciente',
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// `.cv-more`: the pill that unfolds the older messages.
 class _MorePill extends StatelessWidget {
   const _MorePill({required this.label, required this.onTap});
   final String label;

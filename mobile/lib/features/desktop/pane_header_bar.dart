@@ -88,6 +88,9 @@ class PaneHeaderBar extends StatefulWidget {
 
 class _PaneHeaderBarState extends State<PaneHeaderBar> {
   bool _switchingModel = false;
+  // True while the model list is being fetched: the chip dims, says so in its
+  // tooltip and ignores further clicks (a second click opened a second dialog).
+  bool _loadingModels = false;
   Map<String, Object?>? _loadedSummary;
   String _summaryKey = '';
 
@@ -152,12 +155,20 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
 
 
   Future<void> _openModelSwitcher() async {
+    if (_loadingModels || _switchingModel) return;
+    // What the dialog will act on. This header may still be mounted (hidden)
+    // when the list arrives, with the person already on another tab.
+    final String askedSession = widget.session;
+    final String askedPane = widget.row.pane;
     final ComandosApi? raw = sl.maybe<Connection>()?.api;
     if (raw == null) return;
     final DesktopApi api = DesktopApi(raw);
     final List<String> candidates = <String>[];
     String currentEffort = '';
+    setState(() => _loadingModels = true);
     try {
+      // Bounded: a server that never answers falls back to the presets below
+      // instead of leaving the chip stuck.
       final List<Object?> res = await Future.wait<Object?>(<Future<Object?>>[
         api.getProviders().catchError((Object _) => null),
         if (widget.row.agent == 'opencode')
@@ -168,7 +179,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
             .getModelStatus(session: widget.session, pane: widget.row.pane)
             .then<Object?>((ModelStatusInfo s) => s)
             .catchError((Object _) => null),
-      ]);
+      ]).timeout(const Duration(seconds: 8));
       // Live `/providers` exposes canonical models under `motors[agent].models[]`.
       if (res[0] case final Map<dynamic, dynamic> provRaw) {
         final Object? motorsRaw = provRaw['motors'];
@@ -213,6 +224,8 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
       }
     } catch (_) {
       // Fallback presets below.
+    } finally {
+      if (mounted) setState(() => _loadingModels = false);
     }
     if (candidates.isEmpty) {
       candidates.addAll(switch (widget.row.agent) {
@@ -223,6 +236,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     }
     final List<String> unique = candidates.toSet().toList();
     if (!mounted) return;
+    if (!TickerMode.of(context) || widget.session != askedSession || widget.row.pane != askedPane) return;
 
     final ({String model, String effort})? picked = await showDialog<({String model, String effort})>(
       context: context,
@@ -493,14 +507,21 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
       // [16x16 colored motor badge] + clickable `model ✓`
       final String modelText = _switchingModel ? 'Cambiando…' : (r.model.isNotEmpty ? r.model : r.agent);
       control = Tooltip(
-        message: showModelText ? 'Cambiar modelo / esfuerzo' : '$modelText · cambiar modelo / esfuerzo',
+        message: _loadingModels
+            ? 'Cargando modelos…'
+            : showModelText
+                ? 'Cambiar modelo / esfuerzo'
+                : '$modelText · cambiar modelo / esfuerzo',
         child: InkWell(
           key: ValueKey<String>('pane-model-switcher-${r.pane}'),
-          onTap: _switchingModel ? null : () => unawaited(_openModelSwitcher()),
+          onTap: _switchingModel || _loadingModels ? null : () => unawaited(_openModelSwitcher()),
           borderRadius: BorderRadius.circular(6),
           hoverColor: pal.text.withValues(alpha: 0.08),
           focusColor: pal.text.withValues(alpha: 0.14),
-          child: Padding(
+          child: Opacity(
+            // Busy without changing width: the chip dims in place.
+            opacity: _loadingModels || _switchingModel ? 0.55 : 1,
+            child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -547,6 +568,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                   Icon(Icons.check_rounded, size: 12, color: pal.done),
                 ],
               ],
+            ),
             ),
           ),
         ),

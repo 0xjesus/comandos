@@ -949,7 +949,10 @@ class TypingBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    // Still too when hidden (a chat the desktop keeps mounted off screen, a
+    // covered route): the shared clock is a timer, TickerMode alone does not
+    // stop it, so nothing may listen to it from there.
+    final bool still = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) || !TickerMode.of(context);
     final DesktopPalette? dpal = desktop ? DesktopPalette.of(context) : null;
     final Color dotColor = dpal?.brand ?? Orbita.dim;
     final Widget dots = still
@@ -1034,7 +1037,7 @@ class ChatSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final bool still = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) || !TickerMode.of(context);
     final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
     final Color panel = pal?.panel ?? Orbita.panel;
     final Color line = pal?.line ?? Orbita.line;

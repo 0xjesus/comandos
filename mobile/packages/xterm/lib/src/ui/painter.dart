@@ -1,19 +1,26 @@
+import 'dart:math' show max, min;
 import 'dart:ui';
 import 'package:flutter/painting.dart';
 
+import 'package:xterm/src/ui/box_drawing.dart';
 import 'package:xterm/src/ui/palette_builder.dart';
 import 'package:xterm/src/ui/paragraph_cache.dart';
 import 'package:xterm/xterm.dart';
 
 /// Encapsulates the logic for painting various terminal elements.
 class TerminalPainter {
+  // Reused for every underline / strike drawn as a filled rect.
+  static final Paint _linePaint = Paint()..isAntiAlias = false;
+
   TerminalPainter({
     required TerminalTheme theme,
     required TerminalStyle textStyle,
     required TextScaler textScaler,
+    double devicePixelRatio = 1.0,
   })  : _textStyle = textStyle,
         _theme = theme,
-        _textScaler = textScaler;
+        _textScaler = textScaler,
+        _devicePixelRatio = devicePixelRatio;
 
   /// A lookup table from terminal colors to Flutter colors.
   late var _colorPalette = PaletteBuilder(_theme).build();
@@ -44,13 +51,49 @@ class TerminalPainter {
     _paragraphCache.clear();
   }
 
+  /// Device pixels per logical pixel of the view this painter draws into.
+  /// The cell is snapped to this grid.
+  double get devicePixelRatio => _devicePixelRatio;
+  double _devicePixelRatio;
+  set devicePixelRatio(double value) {
+    if (value == _devicePixelRatio) return;
+    _devicePixelRatio = value;
+    _cellSize = _measureCharSize();
+  }
+
   TerminalTheme get theme => _theme;
   TerminalTheme _theme;
   set theme(TerminalTheme value) {
     if (value == _theme) return;
+    final sameGlyphColors = _sameGlyphColors(value, _theme);
     _theme = value;
+    // Cursor, selection and search colors are read at paint time. Only the
+    // colors baked into cached glyphs invalidate the cache, so a host that
+    // blinks the cursor by swapping themes does not re-lay-out every glyph.
+    if (sameGlyphColors) return;
     _colorPalette = PaletteBuilder(value).build();
     _paragraphCache.clear();
+  }
+
+  static bool _sameGlyphColors(TerminalTheme a, TerminalTheme b) {
+    return a.foreground == b.foreground &&
+        a.background == b.background &&
+        a.black == b.black &&
+        a.red == b.red &&
+        a.green == b.green &&
+        a.yellow == b.yellow &&
+        a.blue == b.blue &&
+        a.magenta == b.magenta &&
+        a.cyan == b.cyan &&
+        a.white == b.white &&
+        a.brightBlack == b.brightBlack &&
+        a.brightRed == b.brightRed &&
+        a.brightGreen == b.brightGreen &&
+        a.brightYellow == b.brightYellow &&
+        a.brightBlue == b.brightBlue &&
+        a.brightMagenta == b.brightMagenta &&
+        a.brightCyan == b.brightCyan &&
+        a.brightWhite == b.brightWhite;
   }
 
   Size _measureCharSize() {
@@ -72,10 +115,13 @@ class TerminalPainter {
     );
 
     paragraph.dispose();
-    return result;
+    // Whole device pixels: columns land on the same sub-pixel and every row
+    // has the same height.
+    return snapCellSizeToDevicePixels(result, _devicePixelRatio);
   }
 
-  /// The size of each character in the terminal.
+  /// The size of each character in the terminal, in logical pixels. Always a
+  /// whole number of device pixels.
   Size get cellSize => _cellSize;
 
   /// When the set of font available to the system changes, call this method to
@@ -178,47 +224,90 @@ class TerminalPainter {
     final charCode = cellData.content & CellContent.codepointMask;
     if (charCode == 0) return;
 
+    if (charCode >= BoxDrawing.first &&
+        charCode <= BoxDrawing.last &&
+        cellData.content >> CellContent.widthShift != 2 &&
+        BoxDrawing.paint(
+          canvas,
+          offset,
+          _cellSize,
+          charCode,
+          _foregroundColorOf(cellData),
+          _devicePixelRatio,
+        )) {
+      return;
+    }
+
     final cacheKey = cellData.getHash() ^ _textScaler.hashCode;
     var paragraph = _paragraphCache.getLayoutFromCache(cacheKey);
 
     if (paragraph == null) {
       final cellFlags = cellData.flags;
 
-      var color = cellFlags & CellFlags.inverse == 0
-          ? resolveForegroundColor(cellData.foreground)
-          : resolveBackgroundColor(cellData.background);
-
-      if (cellData.flags & CellFlags.faint != 0) {
-        color = color.withOpacity(0.5);
-      }
+      final color = _foregroundColorOf(cellData);
 
       final style = _textStyle.toTextStyle(
         color: color,
         bold: cellFlags & CellFlags.bold != 0,
         italic: cellFlags & CellFlags.italic != 0,
-        underline: cellFlags & CellFlags.underline != 0,
       );
 
-      // Flutter does not draw an underline below a space which is not between
-      // other regular characters. As only single characters are drawn, this
-      // will never produce an underline below a space in the terminal. As a
-      // workaround the regular space CodePoint 0x20 is replaced with
-      // the CodePoint 0xA0. This is a non breaking space and a underline can be
-      // drawn below it.
-      var char = String.fromCharCode(charCode);
-      if (cellFlags & CellFlags.underline != 0 && charCode == 0x20) {
-        char = String.fromCharCode(0xA0);
-      }
-
       paragraph = _paragraphCache.performAndCacheLayout(
-        char,
+        String.fromCharCode(charCode),
         style,
         _textScaler,
         cacheKey,
       );
     }
 
+    if (cellData.flags & CellFlags.underline != 0) {
+      _paintUnderline(canvas, offset, cellData, paragraph.alphabeticBaseline);
+    }
+
     canvas.drawParagraph(paragraph, offset);
+  }
+
+  /// Underlines a cell edge to edge.
+  ///
+  /// The font's own underline is only as wide as the glyph's advance (and is
+  /// missing under a lone space), so with the cell snapped to whole pixels it
+  /// came out as a dashed line. A rectangle across the cell is continuous.
+  void _paintUnderline(
+    Canvas canvas,
+    Offset offset,
+    CellData cellData,
+    double baseline,
+  ) {
+    final dpr = _devicePixelRatio;
+    final thickness = max(1, (_cellSize.height * dpr / 16).round()) / dpr;
+    final top = min(
+      ((baseline + thickness) * dpr).roundToDouble() / dpr,
+      _cellSize.height - thickness,
+    );
+    final widthScale = cellData.content >> CellContent.widthShift == 2 ? 2 : 1;
+    canvas.drawRect(
+      Rect.fromLTWH(
+        offset.dx,
+        offset.dy + top,
+        _cellSize.width * widthScale,
+        thickness,
+      ),
+      _linePaint..color = _foregroundColorOf(cellData),
+    );
+  }
+
+  /// The color the glyph of [cellData] is drawn with.
+  @pragma('vm:prefer-inline')
+  Color _foregroundColorOf(CellData cellData) {
+    var color = cellData.flags & CellFlags.inverse == 0
+        ? resolveForegroundColor(cellData.foreground)
+        : resolveBackgroundColor(cellData.background);
+
+    if (cellData.flags & CellFlags.faint != 0) {
+      color = color.withValues(alpha: 0.5);
+    }
+
+    return color;
   }
 
   /// Paints the background of a cell represented by [cellData] to [canvas] at
@@ -236,10 +325,14 @@ class TerminalPainter {
       color = resolveBackgroundColor(cellData.background);
     }
 
-    final paint = Paint()..color = color;
+    // Cells sit on whole device pixels, so neighbours tile without the 1 px
+    // overdraw (which bled into the next cell) and without soft AA edges.
+    final paint = Paint()
+      ..color = color
+      ..isAntiAlias = false;
     final doubleWidth = cellData.content >> CellContent.widthShift == 2;
     final widthScale = doubleWidth ? 2 : 1;
-    final size = Size(_cellSize.width * widthScale + 1, _cellSize.height);
+    final size = Size(_cellSize.width * widthScale, _cellSize.height);
     canvas.drawRect(offset & size, paint);
   }
 

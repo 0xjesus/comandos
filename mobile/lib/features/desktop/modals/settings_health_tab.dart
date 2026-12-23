@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import '../../../core/models/json_read.dart';
 import '../../../ui/palettes.dart';
 import '../../../ui/theme.dart';
+import '../../../ui/widgets/async_view.dart';
+import '../../../ui/widgets/busy_button.dart';
+import '../../../ui/widgets/skeletons.dart';
 import '../desktop_api.dart';
 
 /// Settings Tab 5 — Salud · Auditores (`GET /api/system-health`,
@@ -30,8 +33,19 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
   bool _loading = true;
   bool _runningDoctor = false;
   final Set<String> _decidingIds = <String>{};
-  String? _statusNote;
+
+  /// Fallo de la última lectura (con datos en pantalla se muestra en una franja
+  /// fija sobre la lista, con «Reintentar», sin borrar el contenido).
   String? _error;
+
+  /// Fallo de «Correr doctor», junto a su botón.
+  String? _doctorError;
+
+  /// Resultado de aprobar/rechazar una solicitud MCP, junto a la lista.
+  ({String text, bool ok})? _approvalNotice;
+
+  /// Generación de la lectura vigente: una respuesta anterior se descarta.
+  int _loadGen = 0;
 
   @override
   void initState() {
@@ -39,30 +53,35 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     unawaited(_load());
   }
 
+  /// Lee `/api/system-health`. Con datos en pantalla es un refresco silencioso:
+  /// el contenido se queda y solo aparece una línea de progreso.
   Future<void> _load() async {
+    if (!mounted) return;
     final DesktopApi? api = widget.api;
+    final int gen = ++_loadGen;
     if (api == null) {
       setState(() {
         _loading = false;
-        _error = 'Sin conexión al servidor.';
+        _error = 'Sin conexión con tu equipo.';
       });
       return;
     }
     setState(() {
       _loading = true;
-      _error = null;
+      if (_data == null) _error = null;
     });
     try {
       final Map<String, Object?> data = await api.getSystemHealth();
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         _data = data;
+        _error = null;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
-        _error = 'Error cargando salud del sistema: $e';
+        _error = asyncErrorText(e);
         _loading = false;
       });
     }
@@ -70,17 +89,31 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
 
   Future<void> _runDoctor() async {
     final DesktopApi? api = widget.api;
-    if (api == null || _runningDoctor) return;
-    setState(() => _runningDoctor = true);
+    if (_runningDoctor) return;
+    if (api == null) {
+      setState(() => _doctorError = 'Sin conexión con tu equipo.');
+      return;
+    }
+    setState(() {
+      _runningDoctor = true;
+      _doctorError = null;
+    });
     try {
       final Map<String, Object?> res = await api.runSystemHealthDoctor();
+      if (!mounted) return;
       if (res.containsKey('doctor') || res.containsKey('guards')) {
-        if (mounted) setState(() => _data = res);
+        // Respuesta completa: invalida cualquier lectura en vuelo más antigua.
+        _loadGen++;
+        setState(() {
+          _data = res;
+          _error = null;
+          _loading = false;
+        });
       } else {
         await _load();
       }
     } catch (e) {
-      if (mounted) setState(() => _error = 'Error ejecutando doctor: $e');
+      if (mounted) setState(() => _doctorError = asyncErrorText(e));
     } finally {
       if (mounted) setState(() => _runningDoctor = false);
     }
@@ -88,35 +121,29 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
 
   Future<void> _decideApproval(String id, {required bool approve}) async {
     final DesktopApi? api = widget.api;
-    if (api == null || id.isEmpty || _decidingIds.contains(id)) return;
+    if (id.isEmpty || _decidingIds.contains(id)) return;
+    if (api == null) {
+      setState(() => _approvalNotice = (text: 'No se pudo decidir la solicitud: sin conexión con tu equipo.', ok: false));
+      return;
+    }
     setState(() {
       _decidingIds.add(id);
-      _error = null;
-      _statusNote = null;
+      _approvalNotice = null;
     });
+    String? failure;
     try {
-      final String? err = await api.decideHubApproval(id: id, approve: approve);
-      if (!mounted) return;
-      if (err != null) {
-        setState(() {
-          _decidingIds.remove(id);
-          _error = err;
-        });
-      } else {
-        setState(() {
-          _decidingIds.remove(id);
-          _statusNote = approve ? 'Solicitud aprobada 1 vez.' : 'Solicitud rechazada.';
-        });
-        await _load();
-      }
+      failure = await api.decideHubApproval(id: id, approve: approve);
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _decidingIds.remove(id);
-          _error = 'No se pudo decidir solicitud: $e';
-        });
-      }
+      failure = asyncErrorText(e);
     }
+    if (!mounted) return;
+    setState(() {
+      _decidingIds.remove(id);
+      _approvalNotice = failure == null
+          ? (text: approve ? 'Solicitud aprobada 1 vez.' : 'Solicitud rechazada.', ok: true)
+          : (text: 'No se pudo ${approve ? 'aprobar' : 'rechazar'} la solicitud: $failure', ok: false);
+    });
+    if (failure == null) await _load();
   }
 
   static String _fmtEpoch(int secs) {
@@ -154,22 +181,37 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    if (_loading && _data == null) {
-      return Center(
-        key: const ValueKey<String>('settings-health-loading'),
-        child: Text('Consultando salud del sistema…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.dim)),
-      );
-    }
-    if (_error != null && _data == null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(_error!, style: TextStyle(color: pal.err, fontSize: 12)),
-            const SizedBox(height: 8),
-            OutlinedButton(onPressed: () => unawaited(_load()), child: const Text('Reintentar')),
-          ],
-        ),
+    if (_data == null) {
+      if (_loading) {
+        // Primera carga: la forma de las tarjetas, no un texto suelto.
+        return AsyncLoadingView(
+          key: const ValueKey<String>('settings-health-loading'),
+          label: 'Consultando salud del sistema…',
+          padding: EdgeInsets.zero,
+          // Sin scroll propio: en una ventana baja las tarjetas que no caben
+          // se recortan en vez de desbordar.
+          skeleton: const SingleChildScrollView(
+            physics: NeverScrollableScrollPhysics(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                SkeletonCard(lines: 3),
+                SizedBox(height: 12),
+                SkeletonCard(lines: 3),
+                SizedBox(height: 12),
+                SkeletonCard(lines: 2),
+              ],
+            ),
+          ),
+        );
+      }
+      return AsyncErrorView(
+        key: const ValueKey<String>('settings-health-error'),
+        title: 'No se pudo consultar la salud del sistema',
+        message: _error ?? 'Error desconocido.',
+        onRetry: () => unawaited(_load()),
+        padding: EdgeInsets.zero,
       );
     }
 
@@ -179,28 +221,39 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     final Map<String, Object?> hub = asMap(data['hubApproval']) ?? const <String, Object?>{};
     final Map<String, Object?> auditors = asMap(data['auditors']) ?? const <String, Object?>{};
 
-    return ListView(
-      key: const ValueKey<String>('settings-tab-health'),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (_statusNote != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(_statusNote!, style: TextStyle(color: pal.done, fontSize: 12, fontWeight: FontWeight.w600)),
-          ),
+        // Refresco fallido: los datos anteriores siguen visibles debajo.
         if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(_error!, style: TextStyle(color: pal.err, fontSize: 12)),
+          AsyncErrorStrip(
+            key: const ValueKey<String>('settings-health-refresh-error'),
+            message: 'No se pudo actualizar la salud del sistema (se muestran los últimos datos): $_error',
+            onRetry: _loading ? null : () => unawaited(_load()),
+            margin: const EdgeInsets.only(bottom: 12),
           ),
-        _buildCard1Efficiency(pal, doctor),
-        const SizedBox(height: 12),
-        _buildCard2Performance(pal, doctor),
-        const SizedBox(height: 12),
-        _buildCard3Guards(pal, guards),
-        const SizedBox(height: 12),
-        _buildCard4McpGuard(pal, hub),
-        const SizedBox(height: 12),
-        _buildCard5Auditors(pal, auditors),
+        Expanded(
+          child: Stack(
+            children: <Widget>[
+              ListView(
+                key: const ValueKey<String>('settings-tab-health'),
+                children: <Widget>[
+                  _buildCard1Efficiency(pal, doctor),
+                  const SizedBox(height: 12),
+                  _buildCard2Performance(pal, doctor),
+                  const SizedBox(height: 12),
+                  _buildCard3Guards(pal, guards),
+                  const SizedBox(height: 12),
+                  _buildCard4McpGuard(pal, hub),
+                  const SizedBox(height: 12),
+                  _buildCard5Auditors(pal, auditors),
+                ],
+              ),
+              // Línea superpuesta: refrescar no mueve ni borra el contenido.
+              if (_loading) const Positioned(left: 0, right: 0, top: 0, child: SkeletonProgressLine()),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -318,15 +371,21 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
           _badge(pal, issues.isEmpty ? 'OK' : '${issues.length} alertas', ok: issues.isEmpty, warn: issues.isNotEmpty),
-          FilledButton.icon(
+          BusyButton(
             key: const ValueKey<String>('health-run-doctor-btn'),
-            onPressed: _runningDoctor ? null : () => unawaited(_runDoctor()),
-            icon: const Icon(Icons.medical_services_outlined, size: 14),
-            label: Text(_runningDoctor ? 'Corriendo…' : 'Correr doctor ahora (0 tok)', style: const TextStyle(fontSize: 11)),
+            onPressed: _runDoctor,
+            icon: Icons.medical_services_outlined,
+            label: 'Correr doctor ahora (0 tok)',
           ),
         ],
       ),
       children: <Widget>[
+        if (_doctorError != null)
+          AsyncErrorStrip(
+            key: const ValueKey<String>('health-doctor-error'),
+            message: 'No se pudo correr el doctor: $_doctorError',
+            margin: const EdgeInsets.only(bottom: 12),
+          ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -537,7 +596,15 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
           'Solicitudes MCP pendientes (${pending.length})',
           style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pending.isNotEmpty ? pal.waiting : pal.dim),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
+        if (_approvalNotice != null)
+          AsyncErrorStrip(
+            key: const ValueKey<String>('health-mcp-notice'),
+            message: _approvalNotice!.text,
+            tone: _approvalNotice!.ok ? pal.done : pal.err,
+            icon: _approvalNotice!.ok ? Icons.check_circle_outline_rounded : Icons.error_outline_rounded,
+            margin: const EdgeInsets.only(bottom: 8),
+          ),
         if (pending.isEmpty)
           Text('Sin solicitudes pendientes por aprobar.', style: TextStyle(fontSize: 11, color: pal.faint))
         else
@@ -590,17 +657,24 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                         spacing: 8,
                         runSpacing: 6,
                         children: <Widget>[
-                          FilledButton.icon(
+                          // El botón pulsado muestra el progreso; el otro queda
+                          // bloqueado hasta que la decisión termine.
+                          BusyButton(
                             key: ValueKey<String>('health-mcp-approve-$id'),
-                            onPressed: (busy || id.isEmpty) ? null : () => unawaited(_decideApproval(id, approve: true)),
-                            icon: const Icon(Icons.check_rounded, size: 14),
-                            label: const Text('Aprobar 1 vez', style: TextStyle(fontSize: 11)),
+                            dense: true,
+                            enabled: !busy && id.isNotEmpty,
+                            onPressed: () => _decideApproval(id, approve: true),
+                            icon: Icons.check_rounded,
+                            label: 'Aprobar 1 vez',
                           ),
-                          OutlinedButton.icon(
+                          BusyButton(
                             key: ValueKey<String>('health-mcp-deny-$id'),
-                            onPressed: (busy || id.isEmpty) ? null : () => unawaited(_decideApproval(id, approve: false)),
-                            icon: Icon(Icons.close_rounded, size: 14, color: pal.err),
-                            label: Text('Rechazar', style: TextStyle(fontSize: 11, color: pal.err)),
+                            dense: true,
+                            variant: BusyButtonVariant.danger,
+                            enabled: !busy && id.isNotEmpty,
+                            onPressed: () => _decideApproval(id, approve: false),
+                            icon: Icons.close_rounded,
+                            label: 'Rechazar',
                           ),
                         ],
                       ),

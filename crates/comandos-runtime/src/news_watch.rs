@@ -27,7 +27,7 @@ use comandos_core::{
 use regex::Regex;
 use serde_json::{Map, Number, Value, json};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     path::Path,
     sync::LazyLock,
     time::Duration,
@@ -991,7 +991,8 @@ fn iso_timestamp(text: &str) -> Iso {
 /// Un ciclo de `watch_news`.
 #[derive(Debug, Clone)]
 pub struct NewsWatch {
-    /// `news`: lo nuevo (vacío en el primer arranque).
+    /// `news`: lo nuevo (vacío en el primer arranque y en la vuelta que
+    /// migra un snapshot sin `seenAt`).
     pub news: Vec<Value>,
     pub snapshot: Value,
 }
@@ -1102,52 +1103,148 @@ fn history_append(hooks: &Path, items: &[Value], ts: i64) -> Option<i64> {
     .ok()
 }
 
+/// Tope de URLs recordadas en `seen` (memoria y E/S acotadas: el archivo
+/// entero viaja en `GET /news/latest`). Al superarlo se olvidan primero las
+/// que llevan más tiempo sin aparecer en ninguna fuente; las presentes en la
+/// vuelta no se olvidan nunca, así que el tamaño real es como mucho
+/// `max(SEEN_CAP, presentes)` y las fuentes acotan lo presente (unas decenas
+/// por vuelta). Con ~56 URLs nuevas por semana son unos cuatro meses.
+const SEEN_CAP: usize = 1000;
+/// `recent[:40]`.
+const RECENT_CAP: usize = 40;
+
+/// Las URLs de `prev["seen"]` como las leería `set(prev.get("seen") or [])`.
+fn seen_urls(prev: &Map<String, Value>) -> Result<Vec<String>, Fault> {
+    let Some(v) = prev.get("seen").filter(|v| py::truthy(v)) else {
+        return Ok(Vec::new());
+    };
+    let items = match v {
+        Value::Array(items) => items.clone(),
+        Value::String(s) => s.chars().map(|c| Value::from(c.to_string())).collect(),
+        Value::Object(map) => map.keys().map(|k| Value::from(k.clone())).collect(),
+        _ => return Err(Fault::Raises),
+    };
+    let mut urls = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Value::String(s) => urls.push(s),
+            Value::Array(_) | Value::Object(_) => return Err(Fault::Raises),
+            // `sorted` con tipos mezclados lanzaría o no según el resto.
+            _ => return Err(Fault::Unsure),
+        }
+    }
+    Ok(urls)
+}
+
+/// `prev["seenAt"]`: la última vuelta en que cada URL de `seen` estuvo en
+/// alguna fuente, alineada con `seen`. `None` si el snapshot no la trae bien
+/// formada (el del Python o el de un binario anterior): toca migrar.
+fn seen_stamps(prev: &Map<String, Value>) -> Option<Vec<i64>> {
+    let (Some(Value::Array(seen)), Some(Value::Array(stamps))) =
+        (prev.get("seen"), prev.get("seenAt"))
+    else {
+        return None;
+    };
+    if seen.len() != stamps.len() {
+        return None;
+    }
+    stamps.iter().map(Value::as_i64).collect()
+}
+
+/// Recorta `seen` a `cap` olvidando por antigüedad: primero las ausentes que
+/// llevan más tiempo sin aparecer (a igual fecha, por URL, para que el
+/// resultado sea determinista). Las de `present` no se tocan.
+fn forget_oldest(seen: &mut BTreeMap<String, i64>, present: &HashSet<String>, cap: usize) {
+    let excess = seen.len().saturating_sub(cap);
+    if excess == 0 {
+        return;
+    }
+    let mut absent: Vec<(i64, &String)> = seen
+        .iter()
+        .filter(|(url, _)| !present.contains(*url))
+        .map(|(url, at)| (*at, url))
+        .collect();
+    absent.sort_unstable();
+    let gone: Vec<String> = absent
+        .into_iter()
+        .take(excess)
+        .map(|(_, url)| url.clone())
+        .collect();
+    for url in gone {
+        seen.remove(&url);
+    }
+}
+
 /// `watch_news(hooks_dir, now)`: las siete fuentes, deduplicado por URL contra
 /// `news-watch.json`, historial y snapshot (`.tmp` + `os.replace`).
+///
+/// Desviaciones deliberadas del Python (que anunciaba cada vuelta las mismas
+/// noticias):
+/// - `seen` se olvida por antigüedad y no por orden alfabético. El Python
+///   guardaba `sorted(seen)[-800:]`: las URLs que ordenan antes del corte se
+///   caían en cada vuelta y volvían como «nuevas» mientras siguieran en su
+///   fuente. Ahora el snapshot lleva además `seenAt` (alineada con `seen`: la
+///   última vuelta en que la URL estuvo en una fuente), el tope es `SEEN_CAP`
+///   y lo presente en la vuelta nunca se olvida.
+/// - Migración: un snapshot sin `seenAt` válido (el del Python o el de un
+///   binario anterior) se adopta en una vuelta silenciosa: lo visto, lo
+///   listado en `recent` y lo presente pasan a `seen` sin anunciar nada. Un
+///   binario anterior lee el snapshot nuevo sin problema (ignora `seenAt`).
+/// - `recent` no repite URL (se queda con la más reciente).
 pub fn watch_news(sources: &Sources, hooks: &Path, now: i64) -> Result<NewsWatch, Fault> {
     let ts = now;
     let snap_path = hooks.join("news-watch.json");
     let prev = load_prev(&snap_path)?.unwrap_or_else(|| Value::Object(Map::new()));
     let prev = prev.as_object().ok_or(Fault::Raises)?;
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    if let Some(v) = prev.get("seen").filter(|v| py::truthy(v)) {
-        let items = match v {
-            Value::Array(items) => items.clone(),
-            Value::String(s) => s.chars().map(|c| Value::from(c.to_string())).collect(),
-            Value::Object(map) => map.keys().map(|k| Value::from(k.clone())).collect(),
-            _ => return Err(Fault::Raises),
-        };
-        for item in items {
-            match item {
-                Value::String(s) => {
-                    seen.insert(s);
-                }
-                Value::Array(_) | Value::Object(_) => return Err(Fault::Raises),
-                // `sorted` con tipos mezclados lanzaría o no según el resto.
-                _ => return Err(Fault::Unsure),
-            }
+    let urls = seen_urls(prev)?;
+    let first_run = prev.is_empty();
+    let stamps = seen_stamps(prev);
+    let migrating = !first_run && stamps.is_none();
+    // Sin fecha propia, lo visto data de la última vuelta del snapshot.
+    let undated = prev
+        .get("checkedAt")
+        .and_then(Value::as_i64)
+        .filter(|at| (0..=ts).contains(at))
+        .unwrap_or(ts);
+    let mut seen: BTreeMap<String, i64> = BTreeMap::new();
+    for (i, url) in urls.into_iter().enumerate() {
+        let at = stamps
+            .as_ref()
+            .and_then(|s| s.get(i).copied())
+            .unwrap_or(undated)
+            .min(ts);
+        let known = seen.entry(url).or_insert(at);
+        *known = (*known).max(at);
+    }
+    if migrating && let Some(Value::Array(listed)) = prev.get("recent") {
+        // Lo que el corte alfabético olvidó pero ya se anunció.
+        for url in listed
+            .iter()
+            .filter_map(|it| it.get("url").and_then(Value::as_str))
+        {
+            seen.entry(url.to_owned()).or_insert(undated);
         }
     }
-    let first_run = prev.is_empty();
     let items = sources.all(ts, None);
     let cutoff = ts - MAX_AGE_DAYS * 86_400;
     let mut fresh: Vec<Value> = Vec::new();
-    let mut kept: Vec<String> = Vec::new();
-    let mut kept_set: HashSet<String> = HashSet::new();
+    let mut present: HashSet<String> = HashSet::new();
     for it in &items {
         let url = it.get("url").and_then(Value::as_str).unwrap_or_default();
         let at = it.get("at").and_then(Value::as_i64).unwrap_or_default();
-        if kept_set.contains(url) || at < cutoff {
+        if present.contains(url) || at < cutoff {
             continue;
         }
-        kept_set.insert(url.to_owned());
-        kept.push(url.to_owned());
-        if !seen.contains(url) {
+        present.insert(url.to_owned());
+        if !seen.contains_key(url) {
             fresh.push(it.clone());
         }
     }
-    seen.extend(kept);
-    let mut recent: Vec<Value> = if first_run {
+    for url in &present {
+        seen.insert(url.clone(), ts);
+    }
+    forget_oldest(&mut seen, &present, SEEN_CAP);
+    let recent: Vec<Value> = if first_run {
         fresh
             .iter()
             .filter(|it| it.get("at").and_then(Value::as_i64).unwrap_or_default() >= ts - 48 * 3600)
@@ -1170,24 +1267,34 @@ pub fn watch_news(sources: &Sources, hooks: &Path, now: i64) -> Result<NewsWatch
             .partial_cmp(&keys.get(a))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    recent = order
+    let mut listed: HashSet<&str> = HashSet::new();
+    let recent: Vec<Value> = order
         .into_iter()
-        .take(40)
-        .filter_map(|i| recent.get(i).cloned())
+        .filter_map(|i| recent.get(i))
+        .filter(|it| match it.get("url").and_then(Value::as_str) {
+            Some(url) => listed.insert(url),
+            None => true,
+        })
+        .take(RECENT_CAP)
+        .cloned()
         .collect();
     let history_count = history_append(hooks, &items, ts);
-    let seen: Vec<String> = seen.into_iter().collect();
-    let tail = seen.len().saturating_sub(800);
+    let (seen, seen_at): (Vec<String>, Vec<i64>) = seen.into_iter().unzip();
     let snap = json!({
         "checkedAt": ts,
         "recent": recent,
-        "seen": seen.get(tail..).unwrap_or_default(),
+        "seen": seen,
+        "seenAt": seen_at,
         "historyCount": history_count,
         "sources": {"searxng": sources.endpoints.searx, "note": "patrón Radar de LifeOS"},
     });
     write_tmp_replace(&snap_path, &snap)?;
     Ok(NewsWatch {
-        news: if first_run { Vec::new() } else { fresh },
+        news: if first_run || migrating {
+            Vec::new()
+        } else {
+            fresh
+        },
         snapshot: snap,
     })
 }
@@ -1195,6 +1302,262 @@ pub fn watch_news(sources: &Sources, hooks: &Path, now: i64) -> Result<NewsWatch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Devpost con los hackathones de `urls` (su fecha es siempre «ahora»,
+    /// como en producción: nunca caducan); el resto de fuentes falla.
+    struct Devpost(Vec<String>);
+
+    impl Fetch for Devpost {
+        fn get(&self, url: &str, _headers: &[(&str, &str)], _timeout: Duration) -> Fetched {
+            if !url.ends_with("/api/hackathons?page=1") {
+                return Fetched::Failed("sin fixture".into());
+            }
+            let hackathons: Vec<Value> = self
+                .0
+                .iter()
+                .map(|u| {
+                    json!({
+                        "title": format!("Hackathon {u}"),
+                        "url": u,
+                        "open_state": "open",
+                        "displayed_location": {"location": "Online"},
+                        "prize_amount": "$1",
+                    })
+                })
+                .collect();
+            Fetched::Body(json!({"hackathons": hackathons}).to_string().into_bytes())
+        }
+    }
+
+    fn hooks_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "comandos-news-seen-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn scan(hooks: &Path, listed: &[&str], now: i64) -> NewsWatch {
+        let fetch = Devpost(listed.iter().map(|u| (*u).to_owned()).collect());
+        let endpoints = Endpoints::local("http://feeds.test");
+        let clock = move || now as f64;
+        let sources = Sources {
+            fetch: &fetch,
+            endpoints: &endpoints,
+            clock: &clock,
+        };
+        watch_news(&sources, hooks, now).unwrap()
+    }
+
+    fn news_urls(watch: &NewsWatch) -> Vec<&str> {
+        watch
+            .news
+            .iter()
+            .map(|it| it["url"].as_str().unwrap())
+            .collect()
+    }
+
+    /// `seen` y `seenAt` del snapshot en disco, emparejados.
+    fn seen_on_disk(hooks: &Path) -> BTreeMap<String, i64> {
+        let text = std::fs::read_to_string(hooks.join("news-watch.json")).unwrap();
+        let snap: Value = serde_json::from_str(&text).unwrap();
+        let urls = snap["seen"].as_array().unwrap();
+        let stamps = snap["seenAt"].as_array().unwrap();
+        assert_eq!(urls.len(), stamps.len());
+        urls.iter()
+            .zip(stamps)
+            .map(|(u, at)| (u.as_str().unwrap().to_owned(), at.as_i64().unwrap()))
+            .collect()
+    }
+
+    const T0: i64 = 1_798_000_000;
+    const VUELTA: i64 = 600;
+
+    /// El fallo medido: con `seen` lleno de URLs que ordenan después, una
+    /// noticia presente que ordena antes (`https://a…`) se olvidaba en cada
+    /// vuelta y volvía como nueva. Ahora es noticia una sola vez.
+    #[test]
+    fn present_item_is_news_once_whatever_its_alphabetical_order() {
+        let hooks = hooks_dir("presente");
+        let urls: Vec<String> = (0..SEEN_CAP)
+            .map(|i| format!("https://z{i:04}.test/"))
+            .collect();
+        let stamps: Vec<i64> = (0..SEEN_CAP).map(|_| T0).collect();
+        std::fs::write(
+            hooks.join("news-watch.json"),
+            json!({"checkedAt": T0, "recent": [], "seen": urls, "seenAt": stamps}).to_string(),
+        )
+        .unwrap();
+        let feed = ["https://a.devpost.com/", "https://b.devpost.com/"];
+        let first = scan(&hooks, &feed, T0 + VUELTA);
+        assert_eq!(news_urls(&first), feed);
+        for round in 2..=30 {
+            let again = scan(&hooks, &feed, T0 + round * VUELTA);
+            assert!(again.news.is_empty(), "vuelta {round}: {:?}", again.news);
+        }
+        let seen = seen_on_disk(&hooks);
+        // Presentes: siguen recordadas, con la fecha de la última vuelta.
+        for url in feed {
+            assert_eq!(seen.get(url), Some(&(T0 + 30 * VUELTA)), "{url}");
+        }
+        assert_eq!(seen.len(), SEEN_CAP, "tope de tamaño");
+        // `recent` no repite la misma URL por más vueltas que pasen.
+        let recent = &scan(&hooks, &feed, T0 + 31 * VUELTA).snapshot["recent"];
+        assert_eq!(recent.as_array().unwrap().len(), 2, "{recent}");
+        let _ = std::fs::remove_dir_all(&hooks);
+    }
+
+    /// Se olvida por antigüedad (la que lleva más sin aparecer), no por
+    /// alfabeto, y lo presente no se olvida aunque rebase el tope.
+    #[test]
+    fn forgets_the_longest_absent_not_the_alphabetically_first() {
+        let entry = |url: &str, at: i64| (url.to_owned(), at);
+        let mut seen: BTreeMap<String, i64> = [
+            entry("https://a.test/", 60),
+            entry("https://b.test/", 10),
+            entry("https://m.test/", 5),
+            entry("https://z.test/", 70),
+        ]
+        .into();
+        let present: HashSet<String> = ["https://z.test/".to_owned()].into();
+        forget_oldest(&mut seen, &present, 2);
+        // El corte alfabético del Python habría dejado `m` y `z`.
+        assert_eq!(
+            seen.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["https://a.test/", "https://z.test/"]
+        );
+        // Todo presente: nada se olvida aunque el tope sea menor.
+        let present: HashSet<String> = seen.keys().cloned().collect();
+        forget_oldest(&mut seen, &present, 1);
+        assert_eq!(seen.len(), 2);
+        // Bajo el tope: intacto.
+        forget_oldest(&mut seen, &HashSet::new(), 2);
+        assert_eq!(seen.len(), 2);
+    }
+
+    /// De punta a punta: al llenarse el tope se cae la URL más antigua aunque
+    /// sea la última del alfabeto, y la más nueva del principio se queda.
+    #[test]
+    fn full_state_drops_by_age_on_disk() {
+        let hooks = hooks_dir("antiguedad");
+        let mut urls: Vec<String> = (0..SEEN_CAP - 2)
+            .map(|i| format!("https://m{i:04}.test/"))
+            .collect();
+        let mut stamps: Vec<i64> = (0..SEEN_CAP - 2).map(|_| T0 - 3_600).collect();
+        urls.insert(0, "https://aaa-reciente.test/".into());
+        stamps.insert(0, T0);
+        urls.push("https://zzz-antigua.test/".into());
+        stamps.push(T0 - 90 * 86_400);
+        std::fs::write(
+            hooks.join("news-watch.json"),
+            json!({"checkedAt": T0, "recent": [], "seen": urls, "seenAt": stamps}).to_string(),
+        )
+        .unwrap();
+        let watch = scan(&hooks, &["https://nueva.devpost.com/"], T0 + VUELTA);
+        assert_eq!(news_urls(&watch), ["https://nueva.devpost.com/"]);
+        let seen = seen_on_disk(&hooks);
+        assert_eq!(seen.len(), SEEN_CAP);
+        assert!(!seen.contains_key("https://zzz-antigua.test/"));
+        assert_eq!(seen.get("https://aaa-reciente.test/"), Some(&T0));
+        assert_eq!(seen.get("https://nueva.devpost.com/"), Some(&(T0 + VUELTA)));
+        let _ = std::fs::remove_dir_all(&hooks);
+    }
+
+    /// Migración del snapshot anterior (sin `seenAt`, 800 URLs en orden
+    /// alfabético y `recent` lleno de repeticiones): la primera vuelta no
+    /// anuncia nada y deja todo recordado; después solo es noticia lo nuevo.
+    #[test]
+    fn legacy_snapshot_migrates_silently() {
+        let hooks = hooks_dir("migracion");
+        let forgotten = [
+            "https://cloud9.devpost.com/",
+            "https://cognizant-agenticweb.devpost.com/",
+            "https://cosmohacks.devpost.com/",
+        ];
+        // Como el archivo real: `seen` empieza después de las tres olvidadas.
+        let legacy: Vec<String> = (0..800)
+            .map(|i| format!("https://drint{i:03}.io/"))
+            .collect();
+        let repeated: Vec<Value> = (0..39)
+            .map(|i| {
+                json!({"source": "devpost", "kind": "hackathon", "title": "Repetida",
+                       "url": forgotten[i % 3], "at": T0 - (i as i64 / 3) * VUELTA})
+            })
+            .collect();
+        std::fs::write(
+            hooks.join("news-watch.json"),
+            json!({"checkedAt": T0, "recent": repeated, "seen": legacy, "historyCount": 903})
+                .to_string(),
+        )
+        .unwrap();
+        let mut feed = forgotten.to_vec();
+        feed.push("https://aun-no-vista.devpost.com/");
+        let first = scan(&hooks, &feed, T0 + VUELTA);
+        assert!(
+            first.news.is_empty(),
+            "la migración no anuncia: {:?}",
+            first.news
+        );
+        let seen = seen_on_disk(&hooks);
+        assert_eq!(seen.len(), 804, "nada de lo visto se pierde al migrar");
+        assert_eq!(seen.get("https://drint000.io/"), Some(&T0));
+        for url in &feed {
+            assert_eq!(seen.get(*url), Some(&(T0 + VUELTA)), "{url}");
+        }
+        // `recent`: una entrada por URL (las tres repetidas y la que llegó).
+        let recent = first.snapshot["recent"].as_array().unwrap();
+        assert_eq!(recent.len(), 4, "{recent:?}");
+        // Las vueltas siguientes tampoco repiten nada…
+        assert!(scan(&hooks, &feed, T0 + 2 * VUELTA).news.is_empty());
+        // …y lo que llegue de verdad sí es noticia, una vez.
+        feed.push("https://nueva.devpost.com/");
+        let third = scan(&hooks, &feed, T0 + 3 * VUELTA);
+        assert_eq!(news_urls(&third), ["https://nueva.devpost.com/"]);
+        assert!(scan(&hooks, &feed, T0 + 4 * VUELTA).news.is_empty());
+        let _ = std::fs::remove_dir_all(&hooks);
+    }
+
+    /// Un `seenAt` que no casa con `seen` (snapshot reescrito por un binario
+    /// anterior o editado a mano) se trata como el formato viejo: sin error
+    /// y sin anunciar.
+    #[test]
+    fn mismatched_stamps_are_migrated_not_trusted() {
+        let hooks = hooks_dir("desalineado");
+        std::fs::write(
+            hooks.join("news-watch.json"),
+            json!({"checkedAt": T0, "recent": [], "seen": ["https://x.test/"], "seenAt": []})
+                .to_string(),
+        )
+        .unwrap();
+        let first = scan(&hooks, &["https://a.devpost.com/"], T0 + VUELTA);
+        assert!(first.news.is_empty());
+        let seen = seen_on_disk(&hooks);
+        assert_eq!(seen.get("https://x.test/"), Some(&T0));
+        assert_eq!(seen.get("https://a.devpost.com/"), Some(&(T0 + VUELTA)));
+        let _ = std::fs::remove_dir_all(&hooks);
+    }
+
+    /// Primer arranque (sin snapshot): silencioso, y ya escribe `seenAt`, así
+    /// que la segunda vuelta anuncia lo nuevo sin pasar por la migración.
+    #[test]
+    fn first_run_seeds_dated_state() {
+        let hooks = hooks_dir("primera");
+        let first = scan(&hooks, &["https://a.devpost.com/"], T0);
+        assert!(first.news.is_empty());
+        assert_eq!(
+            seen_on_disk(&hooks).get("https://a.devpost.com/"),
+            Some(&T0)
+        );
+        let feed = ["https://a.devpost.com/", "https://b.devpost.com/"];
+        let second = scan(&hooks, &feed, T0 + VUELTA);
+        assert_eq!(news_urls(&second), ["https://b.devpost.com/"]);
+        let _ = std::fs::remove_dir_all(&hooks);
+    }
 
     #[test]
     fn moved_history_writes_renamed_table_and_legacy_stays_unchanged() {

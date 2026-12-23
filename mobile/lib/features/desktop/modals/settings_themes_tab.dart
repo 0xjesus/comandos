@@ -8,6 +8,9 @@ import '../../../core/models/json_read.dart';
 import '../../../core/models/session_feed.dart';
 import '../../../ui/palettes.dart';
 import '../../../ui/theme.dart';
+import '../../../ui/widgets/async_view.dart';
+import '../../../ui/widgets/busy_button.dart';
+import '../../../ui/widgets/skeletons.dart';
 import '../../projects/project_icons.dart';
 import '../desktop_api.dart';
 import '../desktop_audio.dart';
@@ -36,6 +39,11 @@ class SettingsThemesTab extends StatefulWidget {
   @override
   State<SettingsThemesTab> createState() => _SettingsThemesTabState();
 }
+
+enum _NoticeKind { ok, warn, err }
+
+/// Aviso en línea junto a la acción que lo produjo (texto completo).
+typedef _Notice = ({String text, _NoticeKind kind});
 
 class _SettingsThemesTabState extends State<SettingsThemesTab> {
   static const List<Color> _letterSwatches = <Color>[
@@ -90,7 +98,15 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
   bool _editorOpen = false;
   bool _confirmDelete = false;
   bool _savingTheme = false;
-  String? _status;
+
+  /// Fallos al guardar tema activo / acabado / botones / tinte (galería).
+  _Notice? _prefsNotice;
+
+  /// Resultado de Guardar / Guardar nuevo / Borrar (dentro del editor).
+  _Notice? _editorNotice;
+
+  /// Resultado de aplicar o validar el ícono (junto a «Aplicar ícono»).
+  _Notice? _iconNotice;
 
   // Project Icon Editor state
   String? _selectedSession;
@@ -102,6 +118,11 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
   String? _uploadedDataUrl;
   String? _uploadedFileName;
   bool _loadingCandidates = false;
+  String? _candidatesError;
+
+  /// Generación de la búsqueda de candidatos: al cambiar de sesión, la
+  /// respuesta de la sesión anterior se descarta.
+  int _candidatesGen = 0;
   bool _savingIcon = false;
 
   @override
@@ -229,30 +250,60 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
       _redo.clear();
       _confirmDelete = false;
     });
-    await _persistPrefs(<String, Object?>{'theme': p.id, 'treatment': p.treatment.id});
+    await _persistLive(
+      <String, Object?>{'theme': p.id, 'treatment': p.treatment.id},
+      what: 'el tema «${p.label}»',
+    );
   }
 
-  Future<void> _persistPrefs(Map<String, Object?> patch) async {
+  /// Envía [patch] a `/prefs-set`. Devuelve `null` solo si el servidor confirmó;
+  /// si no, el motivo completo (nunca lanza).
+  Future<String?> _persistPrefs(Map<String, Object?> patch) async {
     final DesktopApi? api = widget.api;
-    if (api == null) return;
+    if (api == null) return 'sin conexión con tu equipo.';
     try {
-      await api.setPrefs(patch);
+      final Map<String, Object?> res = await api.setPrefs(patch);
+      if (res['ok'] == false) {
+        final String reason = readString(res, 'error', readString(res, 'message'));
+        return reason.isEmpty ? 'tu equipo rechazó el cambio.' : reason;
+      }
+      return null;
     } catch (e) {
-      if (mounted) setState(() => _status = 'No se pudo guardar preferencia: $e');
+      return asyncErrorText(e);
     }
+  }
+
+  /// Guarda un cambio que ya se aplicó en vivo (tema, acabado, botones, tinte).
+  /// Si falla, lo dice con el motivo completo: el cambio se ve en esta ventana
+  /// pero no quedó guardado.
+  Future<bool> _persistLive(Map<String, Object?> patch, {required String what}) async {
+    final String? failure = await _persistPrefs(patch);
+    if (!mounted) return failure == null;
+    if (failure != null) {
+      setState(() {
+        _prefsNotice = (
+          text: 'No se pudo guardar $what: $failure\nEl cambio se ve en esta ventana, pero se perderá al recargar.',
+          kind: _NoticeKind.err,
+        );
+      });
+    } else if (_prefsNotice != null) {
+      setState(() => _prefsNotice = null);
+    }
+    return failure == null;
   }
 
   Future<void> _saveCustomTheme({required bool asNew}) async {
     if (_savingTheme) return;
     final DesktopPaletteController ctrl = DesktopPaletteController.instance;
-    if ((asNew || !_draft.isCustom) && ctrl.customThemes.length >= 40) {
-      setState(() => _status = 'Límite alcanzado: máximo 40 temas personalizados.');
+    final bool creates = asNew || !_draft.isCustom;
+    if (creates && ctrl.customThemes.length >= 40) {
+      setState(() {
+        _editorNotice = (text: 'Límite alcanzado: máximo 40 temas personalizados.', kind: _NoticeKind.warn);
+      });
       return;
     }
     final String label = _themeNameCtrl.text.trim().isEmpty ? 'Tema personalizado' : _themeNameCtrl.text.trim();
-    final String id = (asNew || !_draft.isCustom)
-        ? 'u-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}'
-        : _draft.id;
+    final String id = creates ? 'u-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}' : _draft.id;
     final DesktopPalette next = _draft.copyWith(
       id: id,
       label: label,
@@ -263,44 +314,77 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     );
     setState(() {
       _savingTheme = true;
-      _status = null;
+      _editorNotice = null;
+      _confirmDelete = false;
     });
-    ctrl.upsertCustomTheme(next, activate: true);
-    await _persistPrefs(<String, Object?>{
+    // Primero el servidor: el tema solo entra en la galería (y solo se anuncia
+    // «guardado») cuando la petición respondió bien.
+    final String? failure = await _persistPrefs(<String, Object?>{
       'user_theme': next.toUserJson(buttonStyle: ctrl.buttonStyle.value, base: _baseThemeId),
       'theme': next.id,
       'button_style': ctrl.buttonStyle.value.id,
     });
-    if (mounted) {
+    if (!mounted) return;
+    if (failure != null) {
+      // Se conserva todo lo editado: borrador, nombre y pila de deshacer.
       setState(() {
-        _draft = next;
         _savingTheme = false;
-        _status = asNew ? 'Tema guardado como «$label».' : 'Tema «$label» actualizado.';
+        _editorNotice = (
+          text: 'No se guardó el tema «$label»: $failure\nTus cambios siguen en el editor; puedes volver a guardar.',
+          kind: _NoticeKind.err,
+        );
       });
+      return;
     }
+    ctrl.upsertCustomTheme(next, activate: true);
+    setState(() {
+      _draft = next;
+      _savingTheme = false;
+      _editorNotice = (
+        text: creates ? 'Tema guardado como «$label».' : 'Tema «$label» actualizado.',
+        kind: _NoticeKind.ok,
+      );
+    });
   }
 
   Future<void> _deleteCustomTheme() async {
-    if (!_draft.isCustom) return;
+    if (!_draft.isCustom || _savingTheme) return;
     if (!_confirmDelete) {
       setState(() => _confirmDelete = true);
       return;
     }
     final String id = _draft.id;
+    final String label = _draft.label;
     final DesktopPaletteController ctrl = DesktopPaletteController.instance;
-    ctrl.removeCustomTheme(id);
-    await _persistPrefs(<String, Object?>{
-      'user_theme_delete': id,
-      'theme': ctrl.value.id,
+    final String fallbackTheme = ctrl.value.id == id ? DesktopPalette.noche.id : ctrl.value.id;
+    setState(() {
+      _savingTheme = true;
+      _editorNotice = null;
     });
-    if (mounted) {
+    final String? failure = await _persistPrefs(<String, Object?>{
+      'user_theme_delete': id,
+      'theme': fallbackTheme,
+    });
+    if (!mounted) return;
+    if (failure != null) {
       setState(() {
-        _draft = ctrl.value;
-        _themeNameCtrl.text = _draft.label;
+        _savingTheme = false;
         _confirmDelete = false;
-        _status = 'Tema personalizado eliminado.';
+        _editorNotice = (text: 'No se borró el tema «$label»: $failure', kind: _NoticeKind.err);
       });
+      return;
     }
+    ctrl.removeCustomTheme(id);
+    setState(() {
+      _draft = ctrl.value;
+      _baseThemeId = _draft.isCustom ? (_draft.baseId ?? 'noche') : _draft.id;
+      _themeNameCtrl.text = _draft.label;
+      _undo.clear();
+      _redo.clear();
+      _savingTheme = false;
+      _confirmDelete = false;
+      _editorNotice = (text: 'Tema «$label» eliminado.', kind: _NoticeKind.ok);
+    });
   }
 
   Future<void> _pickHexColor(String label, Color current, ValueChanged<Color> onPicked) async {
@@ -343,6 +427,8 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                               final Color? parsed = tryParseHexColor(v);
                               if (parsed != null) setLocal(() => preview = parsed);
                             },
+                            // Enter aplica, igual que el botón principal.
+                            onSubmitted: (String _) => Navigator.of(ctx).pop(preview),
                           ),
                         ),
                       ],
@@ -366,19 +452,19 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                           Color(0xFFEAF0FB),
                           Color(0xFF17202B),
                         ])
-                          InkWell(
-                            onTap: () {
-                              hexCtrl.text = colorToHex(sw);
-                              setLocal(() => preview = sw);
-                            },
-                            child: Container(
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: sw,
-                                borderRadius: BorderRadius.circular(5),
-                                border: Border.all(color: pal.line2),
-                              ),
+                          Material(
+                            color: sw,
+                            clipBehavior: Clip.antiAlias,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                              side: BorderSide(color: pal.line2),
+                            ),
+                            child: InkWell(
+                              onTap: () {
+                                hexCtrl.text = colorToHex(sw);
+                                setLocal(() => preview = sw);
+                              },
+                              child: const SizedBox(width: 24, height: 24),
                             ),
                           ),
                       ],
@@ -401,23 +487,33 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
 
   Future<void> _loadCandidates(String session) async {
     final DesktopApi? api = widget.api;
-    if (api == null) return;
-    setState(() {
-      _loadingCandidates = true;
-      _candidates = const <Map<String, Object?>>[];
-      _selectedCandidatePath = null;
-    });
+    final int gen = ++_candidatesGen;
+    if (api == null) {
+      _loadingCandidates = false;
+      _candidatesError = 'Sin conexión con tu equipo.';
+      if (mounted) setState(() {});
+      return;
+    }
+    _loadingCandidates = true;
+    _candidatesError = null;
+    _candidates = const <Map<String, Object?>>[];
+    _selectedCandidatePath = null;
+    if (mounted) setState(() {});
     try {
       final Map<String, Object?> res = await api.getProjectIconCandidates(session: session);
-      if (!mounted) return;
+      if (!mounted || gen != _candidatesGen) return;
       final List<Map<String, Object?>> items = readMapList(res, 'candidates');
       setState(() {
         _candidates = items;
         if (items.isNotEmpty) _selectedCandidatePath = readString(items.first, 'path');
         _loadingCandidates = false;
       });
-    } catch (_) {
-      if (mounted) setState(() => _loadingCandidates = false);
+    } catch (e) {
+      if (!mounted || gen != _candidatesGen) return;
+      setState(() {
+        _loadingCandidates = false;
+        _candidatesError = asyncErrorText(e);
+      });
     }
   }
 
@@ -427,6 +523,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     try {
       final File file = File(path);
       final List<int> bytes = await file.readAsBytes();
+      if (!mounted) return;
       final String lower = path.toLowerCase();
       final String mime = lower.endsWith('.svg')
           ? 'image/svg+xml'
@@ -438,16 +535,24 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
       setState(() {
         _uploadedDataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
         _uploadedFileName = path.split('/').last;
+        _iconNotice = null;
       });
     } catch (e) {
-      setState(() => _status = 'No se pudo leer la imagen: $e');
+      if (!mounted) return;
+      setState(() => _iconNotice = (text: 'No se pudo leer la imagen: ${asyncErrorText(e)}', kind: _NoticeKind.err));
     }
   }
+
+  void _iconHint(String text) => setState(() => _iconNotice = (text: text, kind: _NoticeKind.warn));
 
   Future<void> _applyProjectIcon() async {
     final DesktopApi? api = widget.api;
     final String? session = _selectedSession;
-    if (api == null || session == null || _savingIcon) return;
+    if (session == null || _savingIcon) return;
+    if (api == null) {
+      setState(() => _iconNotice = (text: 'No se aplicó el ícono: sin conexión con tu equipo.', kind: _NoticeKind.err));
+      return;
+    }
     final Map<String, Object?> payload = <String, Object?>{
       'session': session,
       'kind': _iconKind,
@@ -455,20 +560,20 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     if (_iconKind == 'letters' || _iconKind == 'emoji') {
       final String txt = _iconTextCtrl.text.trim();
       if (txt.isEmpty) {
-        setState(() => _status = _iconKind == 'letters' ? 'Escribe 1 o 2 letras para el ícono.' : 'Escribe un emoji para el ícono.');
+        _iconHint(_iconKind == 'letters' ? 'Escribe 1 o 2 letras para el ícono.' : 'Escribe un emoji para el ícono.');
         return;
       }
       payload['text'] = txt;
       payload['color'] = colorToHex(_iconColor);
     } else if (_iconKind == 'file') {
       if (_selectedCandidatePath == null || _selectedCandidatePath!.isEmpty) {
-        setState(() => _status = 'Selecciona un archivo candidato del repositorio.');
+        _iconHint('Selecciona un archivo candidato del repositorio.');
         return;
       }
       payload['file'] = _selectedCandidatePath;
     } else if (_iconKind == 'image') {
       if (_uploadedDataUrl == null || _uploadedDataUrl!.isEmpty) {
-        setState(() => _status = 'Elige una imagen primero.');
+        _iconHint('Elige una imagen primero.');
         return;
       }
       payload['data'] = _uploadedDataUrl;
@@ -476,25 +581,50 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
 
     setState(() {
       _savingIcon = true;
-      _status = null;
+      _iconNotice = null;
     });
+    String? failure;
     try {
-      await api.setProjectIcon(payload);
-      ProjectIcons.current?.poke();
-      if (mounted) {
-        setState(() {
-          _savingIcon = false;
-          _status = 'Ícono aplicado a «$session».';
-        });
+      final Map<String, Object?> res = await api.setProjectIcon(payload);
+      if (res['ok'] == false) {
+        final String reason = readString(res, 'error', readString(res, 'message'));
+        failure = reason.isEmpty ? 'tu equipo rechazó el cambio.' : reason;
       }
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _savingIcon = false;
-          _status = 'No se pudo aplicar el ícono: $e';
-        });
-      }
+      failure = asyncErrorText(e);
     }
+    if (failure == null) ProjectIcons.current?.poke();
+    if (!mounted) return;
+    setState(() {
+      _savingIcon = false;
+      // En error no se toca nada de lo elegido: se puede reintentar tal cual.
+      _iconNotice = failure == null
+          ? (text: 'Ícono aplicado a «$session».', kind: _NoticeKind.ok)
+          : (text: 'No se aplicó el ícono a «$session»: $failure', kind: _NoticeKind.err);
+    });
+  }
+
+  Widget _noticeStrip(DesktopPalette pal, _Notice notice, {required Key key, EdgeInsetsGeometry margin = EdgeInsets.zero}) {
+    final (Color tone, IconData icon) = switch (notice.kind) {
+      _NoticeKind.ok => (pal.done, Icons.check_circle_outline_rounded),
+      _NoticeKind.warn => (pal.waiting, Icons.info_outline_rounded),
+      _NoticeKind.err => (pal.err, Icons.error_outline_rounded),
+    };
+    return AsyncErrorStrip(key: key, message: notice.text, tone: tone, icon: icon, margin: margin);
+  }
+
+  /// Panel con borde sobre `Material`: el hover/foco de chips, interruptores y
+  /// botones del interior se pinta encima del fondo (no queda tapado).
+  Widget _panel(DesktopPalette pal, {Key? key, Color? borderColor, required Widget child}) {
+    return Material(
+      key: key,
+      color: pal.panel2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: borderColor ?? pal.line),
+      ),
+      child: Padding(padding: const EdgeInsets.all(12), child: child),
+    );
   }
 
   @override
@@ -513,16 +643,12 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
         return ListView(
           key: const ValueKey<String>('settings-tab-themes'),
           children: <Widget>[
-            if (_status != null)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                decoration: BoxDecoration(
-                  color: pal.brand.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: pal.brand.withValues(alpha: 0.45)),
-                ),
-                child: Text(_status!, style: TextStyle(fontSize: 12, color: pal.text)),
+            if (_prefsNotice != null)
+              _noticeStrip(
+                pal,
+                _prefsNotice!,
+                key: const ValueKey<String>('theme-prefs-notice'),
+                margin: const EdgeInsets.only(bottom: 12),
               ),
 
             // 1. Theme gallery (9 built-in + up to 40 custom)
@@ -551,56 +677,60 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
               runSpacing: 8,
               children: <Widget>[
                 for (final DesktopPalette p in all)
-                  InkWell(
-                    key: ValueKey<String>('theme-card-${p.id}'),
-                    onTap: () => unawaited(_selectPalette(p)),
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      width: 170,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: p.panel,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: current.id == p.id ? pal.brand : pal.line,
-                          width: current.id == p.id ? 2 : 1,
-                        ),
+                  Material(
+                    color: p.panel,
+                    clipBehavior: Clip.antiAlias,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      side: BorderSide(
+                        color: current.id == p.id ? pal.brand : pal.line,
+                        width: current.id == p.id ? 2 : 1,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              for (final Color s in p.swatches)
-                                Container(
-                                  width: 12,
-                                  height: 12,
-                                  margin: const EdgeInsets.only(right: 4),
-                                  decoration: BoxDecoration(
-                                    color: s,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: p.line2, width: 0.8),
+                    ),
+                    child: InkWell(
+                      key: ValueKey<String>('theme-card-${p.id}'),
+                      onTap: () => unawaited(_selectPalette(p)),
+                      hoverColor: p.text.withValues(alpha: 0.06),
+                      focusColor: p.brand.withValues(alpha: 0.2),
+                      child: Container(
+                        width: 168,
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                for (final Color s in p.swatches)
+                                  Container(
+                                    width: 12,
+                                    height: 12,
+                                    margin: const EdgeInsets.only(right: 4),
+                                    decoration: BoxDecoration(
+                                      color: s,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: p.line2, width: 0.8),
+                                    ),
                                   ),
-                                ),
-                              const Spacer(),
-                              if (p.isCustom)
-                                Text('PROPIO', style: TextStyle(fontFamily: Orbita.mono, fontSize: 8.5, color: p.brand)),
-                            ],
-                          ),
-                          const SizedBox(height: 7),
-                          Text(
-                            p.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: p.text),
-                          ),
-                          Text(
-                            p.desc,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: p.dim),
-                          ),
-                        ],
+                                const Spacer(),
+                                if (p.isCustom)
+                                  Text('PROPIO', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: p.brand)),
+                              ],
+                            ),
+                            const SizedBox(height: 7),
+                            Text(
+                              p.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: p.text),
+                            ),
+                            Text(
+                              p.desc,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: p.dim),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -609,13 +739,8 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
 
             const SizedBox(height: 14),
             // 2. Finish & Button Style + Tinte de proyecto
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: pal.panel2,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: pal.line),
-              ),
+            _panel(
+              pal,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -639,7 +764,10 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                                     if (!sel) return;
                                     _pushDraft(_draft.copyWith(treatment: t));
                                     ctrl.setTreatment(t);
-                                    unawaited(_persistPrefs(<String, Object?>{'treatment': t.id}));
+                                    unawaited(_persistLive(
+                                      <String, Object?>{'treatment': t.id},
+                                      what: 'el acabado «${t.label}»',
+                                    ));
                                   },
                                 ),
                             ],
@@ -665,7 +793,10 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                                     onSelected: (bool sel) {
                                       if (!sel) return;
                                       ctrl.setButtonStyle(s);
-                                      unawaited(_persistPrefs(<String, Object?>{'button_style': s.id}));
+                                      unawaited(_persistLive(
+                                        <String, Object?>{'button_style': s.id},
+                                        what: 'el estilo de botones «${s.label}»',
+                                      ));
                                     },
                                   ),
                               ],
@@ -713,7 +844,10 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                       value: tintOn,
                       onChanged: (bool next) {
                         ctrl.setProjectTint(next);
-                        unawaited(_persistPrefs(<String, Object?>{'project_tint': next}).then((_) {
+                        unawaited(_persistLive(
+                          <String, Object?>{'project_tint': next},
+                          what: 'el tinte de proyecto',
+                        ).then((bool _) {
                           ProjectIcons.current?.poke();
                         }));
                       },
@@ -726,14 +860,10 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
             // 3. Full Custom Theme Editor (10 UI tokens + fg/cursor + 16 ANSI + WCAG + Undo/Redo)
             if (_editorOpen) ...<Widget>[
               const SizedBox(height: 14),
-              Container(
+              _panel(
+                pal,
                 key: const ValueKey<String>('custom-theme-editor'),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: pal.panel2,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: pal.brand.withValues(alpha: 0.45)),
-                ),
+                borderColor: pal.brand.withValues(alpha: 0.45),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
@@ -765,28 +895,42 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                           onPressed: _redo.isEmpty ? null : _doRedo,
                           icon: const Icon(Icons.redo_rounded, size: 18),
                         ),
-                        FilledButton(
-                          key: const ValueKey<String>('theme-save-btn'),
-                          onPressed: _savingTheme ? null : () => unawaited(_saveCustomTheme(asNew: false)),
-                          child: const Text('Guardar'),
-                        ),
-                        OutlinedButton(
+                        // Un tema integrado no se puede sobrescribir: solo «Guardar nuevo».
+                        if (_draft.isCustom)
+                          BusyButton(
+                            key: const ValueKey<String>('theme-save-btn'),
+                            label: 'Guardar',
+                            icon: Icons.check_rounded,
+                            enabled: !_savingTheme,
+                            onPressed: () => _saveCustomTheme(asNew: false),
+                          ),
+                        BusyButton(
                           key: const ValueKey<String>('theme-save-new-btn'),
-                          onPressed: _savingTheme ? null : () => unawaited(_saveCustomTheme(asNew: true)),
-                          child: const Text('Guardar nuevo'),
+                          label: 'Guardar nuevo',
+                          icon: Icons.add_rounded,
+                          variant: _draft.isCustom ? BusyButtonVariant.neutral : BusyButtonVariant.primary,
+                          enabled: !_savingTheme,
+                          onPressed: () => _saveCustomTheme(asNew: true),
                         ),
                         if (_draft.isCustom)
-                          TextButton(
+                          BusyButton(
                             key: const ValueKey<String>('theme-delete-btn'),
-                            onPressed: _savingTheme ? null : () => unawaited(_deleteCustomTheme()),
-                            child: Text(
-                              _confirmDelete ? 'Confirmar borrar' : 'Borrar',
-                              style: TextStyle(color: pal.err),
-                            ),
+                            label: _confirmDelete ? 'Confirmar borrar' : 'Borrar',
+                            icon: Icons.delete_outline_rounded,
+                            variant: BusyButtonVariant.danger,
+                            enabled: !_savingTheme,
+                            onPressed: _deleteCustomTheme,
                           ),
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    if (_editorNotice != null)
+                      _noticeStrip(
+                        pal,
+                        _editorNotice!,
+                        key: const ValueKey<String>('theme-editor-notice'),
+                        margin: const EdgeInsets.only(top: 8),
+                      ),
+                    const SizedBox(height: 12),
                     // WCAG contrast badges
                     Wrap(
                       spacing: 8,
@@ -867,58 +1011,59 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
   }
 
   Widget _tokenSwatch(DesktopPalette pal, String key, String label, Color color, ValueChanged<Color> onPicked) {
-    return InkWell(
-      key: ValueKey<String>('theme-token-$key'),
-      onTap: () => unawaited(_pickHexColor(label, color, onPicked)),
-      borderRadius: BorderRadius.circular(7),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: pal.panel,
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: pal.line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Container(
-              width: 14,
-              height: 14,
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(3.5),
-                border: Border.all(color: pal.line2),
+    return Material(
+      color: pal.panel,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: pal.line),
+      ),
+      child: InkWell(
+        key: ValueKey<String>('theme-token-$key'),
+        onTap: () => unawaited(_pickHexColor(label, color, onPicked)),
+        hoverColor: pal.text.withValues(alpha: 0.06),
+        focusColor: pal.brand.withValues(alpha: 0.2),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: pal.line2),
+                ),
               ),
-            ),
-            const SizedBox(width: 6),
-            Text(label, style: TextStyle(fontSize: 11, color: pal.text)),
-            const SizedBox(width: 5),
-            Text(colorToHex(color), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
-          ],
+              const SizedBox(width: 8),
+              Text(label, style: TextStyle(fontSize: 11, color: pal.text)),
+              const SizedBox(width: 4),
+              Text(colorToHex(color), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildProjectIconEditor(DesktopPalette pal) {
-    return Container(
+    return _panel(
+      pal,
       key: const ValueKey<String>('project-icon-editor'),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: pal.panel2,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: pal.line),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Row(
             children: <Widget>[
-              Icon(Icons.apps_rounded, size: 15, color: pal.brand),
-              const SizedBox(width: 6),
-              Text(
-                'Ícono de proyecto por sesión',
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+              Icon(Icons.apps_rounded, size: 16, color: pal.brand),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Ícono de proyecto por sesión',
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+                ),
               ),
             ],
           ),
@@ -958,8 +1103,11 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                         ),
                     ],
                     onChanged: (String? v) {
-                      if (v == null) return;
-                      setState(() => _selectedSession = v);
+                      if (v == null || v == _selectedSession) return;
+                      setState(() {
+                        _selectedSession = v;
+                        _iconNotice = null;
+                      });
                       unawaited(_loadCandidates(v));
                     },
                   ),
@@ -983,7 +1131,11 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                     label: Text(lbl, style: const TextStyle(fontSize: 11)),
                     selected: _iconKind == id,
                     onSelected: (bool sel) {
-                      if (sel) setState(() => _iconKind = id);
+                      if (!sel) return;
+                      setState(() {
+                        _iconKind = id;
+                        _iconNotice = null;
+                      });
                     },
                   ),
               ],
@@ -1012,19 +1164,19 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                       runSpacing: 6,
                       children: <Widget>[
                         for (final Color c in _letterSwatches)
-                          InkWell(
-                            onTap: () => setState(() => _iconColor = c),
-                            child: Container(
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: c,
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(
-                                  color: _iconColor == c ? Colors.white : pal.line2,
-                                  width: _iconColor == c ? 2 : 1,
-                                ),
+                          Material(
+                            color: c,
+                            clipBehavior: Clip.antiAlias,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                              side: BorderSide(
+                                color: _iconColor == c ? pal.text : pal.line2,
+                                width: _iconColor == c ? 2 : 1,
                               ),
+                            ),
+                            child: InkWell(
+                              onTap: () => setState(() => _iconColor = c),
+                              child: const SizedBox(width: 24, height: 24),
                             ),
                           ),
                       ],
@@ -1034,7 +1186,26 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
               ),
             ] else if (_iconKind == 'file') ...<Widget>[
               if (_loadingCandidates)
-                Text('Buscando íconos en el repositorio…', style: TextStyle(fontSize: 11, color: pal.faint))
+                Row(
+                  key: const ValueKey<String>('icon-candidates-loading'),
+                  children: <Widget>[
+                    const SteppedSpinner(size: 12),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Buscando íconos en el repositorio…',
+                        style: TextStyle(fontSize: 11, color: pal.faint),
+                      ),
+                    ),
+                  ],
+                )
+              else if (_candidatesError != null)
+                // Un fallo no se presenta como «no hay íconos».
+                AsyncErrorStrip(
+                  key: const ValueKey<String>('icon-candidates-error'),
+                  message: 'No se pudieron buscar íconos en el repositorio: $_candidatesError',
+                  onRetry: _selectedSession == null ? null : () => unawaited(_loadCandidates(_selectedSession!)),
+                )
               else if (_candidates.isEmpty)
                 Text('No se encontraron favicons o logos en el proyecto.', style: TextStyle(fontSize: 11, color: pal.faint))
               else
@@ -1056,26 +1227,37 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                   ],
                 ),
             ] else if (_iconKind == 'image') ...<Widget>[
-              Row(
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
-                  OutlinedButton.icon(
-                    onPressed: () => unawaited(_pickImageFile()),
-                    icon: const Icon(Icons.upload_file_rounded, size: 15),
-                    label: const Text('Elegir archivo PNG/SVG/WebP'),
+                  BusyButton(
+                    variant: BusyButtonVariant.neutral,
+                    icon: Icons.upload_file_rounded,
+                    label: 'Elegir archivo PNG/SVG/WebP',
+                    onPressed: _pickImageFile,
                   ),
-                  const SizedBox(width: 10),
                   if (_uploadedFileName != null)
                     Text(_uploadedFileName!, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.done)),
                 ],
               ),
             ],
-            const SizedBox(height: 10),
+            if (_iconNotice != null)
+              _noticeStrip(
+                pal,
+                _iconNotice!,
+                key: const ValueKey<String>('icon-notice'),
+                margin: const EdgeInsets.only(top: 12),
+              ),
+            const SizedBox(height: 12),
             Align(
               alignment: Alignment.centerRight,
-              child: FilledButton(
+              child: BusyButton(
                 key: const ValueKey<String>('icon-apply-btn'),
-                onPressed: _savingIcon ? null : () => unawaited(_applyProjectIcon()),
-                child: Text(_savingIcon ? 'Aplicando…' : 'Aplicar ícono'),
+                label: 'Aplicar ícono',
+                icon: Icons.check_rounded,
+                onPressed: _applyProjectIcon,
               ),
             ),
           ],

@@ -238,7 +238,9 @@ fn seed_cycle(home: &TestHome) {
     // Un snapshot de noticias previo: lo nuevo de esta vuelta es noticia.
     home.write(
         "news-watch.json",
-        r#"{"checkedAt": 1, "seen": [], "recent": []}"#,
+        // Con `seenAt` (el formato del port): sin ella, la primera vuelta
+        // sería la migración silenciosa. El Python la ignora.
+        r#"{"checkedAt": 1, "seen": [], "seenAt": [], "recent": []}"#,
     );
 }
 
@@ -352,7 +354,14 @@ async fn refresh_cycle_matches_python() {
         news.contains("https://ex.test/308") && news.contains("https://ex.test/301"),
         "{news}"
     );
-    assert_eq!(clockless(&news), clockless(&read(&t.b, "news-watch.json")));
+    // `seenAt` (cuándo se vio cada URL por última vez) solo la escribe el
+    // port: es lo que le permite olvidar por antigüedad y no por alfabeto.
+    let stamps = Regex::new(r#"(?m)^ "seenAt": \[[^\]]*\],\n"#).unwrap();
+    assert!(stamps.is_match(&news), "{news}");
+    assert_eq!(
+        clockless(&stamps.replace(&news, "")),
+        clockless(&read(&t.b, "news-watch.json"))
+    );
     assert_eq!(cli_log(&t.a), cli_log(&t.b));
     // Avisos: los cuerpos que el frente manda a su cc-notifyd falso son los que
     // el Python mandó al de la prueba.
@@ -363,7 +372,32 @@ async fn refresh_cycle_matches_python() {
         .map(|(_, _, body)| body)
         .collect();
     assert_eq!(python.len(), 3, "{python:?}");
-    assert_eq!(notify.bodies(), python);
+    // Desviación deliberada en el aviso de noticias: el Python manda solo la
+    // primera, cortada a 140 caracteres; el frente, todas con su fuente y
+    // sin cortar. Los demás avisos son idénticos.
+    let is_news = |body: &String| body.contains(r#""project": "noticias""#);
+    let front = notify.bodies();
+    assert_eq!(
+        front.iter().filter(|b| !is_news(b)).collect::<Vec<_>>(),
+        python.iter().filter(|b| !is_news(b)).collect::<Vec<_>>()
+    );
+    let news_of = |bodies: &[String]| -> Value {
+        let found: Vec<&String> = bodies.iter().filter(|b| is_news(b)).collect();
+        assert_eq!(found.len(), 1, "{bodies:?}");
+        serde_json::from_str(found[0]).unwrap()
+    };
+    let (ours, theirs) = (news_of(&front), news_of(&python));
+    assert_eq!(ours["title"], theirs["title"]);
+    assert_eq!(ours["title"], "Noticias de skills/MCPs (5)");
+    assert_eq!(theirs["body"], "Claude Code skill pack");
+    assert_eq!(
+        ours["body"],
+        "Claude Code skill pack · hackernews\n\
+         Show HN: MCP server · hackernews\n\
+         Anthropic skills via 301 · hackernews\n\
+         MCP via 308 · hackernews\n\
+         New MCP server released · r/ClaudeAI"
+    );
     // Los mismos feeds pedidos por los dos lados (con sus redirecciones).
     let mut paths: Vec<String> = feed.requests().into_iter().map(|(_, p, _)| p).collect();
     paths.sort();
@@ -490,6 +524,70 @@ async fn cycle_coalesces() {
     let before: Value = serde_json::from_str(&before).unwrap();
     assert_eq!(after["checkedAt"], before["checkedAt"]);
     assert!(after["heartbeatAt"].as_i64().unwrap() >= before["heartbeatAt"].as_i64().unwrap());
+    native.shutdown().await;
+}
+
+/// Cadencia del escaneo completo: un catálogo reescrito con los mismos
+/// modelos (Codex lo hace cada ~5 min: cambia `fetched_at` y el `mtime`) deja
+/// la vuelta barata; otros modelos disparan el escaneo.
+#[tokio::test]
+async fn rewritten_catalog_keeps_the_cheap_cycle() {
+    let home = TestHome::new_short("mw-cadence");
+    let native = lone_native(&home, Background::legacy());
+    assert!(native.ready().await);
+    let opts = native.options();
+    let cache = comandos_runtime::model_catalog::catalog_paths(
+        &opts.home,
+        &opts.cwd,
+        opts.codex_home.as_deref(),
+        opts.grok_home.as_deref(),
+    )
+    .codex;
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    let write = |fetched_at: &str, models: Value| {
+        let doc = json!({"fetched_at": fetched_at, "etag": fetched_at, "models": models});
+        std::fs::write(&cache, doc.to_string()).unwrap();
+    };
+    let scans = || {
+        cli_log(&home)
+            .iter()
+            .filter(|l| l.as_str() == "grok models")
+            .count()
+    };
+    let checked = || -> Value {
+        let snap: Value = serde_json::from_str(&read(&home, "model-watch.json")).unwrap();
+        snap["checkedAt"].clone()
+    };
+    write("2026-12-23T20:19:07Z", json!([]));
+    // Primera vuelta del proceso: completa.
+    assert!(models::cycle(&native, false).await.is_some());
+    assert_eq!(scans(), 1, "{:?}", cli_log(&home));
+    let first = checked();
+    // Reescrito sin cambios de contenido, varias vueltas: todas baratas.
+    for fetched_at in [
+        "2026-12-23T20:23:37Z",
+        "2026-12-23T20:28:08Z",
+        "2026-12-23T20:32:40Z",
+    ] {
+        write(fetched_at, json!([]));
+        assert!(
+            models::cycle(&native, false).await.is_none(),
+            "{fetched_at}"
+        );
+    }
+    assert_eq!(scans(), 1, "{:?}", cli_log(&home));
+    assert_eq!(checked(), first);
+    // Sin tocar nada: barata también.
+    assert!(models::cycle(&native, false).await.is_none());
+    // Cambia el contenido: escaneo completo, una vez.
+    write(
+        "2026-12-23T20:37:11Z",
+        json!([{"slug": "gpt-99", "display_name": "GPT 99"}]),
+    );
+    assert!(models::cycle(&native, false).await.is_some());
+    assert_eq!(scans(), 2, "{:?}", cli_log(&home));
+    assert!(models::cycle(&native, false).await.is_none());
+    assert_eq!(scans(), 2);
     native.shutdown().await;
 }
 

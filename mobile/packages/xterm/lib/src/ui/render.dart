@@ -32,6 +32,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     required FocusNode focusNode,
     required TerminalCursorType cursorType,
     required bool alwaysShowCursor,
+    double devicePixelRatio = 1.0,
     EditableRectCallback? onEditableRect,
     String? composingText,
   })  : _terminal = terminal,
@@ -48,6 +49,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
           theme: theme,
           textStyle: textStyle,
           textScaler: textScaler,
+          devicePixelRatio: devicePixelRatio,
         );
 
   Terminal _terminal;
@@ -101,6 +103,12 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   set textScaler(TextScaler value) {
     if (value == _painter.textScaler) return;
     _painter.textScaler = value;
+    markNeedsLayout();
+  }
+
+  set devicePixelRatio(double value) {
+    if (value == _painter.devicePixelRatio) return;
+    _painter.devicePixelRatio = value;
     markNeedsLayout();
   }
 
@@ -330,9 +338,13 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
       return;
     }
 
+    // The cell is a whole number of device pixels but not always of logical
+    // ones (41/3 at 3x); the epsilon keeps an exact fit from losing a cell to
+    // floating point.
+    const epsilon = 1e-3;
     final viewportSize = TerminalSize(
-      size.width ~/ _painter.cellSize.width,
-      _viewportHeight ~/ _painter.cellSize.height,
+      (size.width + epsilon) ~/ _painter.cellSize.width,
+      (_viewportHeight + epsilon) ~/ _painter.cellSize.height,
     );
 
     if (_viewportSize != viewportSize) {

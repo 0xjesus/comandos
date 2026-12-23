@@ -1083,13 +1083,24 @@ class EscapeParser {
 
   final _osc = <String>[];
 
+  /// Longest OSC the parser waits for. An OSC that never terminates would
+  /// otherwise hold every later byte in the queue (and rescan it on each
+  /// write) forever. Past this size the sequence is dropped.
+  static const maxOscLength = 512 * 1024;
+
   bool _consumeOsc() {
     _osc.clear();
     final param = StringBuffer();
+    var length = 0;
 
     while (true) {
       if (_queue.isEmpty) {
         return false;
+      }
+
+      if (++length > maxOscLength) {
+        _osc.clear();
+        return true;
       }
 
       final char = _queue.consume();

@@ -2,7 +2,9 @@
 //! keep one JSONL per conversation (`chat.rs`); Oh My Pi too, under
 //! `~/.omp/agent/sessions/<folder>/`; OpenCode keeps every session in one SQLite
 //! base; Antigravity keeps one SQLite base per conversation with protobuf steps.
-use super::chat::{MAX_MESSAGES, clip, noise, tool_line};
+#[cfg(test)]
+use super::chat::{MAX_MESSAGES, group};
+use super::chat::{Backward, Line, Page, clip, collect, cursor, noise, source_key, tool_line};
 use comandos_store::usage_import::{Pb, pb_fields};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Map, Value};
@@ -217,89 +219,231 @@ fn opencode_latest(db: &str, cwd: &str) -> Option<String> {
     .ok()
 }
 
-/// `(role, text)` pairs in order, merging consecutive tool lines like `chat::parse`.
-#[derive(Default)]
-struct Turns(Vec<(&'static str, String)>);
+/// The last [`MAX_MESSAGES`] messages of `lines`, as `(role, text)` pairs.
+#[cfg(test)]
+fn turns(lines: Vec<Line>) -> Vec<(&'static str, String)> {
+    let all = group("", lines.into_iter());
+    let skip = all.len().saturating_sub(MAX_MESSAGES);
+    all.into_iter().skip(skip).map(|m| (m.role, m.text)).collect()
+}
 
-impl Turns {
-    fn push(&mut self, role: &'static str, text: String) {
-        if role == "t"
-            && let Some(last) = self.0.last_mut()
-            && last.0 == "t"
-        {
-            last.1.push('\n');
-            last.1.push_str(&text);
-            return;
+/// The name of a base in message ids: its path, its inode and the session in it.
+fn db_key(db: &str, session: &str) -> Option<String> {
+    let meta = std::fs::metadata(db).ok()?;
+    Some(source_key(&[db.as_bytes(), &meta.ino().to_le_bytes(), session.as_bytes()]))
+}
+
+/// Part rows one request may read: what the chat read whole on every poll before paging.
+const OPENCODE_MAX_ROWS: usize = 3000;
+const OPENCODE_BATCH: usize = 256;
+
+/// An OpenCode session read backwards: `part` rows by `(time_created, id)`,
+/// [`OPENCODE_BATCH`] at a time. A part row is one line at most, so the cursor
+/// is the row itself and a page costs the rows it holds (an index seek each
+/// batch), whatever the size of the base.
+struct OpenCodeBack<'a> {
+    conn: Connection,
+    session: &'a str,
+    /// Rows before `(time, id)` are still to read.
+    next: (i64, String),
+    read: usize,
+    done: bool,
+}
+
+impl Backward for OpenCodeBack<'_> {
+    fn older(&mut self) -> Option<Vec<Line>> {
+        if self.done || self.read >= OPENCODE_MAX_ROWS {
+            return None;
         }
-        self.0.push((role, text));
-    }
-    fn say(&mut self, role: &'static str, text: &str) {
-        if !noise(text) {
-            self.push(role, clip(text));
+        let rows: Option<Vec<(String, i64, String, String)>> = (|| {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "select p.id, p.time_created, m.data, p.data from part p join message m on m.id = p.message_id \
+                     where p.session_id = ?1 and (p.time_created < ?2 or (p.time_created = ?2 and p.id < ?3)) \
+                     order by p.time_created desc, p.id desc limit ?4",
+                )
+                .ok()?;
+            let rows = stmt
+                .query_map(params![self.session, self.next.0, self.next.1, OPENCODE_BATCH as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .ok()?
+                .flatten()
+                .collect();
+            Some(rows)
+        })();
+        // A database that is locked or has another schema ends the history
+        // here: left open, the same cursor would be offered forever.
+        let Some(rows) = rows else {
+            self.done = true;
+            return None;
+        };
+        self.read += rows.len();
+        self.done = rows.len() < OPENCODE_BATCH;
+        if let Some((id, time, ..)) = rows.last() {
+            self.next = (*time, id.clone());
         }
+        Some(
+            rows.iter()
+                .rev()
+                .filter_map(|(id, time, message, part)| {
+                    let (role, text) = opencode_line(message, part)?;
+                    Some(Line { role, text, at: format!("{time}.{id}") })
+                })
+                .collect(),
+        )
     }
-    fn done(self) -> Vec<(&'static str, String)> {
-        let skip = self.0.len().saturating_sub(MAX_MESSAGES);
-        self.0.into_iter().skip(skip).collect()
+
+    fn at_start(&self) -> bool {
+        self.done
+    }
+
+    fn resume(&self) -> String {
+        format!("{}.{}", self.next.0, if self.next.1.is_empty() { "0" } else { &self.next.1 })
     }
 }
 
-/// The latest messages of an OpenCode session: what the person wrote, the answers
-/// and one line per tool.
-pub fn opencode_messages(db: &str, session: &str) -> Vec<(&'static str, String)> {
-    let Ok(conn) = open(db) else { return Vec::new() };
-    let Ok(mut stmt) = conn.prepare(
-        "select m.data, p.data from part p join message m on m.id = p.message_id \
-         where p.session_id = ?1 order by p.time_created desc, p.id desc limit 3000",
-    ) else {
-        return Vec::new();
+/// The latest `limit` messages of an OpenCode session (what the person wrote,
+/// the answers and one line per tool), or the page before the cursor `before`.
+/// `None`: the cursor is not of this session.
+pub fn opencode_page(db: &str, session: &str, before: Option<&str>, limit: usize) -> Option<Page> {
+    let key = db_key(db, session)?;
+    let next = match before {
+        None => (i64::MAX, String::new()),
+        Some(before) => {
+            let (of, time, id) = cursor(before)?;
+            if of != key {
+                return None;
+            }
+            (time.parse().ok()?, id.to_owned())
+        }
     };
-    let Ok(rows) = stmt.query_map(params![session], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
-        return Vec::new();
-    };
-    let mut rows: Vec<(String, String)> = rows.flatten().collect();
-    rows.reverse();
-    opencode_turns(rows.iter().map(|(m, p)| (m.as_str(), p.as_str())))
+    let mut back = OpenCodeBack { conn: open(db).ok()?, session, next, read: 0, done: false };
+    Some(collect(&key, limit, &mut back))
 }
 
+/// What one part row says, if anything.
+fn opencode_line(message: &str, part: &str) -> Option<(&'static str, String)> {
+    let message = serde_json::from_str::<Value>(message).ok()?;
+    let part = serde_json::from_str::<Value>(part).ok()?;
+    let role = match message["role"].as_str() {
+        Some("user") => "u",
+        Some("assistant") => "a",
+        _ => return None,
+    };
+    match part["type"].as_str() {
+        // Text OpenCode adds by itself (a file it attached, a summary) is not conversation.
+        Some("text") if part["synthetic"] != true && part["ignored"] != true => {
+            let text = part["text"].as_str().unwrap_or("");
+            (!noise(text)).then(|| (role, clip(text)))
+        }
+        Some("tool") => Some(("t", tool_line(part["tool"].as_str().unwrap_or("tool"), &part["state"]["input"]))),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
 pub fn opencode_turns<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'static str, String)> {
-    let mut out = Turns::default();
-    for (message, part) in rows {
-        let (Ok(message), Ok(part)) = (serde_json::from_str::<Value>(message), serde_json::from_str::<Value>(part)) else {
-            continue;
-        };
-        let role = match message["role"].as_str() {
-            Some("user") => "u",
-            Some("assistant") => "a",
-            _ => continue,
-        };
-        match part["type"].as_str() {
-            // Text OpenCode adds by itself (a file it attached, a summary) is not conversation.
-            Some("text") if part["synthetic"] != true && part["ignored"] != true => {
-                out.say(role, part["text"].as_str().unwrap_or(""));
-            }
-            Some("tool") => {
-                out.push("t", tool_line(part["tool"].as_str().unwrap_or("tool"), &part["state"]["input"]));
-            }
-            _ => {}
-        }
-    }
-    out.done()
+    turns(
+        rows.filter_map(|(message, part)| opencode_line(message, part))
+            .map(|(role, text)| Line { role, text, at: String::new() })
+            .collect(),
+    )
 }
 
-/// The latest messages of an Antigravity conversation. Step 14 is what the person
-/// wrote (`19.2`); step 15 is the model's turn: its answer (`20.1`) and the tools
-/// it calls (`20.7`: name `2`, arguments `3`). Thinking (`20.3`) stays out.
-pub fn agy_messages(db: &str) -> Vec<(&'static str, String)> {
-    let Ok(conn) = open(db) else { return Vec::new() };
-    let Ok(mut stmt) = conn.prepare("select step_type, step_payload from steps where step_type in (14, 15) order by idx") else {
-        return Vec::new();
+/// Steps and payload bytes one request may read (a step with a screenshot is megabytes).
+const AGY_MAX_ROWS: usize = 2048;
+const AGY_MAX_BYTES: usize = 24 * 1024 * 1024;
+const AGY_BATCH: usize = 32;
+
+/// An Antigravity conversation read backwards: steps 14 and 15 by `idx`,
+/// [`AGY_BATCH`] at a time. A line is `<idx>.<part>`: part 0 is the prompt or
+/// the answer of the step, part n its n-th tool call. Only the steps of a page
+/// are decoded; before paging every poll decoded the whole conversation.
+struct AgyBack {
+    conn: Connection,
+    /// Steps with `idx` below this are still to read.
+    next: i64,
+    stop: Option<(i64, u32)>,
+    read: usize,
+    bytes: usize,
+    done: bool,
+}
+
+impl Backward for AgyBack {
+    fn older(&mut self) -> Option<Vec<Line>> {
+        if self.done || self.read >= AGY_MAX_ROWS || self.bytes >= AGY_MAX_BYTES {
+            return None;
+        }
+        let rows: Option<Vec<(i64, i64, Option<Vec<u8>>)>> = (|| {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "select idx, step_type, step_payload from steps \
+                     where step_type in (14, 15) and idx < ?1 order by idx desc limit ?2",
+                )
+                .ok()?;
+            let rows = stmt
+                .query_map(params![self.next, AGY_BATCH as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .ok()?
+                .flatten()
+                .collect();
+            Some(rows)
+        })();
+        // Same as OpenCode: a query that fails ends the history here.
+        let Some(rows) = rows else {
+            self.done = true;
+            return None;
+        };
+        self.read += rows.len();
+        self.done = rows.len() < AGY_BATCH;
+        if let Some((idx, ..)) = rows.last() {
+            self.next = *idx;
+        }
+        let mut lines = Vec::new();
+        for (idx, kind, payload) in rows.iter().rev() {
+            let Some(payload) = payload else { continue };
+            self.bytes += payload.len();
+            agy_lines(*kind, payload, &mut |part, role, text| {
+                if self.stop.is_none_or(|stop| (*idx, part) < stop) {
+                    lines.push(Line { role, text, at: format!("{idx}.{part}") });
+                }
+            });
+        }
+        Some(lines)
+    }
+
+    fn at_start(&self) -> bool {
+        self.done
+    }
+
+    fn resume(&self) -> String {
+        format!("{}.0", self.next.max(0))
+    }
+}
+
+/// The latest `limit` messages of an Antigravity conversation, or the page
+/// before the cursor `before`. `None`: the cursor is not of this conversation.
+pub fn agy_page(db: &str, before: Option<&str>, limit: usize) -> Option<Page> {
+    let key = db_key(db, "")?;
+    let (next, stop) = match before {
+        None => (i64::MAX, None),
+        Some(before) => {
+            let (of, idx, part) = cursor(before)?;
+            if of != key {
+                return None;
+            }
+            let (idx, part) = (idx.parse::<i64>().ok()?, part.parse::<u32>().ok()?);
+            // The earlier parts of the cursor's own step are before it.
+            match part {
+                0 => (idx, None),
+                _ => (idx.checked_add(1)?, Some((idx, part))),
+            }
+        }
     };
-    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<Vec<u8>>>(1)?))) else {
-        return Vec::new();
-    };
-    let rows: Vec<(i64, Vec<u8>)> = rows.flatten().filter_map(|(k, b)| Some((k, b?))).collect();
-    agy_turns(rows.iter().map(|(k, b)| (*k, b.as_slice())))
+    let mut back = AgyBack { conn: open(db).ok()?, next, stop, read: 0, bytes: 0, done: false };
+    Some(collect(&key, limit, &mut back))
 }
 
 fn field<'a>(buf: &'a [u8], want: u64) -> Option<&'a [u8]> {
@@ -318,28 +462,42 @@ fn utf8(bytes: Option<&[u8]>) -> &str {
     bytes.and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
 }
 
-pub fn agy_turns<'a>(steps: impl Iterator<Item = (i64, &'a [u8])>) -> Vec<(&'static str, String)> {
-    let mut out = Turns::default();
-    for (kind, payload) in steps {
-        match kind {
-            14 => {
-                if let Some(input) = field(payload, 19) {
-                    out.say("u", utf8(field(input, 2)));
+/// What one step says. Step 14 is what the person wrote (`19.2`); step 15 is
+/// the model's turn: its answer (`20.1`) and the tools it calls (`20.7`: name
+/// `2`, arguments `3`). Thinking (`20.3`) stays out.
+fn agy_lines(kind: i64, payload: &[u8], emit: &mut dyn FnMut(u32, &'static str, String)) {
+    match kind {
+        14 => {
+            if let Some(input) = field(payload, 19) {
+                let text = utf8(field(input, 2));
+                if !noise(text) {
+                    emit(0, "u", clip(text));
                 }
             }
-            15 => {
-                let Some(turn) = field(payload, 20) else { continue };
-                out.say("a", utf8(field(turn, 1)));
-                for call in fields(turn, 7) {
-                    let name = utf8(field(call, 2));
-                    let args = Value::String(utf8(field(call, 3)).to_owned());
-                    out.push("t", tool_line(if name.is_empty() { "tool" } else { name }, &args));
-                }
-            }
-            _ => {}
         }
+        15 => {
+            let Some(turn) = field(payload, 20) else { return };
+            let text = utf8(field(turn, 1));
+            if !noise(text) {
+                emit(0, "a", clip(text));
+            }
+            for (n, call) in fields(turn, 7).into_iter().enumerate() {
+                let name = utf8(field(call, 2));
+                let args = Value::String(utf8(field(call, 3)).to_owned());
+                emit(n as u32 + 1, "t", tool_line(if name.is_empty() { "tool" } else { name }, &args));
+            }
+        }
+        _ => {}
     }
-    out.done()
+}
+
+#[cfg(test)]
+pub fn agy_turns<'a>(steps: impl Iterator<Item = (i64, &'a [u8])>) -> Vec<(&'static str, String)> {
+    let mut lines = Vec::new();
+    for (kind, payload) in steps {
+        agy_lines(kind, payload, &mut |_, role, text| lines.push(Line { role, text, at: String::new() }));
+    }
+    turns(lines)
 }
 
 #[cfg(test)]
@@ -433,6 +591,127 @@ mod tests {
         );
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("comandos-chat-src-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The live window and every page above it, joined oldest first.
+    fn all_pages(limit: usize, read: impl Fn(Option<&str>) -> Option<Page>) -> Vec<(String, String)> {
+        let window = read(None).unwrap();
+        assert!(window.messages.len() <= limit);
+        let mut pages = vec![window.messages];
+        let (mut more, mut at) = (window.more, window.cursor);
+        let mut guard = 0;
+        while more {
+            guard += 1;
+            assert!(guard < 10_000, "paging never ends");
+            let page = read(at.as_deref()).expect("a cursor the server gave");
+            assert!(page.messages.len() <= limit);
+            (more, at) = (page.more, page.cursor);
+            pages.push(page.messages);
+        }
+        pages.into_iter().rev().flatten().map(|m| (m.id, m.text)).collect()
+    }
+
+    #[test]
+    fn antigravity_pages_join_without_holes_or_repeats() {
+        let dir = scratch("agy");
+        let db = dir.join("c.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("create table steps (idx integer primary key, step_type integer, step_payload blob)").unwrap();
+        let mut expected: Vec<String> = Vec::new();
+        for n in 0..150i64 {
+            let prompt = pb_bytes(19, &pb_bytes(2, format!("pregunta {n}").as_bytes()));
+            conn.execute("insert into steps values (?1, 14, ?2)", params![n * 4, prompt]).unwrap();
+            conn.execute("insert into steps values (?1, 132, ?2)", params![n * 4 + 1, b"x".to_vec()]).unwrap();
+            // An answer with two tool calls, then a step that only calls a tool: one group.
+            let mut turn = pb_bytes(1, format!("respuesta {n}").as_bytes());
+            for call in ["ls", "pwd"] {
+                let mut c = pb_bytes(2, b"run_command");
+                c.extend(pb_bytes(3, format!("{{\"CommandLine\":\"{call} {n}\"}}").as_bytes()));
+                turn.extend(pb_bytes(7, &c));
+            }
+            conn.execute("insert into steps values (?1, 15, ?2)", params![n * 4 + 2, pb_bytes(20, &turn)]).unwrap();
+            let mut c = pb_bytes(2, b"view_file");
+            c.extend(pb_bytes(3, format!("{{\"AbsolutePath\":\"/a{n}\"}}").as_bytes()));
+            conn.execute("insert into steps values (?1, 15, ?2)", params![n * 4 + 3, pb_bytes(20, &pb_bytes(7, &c))]).unwrap();
+            expected.extend([
+                format!("pregunta {n}"),
+                format!("respuesta {n}"),
+                format!("run_command · ls {n}\nrun_command · pwd {n}\nview_file · /a{n}"),
+            ]);
+        }
+        drop(conn);
+        let db = db.to_str().unwrap();
+        for limit in [1, 7, 80, 200] {
+            let got = all_pages(limit, |before| agy_page(db, before, limit));
+            assert_eq!(got.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(), expected, "limit {limit}");
+            let mut ids: Vec<&String> = got.iter().map(|(id, _)| id).collect();
+            ids.dedup();
+            assert_eq!(ids.len(), expected.len(), "limit {limit}: an id per message");
+        }
+        // The window and the page above it name a message the same way.
+        let window = agy_page(db, None, 80).unwrap();
+        assert!(window.more);
+        let above = agy_page(db, window.cursor.as_deref(), 80).unwrap();
+        let wide = agy_page(db, None, 160).unwrap();
+        assert_eq!([above.messages, window.messages].concat(), wide.messages);
+        // A tool group is named after its first call: part 1 of the answer's step.
+        assert!(wide.messages.last().unwrap().id.ends_with(":598.1"), "{}", wide.messages.last().unwrap().id);
+        assert!(agy_page(db, Some("0123456789ab:4.0"), 80).is_none(), "a cursor of another conversation");
+        assert!(agy_page(db, Some("no"), 80).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn opencode_pages_join_without_holes_or_repeats() {
+        let dir = scratch("opencode");
+        let db = dir.join("opencode.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "create table message (id text primary key, data text);
+             create table part (id text primary key, message_id text, session_id text, time_created integer, data text);
+             insert into message values ('m_u', '{\"role\":\"user\"}'), ('m_a', '{\"role\":\"assistant\"}');",
+        )
+        .unwrap();
+        let mut expected: Vec<String> = Vec::new();
+        let mut row = 0;
+        let mut add = |message: &str, session: &str, time: i64, data: String| {
+            row += 1;
+            conn.execute("insert into part values (?1, ?2, ?3, ?4, ?5)", params![format!("prt_{row:05}"), message, session, time, data]).unwrap();
+        };
+        for n in 0..400i64 {
+            // Parts of one answer share their millisecond: the row id orders them.
+            add("m_u", "ses_1", n * 10, format!("{{\"type\":\"text\",\"text\":\"pregunta {n}\"}}"));
+            add("m_a", "ses_1", n * 10 + 1, "{\"type\":\"reasoning\",\"text\":\"pienso\"}".into());
+            add("m_a", "ses_1", n * 10 + 1, format!("{{\"type\":\"tool\",\"tool\":\"bash\",\"state\":{{\"input\":{{\"command\":\"ls {n}\"}}}}}}"));
+            add("m_a", "ses_1", n * 10 + 1, format!("{{\"type\":\"tool\",\"tool\":\"read\",\"state\":{{\"input\":{{\"path\":\"/a{n}\"}}}}}}"));
+            add("m_a", "ses_1", n * 10 + 1, format!("{{\"type\":\"text\",\"text\":\"respuesta {n}\"}}"));
+            add("m_u", "ses_2", n * 10 + 2, "{\"type\":\"text\",\"text\":\"otra sesión\"}".into());
+            expected.extend([format!("pregunta {n}"), format!("bash · ls {n}\nread · /a{n}"), format!("respuesta {n}")]);
+        }
+        drop(conn);
+        let db = db.to_str().unwrap();
+        for limit in [1, 7, 80, 200] {
+            let got = all_pages(limit, |before| opencode_page(db, "ses_1", before, limit));
+            assert_eq!(got.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(), expected, "limit {limit}");
+            let mut ids: Vec<&String> = got.iter().map(|(id, _)| id).collect();
+            ids.dedup();
+            assert_eq!(ids.len(), expected.len(), "limit {limit}: an id per message");
+        }
+        let window = opencode_page(db, "ses_1", None, 80).unwrap();
+        assert!(window.more);
+        assert_eq!(window.messages.last().unwrap().text, "respuesta 399");
+        // The cursor of one session says nothing in another.
+        assert!(opencode_page(db, "ses_2", window.cursor.as_deref(), 80).is_none());
+        let other = opencode_page(db, "ses_2", None, 80).unwrap();
+        assert_eq!(other.messages.len(), 80);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn sources_survive_the_path_cache() {
         for s in [
@@ -489,7 +768,10 @@ mod real {
         let db = db.to_str().unwrap().to_owned();
         let conn = open(&db).unwrap();
         let sid: String = conn.query_row("select id from session where parent_id is null order by time_updated desc limit 1", [], |r| r.get(0)).unwrap();
-        show("opencode", opencode_messages(&db, &sid));
+        let pairs = |page: Option<Page>| -> Vec<(&'static str, String)> {
+            page.unwrap_or_default().messages.into_iter().map(|m| (m.role, m.text)).collect()
+        };
+        show("opencode", pairs(opencode_page(&db, &sid, None, MAX_MESSAGES)));
         // The newest Antigravity conversation with an answer in it.
         let mut dbs: Vec<_> = std::fs::read_dir(home.join(".gemini/antigravity-cli/conversations")).unwrap().flatten().map(|e| (e.metadata().unwrap().modified().unwrap(), e.path())).collect();
         dbs.sort();
@@ -498,7 +780,7 @@ mod real {
             println!("agy open {}: {:?}", p.display(), c.as_ref().map(|c| c.query_row("select count(*) from steps", [], |r| r.get::<_, i64>(0))));
         }
         for (_, p) in dbs.iter().rev().filter(|(_, p)| p.extension().and_then(|x| x.to_str()) == Some("db")).take(20) {
-            let turns = agy_messages(p.to_str().unwrap());
+            let turns = pairs(agy_page(p.to_str().unwrap(), None, MAX_MESSAGES));
             if turns.iter().any(|t| t.0 == "a") {
                 show("agy", turns);
                 break;

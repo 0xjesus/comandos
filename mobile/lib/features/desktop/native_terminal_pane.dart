@@ -100,6 +100,14 @@ class _FlutterPtyHandle implements DesktopPtyHandle {
   }
 }
 
+/// Bounds the tmux client is spawned within. A view outside them (a sliver of
+/// a split, a 4K window with a tiny font) is corrected by a resize right
+/// after the start.
+const int kPtyMinRows = 4;
+const int kPtyMaxRows = 240;
+const int kPtyMinCols = 20;
+const int kPtyMaxCols = 400;
+
 DesktopPtyHandle _defaultTmuxPtyStarter({
   required String session,
   required int rows,
@@ -111,8 +119,8 @@ DesktopPtyHandle _defaultTmuxPtyStarter({
   final Pty pty = Pty.start(
     'tmux',
     arguments: <String>['attach-session', '-t', '=$session'],
-    rows: rows.clamp(4, 240),
-    columns: cols.clamp(20, 400),
+    rows: rows.clamp(kPtyMinRows, kPtyMaxRows),
+    columns: cols.clamp(kPtyMinCols, kPtyMaxCols),
     environment: const <String, String>{
       'TERM': 'xterm-256color',
       'COLORTERM': 'truecolor',
@@ -196,8 +204,45 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
 
   DesktopPtyHandle? _pty;
   StreamSubscription<Uint8List>? _outSub;
+
+  /// True once the attached client has sent its first byte. Spawning the PTY
+  /// proves nothing: a hung tmux server leaves a live process and no output.
   bool _connected = false;
+
+  /// True when an attach has produced nothing for [_connectStallAfter].
+  bool _stalled = false;
   String? _statusNote;
+
+  /// Columns and rows of the view as last laid out; null until the current
+  /// terminal has had its first layout.
+  int? _viewCols;
+  int? _viewRows;
+
+  /// The size the PTY was last given.
+  int _ptyCols = 0;
+  int _ptyRows = 0;
+
+  /// A connect is waiting for the first layout, so the PTY is born with the
+  /// real size instead of 80x24 followed by a resize (two SIGWINCH, and tmux
+  /// shrinking then growing the whole window under `window-size latest`).
+  bool _startPending = false;
+
+  /// Bumped on every disconnect; callbacks of an older attach compare it and
+  /// drop out.
+  int _attachGen = 0;
+  Timer? _ptyResizeDebounce;
+  Timer? _connectWatchdog;
+
+  /// Resizes are coalesced: dragging a divider or opening a bar relayouts on
+  /// every frame, and each `pty.resize` is a SIGWINCH and a full tmux redraw.
+  static const Duration _ptyResizeDelay = Duration(milliseconds: 80);
+
+  /// An attach with no output for this long offers «Reconectar».
+  static const Duration _connectStallAfter = Duration(seconds: 6);
+
+  /// Largest base64 payload of an OSC 52 clipboard write that is honoured
+  /// (about 190 KiB of text).
+  static const int _osc52MaxBase64 = 256 * 1024;
   List<TmuxPaneGeometry> _tmuxPanes = const <TmuxPaneGeometry>[];
   Timer? _panePollTimer;
   Timer? _resizeGeomDebounce;
@@ -206,16 +251,41 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   static final RegExp _urlRe = RegExp(r'https?://[^\s<>"\x27\)\]]+');
   static final RegExp _pathRe = RegExp(r'(?:file://)?(/[A-Za-z0-9._/@+\-]+(?::\d+(?::\d+)?)?)');
 
+  /// False while the shell keeps this pane mounted but hidden (another tab or
+  /// the chat is on screen): read from `TickerMode`. Hidden, the pane keeps its
+  /// PTY and its screen up to date, but stops its cursor blink and its pane
+  /// geometry poll, takes no focus and does not touch the clipboard.
+  bool _shown = true;
+
   @override
   void initState() {
     super.initState();
     _initTerminal();
-    _connect(fromInit: true);
+    _connect(silent: true);
     _syncPanePolling();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool shown = TickerMode.of(context);
+    if (shown == _shown) return;
+    _shown = shown;
+    _syncPanePolling();
+    if (shown) {
+      _flushPtyResize();
+      _flushHiddenOutput();
+      // Back on screen: typing goes here again.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _shown) _focusNode.requestFocus();
+      });
+    }
   }
 
   void _initTerminal() {
     _controller = TerminalController();
+    _viewCols = null;
+    _viewRows = null;
     _terminal = Terminal(
       maxLines: 8000,
       platform: Platform.isMacOS
@@ -230,92 +300,207 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         pty.write(Uint8List.fromList(utf8.encode(data)));
       }
     };
-    _terminal.onResize = (int w, int h, int pw, int ph) {
-      final DesktopPtyHandle? pty = _pty;
-      if (pty != null && w > 0 && h > 0) {
-        pty.resize(h, w);
-      }
-      if (widget.splitPaneCount > 1) {
-        _resizeGeomDebounce?.cancel();
-        _resizeGeomDebounce = Timer(const Duration(milliseconds: 140), () {
-          if (mounted) unawaited(_refreshTmuxPanes());
-        });
-      }
-    };
+    _terminal.onPrivateOSC = _handlePrivateOsc;
+    _terminal.onResize = _onViewResize;
   }
 
-  void _connect({bool fromInit = false}) {
+  /// Called by xterm from layout whenever the view's size in cells changes.
+  void _onViewResize(int cols, int rows, int _, int _) {
+    if (cols <= 0 || rows <= 0) return;
+    final bool changed = cols != _viewCols || rows != _viewRows;
+    _viewCols = cols;
+    _viewRows = rows;
+    if (_startPending) {
+      _startPending = false;
+      final int gen = _attachGen;
+      // Layout is running: start right after this frame, which is already
+      // on its way to the screen.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && gen == _attachGen && _pty == null) _startPty();
+      });
+    } else if (_pty != null && changed) {
+      _ptyResizeDebounce?.cancel();
+      _ptyResizeDebounce = Timer(_ptyResizeDelay, _flushPtyResize);
+    }
+    if (widget.splitPaneCount > 1) {
+      _resizeGeomDebounce?.cancel();
+      _resizeGeomDebounce = Timer(const Duration(milliseconds: 140), () {
+        if (mounted) unawaited(_refreshTmuxPanes());
+      });
+    }
+  }
+
+  /// Tells the PTY the size the view settled on; the last value wins.
+  void _flushPtyResize() {
+    _ptyResizeDebounce = null;
+    // Hidden, the size waits: the mosaic, a dock or a window resize would
+    // otherwise send a SIGWINCH to every pane kept alive. Coming back on
+    // screen calls this again with the size of that moment.
+    if (!_shown) return;
+    final DesktopPtyHandle? pty = _pty;
+    final int? cols = _viewCols;
+    final int? rows = _viewRows;
+    if (pty == null || cols == null || rows == null) return;
+    if (cols == _ptyCols && rows == _ptyRows) return;
+    _ptyCols = cols;
+    _ptyRows = rows;
+    pty.resize(rows, cols);
+  }
+
+  /// OSC 52: a program (tmux with `set-clipboard on`, vim, an SSH session)
+  /// puts text on the system clipboard. Write only: a read request (`?`) is
+  /// never answered, so nothing on screen can pull the clipboard out.
+  void _handlePrivateOsc(String code, List<String> args) {
+    if (code != '52' || args.length < 2) return;
+    // A pane kept alive off screen never writes the clipboard: what the person
+    // copies must come from what they are looking at.
+    if (!_shown) return;
+    final String payload = args.last;
+    if (payload.isEmpty || payload == '?' || payload.length > _osc52MaxBase64) return;
+    final String text;
+    try {
+      text = utf8.decode(base64.decode(base64.normalize(payload)), allowMalformed: true);
+    } on FormatException {
+      return;
+    }
+    if (text.isEmpty) return;
+    unawaited(Clipboard.setData(ClipboardData(text: text)).catchError((Object _) {}));
+  }
+
+  /// Starts (or restarts) the attach. [silent] is for the calls made while
+  /// the widget is being built: no `setState`, and the PTY waits for the
+  /// first layout.
+  void _connect({bool silent = false}) {
     _disconnect();
     if (!mounted) return;
-    if (!fromInit) {
-      setState(() {
-        _connected = false;
-        _statusNote = null;
-      });
-    } else {
+    void reset() {
       _connected = false;
+      _stalled = false;
       _statusNote = null;
     }
+
+    if (silent) {
+      reset();
+    } else {
+      setState(reset);
+    }
+    final int gen = _attachGen;
+    _connectWatchdog = Timer(_connectStallAfter, () {
+      _connectWatchdog = null;
+      if (!mounted || gen != _attachGen || _connected || _statusNote != null) return;
+      setState(() => _stalled = true);
+    });
+    if (_viewCols != null || !silent) {
+      // «Reconectar» always attaches, even if the view never got a size.
+      _startPty();
+    } else {
+      _startPending = true;
+    }
+  }
+
+  void _startPty() {
+    final int gen = _attachGen;
+    final int cols = _viewCols ?? _terminal.viewWidth;
+    final int rows = _viewRows ?? _terminal.viewHeight;
     try {
       final DesktopPtyStarter starter = widget.ptyStarter ?? _defaultTmuxPtyStarter;
-      final DesktopPtyHandle pty = starter(
-        session: widget.session,
-        rows: _terminal.viewHeight > 0 ? _terminal.viewHeight : 32,
-        cols: _terminal.viewWidth > 0 ? _terminal.viewWidth : 120,
-      );
+      final DesktopPtyHandle pty = starter(session: widget.session, rows: rows, cols: cols);
       _pty = pty;
-      _connected = true;
-      final Utf8Decoder utf8Decoder = const Utf8Decoder(allowMalformed: true);
+      // What the starter really asked for; a view outside the spawn bounds
+      // gets its true size from the resize below.
+      _ptyCols = cols.clamp(kPtyMinCols, kPtyMaxCols);
+      _ptyRows = rows.clamp(kPtyMinRows, kPtyMaxRows);
+      // The PTY is read in 1 KiB chunks that cut multi-byte characters in
+      // two. One decoder per attach keeps the pending bytes between chunks;
+      // decoding each chunk on its own printed two U+FFFD per cut.
+      final ByteConversionSink decoder = const Utf8Decoder(allowMalformed: true).startChunkedConversion(
+        _TerminalTextSink((String text) {
+          if (gen == _attachGen) _onPtyText(text);
+        }),
+      );
       _outSub = pty.output.listen(
-        (Uint8List chunk) {
-          _terminal.write(utf8Decoder.convert(chunk));
-        },
+        decoder.add,
         onError: (Object err) {
-          if (!mounted) return;
-          setState(() {
-            _connected = false;
-            _statusNote = 'Stream de terminal interrumpido ($err)';
-          });
+          if (gen != _attachGen) return;
+          _markLost('Stream de terminal interrumpido ($err)');
         },
         onDone: () {
-          if (!mounted) return;
-          setState(() {
-            _connected = false;
-            _statusNote ??= 'Cliente tmux desconectado';
-          });
+          if (gen != _attachGen) return;
+          _markLost(_statusNote ?? 'Cliente tmux desconectado');
         },
       );
       unawaited(pty.exitCode.then((int code) {
-        if (!mounted) return;
-        if (identical(_pty, pty)) {
-          setState(() {
-            _connected = false;
-            _statusNote = code == 0 ? 'Sesión desacoplada (exit 0)' : 'tmux terminó con código $code';
-          });
-        }
+        if (gen != _attachGen) return;
+        _markLost(code == 0 ? 'Sesión desacoplada (exit 0)' : 'tmux terminó con código $code');
       }));
       if (widget.pane != null && widget.pane!.startsWith('%') && widget.canCloseSplit) {
         unawaited(_focusTmuxPane(widget.pane!));
       }
-      if (mounted) {
-        if (!fromInit) setState(() {});
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _focusNode.requestFocus();
-        });
-      }
+      _flushPtyResize();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusNode.requestFocus();
+      });
     } catch (e) {
-      if (mounted) {
-        if (fromInit) {
-          _connected = false;
-          _statusNote = 'No pude abrir PTY para «${widget.session}»: $e';
-        } else {
-          setState(() {
-            _connected = false;
-            _statusNote = 'No pude abrir PTY para «${widget.session}»: $e';
-          });
-        }
+      _markLost('No pude abrir PTY para «${widget.session}»: $e');
+    }
+  }
+
+  // Output of a pane that is mounted but hidden. Writing each burst would ask
+  // for a frame (xterm relayouts on every write, and Offstage still lays out)
+  // with nothing to show for it, so hidden output is gathered and written a
+  // couple of times a second; coming back on screen writes it at once.
+  StringBuffer? _hiddenOut;
+  Timer? _hiddenFlush;
+  static const Duration _hiddenFlushEvery = Duration(milliseconds: 400);
+  static const int _hiddenFlushChars = 256 * 1024;
+
+  void _flushHiddenOutput() {
+    _hiddenFlush?.cancel();
+    _hiddenFlush = null;
+    final StringBuffer? held = _hiddenOut;
+    _hiddenOut = null;
+    if (held != null && held.isNotEmpty) _terminal.write(held.toString());
+  }
+
+  void _dropHiddenOutput() {
+    _hiddenFlush?.cancel();
+    _hiddenFlush = null;
+    _hiddenOut = null;
+  }
+
+  void _onPtyText(String text) {
+    if (_shown || !_connected) {
+      _flushHiddenOutput();
+      _terminal.write(text);
+    } else {
+      final StringBuffer held = _hiddenOut ??= StringBuffer();
+      held.write(text);
+      if (held.length >= _hiddenFlushChars) {
+        _flushHiddenOutput();
+      } else {
+        _hiddenFlush ??= Timer(_hiddenFlushEvery, _flushHiddenOutput);
       }
     }
+    if (_connected) return;
+    _connectWatchdog?.cancel();
+    _connectWatchdog = null;
+    if (!mounted) return;
+    setState(() {
+      _connected = true;
+      _stalled = false;
+      _statusNote = null;
+    });
+  }
+
+  void _markLost(String note) {
+    _connectWatchdog?.cancel();
+    _connectWatchdog = null;
+    if (!mounted) return;
+    setState(() {
+      _connected = false;
+      _stalled = false;
+      _statusNote = note;
+    });
   }
 
   /// Focuses [pane] for this attached tmux client only (`scope: 'client'`) via
@@ -361,6 +546,13 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   }
 
   void _disconnect() {
+    _attachGen++;
+    _startPending = false;
+    _ptyResizeDebounce?.cancel();
+    _ptyResizeDebounce = null;
+    _connectWatchdog?.cancel();
+    _connectWatchdog = null;
+    _dropHiddenOutput();
     unawaited(_outSub?.cancel());
     _outSub = null;
     final DesktopPtyHandle? pty = _pty;
@@ -371,14 +563,14 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   void _syncPanePolling() {
     _panePollTimer?.cancel();
     _panePollTimer = null;
-    if (widget.splitPaneCount > 1) {
+    if (widget.splitPaneCount > 1 && _shown) {
       unawaited(_refreshTmuxPanes());
       _panePollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
-        if (mounted && widget.splitPaneCount > 1) {
+        if (mounted && _shown && widget.splitPaneCount > 1) {
           unawaited(_refreshTmuxPanes());
         }
       });
-    } else if (_tmuxPanes.isNotEmpty) {
+    } else if (widget.splitPaneCount <= 1 && _tmuxPanes.isNotEmpty) {
       _tmuxPanes = const <TmuxPaneGeometry>[];
     }
   }
@@ -442,8 +634,14 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   }
 
   /// Same recipe as xterm's own painter (ten glyphs, the ambient text
-  /// scaler), so the per-split bars land on the cells xterm really paints.
-  Size _measureCellSize(DesktopTerminalPrefs prefs, TerminalVisualStyle vista, TextScaler scaler) {
+  /// scaler, the cell snapped to whole device pixels), so the per-split bars
+  /// land on the cells xterm really paints.
+  Size _measureCellSize(
+    DesktopTerminalPrefs prefs,
+    TerminalVisualStyle vista,
+    TextScaler scaler,
+    double devicePixelRatio,
+  ) {
     const int probe = 10;
     final TextPainter tp = TextPainter(
       text: TextSpan(
@@ -451,7 +649,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         style: TextStyle(
           fontFamily: prefs.fontFamily,
           fontSize: prefs.fontSize,
-          height: vista.lineHeight,
+          height: vista.nativeLineHeight,
           fontFamilyFallback: const <String>[
             'JetBrainsMono Nerd Font Mono',
             'JetBrains Mono',
@@ -467,7 +665,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     )..layout();
     final Size cell = Size(tp.width > 0 ? tp.width / probe : 8.0, tp.height > 0 ? tp.height : 16.0);
     tp.dispose();
-    return cell;
+    return snapCellSizeToDevicePixels(cell, devicePixelRatio);
   }
 
   DesktopPalette? _themePalette;
@@ -519,8 +717,11 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       _tmuxPanes = const <TmuxPaneGeometry>[];
       _disconnect();
       _controller.dispose();
+      _retireTerminal();
       _initTerminal();
-      _connect();
+      // The new terminal is laid out in the build that follows; the attach
+      // starts once its size is known.
+      _connect(silent: true);
       _syncPanePolling();
     } else {
       if (old.pane != widget.pane && widget.pane != null && widget.pane!.startsWith('%')) {
@@ -539,9 +740,18 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     _panePollTimer?.cancel();
     _resizeGeomDebounce?.cancel();
     _disconnect();
+    _retireTerminal();
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  /// Unhooks the terminal that is being dropped and cancels its timer.
+  void _retireTerminal() {
+    _terminal.onOutput = null;
+    _terminal.onResize = null;
+    _terminal.onPrivateOSC = null;
+    _terminal.dispose();
   }
 
   String _selectedText() {
@@ -748,7 +958,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
               textStyle: TerminalStyle(
                 fontFamily: prefs.fontFamily,
                 fontSize: prefs.fontSize,
-                height: vista.lineHeight,
+                height: vista.nativeLineHeight,
                 fontFamilyFallback: const <String>[
                   'JetBrainsMono Nerd Font Mono',
                   'JetBrains Mono',
@@ -762,26 +972,52 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
               onSecondaryTapDown: (TapDownDetails d, CellOffset cell) => unawaited(_showContextMenu(d, cell)),
             );
 
-        final Widget view = (prefs.cursorBlink && !still)
-            ? ListenableBuilder(
-                listenable: SteppedPulseClock.instance,
-                builder: (BuildContext _, Widget? _) {
-                  final bool dimCursor = ((SteppedPulseClock.instance.tick ~/ 2) % 2) == 1;
-                  final TerminalTheme blinked = _terminalTheme(pal, dimCursor: dimCursor);
-                  return buildTerminalView(blinked);
-                },
-              )
-            : buildTerminalView(baseTermTheme);
+        // Same tree shape with or without blink (a kept-alive pane going
+        // hidden must not remount the view). Hidden, still or with blink off
+        // it listens to nothing, so the shared clock can stop.
+        final bool blinking = prefs.cursorBlink && !still && _shown;
+        final Widget view = ListenableBuilder(
+          listenable: blinking ? SteppedPulseClock.instance : const AlwaysStoppedAnimation<double>(0),
+          builder: (BuildContext _, Widget? _) {
+            if (!blinking) return buildTerminalView(baseTermTheme);
+            final bool dimCursor = ((SteppedPulseClock.instance.tick ~/ 2) % 2) == 1;
+            return buildTerminalView(_terminalTheme(pal, dimCursor: dimCursor));
+          },
+        );
 
         final bool perSplitOverlayMode = widget.splitPaneCount > 1;
+
+        final String target = (widget.label != null && widget.label!.isNotEmpty) ? widget.label! : widget.session;
+        final Widget? status = _connected
+            ? null
+            : _TerminalStatusOverlay(
+                message: _statusNote ??
+                    (_stalled
+                        ? 'Sin respuesta de «$target» tras ${_connectStallAfter.inSeconds} s.'
+                        : 'Conectando a «$target»…'),
+                lost: _statusNote != null,
+                onReconnect: (_statusNote != null || _stalled) ? _connect : null,
+              );
+        // One control for the VISTA preset. It rides in the pane header row
+        // (or in a corner when there is no header) instead of a row of its own.
+        final Widget vistaMenu = _TerminalVistaMenu(
+          vista: vista,
+          onVista: StylePrefs.instance.setTerminalStyle,
+        );
 
         Widget buildSplitGuardedView() {
           // Always LayoutBuilder > Stack with the terminal first, even with
           // no bars to draw: a per-split alert coming or going must not
           // remount the TerminalView (flicker, lost scroll position).
           final bool wantsBars = perSplitOverlayMode && widget.splitGuards.isNotEmpty && _tmuxPanes.isNotEmpty;
-          final Size measuredCell =
-              wantsBars ? _measureCellSize(prefs, vista, MediaQuery.textScalerOf(context)) : Size.zero;
+          final Size measuredCell = wantsBars
+              ? _measureCellSize(
+                  prefs,
+                  vista,
+                  MediaQuery.textScalerOf(context),
+                  MediaQuery.devicePixelRatioOf(context),
+                )
+              : Size.zero;
           return LayoutBuilder(
             builder: (BuildContext _, BoxConstraints box) {
               final bool bounded = box.maxWidth.isFinite && box.maxHeight.isFinite;
@@ -797,6 +1033,15 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                     children: <Widget>[
                       Padding(padding: EdgeInsets.only(top: reserve), child: view),
                       ...bars,
+                      // Painted over the terminal: connecting, stalling or
+                      // losing the client never moves or resizes it.
+                      if (status != null) Positioned.fill(child: status),
+                      if (widget.paneRow == null)
+                        Positioned(
+                          right: 2,
+                          bottom: 2,
+                          child: vistaMenu,
+                        ),
                     ],
                   );
               final double maxW = box.maxWidth.isFinite ? box.maxWidth : 0.0;
@@ -899,52 +1144,42 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               if (widget.paneRow != null)
-                PaneHeaderBar(
-                  session: widget.session,
-                  sessionTitle: widget.label,
-                  row: widget.paneRow!,
-                  guardHealth: widget.guardHealth ?? widget.paneRow!.guardHealth,
-                  extSummary: widget.extSummary,
-                  canCloseSplit: widget.canCloseSplit,
-                  onSplitHorizontal: widget.onSplitHorizontal,
-                  onSplitVertical: widget.onSplitVertical,
-                  onCloseSplit: widget.onCloseSplit,
-                  onStartAiHere: widget.onStartAiHere,
-                  onOpenExtensions: widget.onOpenExtensions,
-                  onActionDone: widget.onActionDone,
-                ),
-              _TerminalVistaStrip(
-                vista: vista,
-                onVista: StylePrefs.instance.setTerminalStyle,
-              ),
-              if (_statusNote != null && !_connected)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: pal.waiting.withValues(alpha: 0.12),
-                    border: Border(bottom: BorderSide(color: pal.line)),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Icon(Icons.terminal_rounded, size: 14, color: pal.waiting),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _statusNote!,
-                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
-                        ),
+                Stack(
+                  fit: StackFit.passthrough,
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.only(right: _TerminalVistaMenu.slotWidth),
+                      child: PaneHeaderBar(
+                        session: widget.session,
+                        sessionTitle: widget.label,
+                        row: widget.paneRow!,
+                        guardHealth: widget.guardHealth ?? widget.paneRow!.guardHealth,
+                        extSummary: widget.extSummary,
+                        canCloseSplit: widget.canCloseSplit,
+                        onSplitHorizontal: widget.onSplitHorizontal,
+                        onSplitVertical: widget.onSplitVertical,
+                        onCloseSplit: widget.onCloseSplit,
+                        onStartAiHere: widget.onStartAiHere,
+                        onOpenExtensions: widget.onOpenExtensions,
+                        onActionDone: widget.onActionDone,
                       ),
-                      TextButton(
-                        onPressed: _connect,
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size(0, 28),
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          foregroundColor: pal.brand,
+                    ),
+                    // Same surface and bottom rule as the header, so the
+                    // slot reads as its last control.
+                    Positioned(
+                      top: 0,
+                      right: 0,
+                      bottom: 0,
+                      width: _TerminalVistaMenu.slotWidth,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: pal.panel,
+                          border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
                         ),
-                        child: const Text('Reconectar', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
+                        child: Center(child: vistaMenu),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               Expanded(child: guardedBody),
             ],
@@ -955,80 +1190,187 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   }
 }
 
-/// Thin 26px `VISTA` bar directly below Zone C in Terminal mode:
-/// `VISTA   Linear | Studio | Editorial | Bloques | Zen` — NO extra chrome bars!
-class _TerminalVistaStrip extends StatelessWidget {
-  const _TerminalVistaStrip({
-    required this.vista,
-    required this.onVista,
+/// Hands decoded PTY text to the terminal. The UTF-8 decoder in front of it
+/// keeps the bytes of a character cut by a chunk boundary.
+class _TerminalTextSink implements Sink<String> {
+  _TerminalTextSink(this._onText);
+
+  final void Function(String text) _onText;
+
+  @override
+  void add(String data) {
+    if (data.isNotEmpty) _onText(data);
+  }
+
+  @override
+  void close() {}
+}
+
+/// Connection state shown over the terminal: «Conectando a …» while the
+/// attach has not answered, and one «Reconectar» action when it stalls or the
+/// client is lost. Static on purpose: no spinner, no ticker.
+class _TerminalStatusOverlay extends StatelessWidget {
+  const _TerminalStatusOverlay({
+    required this.message,
+    required this.lost,
+    required this.onReconnect,
   });
 
-  final TerminalVisualStyle vista;
-  final ValueChanged<TerminalVisualStyle> onVista;
+  final String message;
+
+  /// The client was lost after it had drawn: the terminal may hold text, so
+  /// the notice docks at the bottom instead of the middle.
+  final bool lost;
+
+  /// Null while there is nothing to do but wait.
+  final VoidCallback? onReconnect;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    return Container(
-      key: const ValueKey<String>('desktop-term-vista'),
-      height: 26,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: pal.bg,
-        border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-      ),
-      child: Row(
-        children: <Widget>[
-          Text(
-            'VISTA',
-            style: TextStyle(
-              fontFamily: Orbita.mono,
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 1.0,
-              color: pal.faint,
-            ),
+    final bool actionable = onReconnect != null;
+    final Widget row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Icon(
+          lost ? Icons.link_off_rounded : Icons.terminal_rounded,
+          size: 14,
+          color: actionable ? pal.waiting : pal.faint,
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            message,
+            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: actionable ? pal.text : pal.dim),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  for (final TerminalVisualStyle s in TerminalVisualStyle.values) ...<Widget>[
-                    InkWell(
-                      key: ValueKey<String>('desktop-vista-${s.id}'),
-                      onTap: () => onVista(s),
-                      borderRadius: BorderRadius.circular(5),
-                      child: Container(
-                        height: 20,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        margin: const EdgeInsets.only(right: 4),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: s == vista ? pal.brand.withValues(alpha: 0.14) : Colors.transparent,
-                          borderRadius: BorderRadius.circular(5),
-                          border: Border.all(
-                            color: s == vista ? pal.brand.withValues(alpha: 0.55) : Colors.transparent,
-                          ),
-                        ),
-                        child: Text(
-                          s.label,
-                          style: TextStyle(
-                            fontFamily: Orbita.sans,
-                            fontSize: 11,
-                            fontWeight: s == vista ? FontWeight.w600 : FontWeight.w500,
-                            color: s == vista ? pal.text : pal.dim,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+        ),
+        if (actionable) ...<Widget>[
+          const SizedBox(width: 6),
+          TextButton(
+            key: const ValueKey<String>('desktop-term-reconnect'),
+            onPressed: onReconnect,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 28),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              foregroundColor: pal.brand,
             ),
+            child: const Text('Reconectar', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5)),
           ),
         ],
+      ],
+    );
+    return Align(
+      key: const ValueKey<String>('desktop-term-status'),
+      alignment: lost ? Alignment.bottomCenter : Alignment.center,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Semantics(
+          liveRegion: true,
+          container: true,
+          child: actionable
+              ? Material(
+                  color: pal.panel2,
+                  shape: RoundedRectangleBorder(
+                    side: BorderSide(color: pal.line),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 3, 4, 3),
+                    child: row,
+                  ),
+                )
+              // Nothing to press: clicks go through to the terminal.
+              : IgnorePointer(child: row),
+        ),
+      ),
+    );
+  }
+}
+
+/// The `VISTA` preset (`Linear`, `Studio`, `Editorial`, `Bloques`, `Zen`) as
+/// one compact button that opens a menu. It used to be a 26 px bar of its
+/// own between the pane header and the terminal.
+class _TerminalVistaMenu extends StatelessWidget {
+  const _TerminalVistaMenu({
+    required this.vista,
+    required this.onVista,
+  });
+
+  /// Width the button takes at the end of the pane header row.
+  static const double slotWidth = 30;
+
+  final TerminalVisualStyle vista;
+  final ValueChanged<TerminalVisualStyle> onVista;
+
+  Future<void> _open(BuildContext context) async {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final RenderBox box = context.findRenderObject()! as RenderBox;
+    final RenderBox overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final Offset origin = box.localToGlobal(Offset.zero, ancestor: overlay);
+    final TerminalVisualStyle? picked = await showMenu<TerminalVisualStyle>(
+      context: context,
+      color: pal.panel2,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(origin.dx, origin.dy + box.size.height, box.size.width, 0),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<TerminalVisualStyle>>[
+        for (final TerminalVisualStyle s in TerminalVisualStyle.values)
+          PopupMenuItem<TerminalVisualStyle>(
+            key: ValueKey<String>('desktop-vista-${s.id}'),
+            value: s,
+            height: 42,
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.check_rounded, size: 14, color: s == vista ? pal.brand : Colors.transparent),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        s.label,
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 12.5,
+                          fontWeight: s == vista ? FontWeight.w600 : FontWeight.w500,
+                          color: pal.text,
+                        ),
+                      ),
+                      Text(
+                        s.subtitle,
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 10.5, color: pal.dim),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (picked != null) onVista(picked);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    return Material(
+      type: MaterialType.transparency,
+      child: Tooltip(
+        message: 'Vista del terminal: ${vista.label}',
+        child: InkWell(
+          key: const ValueKey<String>('desktop-term-vista'),
+          onTap: () => unawaited(_open(context)),
+          borderRadius: BorderRadius.circular(5),
+          hoverColor: pal.text.withValues(alpha: 0.10),
+          focusColor: pal.text.withValues(alpha: 0.16),
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Icon(Icons.tune_rounded, size: 14, color: pal.dim),
+          ),
+        ),
       ),
     );
   }

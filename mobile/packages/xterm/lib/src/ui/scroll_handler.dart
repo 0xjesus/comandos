@@ -42,9 +42,24 @@ class _TerminalScrollGestureHandlerState
   /// widget does nothing.
   var isAltBuffer = false;
 
-  /// The variable that tracks the line offset in last scroll event. Used to
-  /// determine how many the scroll events should be sent to the terminal.
-  var lastLineOffset = 0;
+  /// Scroll distance of one mouse wheel notch on the desktop embedders
+  /// (GTK reports 53 logical pixels per notch).
+  static const double wheelNotchPixels = 53.0;
+
+  /// Arrow keys sent per notch when the application did not ask for mouse
+  /// reports and the wheel is simulated with cursor keys.
+  static const int simulatedLinesPerNotch = 3;
+
+  /// Largest jump of the scroll offset, in notches, taken as user input.
+  static const int maxNotchesPerEvent = 8;
+
+  /// Wheel reports already sent, counted in whole notches of the scroll
+  /// offset. The fraction of a notch stays in the scroll position itself, so
+  /// small touchpad deltas add up instead of being dropped.
+  var lastWheelStep = 0;
+
+  /// Same bookkeeping for simulated cursor keys, in thirds of a notch.
+  var lastArrowStep = 0;
 
   /// This variable tracks the last offset where the scroll gesture started.
   /// Used to calculate the cell offset of the terminal mouse event.
@@ -76,39 +91,66 @@ class _TerminalScrollGestureHandlerState
   void _onTerminalUpdated() {
     if (isAltBuffer != widget.terminal.isUsingAltBuffer) {
       isAltBuffer = widget.terminal.isUsingAltBuffer;
+      // The scrollable is rebuilt with the buffer, starting again at zero.
+      lastWheelStep = 0;
+      lastArrowStep = 0;
       setState(() {});
     }
   }
 
-  /// Send a single scroll event to the terminal. If [simulateScroll] is true,
-  /// then if the application doesn't recognize mouse wheel events, this method
-  /// will simulate scroll events by sending up/down arrow keys.
-  void _sendScrollEvent(bool up) {
+  /// Sends one wheel report to the application. Returns false when the
+  /// application does not listen to the mouse wheel.
+  bool _sendWheelEvent(bool up) {
     final position = widget.getCellOffset(lastPointerPosition);
 
-    final handled = widget.terminal.mouseInput(
+    return widget.terminal.mouseInput(
       up ? TerminalMouseButton.wheelUp : TerminalMouseButton.wheelDown,
       TerminalMouseButtonState.down,
       position,
     );
-
-    if (!handled && widget.simulateScroll) {
-      widget.terminal.keyInput(
-        up ? TerminalKey.arrowUp : TerminalKey.arrowDown,
-      );
-    }
   }
 
+  /// Translates the scroll offset into wheel reports: one per notch, like
+  /// every terminal emulator. The application decides how many lines a
+  /// report scrolls (tmux copy-mode: 5, vim: 3).
+  ///
+  /// It used to send one report per text line of travel, two or three per
+  /// notch, which tmux multiplied into 10-15 lines.
+  ///
+  /// When the application does not take wheel reports and [simulateScroll]
+  /// is on, the wheel becomes cursor keys, [simulatedLinesPerNotch] a notch.
   void _onScroll(double offset) {
-    final currentLineOffset = offset ~/ widget.getLineHeight();
+    final wheelStep = (offset / wheelNotchPixels).floor();
+    final arrowStep =
+        (offset * simulatedLinesPerNotch / wheelNotchPixels).floor();
 
-    final delta = currentLineOffset - lastLineOffset;
+    final wheelDelta = wheelStep - lastWheelStep;
+    final arrowDelta = arrowStep - lastArrowStep;
+    lastWheelStep = wheelStep;
+    lastArrowStep = arrowStep;
 
-    for (var i = 0; i < delta.abs(); i++) {
-      _sendScrollEvent(delta < 0);
+    // No real input moves this far in one event: the baseline was stale (the
+    // scroll position was recreated or restored). Resync without flooding
+    // the application with reports.
+    if (wheelDelta.abs() > maxNotchesPerEvent) return;
+
+    final listensToWheel = widget.terminal.mouseMode != MouseMode.none &&
+        widget.terminal.mouseMode != MouseMode.clickOnly;
+
+    if (listensToWheel) {
+      for (var i = 0; i < wheelDelta.abs(); i++) {
+        if (!_sendWheelEvent(wheelDelta < 0)) break;
+      }
+      return;
     }
 
-    lastLineOffset = currentLineOffset;
+    if (!widget.simulateScroll) return;
+
+    for (var i = 0; i < arrowDelta.abs(); i++) {
+      widget.terminal.keyInput(
+        arrowDelta < 0 ? TerminalKey.arrowUp : TerminalKey.arrowDown,
+      );
+    }
   }
 
   @override

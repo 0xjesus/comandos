@@ -94,10 +94,37 @@ class CascadeInputHandler implements TerminalInputHandler {
 /// See also:
 ///  * [CascadeInputHandler]
 const defaultInputHandler = CascadeInputHandler([
+  ModifiedEnterInputHandler(),
   KeytabInputHandler(),
   CtrlInputHandler(),
   AltInputHandler(),
 ]);
+
+/// Sends `ESC CR` for Shift+Enter and Alt+Enter, so a program can tell them
+/// from a plain Enter (`CR`).
+///
+/// `ESC CR` is the legacy "meta + enter" encoding. It is what Claude Code's
+/// `/terminal-setup` binds Shift+Enter to and what Codex reads as Alt+Enter:
+/// both insert a line break instead of submitting. tmux forwards it as-is
+/// without `extended-keys`, which the kitty/CSI-u form (`CSI 13;2u`) needs
+/// and tmux 3.2 does not relay.
+class ModifiedEnterInputHandler implements TerminalInputHandler {
+  const ModifiedEnterInputHandler();
+
+  @override
+  String? call(TerminalKeyboardEvent event) {
+    if (event.key != TerminalKey.enter &&
+        event.key != TerminalKey.numpadEnter) {
+      return null;
+    }
+
+    if (event.ctrl || !(event.shift || event.alt)) {
+      return null;
+    }
+
+    return '\x1b\r';
+  }
+}
 
 /// A [TerminalInputHandler] that translates key events according to a keytab
 /// file. If no keytab is provided, [Keytab.defaultKeytab] is used.
@@ -182,13 +209,14 @@ class CtrlInputHandler implements TerminalInputHandler {
 }
 
 /// A [TerminalInputHandler] that translates alt + key events into escape
-/// sequences. For example, alt + a becomes ^[a.
+/// sequences. For example, alt + a becomes ^[a and alt + shift + a becomes
+/// ^[A, which is what readline and friends bind (M-b, M-f, M-d...).
 class AltInputHandler implements TerminalInputHandler {
   const AltInputHandler();
 
   @override
   String? call(TerminalKeyboardEvent event) {
-    if (!event.alt || event.ctrl || event.shift) {
+    if (!event.alt || event.ctrl) {
       return null;
     }
 
@@ -200,7 +228,8 @@ class AltInputHandler implements TerminalInputHandler {
 
     if (key.index >= TerminalKey.keyA.index &&
         key.index <= TerminalKey.keyZ.index) {
-      final charCode = key.index - TerminalKey.keyA.index + 65;
+      final base = event.shift ? 65 : 97;
+      final charCode = key.index - TerminalKey.keyA.index + base;
       final input = [0x1b, charCode];
       return String.fromCharCodes(input);
     }

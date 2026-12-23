@@ -19,15 +19,20 @@ enum ChatRole {
   }
 }
 
-/// One transcript entry. Only `r` and `t` are used; the server's HTML (`h`)
-/// is ignored on purpose.
+/// One transcript entry. Only `r`, `t` and `id` are used; the server's HTML
+/// (`h`) is ignored on purpose.
 class ChatMessage {
-  ChatMessage(this.role, this.text) : hash = Object.hash(role, text);
+  ChatMessage(this.role, this.text, {this.id = ''}) : hash = Object.hash(role, text);
 
   final ChatRole role;
 
-  /// Raw markdown, ≤ 6000 chars (server clips with "…").
+  /// Raw markdown (the server clips a huge one with "…").
   final String text;
+
+  /// The server's name of this message: the same in every poll and in every
+  /// page of older messages, and what `before` takes to read what is above
+  /// it. Empty from a desktop that sends none (then nothing can be paged).
+  final String id;
   final int hash;
 
   /// Parsed markdown, filled lazily by the renderer and reused while this
@@ -39,7 +44,7 @@ class ChatMessage {
   static ChatMessage? tryParse(Map<String, Object?> m) {
     final ChatRole? role = ChatRole.parse(readString(m, 'r'));
     if (role == null) return null;
-    return ChatMessage(role, readString(m, 't'));
+    return ChatMessage(role, readString(m, 't'), id: readString(m, 'id'));
   }
 }
 
@@ -91,6 +96,8 @@ class TranscriptResponse {
     this.age,
     this.ask,
     this.hubApproval,
+    this.hasMore = false,
+    this.oldestCursor,
   });
 
   /// True when `since` equalled the current token: nothing moved.
@@ -105,6 +112,11 @@ class TranscriptResponse {
   final AskPrompt? ask;
   final HubApproval? hubApproval;
 
+  /// Older messages exist above this window, and [oldestCursor] reads them
+  /// (`before`). False and null from a desktop that cannot page.
+  final bool hasMore;
+  final String? oldestCursor;
+
   static TranscriptResponse? tryParse(Object? json) {
     final Map<String, Object?>? m = asMap(json);
     if (m == null) return null;
@@ -118,10 +130,40 @@ class TranscriptResponse {
       age: age is num ? age.toInt() : null,
       ask: AskPrompt.tryParse(m['ask']),
       hubApproval: HubApproval.tryParse(m['hubApproval']),
+      hasMore: readBool(m, 'hasMore'),
+      oldestCursor: readStringOrNull(m, 'oldestCursor'),
       messages: <ChatMessage>[
         for (final Map<String, Object?> e in readMapList(m, 'messages'))
           if (ChatMessage.tryParse(e) case final ChatMessage msg) msg,
       ],
+    );
+  }
+}
+
+/// `POST /chat/transcript` with `before`: the messages right above a cursor,
+/// oldest first. Nothing of the live state comes with it.
+class TranscriptPage {
+  const TranscriptPage({required this.messages, required this.hasMore, this.oldestCursor});
+
+  final List<ChatMessage> messages;
+
+  /// Something is still above this page, and [oldestCursor] reads it.
+  final bool hasMore;
+  final String? oldestCursor;
+
+  static TranscriptPage? tryParse(Object? json) {
+    final Map<String, Object?>? m = asMap(json);
+    if (m == null || m['ok'] == false) return null;
+    final String? cursor = readStringOrNull(m, 'oldestCursor');
+    return TranscriptPage(
+      // A desktop that knows no pages answers its live window: without ids
+      // it is not a page, and it must not be pasted above the chat.
+      messages: <ChatMessage>[
+        for (final Map<String, Object?> e in readMapList(m, 'messages'))
+          if (ChatMessage.tryParse(e) case final ChatMessage msg when msg.id.isNotEmpty) msg,
+      ],
+      hasMore: readBool(m, 'hasMore') && cursor != null && cursor.isNotEmpty,
+      oldestCursor: cursor,
     );
   }
 }

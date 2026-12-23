@@ -100,6 +100,7 @@ enum TerminalVisualStyle {
     leftAccent: 0,
     fontSizePx: 13,
     lineHeight: 1.38,
+    nativeLineHeight: 1.2,
     cssPaddingPx: 6,
   ),
   studio(
@@ -115,6 +116,7 @@ enum TerminalVisualStyle {
     leftAccent: 0,
     fontSizePx: 13.5,
     lineHeight: 1.42,
+    nativeLineHeight: 1.2,
     cssPaddingPx: 10,
   ),
   editorial(
@@ -130,6 +132,7 @@ enum TerminalVisualStyle {
     leftAccent: 0,
     fontSizePx: 14.5,
     lineHeight: 1.55,
+    nativeLineHeight: 1.28,
     cssPaddingPx: 12,
   ),
   bloques(
@@ -145,6 +148,7 @@ enum TerminalVisualStyle {
     leftAccent: 3,
     fontSizePx: 13,
     lineHeight: 1.45,
+    nativeLineHeight: 1.2,
     cssPaddingPx: 8,
   ),
   zen(
@@ -160,6 +164,7 @@ enum TerminalVisualStyle {
     leftAccent: 0,
     fontSizePx: 13,
     lineHeight: 1.35,
+    nativeLineHeight: 1.2,
     cssPaddingPx: 2,
   );
 
@@ -176,6 +181,7 @@ enum TerminalVisualStyle {
     required this.leftAccent,
     required this.fontSizePx,
     required this.lineHeight,
+    required this.nativeLineHeight,
     required this.cssPaddingPx,
   });
 
@@ -191,6 +197,14 @@ enum TerminalVisualStyle {
   final double leftAccent;
   final double fontSizePx;
   final double lineHeight;
+
+  /// Line height of the native desktop terminal (`NativeTerminalPane`).
+  ///
+  /// Kept near the 1.2 em the font's box-drawing glyphs are designed for:
+  /// the looser [lineHeight] (the CSS value of the mobile WebView terminal)
+  /// left a gap between rows that broke frames into dashes and cost about
+  /// one row in seven. Presets still differ by padding, radius and border.
+  final double nativeLineHeight;
   final int cssPaddingPx;
 
   String get surfaceHex {

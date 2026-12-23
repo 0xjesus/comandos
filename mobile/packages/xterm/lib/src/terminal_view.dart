@@ -235,6 +235,7 @@ class TerminalViewState extends State<TerminalView> {
           focusNode: _focusNode,
           cursorType: widget.cursorType,
           alwaysShowCursor: widget.alwaysShowCursor,
+          devicePixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
           onEditableRect: _onEditableRect,
           composingText: _composingText,
         );
@@ -464,6 +465,7 @@ class _TerminalView extends LeafRenderObjectWidget {
     required this.focusNode,
     required this.cursorType,
     required this.alwaysShowCursor,
+    required this.devicePixelRatio,
     this.onEditableRect,
     this.composingText,
   });
@@ -490,6 +492,8 @@ class _TerminalView extends LeafRenderObjectWidget {
 
   final bool alwaysShowCursor;
 
+  final double devicePixelRatio;
+
   final EditableRectCallback? onEditableRect;
 
   final String? composingText;
@@ -508,6 +512,7 @@ class _TerminalView extends LeafRenderObjectWidget {
       focusNode: focusNode,
       cursorType: cursorType,
       alwaysShowCursor: alwaysShowCursor,
+      devicePixelRatio: devicePixelRatio,
       onEditableRect: onEditableRect,
       composingText: composingText,
     );
@@ -527,6 +532,7 @@ class _TerminalView extends LeafRenderObjectWidget {
       ..focusNode = focusNode
       ..cursorType = cursorType
       ..alwaysShowCursor = alwaysShowCursor
+      ..devicePixelRatio = devicePixelRatio
       ..onEditableRect = onEditableRect
       ..composingText = composingText;
   }

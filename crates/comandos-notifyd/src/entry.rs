@@ -306,11 +306,20 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
         .spawn(move || {
             for notice in notices {
                 source.refresh(&cache);
-                let comandos_focused = if notice.kind == "context_limit" {
-                    actions::is_comandos_desktop_focused()
-                } else {
-                    false
-                };
+                // La consulta a X11 solo corre para los avisos que el foco
+                // puede suprimir; para el resto vale «sin foco» y se pintan.
+                let comandos_focused =
+                    actions::focus_suppressible_notice(&notice.kind, &notice.session)
+                        && actions::focus_for(&notice.kind, actions::is_comandos_desktop_focused);
+                if actions::should_suppress_popup(&notice.kind, comandos_focused) {
+                    // Solo se omite el popup: el aviso ya quedó registrado por
+                    // quien lo mandó y la app enfocada lo lleva por dentro.
+                    eprintln!(
+                        "comandos-notifyd: popup `{}` suprimido para {}:{} (ComandOS enfocado)",
+                        notice.kind, notice.session, notice.pane
+                    );
+                    continue;
+                }
                 glib::idle_add_once(move || popup::show_with_focus(notice, comandos_focused));
             }
             eprintln!("comandos-notifyd: el servidor HTTP terminó; se sale");

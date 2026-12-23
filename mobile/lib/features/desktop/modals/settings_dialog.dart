@@ -9,6 +9,9 @@ import '../../../core/models/json_read.dart';
 import '../../../core/models/session_feed.dart';
 import '../../../ui/palettes.dart';
 import '../../../ui/theme.dart';
+import '../../../ui/widgets/async_view.dart';
+import '../../../ui/widgets/busy_button.dart';
+import '../../../ui/widgets/skeletons.dart';
 import '../desktop_api.dart';
 import 'settings_health_tab.dart';
 import 'settings_themes_tab.dart';
@@ -60,6 +63,13 @@ class SettingsDialog extends StatefulWidget {
   State<SettingsDialog> createState() => _SettingsDialogState();
 }
 
+/// Cada lectura de la que dependen Terminal / Avisos / General. Se cargan en
+/// paralelo y cada pestaña solo muestra controles vivos cuando sus fuentes ya
+/// respondieron: un valor por defecto nunca se enseña como si fuera el real.
+enum _Src { prefs, conf, notices, tmux }
+
+enum _Tone { ok, err }
+
 class _SettingsDialogState extends State<SettingsDialog> {
   static const List<(String, String, IconData)> _tabs = <(String, String, IconData)>[
     ('usage', 'Consumos', Icons.analytics_outlined),
@@ -72,7 +82,9 @@ class _SettingsDialogState extends State<SettingsDialog> {
 
   late int _tabIndex = widget.initialTab.clamp(0, _tabs.length - 1);
 
-  // Loaded server state for Terminal / Avisos / General
+  // Estado leído del servidor para Terminal / Avisos / General. Los valores
+  // iniciales son solo relleno: no se pintan hasta que su fuente está en
+  // [_loaded] (ver [_gated]).
   bool _tmuxMouse = true;
   bool _noticesMuted = false;
   int _volume = 80;
@@ -88,7 +100,26 @@ class _SettingsDialogState extends State<SettingsDialog> {
   int _pollSeconds = 3;
   String _tabsLayout = 'row';
   List<String> _serverFonts = const <String>[];
-  String? _statusMsg;
+
+  /// Fuentes que ya respondieron bien.
+  final Set<_Src> _loaded = <_Src>{};
+
+  /// Motivo completo del fallo de cada fuente que no se pudo leer.
+  final Map<_Src, String> _loadErrors = <_Src, String>{};
+
+  /// Generación por fuente: una respuesta de una petición anterior se descarta.
+  final Map<_Src, int> _loadGen = <_Src, int>{};
+  Map<String, Object?>? _prefs;
+  Map<String, Object?>? _conf;
+
+  /// Controles con un guardado en vuelo (un segundo toque se ignora).
+  final Set<String> _pending = <String>{};
+
+  /// Último resultado de guardar, en el pie del diálogo (texto completo).
+  ({String text, _Tone tone})? _status;
+
+  /// Valor de un deslizador al empezar a arrastrarlo (para deshacer si falla).
+  double? _dragFrom;
 
   DesktopApi? get _api {
     final ComandosApi? raw = sl.maybe<Connection>()?.api;
@@ -98,7 +129,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadAllPrefs());
+    _startLoad(_Src.values, notify: false);
   }
 
   @override
@@ -114,226 +145,346 @@ class _SettingsDialogState extends State<SettingsDialog> {
           ? widget.activeSession
           : (widget.sessions.isNotEmpty ? widget.sessions.first.session : 'local');
 
-  Future<void> _loadAllPrefs() async {
+  static String _srcLabel(_Src s) => switch (s) {
+        _Src.prefs => 'Preferencias',
+        _Src.conf => 'Configuración',
+        _Src.notices => 'Estado de avisos',
+        _Src.tmux => 'Mouse en tmux',
+      };
+
+  /// Lanza (o reintenta) la lectura de [sources]. Cada una actualiza su parte
+  /// al llegar; un fallo queda en [_loadErrors] con su motivo, sin taparse con
+  /// valores por defecto.
+  void _startLoad(Iterable<_Src> sources, {required bool notify}) {
     final DesktopApi? api = _api;
-    if (api == null) return;
-    try {
-      final List<Object?> results = await Future.wait<Object?>(<Future<Object?>>[
-        api.getPrefs().catchError((Object _) => const <String, Object?>{}),
-        api.getConf().catchError((Object _) => const <String, Object?>{}),
-        api.getNoticesPrefs().catchError((Object _) => const <String, Object?>{}),
-        api.getTmuxMouse(session: _tmuxSession).catchError((Object _) => true),
-      ]);
-      if (!mounted) return;
-      final Map<String, Object?> prefs = (results[0] as Map<String, Object?>?) ?? const <String, Object?>{};
-      final Map<String, Object?> conf = (results[1] as Map<String, Object?>?) ?? const <String, Object?>{};
-      final Map<String, Object?> notices = (results[2] as Map<String, Object?>?) ?? const <String, Object?>{};
-      final bool tmuxMouse = results[3] == true;
-
-      DesktopPaletteController.instance.applyServerPrefs(prefs);
-
-      bool flag(Map<String, Object?> m, String k, bool def) {
-        final Object? v = m[k];
-        if (v is bool) return v;
-        if (v is num) return v != 0;
-        if (v is String) return v != '0' && v.toLowerCase() != 'false' && v.isNotEmpty;
-        return def;
+    final List<_Src> list = sources.toList();
+    for (final _Src s in list) {
+      _loadGen[s] = (_loadGen[s] ?? 0) + 1;
+      _loaded.remove(s);
+      _loadErrors.remove(s);
+    }
+    if (notify && mounted) setState(() {});
+    for (final _Src s in list) {
+      final int gen = _loadGen[s]!;
+      if (api == null) {
+        // Sin conexión no hay nada que leer: se informa en el siguiente frame.
+        scheduleMicrotask(() => _finishLoad(s, gen, error: 'Sin conexión con tu equipo.'));
+        continue;
       }
+      final Future<Object?> request = switch (s) {
+        _Src.prefs => api.getPrefs(),
+        _Src.conf => api.getConf(),
+        _Src.notices => api.getNoticesPrefs(),
+        _Src.tmux => api.getTmuxMouse(session: _tmuxSession),
+      };
+      request.then<void>(
+        (Object? value) => _finishLoad(s, gen, value: value),
+        onError: (Object e, StackTrace _) => _finishLoad(s, gen, error: asyncErrorText(e)),
+      );
+    }
+  }
 
-      int intFrom(Map<String, Object?> m, String k, int fallback) {
-        final Object? v = m[k];
-        if (v is num) return v.round();
-        if (v is String) return int.tryParse(v.trim()) ?? fallback;
-        return fallback;
+  void _finishLoad(_Src s, int gen, {Object? value, String? error}) {
+    if (!mounted || _loadGen[s] != gen) return;
+    setState(() {
+      if (error != null) {
+        _loadErrors[s] = error;
+        return;
       }
-
-      final List<String> parsedFonts = <String>[
-        if (prefs['fonts'] is List)
-          for (final Object? item in prefs['fonts']! as List<Object?>)
-            if (item is Map && item['family'] is String && (item['family']! as String).trim().isNotEmpty)
-              (item['family']! as String).trim()
-            else if (item is String && item.trim().isNotEmpty)
-              item.trim(),
-      ];
-
-      setState(() {
-        _tmuxMouse = tmuxMouse;
-        _noticesMuted = notices['muted'] == true;
-        _volume = intFrom(
-          conf,
-          'VOLUME',
-          intFrom(conf, 'SOUND_VOLUME', readInt(prefs, 'volume', 80)),
-        ).clamp(0, 100);
-        _notifyDone = flag(conf, 'NOTIFY_ON_DONE', true);
-        _notifyAttention = flag(conf, 'NOTIFY_ON_ATTENTION', true);
-        _soundEnabled = flag(conf, 'SOUND_ENABLED', true);
-        _desktopNotify = flag(conf, 'DESKTOP_NOTIFY', true);
-        _speakDone = flag(conf, 'SPEAK_DONE', false);
-        _speakAttention = flag(conf, 'SPEAK_ATTENTION', false);
-        _noticePos = readString(prefs, 'notif_pos', readString(prefs, 'noticePos', readString(prefs, 'notice_pos', 'tr')));
-        _lang = readString(conf, 'CC_LANG', readString(conf, 'UI_LANG', readString(prefs, 'lang', 'auto')));
-        _autoWorktree = flag(conf, 'AUTO_WORKTREE', true);
-        _pollSeconds = intFrom(conf, 'POLL_SECONDS', readInt(prefs, 'pollInterval', 3)).clamp(1, 10);
-        _tabsLayout = readString(prefs, 'tabs_layout', readString(prefs, 'tabsLayout', 'row'));
-        if (parsedFonts.isNotEmpty) _serverFonts = parsedFonts;
-      });
-    } catch (_) {
-      // Best-effort initial sync.
-    }
+      _loaded.add(s);
+      switch (s) {
+        case _Src.prefs:
+          final Map<String, Object?> prefs = (value as Map<String, Object?>?) ?? const <String, Object?>{};
+          _prefs = prefs;
+          DesktopPaletteController.instance.applyServerPrefs(prefs);
+          _applyPrefs(prefs);
+          // Los valores de /conf usan /prefs como respaldo: se recalculan.
+          final Map<String, Object?>? conf = _conf;
+          if (conf != null) _applyConf(conf);
+        case _Src.conf:
+          final Map<String, Object?> conf = (value as Map<String, Object?>?) ?? const <String, Object?>{};
+          _conf = conf;
+          _applyConf(conf);
+        case _Src.notices:
+          final Map<String, Object?> notices = (value as Map<String, Object?>?) ?? const <String, Object?>{};
+          _noticesMuted = notices['muted'] == true;
+        case _Src.tmux:
+          _tmuxMouse = value == true;
+      }
+    });
   }
 
-  Future<void> _savePref(Map<String, Object?> patch, {String? note}) async {
+  static bool _flag(Map<String, Object?> m, String k, bool def) {
+    final Object? v = m[k];
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    if (v is String) return v != '0' && v.toLowerCase() != 'false' && v.isNotEmpty;
+    return def;
+  }
+
+  static int _intFrom(Map<String, Object?> m, String k, int fallback) {
+    final Object? v = m[k];
+    if (v is num) return v.round();
+    if (v is String) return int.tryParse(v.trim()) ?? fallback;
+    return fallback;
+  }
+
+  void _applyPrefs(Map<String, Object?> prefs) {
+    final List<String> parsedFonts = <String>[
+      if (prefs['fonts'] is List)
+        for (final Object? item in prefs['fonts']! as List<Object?>)
+          if (item is Map && item['family'] is String && (item['family']! as String).trim().isNotEmpty)
+            (item['family']! as String).trim()
+          else if (item is String && item.trim().isNotEmpty)
+            item.trim(),
+    ];
+    _noticePos = readString(prefs, 'notif_pos', readString(prefs, 'noticePos', readString(prefs, 'notice_pos', 'tr')));
+    _tabsLayout = readString(prefs, 'tabs_layout', readString(prefs, 'tabsLayout', 'row'));
+    if (parsedFonts.isNotEmpty) _serverFonts = parsedFonts;
+  }
+
+  void _applyConf(Map<String, Object?> conf) {
+    final Map<String, Object?> prefs = _prefs ?? const <String, Object?>{};
+    _volume = _intFrom(
+      conf,
+      'VOLUME',
+      _intFrom(conf, 'SOUND_VOLUME', readInt(prefs, 'volume', 80)),
+    ).clamp(0, 100);
+    _notifyDone = _flag(conf, 'NOTIFY_ON_DONE', true);
+    _notifyAttention = _flag(conf, 'NOTIFY_ON_ATTENTION', true);
+    _soundEnabled = _flag(conf, 'SOUND_ENABLED', true);
+    _desktopNotify = _flag(conf, 'DESKTOP_NOTIFY', true);
+    _speakDone = _flag(conf, 'SPEAK_DONE', false);
+    _speakAttention = _flag(conf, 'SPEAK_ATTENTION', false);
+    _lang = readString(conf, 'CC_LANG', readString(conf, 'UI_LANG', readString(prefs, 'lang', 'auto')));
+    _autoWorktree = _flag(conf, 'AUTO_WORKTREE', true);
+    _pollSeconds = _intFrom(conf, 'POLL_SECONDS', readInt(prefs, 'pollInterval', 3)).clamp(1, 10);
+  }
+
+  /// Envía un guardado y cuenta la verdad: «[ok]» solo si el servidor respondió
+  /// bien; si falla, deshace el cambio optimista ([revert]) y deja el motivo
+  /// completo en el pie del diálogo.
+  Future<void> _commit(
+    Future<void> Function(DesktopApi api) send, {
+    required String what,
+    String? ok,
+    String? id,
+    VoidCallback? revert,
+  }) async {
     final DesktopApi? api = _api;
-    if (api == null) return;
+    if (id != null) _pending.add(id);
+    String? failure;
     try {
-      await api.setPrefs(patch);
-      if (mounted && note != null) setState(() => _statusMsg = note);
+      if (api == null) {
+        failure = 'sin conexión con tu equipo.';
+      } else {
+        await send(api);
+      }
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Error guardando: $e');
+      failure = asyncErrorText(e);
     }
+    if (id != null) _pending.remove(id);
+    if (!mounted) return;
+    final String? reason = failure;
+    setState(() {
+      if (reason != null) {
+        revert?.call();
+        _status = (text: 'No se guardó $what: $reason', tone: _Tone.err);
+      } else if (ok != null) {
+        _status = (text: ok, tone: _Tone.ok);
+      } else if (_status?.tone == _Tone.err) {
+        // Un guardado correcto posterior retira el error anterior.
+        _status = null;
+      }
+    });
   }
 
-  Future<void> _saveConf(Map<String, Object?> patch, {String? note}) async {
+  /// Cambio optimista de un control (chip o interruptor): aplica [apply] ya,
+  /// guarda con [send] y, si falla, vuelve atrás con [revert]. Mientras el
+  /// guardado de ese control ([id]) sigue en vuelo, otro toque se ignora.
+  void _change({
+    required String id,
+    required VoidCallback apply,
+    required VoidCallback revert,
+    required Future<void> Function(DesktopApi api) send,
+    required String what,
+    String? ok,
+  }) {
+    if (_pending.contains(id)) return;
+    setState(apply);
+    unawaited(_commit(send, what: what, ok: ok, id: id, revert: revert));
+  }
+
+  Future<void> _sendPrefs(DesktopApi api, Map<String, Object?> patch) async {
+    await api.setPrefs(patch);
+  }
+
+  Future<void> _sendConf(DesktopApi api, Map<String, Object?> patch) async {
+    await api.setConf(patch);
+  }
+
+  /// Interruptor de `/conf` (`'1'`/`'0'`).
+  void _toggleConf(
+    String confKey,
+    bool next, {
+    required bool Function() read,
+    required void Function(bool v) write,
+    required String label,
+  }) {
+    final bool prev = read();
+    _change(
+      id: confKey,
+      apply: () => write(next),
+      revert: () => write(prev),
+      send: (DesktopApi api) => _sendConf(api, <String, Object?>{confKey: next ? '1' : '0'}),
+      what: label,
+      ok: '$label: ${next ? 'activado' : 'desactivado'}.',
+    );
+  }
+
+  void _setTmuxMouse(bool on) {
+    final bool prev = _tmuxMouse;
+    _change(
+      id: 'tmux-mouse',
+      apply: () => _tmuxMouse = on,
+      revert: () => _tmuxMouse = prev,
+      send: (DesktopApi api) async {
+        await api.setTmuxMouse(on, session: _tmuxSession);
+      },
+      what: 'el mouse en tmux',
+      ok: on ? 'Mouse en tmux activado.' : 'Mouse en tmux desactivado.',
+    );
+  }
+
+  void _setNoticesMuted(bool muted) {
+    final bool prev = _noticesMuted;
+    _change(
+      id: 'notices-muted',
+      apply: () => _noticesMuted = muted,
+      revert: () => _noticesMuted = prev,
+      send: (DesktopApi api) async {
+        await api.setNoticesPrefs(<String, Object?>{'muted': muted});
+      },
+      what: 'el silencio de avisos',
+      ok: muted ? 'Avisos silenciados.' : 'Avisos activos.',
+    );
+  }
+
+  Future<void> _testNotice(String kind, String label) async {
     final DesktopApi? api = _api;
-    if (api == null) return;
+    String? failure;
     try {
-      await api.setConf(patch);
-      if (mounted && note != null) setState(() => _statusMsg = note);
+      if (api == null) {
+        failure = 'sin conexión con tu equipo.';
+      } else {
+        await api.testNotice(kind);
+      }
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Error guardando configuración: $e');
+      failure = asyncErrorText(e);
     }
+    if (!mounted) return;
+    setState(() {
+      _status = failure == null
+          ? (text: 'Prueba enviada: $label.', tone: _Tone.ok)
+          : (text: 'No se pudo probar «$label»: $failure', tone: _Tone.err);
+    });
   }
 
-  Future<void> _setTmuxMouse(bool on) async {
-    setState(() => _tmuxMouse = on);
-    final DesktopApi? api = _api;
-    if (api == null) return;
-    try {
-      await api.setTmuxMouse(on, session: _tmuxSession);
-      if (mounted) setState(() => _statusMsg = on ? 'Mouse en tmux activado.' : 'Mouse en tmux desactivado.');
-    } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'No se pudo actualizar tmux-mouse: $e');
-    }
-  }
-
-  Future<void> _setNoticesMuted(bool muted) async {
-    setState(() => _noticesMuted = muted);
-    final DesktopApi? api = _api;
-    if (api == null) return;
-    try {
-      await api.setNoticesPrefs(<String, Object?>{'muted': muted});
-      if (mounted) setState(() => _statusMsg = muted ? 'Avisos silenciados.' : 'Avisos activos.');
-    } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'No se pudo guardar silencio global: $e');
-    }
-  }
-
-  Future<void> _testNotice(String kind) async {
-    final DesktopApi? api = _api;
-    if (api == null) return;
-    try {
-      await api.testNotice(kind);
-      if (mounted) setState(() => _statusMsg = 'Prueba enviada: $kind');
-    } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Error probando $kind: $e');
-    }
-  }
-
-  void _updateTerminalPrefs(DesktopTerminalPrefs next, {String? note}) {
+  /// Aplica preferencias de terminal en vivo. Con [save] en `false` (arrastre
+  /// de un deslizador) solo actualiza la vista previa: el guardado va una vez,
+  /// al soltar, en vez de un POST por cada paso.
+  void _updateTerminalPrefs(DesktopTerminalPrefs next, {String? note, bool save = true}) {
     DesktopPaletteController.instance.setTerminalPrefs(next);
-    unawaited(_savePref(next.toJson(), note: note));
+    if (!save) return;
+    unawaited(_commit(
+      (DesktopApi api) => _sendPrefs(api, next.toJson()),
+      what: 'las preferencias de terminal (el cambio sigue aplicado en esta ventana)',
+      ok: note,
+    ));
   }
+
+  void _saveTerminalPrefsNow() => _updateTerminalPrefs(DesktopPaletteController.instance.terminalPrefs.value);
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
 
-    return Container(
+    // Material (no Container opaco) para que el hover/foco de pestañas, chips e
+    // interruptores se pinte encima del fondo y sea visible.
+    return Material(
       key: const ValueKey<String>('desktop-settings-dialog'),
-      decoration: BoxDecoration(
-        color: pal.panel,
+      color: pal.panel,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: pal.line2),
+        side: BorderSide(color: pal.line2),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           // Top horizontal tabs bar (height: 44px, 2px brand bottom underline, 34x34 × top-right)
-          Container(
-            height: 44,
-            padding: const EdgeInsets.only(left: 14, right: 6),
-            decoration: BoxDecoration(
-              color: pal.bar,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(13)),
-              border: Border(bottom: BorderSide(color: pal.line)),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        for (int i = 0; i < _tabs.length; i++)
-                          InkWell(
-                            key: ValueKey<String>('settings-nav-${_tabs[i].$1}'),
-                            onTap: () => setState(() => _tabIndex = i),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                border: Border(
-                                  bottom: BorderSide(
-                                    color: _tabIndex == i ? pal.brand : Colors.transparent,
-                                    width: 2,
+          Material(
+            color: pal.bar,
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.only(left: 12, right: 8),
+              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: pal.line))),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          for (int i = 0; i < _tabs.length; i++)
+                            InkWell(
+                              key: ValueKey<String>('settings-nav-${_tabs[i].$1}'),
+                              onTap: () => setState(() => _tabIndex = i),
+                              hoverColor: pal.text.withValues(alpha: 0.06),
+                              focusColor: pal.brand.withValues(alpha: 0.18),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: _tabIndex == i ? pal.brand : Colors.transparent,
+                                      width: 2,
+                                    ),
+                                  ),
+                                ),
+                                child: Text(
+                                  _tabs[i].$2,
+                                  style: TextStyle(
+                                    fontFamily: Orbita.sans,
+                                    fontSize: 12,
+                                    fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
+                                    color: _tabIndex == i ? pal.text : pal.dim,
                                   ),
                                 ),
                               ),
-                              child: Text(
-                                _tabs[i].$2,
-                                style: TextStyle(
-                                  fontFamily: Orbita.sans,
-                                  fontSize: 12,
-                                  fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
-                                  color: _tabIndex == i ? pal.text : pal.dim,
-                                ),
-                              ),
                             ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                if (_statusMsg != null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 220),
-                        child: Text(
-                          _statusMsg!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.brand),
-                        ),
+                        ],
                       ),
                     ),
                   ),
-                Center(
-                  child: SizedBox(
-                    width: 34,
-                    height: 34,
-                    child: IconButton(
-                      key: const ValueKey<String>('settings-close-btn'),
-                      padding: EdgeInsets.zero,
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
+                  Center(
+                    child: SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: IconButton(
+                        key: const ValueKey<String>('settings-close-btn'),
+                        tooltip: 'Cerrar (Esc)',
+                        padding: EdgeInsets.zero,
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           // Active tab body
@@ -344,15 +495,114 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 0 => SettingsUsageTab(api: _api, lang: _lang == 'en' ? 'en' : 'es'),
                 1 => SettingsThemesTab(api: _api, sessions: widget.sessions, initialSession: widget.activeSession),
                 2 => _buildTerminalTab(pal),
-                3 => _buildNoticesTab(pal),
+                3 => _gated(
+                    pal,
+                    id: 'notices',
+                    needs: const <_Src>{_Src.conf, _Src.notices, _Src.prefs},
+                    what: 'los ajustes de avisos',
+                    ready: () => _buildNoticesTab(pal),
+                  ),
                 4 => SettingsHealthTab(api: _api),
-                _ => _buildGeneralTab(pal),
+                _ => _gated(
+                    pal,
+                    id: 'general',
+                    needs: const <_Src>{_Src.conf, _Src.prefs},
+                    what: 'los ajustes generales',
+                    ready: () => _buildGeneralTab(pal),
+                  ),
               },
             ),
           ),
+          _buildStatusFooter(pal),
         ],
       ),
     );
+  }
+
+  /// Pie con el resultado del último guardado. Alto reservado (32 px) para que
+  /// no haya salto al aparecer; un error largo se muestra completo en varias
+  /// líneas en vez de recortarse.
+  Widget _buildStatusFooter(DesktopPalette pal) {
+    final ({String text, _Tone tone})? status = _status;
+    final Color color = switch (status?.tone) {
+      _Tone.ok => pal.done,
+      _Tone.err => pal.err,
+      null => pal.faint,
+    };
+    final IconData icon = switch (status?.tone) {
+      _Tone.ok => Icons.check_circle_outline_rounded,
+      _Tone.err => Icons.error_outline_rounded,
+      null => Icons.bolt_rounded,
+    };
+    return Container(
+      key: const ValueKey<String>('settings-status-footer'),
+      constraints: const BoxConstraints(minHeight: 32),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: pal.bar,
+        border: Border(top: BorderSide(color: pal.line)),
+      ),
+      child: Semantics(
+        liveRegion: true,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(icon, size: 14, color: color),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                status?.text ?? 'Los cambios se guardan al momento.',
+                style: TextStyle(
+                  fontFamily: Orbita.sans,
+                  fontSize: 12,
+                  height: 1.3,
+                  color: status?.tone == _Tone.err ? pal.text : (status == null ? pal.faint : pal.dim),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Muestra [ready] solo cuando todas las fuentes de [needs] respondieron.
+  /// Mientras tanto, skeleton con contexto; si alguna falló, el motivo completo
+  /// y «Reintentar» (nunca controles con valores por defecto).
+  Widget _gated(
+    DesktopPalette pal, {
+    required String id,
+    required Set<_Src> needs,
+    required String what,
+    required Widget Function() ready,
+  }) {
+    final List<_Src> failed = <_Src>[
+      for (final _Src s in needs)
+        if (_loadErrors.containsKey(s)) s,
+    ];
+    if (failed.isNotEmpty) {
+      return AsyncErrorView(
+        key: ValueKey<String>('settings-$id-error'),
+        title: 'No se pudieron leer $what',
+        message: <String>[
+          for (final _Src s in failed) '${_srcLabel(s)}: ${_loadErrors[s]}',
+        ].join('\n'),
+        onRetry: () => _startLoad(failed, notify: true),
+        padding: EdgeInsets.zero,
+      );
+    }
+    if (!needs.every(_loaded.contains)) {
+      return AsyncLoadingView(
+        key: ValueKey<String>('settings-$id-loading'),
+        label: 'Leyendo $what de tu equipo…',
+        skeleton: const SkeletonList(rows: 7, leading: false, trailing: true),
+        padding: EdgeInsets.zero,
+      );
+    }
+    return ready();
   }
 
   // --------------------------------------------------------------------------
@@ -382,7 +632,12 @@ class _SettingsDialogState extends State<SettingsDialog> {
         final List<String> fonts = merged.toList();
         final String curFont = fonts.contains(prefs.fontFamily) ? prefs.fontFamily : fonts.first;
 
-        final Widget controls = Column(
+        final bool prefsReady = _loaded.contains(_Src.prefs);
+        final String? prefsError = _loadErrors[_Src.prefs];
+
+        // Fuente, tamaño, cursor… dependen de /prefs: hasta que responde, se ven
+        // atenuados y no se pueden tocar (lo que hay es la última copia local).
+        final Widget prefControls = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             DropdownButtonFormField<String>(
@@ -408,14 +663,15 @@ class _SettingsDialogState extends State<SettingsDialog> {
               min: 8,
               max: 28,
               divisions: 40,
-              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(fontSize: v)),
+              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(fontSize: v), save: false),
+              onChangeEnd: (double _) => _saveTerminalPrefsNow(),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Text('Cursor', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 6,
-              runSpacing: 6,
+              spacing: 8,
+              runSpacing: 8,
               children: <Widget>[
                 for (final DesktopCursorStyle c in DesktopCursorStyle.values)
                   ChoiceChip(
@@ -454,7 +710,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
               min: 0,
               max: 40,
               divisions: 40,
-              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(padding: v)),
+              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(padding: v), save: false),
+              onChangeEnd: (double _) => _saveTerminalPrefsNow(),
             ),
             _sliderRow(
               pal,
@@ -465,17 +722,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
               min: 30,
               max: 100,
               divisions: 70,
-              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(opacity: v / 100.0)),
-            ),
-            const SizedBox(height: 6),
-            SwitchListTile(
-              key: const ValueKey<String>('term-tmux-mouse-switch'),
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: Text('Mouse en tmux (scroll y selección)', style: TextStyle(fontSize: 12, color: pal.text)),
-              subtitle: Text('Sincronizado con GET/POST /tmux-mouse', style: TextStyle(fontSize: 11, color: pal.faint)),
-              value: _tmuxMouse,
-              onChanged: (bool v) => unawaited(_setTmuxMouse(v)),
+              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(opacity: v / 100.0), save: false),
+              onChangeEnd: (double _) => _saveTerminalPrefsNow(),
             ),
             const SizedBox(height: 8),
             Align(
@@ -490,6 +738,34 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 label: const Text('Restaurar valores por defecto'),
               ),
             ),
+          ],
+        );
+
+        final Widget controls = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            // Hueco fijo de 2 px: la línea de «leyendo» no desplaza nada.
+            SizedBox(
+              height: 2,
+              child: prefsReady || prefsError != null ? null : const SkeletonProgressLine(),
+            ),
+            if (prefsError != null)
+              AsyncErrorStrip(
+                key: const ValueKey<String>('settings-terminal-error'),
+                message: 'No se pudieron leer las preferencias de terminal: $prefsError',
+                onRetry: () => _startLoad(const <_Src>[_Src.prefs], notify: true),
+                margin: const EdgeInsets.only(top: 6, bottom: 4),
+              ),
+            const SizedBox(height: 6),
+            ExcludeFocus(
+              excluding: !prefsReady,
+              child: IgnorePointer(
+                ignoring: !prefsReady,
+                child: Opacity(opacity: prefsReady ? 1 : 0.5, child: prefControls),
+              ),
+            ),
+            const SizedBox(height: 8),
+            _buildTmuxMouseTile(pal),
           ],
         );
 
@@ -596,6 +872,48 @@ class _SettingsDialogState extends State<SettingsDialog> {
     };
   }
 
+  /// «Mouse en tmux»: interruptor solo cuando se conoce el estado real. Un
+  /// estado sin leer no se pinta como «apagado».
+  Widget _buildTmuxMouseTile(DesktopPalette pal) {
+    final Text title = Text('Mouse en tmux (scroll y selección)', style: TextStyle(fontSize: 12, color: pal.text));
+    final String? error = _loadErrors[_Src.tmux];
+    if (error != null) {
+      return ListTile(
+        key: const ValueKey<String>('term-tmux-mouse-error'),
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        title: title,
+        subtitle: Text('No se pudo leer el estado: $error', style: TextStyle(fontSize: 11, color: pal.err)),
+        trailing: AsyncRetryButton(onPressed: () => _startLoad(const <_Src>[_Src.tmux], notify: true)),
+      );
+    }
+    if (!_loaded.contains(_Src.tmux)) {
+      return ListTile(
+        key: const ValueKey<String>('term-tmux-mouse-loading'),
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        title: title,
+        subtitle: Text('Leyendo el estado actual…', style: TextStyle(fontSize: 11, color: pal.faint)),
+        trailing: const Padding(
+          padding: EdgeInsets.only(right: 16),
+          child: SteppedSpinner(size: 14),
+        ),
+      );
+    }
+    return SwitchListTile(
+      key: const ValueKey<String>('term-tmux-mouse-switch'),
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      title: title,
+      subtitle: Text(
+        'Se aplica a la sesión «${_tmuxSession ?? 'local'}».',
+        style: TextStyle(fontSize: 11, color: pal.faint),
+      ),
+      value: _tmuxMouse,
+      onChanged: _setTmuxMouse,
+    );
+  }
+
   // --------------------------------------------------------------------------
   // Tab 4 — Avisos
   // --------------------------------------------------------------------------
@@ -613,20 +931,23 @@ class _SettingsDialogState extends State<SettingsDialog> {
     return ListView(
       key: const ValueKey<String>('settings-tab-notices'),
       children: <Widget>[
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: pal.panel2,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _noticesMuted ? pal.waiting : pal.line),
+        Material(
+          color: pal.panel2,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: _noticesMuted ? pal.waiting : pal.line),
           ),
           child: SwitchListTile(
             key: const ValueKey<String>('notices-mute-switch'),
-            contentPadding: EdgeInsets.zero,
-            title: Text('Silenciar todos los avisos', style: TextStyle(fontWeight: FontWeight.w700, color: pal.text)),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            title: Text(
+              'Silenciar todos los avisos',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+            ),
             subtitle: Text('Pausa sonido, voz y popups sin cambiar tus preferencias.', style: TextStyle(fontSize: 11, color: pal.dim)),
             value: _noticesMuted,
-            onChanged: (bool v) => unawaited(_setNoticesMuted(v)),
+            onChanged: _setNoticesMuted,
           ),
         ),
         const SizedBox(height: 12),
@@ -639,10 +960,18 @@ class _SettingsDialogState extends State<SettingsDialog> {
           min: 0,
           max: 100,
           divisions: 20,
-          onChanged: (double v) {
+          onChangeStart: (double v) => _dragFrom = v,
+          onChanged: (double v) => setState(() => _volume = v.round()),
+          // Un solo guardado al soltar, no un POST por cada paso del arrastre.
+          onChangeEnd: (double v) {
             final int next = v.round();
-            setState(() => _volume = next);
-            unawaited(_saveConf(<String, Object?>{'VOLUME': '$next'}, note: 'Volumen: $next%'));
+            final int prev = (_dragFrom ?? v).round();
+            unawaited(_commit(
+              (DesktopApi api) => _sendConf(api, <String, Object?>{'VOLUME': '$next'}),
+              what: 'el volumen',
+              ok: 'Volumen: $next%.',
+              revert: () => _volume = prev,
+            ));
           },
         ),
         const SizedBox(height: 8),
@@ -652,10 +981,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
           contentPadding: EdgeInsets.zero,
           title: Text('Avisar cuando un agente termina (NOTIFY_ON_DONE)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _notifyDone,
-          onChanged: (bool v) {
-            setState(() => _notifyDone = v);
-            unawaited(_saveConf(<String, Object?>{'NOTIFY_ON_DONE': v ? '1' : '0'}, note: 'Aviso al terminar: ${v ? 'ON' : 'OFF'}'));
-          },
+          onChanged: (bool v) => _toggleConf(
+            'NOTIFY_ON_DONE',
+            v,
+            read: () => _notifyDone,
+            write: (bool x) => _notifyDone = x,
+            label: 'Aviso al terminar',
+          ),
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-attention-switch'),
@@ -663,10 +995,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
           contentPadding: EdgeInsets.zero,
           title: Text('Avisar cuando pide permiso o atención (NOTIFY_ON_ATTENTION)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _notifyAttention,
-          onChanged: (bool v) {
-            setState(() => _notifyAttention = v);
-            unawaited(_saveConf(<String, Object?>{'NOTIFY_ON_ATTENTION': v ? '1' : '0'}, note: 'Aviso atención: ${v ? 'ON' : 'OFF'}'));
-          },
+          onChanged: (bool v) => _toggleConf(
+            'NOTIFY_ON_ATTENTION',
+            v,
+            read: () => _notifyAttention,
+            write: (bool x) => _notifyAttention = x,
+            label: 'Aviso de atención',
+          ),
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-sound-switch'),
@@ -674,10 +1009,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
           contentPadding: EdgeInsets.zero,
           title: Text('Sonido activado (SOUND_ENABLED)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _soundEnabled,
-          onChanged: (bool v) {
-            setState(() => _soundEnabled = v);
-            unawaited(_saveConf(<String, Object?>{'SOUND_ENABLED': v ? '1' : '0'}, note: 'Sonido: ${v ? 'ON' : 'OFF'}'));
-          },
+          onChanged: (bool v) => _toggleConf(
+            'SOUND_ENABLED',
+            v,
+            read: () => _soundEnabled,
+            write: (bool x) => _soundEnabled = x,
+            label: 'Sonido',
+          ),
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-desktop-switch'),
@@ -685,10 +1023,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
           contentPadding: EdgeInsets.zero,
           title: Text('Notificación de escritorio (DESKTOP_NOTIFY)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _desktopNotify,
-          onChanged: (bool v) {
-            setState(() => _desktopNotify = v);
-            unawaited(_saveConf(<String, Object?>{'DESKTOP_NOTIFY': v ? '1' : '0'}, note: 'Escritorio: ${v ? 'ON' : 'OFF'}'));
-          },
+          onChanged: (bool v) => _toggleConf(
+            'DESKTOP_NOTIFY',
+            v,
+            read: () => _desktopNotify,
+            write: (bool x) => _desktopNotify = x,
+            label: 'Notificación de escritorio',
+          ),
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-speak-done-switch'),
@@ -696,10 +1037,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
           contentPadding: EdgeInsets.zero,
           title: Text('Leer en voz alta al terminar (SPEAK_DONE)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _speakDone,
-          onChanged: (bool v) {
-            setState(() => _speakDone = v);
-            unawaited(_saveConf(<String, Object?>{'SPEAK_DONE': v ? '1' : '0'}, note: 'Voz al terminar: ${v ? 'ON' : 'OFF'}'));
-          },
+          onChanged: (bool v) => _toggleConf(
+            'SPEAK_DONE',
+            v,
+            read: () => _speakDone,
+            write: (bool x) => _speakDone = x,
+            label: 'Voz al terminar',
+          ),
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-speak-attn-switch'),
@@ -707,10 +1051,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
           contentPadding: EdgeInsets.zero,
           title: Text('Leer en voz alta si espera permiso (SPEAK_ATTENTION)', style: TextStyle(fontSize: 12, color: pal.text)),
           value: _speakAttention,
-          onChanged: (bool v) {
-            setState(() => _speakAttention = v);
-            unawaited(_saveConf(<String, Object?>{'SPEAK_ATTENTION': v ? '1' : '0'}, note: 'Voz atención: ${v ? 'ON' : 'OFF'}'));
-          },
+          onChanged: (bool v) => _toggleConf(
+            'SPEAK_ATTENTION',
+            v,
+            read: () => _speakAttention,
+            write: (bool x) => _speakAttention = x,
+            label: 'Voz de atención',
+          ),
         ),
         const SizedBox(height: 12),
         Text('Probar avisos', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
@@ -719,23 +1066,26 @@ class _SettingsDialogState extends State<SettingsDialog> {
           spacing: 8,
           runSpacing: 8,
           children: <Widget>[
-            OutlinedButton.icon(
+            BusyButton(
               key: const ValueKey<String>('notices-test-chime'),
-              onPressed: () => unawaited(_testNotice('chime')),
-              icon: const Icon(Icons.notifications_active_outlined, size: 15),
-              label: const Text('Probar chime'),
+              variant: BusyButtonVariant.neutral,
+              onPressed: () => _testNotice('chime', 'sonido'),
+              icon: Icons.notifications_active_outlined,
+              label: 'Probar sonido',
             ),
-            OutlinedButton.icon(
+            BusyButton(
               key: const ValueKey<String>('notices-test-done'),
-              onPressed: () => unawaited(_testNotice('done')),
-              icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
-              label: const Text('Probar done'),
+              variant: BusyButtonVariant.neutral,
+              onPressed: () => _testNotice('done', 'aviso de terminado'),
+              icon: Icons.check_circle_outline_rounded,
+              label: 'Probar aviso de terminado',
             ),
-            OutlinedButton.icon(
+            BusyButton(
               key: const ValueKey<String>('notices-test-voice'),
-              onPressed: () => unawaited(_testNotice('voice')),
-              icon: const Icon(Icons.record_voice_over_outlined, size: 15),
-              label: const Text('Probar voz'),
+              variant: BusyButtonVariant.neutral,
+              onPressed: () => _testNotice('voice', 'voz'),
+              icon: Icons.record_voice_over_outlined,
+              label: 'Probar voz',
             ),
           ],
         ),
@@ -752,9 +1102,16 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 label: Text(lbl),
                 selected: _noticePos == id,
                 onSelected: (bool sel) {
-                  if (!sel) return;
-                  setState(() => _noticePos = id);
-                  unawaited(_savePref(<String, Object?>{'notif_pos': id}, note: 'Posición: $lbl'));
+                  if (!sel || _noticePos == id) return;
+                  final String prev = _noticePos;
+                  _change(
+                    id: 'notif_pos',
+                    apply: () => _noticePos = id,
+                    revert: () => _noticePos = prev,
+                    send: (DesktopApi api) => _sendPrefs(api, <String, Object?>{'notif_pos': id}),
+                    what: 'la posición de notificaciones',
+                    ok: 'Posición de notificaciones: $lbl.',
+                  );
                 },
               ),
           ],
@@ -786,9 +1143,16 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 label: Text(lbl),
                 selected: _lang == id,
                 onSelected: (bool sel) {
-                  if (!sel) return;
-                  setState(() => _lang = id);
-                  unawaited(_saveConf(<String, Object?>{'CC_LANG': id}, note: 'Idioma: $lbl'));
+                  if (!sel || _lang == id) return;
+                  final String prev = _lang;
+                  _change(
+                    id: 'CC_LANG',
+                    apply: () => _lang = id,
+                    revert: () => _lang = prev,
+                    send: (DesktopApi api) => _sendConf(api, <String, Object?>{'CC_LANG': id}),
+                    what: 'el idioma',
+                    ok: 'Idioma: $lbl.',
+                  );
                 },
               ),
           ],
@@ -803,10 +1167,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
             style: TextStyle(fontSize: 11, color: pal.dim),
           ),
           value: _autoWorktree,
-          onChanged: (bool v) {
-            setState(() => _autoWorktree = v);
-            unawaited(_saveConf(<String, Object?>{'AUTO_WORKTREE': v ? '1' : '0'}, note: 'AUTO_WORKTREE actualizado.'));
-          },
+          onChanged: (bool v) => _toggleConf(
+            'AUTO_WORKTREE',
+            v,
+            read: () => _autoWorktree,
+            write: (bool x) => _autoWorktree = x,
+            label: 'Auto-Worktree',
+          ),
         ),
         const SizedBox(height: 10),
         _sliderRow(
@@ -818,11 +1185,20 @@ class _SettingsDialogState extends State<SettingsDialog> {
           min: 1,
           max: 10,
           divisions: 9,
-          onChanged: (double v) {
+          onChangeStart: (double v) => _dragFrom = v,
+          onChanged: (double v) => setState(() => _pollSeconds = v.round()),
+          onChangeEnd: (double v) {
             final int next = v.round();
-            setState(() => _pollSeconds = next);
-            unawaited(_saveConf(<String, Object?>{'POLL_SECONDS': '$next'}, note: 'Sondeo: ${next}s'));
-            unawaited(_savePref(<String, Object?>{'pollInterval': next}));
+            final int prev = (_dragFrom ?? v).round();
+            unawaited(_commit(
+              (DesktopApi api) async {
+                await api.setConf(<String, Object?>{'POLL_SECONDS': '$next'});
+                await api.setPrefs(<String, Object?>{'pollInterval': next});
+              },
+              what: 'el intervalo de sondeo',
+              ok: 'Sondeo cada $next s.',
+              revert: () => _pollSeconds = prev,
+            ));
           },
         ),
         const SizedBox(height: 14),
@@ -840,9 +1216,16 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 label: Text(lbl),
                 selected: _tabsLayout == id,
                 onSelected: (bool sel) {
-                  if (!sel) return;
-                  setState(() => _tabsLayout = id);
-                  unawaited(_savePref(<String, Object?>{'tabs_layout': id}, note: 'Pestañas: $lbl'));
+                  if (!sel || _tabsLayout == id) return;
+                  final String prev = _tabsLayout;
+                  _change(
+                    id: 'tabs_layout',
+                    apply: () => _tabsLayout = id,
+                    revert: () => _tabsLayout = prev,
+                    send: (DesktopApi api) => _sendPrefs(api, <String, Object?>{'tabs_layout': id}),
+                    what: 'el diseño de pestañas',
+                    ok: 'Pestañas: $lbl.',
+                  );
                 },
               ),
           ],
@@ -861,14 +1244,16 @@ class _SettingsDialogState extends State<SettingsDialog> {
     required double max,
     required int divisions,
     required ValueChanged<double> onChanged,
+    ValueChanged<double>? onChangeStart,
+    ValueChanged<double>? onChangeEnd,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Row(
           children: <Widget>[
-            Text(label, style: TextStyle(fontSize: 12, color: pal.text)),
-            const Spacer(),
+            Expanded(child: Text(label, style: TextStyle(fontSize: 12, color: pal.text))),
+            const SizedBox(width: 8),
             Text(valueLabel, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.brand)),
           ],
         ),
@@ -879,6 +1264,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
           max: max,
           divisions: divisions,
           onChanged: onChanged,
+          onChangeStart: onChangeStart,
+          onChangeEnd: onChangeEnd,
         ),
       ],
     );

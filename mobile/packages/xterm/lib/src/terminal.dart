@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' show max;
 
 import 'package:xterm/src/base/observable.dart';
@@ -226,7 +227,52 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
   /// [onTitleChange] when the escape sequences in [data] request it.
   void write(String data) {
     _parser.write(data);
+
+    if (_synchronizedUpdate) {
+      // Inside a synchronized update (DEC mode 2026) the screen is half
+      // drawn. Listeners hear about it when the program ends the update, or
+      // when the safety timeout expires if it never does.
+      _synchronizedUpdateTimer ??=
+          Timer(synchronizedUpdateTimeout, _expireSynchronizedUpdate);
+      return;
+    }
+
     notifyListeners();
+  }
+
+  /// Longest time a synchronized update (DEC private mode 2026) may hold back
+  /// repaints before the terminal shows what it has.
+  static const synchronizedUpdateTimeout = Duration(milliseconds: 150);
+
+  bool _synchronizedUpdate = false;
+
+  Timer? _synchronizedUpdateTimer;
+
+  /// Whether the program is inside a synchronized update: it asked the
+  /// terminal not to show intermediate states until it ends the update.
+  bool get synchronizedUpdate => _synchronizedUpdate;
+
+  void _setSynchronizedUpdate(bool enabled) {
+    _synchronizedUpdate = enabled;
+    if (!enabled) {
+      _synchronizedUpdateTimer?.cancel();
+      _synchronizedUpdateTimer = null;
+    }
+  }
+
+  void _expireSynchronizedUpdate() {
+    _synchronizedUpdateTimer = null;
+    if (!_synchronizedUpdate) return;
+    _synchronizedUpdate = false;
+    notifyListeners();
+  }
+
+  /// Releases the timer a pending synchronized update may hold. Call it when
+  /// the terminal is discarded.
+  void dispose() {
+    _synchronizedUpdateTimer?.cancel();
+    _synchronizedUpdateTimer = null;
+    _synchronizedUpdate = false;
   }
 
   /// Sends a key event to the underlying program.
@@ -291,8 +337,7 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
 
     if (alt && platform != TerminalTargetPlatform.macos) {
       if (charCode >= Ascii.a && charCode <= Ascii.z) {
-        final code = charCode - Ascii.a + 65;
-        final input = [0x1b, code];
+        final input = [0x1b, charCode];
         onOutput?.call(String.fromCharCodes(input));
         return true;
       }
@@ -752,7 +797,11 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
 
   @override
   void setUnknownDecMode(int mode, bool enabled) {
-    // no-op
+    // Synchronized output: tmux and TUIs wrap a redraw in `CSI ? 2026 h` /
+    // `CSI ? 2026 l` so the terminal does not paint it half done.
+    if (mode == 2026) {
+      _setSynchronizedUpdate(enabled);
+    }
   }
 
   /* Select Graphic Rendition (SGR) */

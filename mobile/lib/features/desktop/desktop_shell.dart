@@ -34,6 +34,8 @@ import 'ai_control_badge.dart';
 import 'context_guard_banner.dart';
 import 'desktop_api.dart';
 import 'desktop_sidebar.dart';
+import 'desktop_toast_host.dart';
+import 'live_surfaces.dart';
 import 'modals/extensions_shelf.dart';
 import 'modals/new_session_wizard.dart';
 import 'modals/news_reader_pane.dart';
@@ -69,6 +71,7 @@ class DesktopShell extends StatefulWidget {
     this.onOpenServers,
     this.newsOpen = false,
     this.newsBuilder,
+    this.liveSurfaceCap = LiveSurfaces.defaultCap,
   });
 
   static const String routeName = '/desktop-shell';
@@ -90,6 +93,9 @@ class DesktopShell extends StatefulWidget {
   /// Optional inline News / Resúmenes split surface for Wave 2 M3.
   final bool newsOpen;
   final WidgetBuilder? newsBuilder;
+
+  /// How many terminals / chats stay mounted at once (see [LiveSurfaces]).
+  final int liveSurfaceCap;
 
   @override
   State<DesktopShell> createState() => _DesktopShellState();
@@ -117,9 +123,24 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   bool _newsShowTerminal = false;
   double _newsRightFraction = 0.58; // RIGHT docked Resúmenes split (40%..70%)
   final GlobalKey _newsReaderKey = GlobalKey();
+  // One element for the workspace wherever it sits (alone, beside Resúmenes or
+  // hidden under the mosaic), so moving it never remounts a terminal or chat.
+  final GlobalKey _workspaceKey = GlobalKey(debugLabel: 'desktop-workspace');
+  // Surfaces kept mounted (a session's terminal with its PTY, or its chat with
+  // its controller), capped: the one that falls out is unmounted, which
+  // disposes it.
+  late final LiveSurfaces _live = LiveSurfaces(cap: widget.liveSurfaceCap);
+  // The widget each hidden surface was last built with: handing Flutter the
+  // same instance means a hidden surface costs no rebuild on feed ticks.
+  final Map<String, Widget> _surfaceCache = <String, Widget>{};
   String? _seenFor;
 
   bool get _isNewsOpen => widget.newsOpen || _newsOpenLocal;
+
+  /// The workspace is mounted but hidden under the mosaic or a full-width
+  /// Resúmenes (see `_buildRightBody`).
+  bool get _workspaceCovered =>
+      _mosaicMode || (widget.newsOpen && widget.newsBuilder != null) || (_isNewsOpen && !_newsShowTerminal);
 
   bool get _visible => _appVisible.value && !_covered;
 
@@ -243,7 +264,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   }
 
   void _syncSeen({required bool force}) {
-    final String? on = _visible ? _shell.active : null;
+    // Under the mosaic or Resúmenes at full width nobody is looking at the
+    // active session: it is not «on screen» for read marks nor for notices.
+    final String? on = _visible && !_workspaceCovered ? _shell.active : null;
     if (AppNavigator.visibleChat.value != on) AppNavigator.visibleChat.value = on;
     if (on == null) {
       _seenFor = null;
@@ -454,16 +477,33 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
 
   void _openQuickSwitcher() {
     final List<SessionSummary> list = _feed.feed?.sessions ?? const <SessionSummary>[];
+    // Opened before the first feed answer, the switcher shows it is loading
+    // (not «Sin coincidencias») and fills in by itself when the feed arrives.
+    ValueNotifier<List<SessionSummary>?>? pending;
+    void fill() {
+      if (_feed.loadedOnce) pending?.value = _feed.feed?.sessions ?? const <SessionSummary>[];
+    }
+
+    if (!_feed.loadedOnce) {
+      pending = ValueNotifier<List<SessionSummary>?>(null);
+      _feed.addListener(fill);
+    }
+    final ValueNotifier<List<SessionSummary>?>? live = pending;
     unawaited(showQuickSwitcher(
       context,
       sessions: list,
+      liveSessions: live,
       activeSession: _shell.active,
       onSelect: (SessionSummary s) => _openSession(s.session, pane: s.pane),
       onCloseSession: (String session) {
         final TabEntry? t = _tabs.find(session);
         if (t != null) unawaited(_closeTab(t));
       },
-    ));
+    ).whenComplete(() {
+      if (live == null) return;
+      _feed.removeListener(fill);
+      live.dispose();
+    }));
   }
 
   void _openSnippets() {
@@ -500,17 +540,39 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final String? s = _shell.active;
     if (api == null || s == null || s.isEmpty) return;
     final String? p = savedPanes[s] ?? _shell.pane ?? _feed.entry(s)?.pane;
+    // One split at a time: a second click while tmux answers would split twice.
+    if (_splitInFlight) return;
+    _splitInFlight = true;
     try {
       await api.splitPane(session: s, pane: p, horizontal: horizontal);
       _feed.poke();
     } catch (e) {
-      _toast('No se pudo dividir el pane: $e');
+      _toast('No se pudo dividir el pane. ${_why(e)}');
+    } finally {
+      _splitInFlight = false;
     }
   }
+
+  // Not widget state: nothing is drawn from these, they only stop a second
+  // click from repeating an action that is still on its way.
+  bool _splitInFlight = false;
+  final Set<String> _closingSplits = <String>{};
+
+  static String _why(Object e) => e is ApiException ? e.userMessage : '$e';
 
   Future<void> _closeSplitPane(String session, String pane) async {
     final DesktopApi? api = _api;
     if (api == null || session.isEmpty || pane.isEmpty) return;
+    final String closing = '$session\x00$pane';
+    if (!_closingSplits.add(closing)) return;
+    try {
+      await _confirmAndCloseSplit(api, session, pane);
+    } finally {
+      _closingSplits.remove(closing);
+    }
+  }
+
+  Future<void> _confirmAndCloseSplit(DesktopApi api, String session, String pane) async {
     // Closing a split kills its process (often a working agent) and the × is a
     // 20 px target: ask first, as the mobile chat already does.
     final List<PaneSummary> list = _feed.entry(session)?.paneList ?? const <PaneSummary>[];
@@ -558,7 +620,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       _feed.poke();
       _tabs.poke();
     } catch (e) {
-      _toast('No se pudo cerrar el split: $e');
+      _toast('No se pudo cerrar el split. ${_why(e)}');
     }
   }
 
@@ -646,6 +708,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final bool ok = await _tabs.close(tab.session);
     if (!mounted) return;
     if (ok) {
+      // Its terminal and chat stop being kept alive (the tmux session may
+      // live on, so nothing else would unmount them).
+      _live.forget(tab.session).forEach(_surfaceCache.remove);
       _shell.forget(tab.session);
       _autoSelectInitialSession();
     } else {
@@ -827,7 +892,19 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                     ),
                     // Below Tab Strip: Workspace (+ optional Right Focus Shelf / Right Resúmenes / Bottom Extensions Drawer)
                     Expanded(
-                      child: _buildRightBody(pal),
+                      // In-app notices while the window has focus (outside it, notifyd).
+                      child: DesktopToastHost(
+                        visibleSession: AppNavigator.visibleChat,
+                        onOpen: (String s, String? p) {
+                          // The notice may outlive its session.
+                          if (_feed.entry(s) == null && _tabs.find(s) == null) {
+                            _toast('Esa sesión ya no está abierta.');
+                            return;
+                          }
+                          _openSession(s, pane: p);
+                        },
+                        child: _buildRightBody(pal),
+                      ),
                     ),
                   ],
                 ),
@@ -841,72 +918,89 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   }
 
   Widget _buildRightBody(DesktopPalette pal) {
+    // Hidden (mosaic, Resúmenes full width) the workspace stays mounted but
+    // offstage with tickers off: coming back is instant and its terminals keep
+    // their size, so tmux sees no resize.
+    Widget workspace({required bool hidden}) => KeyedSubtree(
+          key: _workspaceKey,
+          child: Offstage(
+            offstage: hidden,
+            child: TickerMode(
+              enabled: !hidden,
+              child: ExcludeFocus(
+                excluding: hidden,
+                child: RepaintBoundary(
+                  child: ListenableBuilder(
+                    listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed, _catchUp, panePicks]),
+                    builder: (BuildContext context, Widget? _) => _buildWorkspace(pal),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+    Widget over(Widget cover) => Stack(
+          fit: StackFit.expand,
+          children: <Widget>[workspace(hidden: true), cover],
+        );
+
+    final Widget mainArea;
     if (_mosaicMode) {
-      return RepaintBoundary(
-        child: ListenableBuilder(
-          listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed]),
-          builder: (BuildContext context, Widget? _) => _buildMosaicView(pal),
+      mainArea = over(
+        RepaintBoundary(
+          child: ListenableBuilder(
+            listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed]),
+            builder: (BuildContext context, Widget? _) => _buildMosaicView(pal),
+          ),
         ),
       );
-    }
-
-    final Widget mainArea = widget.newsOpen && widget.newsBuilder != null
-        ? widget.newsBuilder!(context)
-        : _isNewsOpen
-            ? LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints c) {
-                  final Widget reader = NewsReaderPane(
-                    key: _newsReaderKey,
-                    showTerminalSplit: _newsShowTerminal,
-                    onToggleTerminalSplit: () => setState(() => _newsShowTerminal = !_newsShowTerminal),
-                    onClose: () => setState(() => _newsOpenLocal = false),
-                  );
-                  if (!_newsShowTerminal) return reader;
-                  // RIGHT docked split: 42% Workspace left | draggable divider | 58% Resúmenes right (40–70%)
-                  final double totalW = c.maxWidth;
-                  final double readerW = (totalW * _newsRightFraction).clamp(totalW * 0.40, totalW * 0.70);
-                  return Row(
-                    key: const ValueKey<String>('desktop-news-split-row'),
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Expanded(
-                        child: RepaintBoundary(
-                          child: ListenableBuilder(
-                            listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed, _catchUp, panePicks]),
-                            builder: (BuildContext context, Widget? _) => _buildWorkspace(pal),
-                          ),
-                        ),
-                      ),
-                      MouseRegion(
-                        cursor: SystemMouseCursors.resizeColumn,
-                        child: GestureDetector(
-                          key: const ValueKey<String>('desktop-news-split-divider'),
-                          behavior: HitTestBehavior.opaque,
-                          onHorizontalDragUpdate: (DragUpdateDetails d) {
-                            if (totalW <= 0) return;
-                            setState(() {
-                              _newsRightFraction = ((readerW - d.delta.dx) / totalW).clamp(0.40, 0.70);
-                            });
-                          },
-                          child: Container(
-                            width: 6,
-                            color: pal.line,
-                            alignment: Alignment.center,
-                            child: Container(width: 2, height: 36, color: pal.brand.withValues(alpha: 0.7)),
-                          ),
-                        ),
-                      ),
-                      SizedBox(width: readerW, child: reader),
-                    ],
-                  );
-                },
-              )
-            : RepaintBoundary(
-                child: ListenableBuilder(
-                  listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed, _catchUp, panePicks]),
-                  builder: (BuildContext context, Widget? _) => _buildWorkspace(pal),
+    } else if (widget.newsOpen && widget.newsBuilder != null) {
+      mainArea = over(widget.newsBuilder!(context));
+    } else if (_isNewsOpen) {
+      mainArea = LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints c) {
+          final Widget reader = NewsReaderPane(
+            key: _newsReaderKey,
+            showTerminalSplit: _newsShowTerminal,
+            onToggleTerminalSplit: () => setState(() => _newsShowTerminal = !_newsShowTerminal),
+            onClose: () => setState(() => _newsOpenLocal = false),
+          );
+          if (!_newsShowTerminal) return over(reader);
+          // RIGHT docked split: 42% Workspace left | draggable divider | 58% Resúmenes right (40–70%)
+          final double totalW = c.maxWidth;
+          final double readerW = (totalW * _newsRightFraction).clamp(totalW * 0.40, totalW * 0.70);
+          return Row(
+            key: const ValueKey<String>('desktop-news-split-row'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Expanded(child: workspace(hidden: false)),
+              MouseRegion(
+                cursor: SystemMouseCursors.resizeColumn,
+                child: GestureDetector(
+                  key: const ValueKey<String>('desktop-news-split-divider'),
+                  behavior: HitTestBehavior.opaque,
+                  onHorizontalDragUpdate: (DragUpdateDetails d) {
+                    if (totalW <= 0) return;
+                    setState(() {
+                      _newsRightFraction = ((readerW - d.delta.dx) / totalW).clamp(0.40, 0.70);
+                    });
+                  },
+                  child: Container(
+                    width: 6,
+                    color: pal.line,
+                    alignment: Alignment.center,
+                    child: Container(width: 2, height: 36, color: pal.brand.withValues(alpha: 0.7)),
+                  ),
                 ),
-              );
+              ),
+              SizedBox(width: readerW, child: reader),
+            ],
+          );
+        },
+      );
+    } else {
+      mainArea = workspace(hidden: false);
+    }
 
     final String activeSession =
         _shell.active ?? (_feed.feed?.sessions.isNotEmpty == true ? _feed.feed!.sessions.first.session : 'local');
@@ -924,7 +1018,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         final double focusW = box.maxWidth.isFinite
             ? math.min(_focusShelfWidth, box.maxWidth - 480)
             : _focusShelfWidth;
-        final bool showFocus = _focusShelfOpen && !_isNewsOpen && focusW >= 260;
+        final bool showFocus = _focusShelfOpen && !_isNewsOpen && !_mosaicMode && focusW >= 260;
         final double extMax = box.maxHeight.isFinite
             ? math.max(0.0, math.min(math.max(180.0, box.maxHeight - 240), box.maxHeight - 6))
             : 560.0;
@@ -961,7 +1055,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 ],
               ),
             ),
-            if (_extensionsShelfOpen) ...<Widget>[
+            if (_extensionsShelfOpen && !_mosaicMode) ...<Widget>[
               // Bottom resizable Extensions Shelf drawer (min 180px, default 320px, 6px drag handle)
               MouseRegion(
                 cursor: SystemMouseCursors.resizeRow,
@@ -1461,27 +1555,80 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   Widget _buildWorkspace(DesktopPalette pal) {
     final String? session = _shell.active;
     if (session == null || session.isEmpty) {
-      return Center(
+      _live.clear();
+      _surfaceCache.clear();
+      return _buildNoSession(pal);
+    }
+    final String activeId = LiveSurfaces.idOf(session, chat: _shell.chatMode);
+    // Gone sessions are only told apart once the feed has answered.
+    _live.touch(
+      activeId,
+      exists: _feed.loadedOnce ? (String s) => _feed.entry(s) != null || _tabs.find(s) != null : null,
+    ).forEach(_surfaceCache.remove);
+    _surfaceCache[activeId] = _buildSurface(pal, session, chat: _shell.chatMode);
+    // Children in a fixed order (by id), so a switch only flips which one is
+    // offstage; nothing is moved or rebuilt.
+    final List<String> ids = _live.ids.toList()..sort();
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        for (final String id in ids)
+          _LiveSurface(
+            key: ValueKey<String>('desktop-live:$id'),
+            active: id == activeId,
+            child: _surfaceCache[id]!,
+          ),
+      ],
+    );
+  }
+
+  /// Nothing is open. Before the first feed answer this says so instead of
+  /// inviting to pick a session from a list that has not arrived.
+  Widget _buildNoSession(DesktopPalette pal) {
+    final bool loading = !_feed.loadedOnce && _feed.error == null;
+    final bool failed = !_feed.loadedOnce && _feed.error != null;
+    final String note = loading
+        ? 'Cargando tus sesiones…'
+        : failed
+            ? 'No se pudo cargar la lista de sesiones. ${_feed.error!.userMessage}'
+            : 'Selecciona una sesión en la barra lateral o crea una nueva.';
+    return Center(
+      key: ValueKey<String>(loading ? 'desktop-workspace-loading' : failed ? 'desktop-workspace-error' : 'desktop-workspace-empty'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(Icons.terminal_rounded, size: 42, color: pal.faint),
+            Icon(
+              failed ? Icons.cloud_off_rounded : Icons.terminal_rounded,
+              size: 42,
+              color: failed ? pal.err : pal.faint,
+            ),
             const SizedBox(height: 12),
             Text(
-              'Selecciona una sesión en la barra lateral o crea una nueva.',
+              note,
+              textAlign: TextAlign.center,
               style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.dim),
             ),
-            const SizedBox(height: 14),
-            OutlinedButton.icon(
-              onPressed: _newSession,
-              icon: Icon(Icons.add_rounded, size: 16, color: pal.brand),
-              label: Text('Nueva sesión', style: TextStyle(color: pal.text)),
+            const SizedBox(height: 16),
+            // Same height in the three states, so the text never jumps.
+            SizedBox(
+              height: 36,
+              child: loading
+                  ? null
+                  : OutlinedButton.icon(
+                      onPressed: failed ? _feed.poke : _newSession,
+                      icon: Icon(failed ? Icons.refresh_rounded : Icons.add_rounded, size: 16, color: pal.brand),
+                      label: Text(failed ? 'Reintentar' : 'Nueva sesión', style: TextStyle(color: pal.text)),
+                    ),
             ),
           ],
         ),
-      );
-    }
+      ),
+    );
+  }
 
+  Widget _buildSurface(DesktopPalette pal, String session, {required bool chat}) {
     final SessionSummary? e = _feed.entry(session);
     final String title = _tabs.find(session)?.label ?? e?.label ?? session;
     final String? activePane = savedPanes[session] ?? _shell.pane ?? e?.pane;
@@ -1533,7 +1680,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       guardHealth: activeGuard,
     );
 
-    if (!_shell.chatMode) {
+    if (!chat) {
       // One terminal attached to the tmux window: its native splits are the
       // split view. (A column per pane attached the whole window N times.)
       return Column(
@@ -1576,7 +1723,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final String model = modelLine(e);
     final QueueBar? catchUpBar = _catchUp.on ? _catchUp.bar(title, e == null ? null : splitLabel(e, activePane)) : null;
 
-    final Widget chat = SessionView(
+    final Widget chatView = SessionView(
       key: ValueKey<String>('desktop-sv:$session'),
       session: session,
       title: title,
@@ -1613,7 +1760,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         _feed.poke();
         _tabs.poke();
       },
-      child: chat,
+      child: chatView,
     );
 
     return Column(
@@ -1640,6 +1787,26 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       ],
     );
   }
+}
+
+/// One kept-alive surface of the workspace. Hidden, it is laid out at the same
+/// size (tmux sees no resize) but not painted nor hit-tested, takes no focus,
+/// and its subtree reads `TickerMode` off: terminals and chats pause their
+/// blink, tickers and polling on that signal.
+class _LiveSurface extends StatelessWidget {
+  const _LiveSurface({super.key, required this.active, required this.child});
+
+  final bool active;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Offstage(
+        offstage: !active,
+        child: TickerMode(
+          enabled: active,
+          child: ExcludeFocus(excluding: !active, child: child),
+        ),
+      );
 }
 
 // ============================================================================

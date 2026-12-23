@@ -232,8 +232,31 @@ class ComandosApi {
       'session': session,
       'pane': ?pane,
       'since': since,
+      // This app draws `t`; the server's HTML (`h`) is most of the body.
+      'html': false,
     });
     final TranscriptResponse? t = TranscriptResponse.tryParse(r.json);
+    if (t == null) throw const BadResponseException();
+    return t;
+  }
+
+  /// `POST /chat/transcript` with `before`: up to [limit] messages right above
+  /// the cursor [before] (a message's `id`, or an `oldestCursor`). Reads
+  /// nothing of the live chat. A desktop that knows no pages answers its
+  /// window without ids, which gives an empty page here.
+  Future<TranscriptPage> transcriptBefore({
+    required String session,
+    String? pane,
+    required String before,
+    int limit = 80,
+  }) async {
+    final ApiResponse r = await requestOk('POST', '/chat/transcript', body: <String, Object?>{
+      'session': session,
+      'pane': ?pane,
+      'before': before,
+      'limit': limit,
+    });
+    final TranscriptPage? t = TranscriptPage.tryParse(r.json);
     if (t == null) throw const BadResponseException();
     return t;
   }

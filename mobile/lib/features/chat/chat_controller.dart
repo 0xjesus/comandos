@@ -13,18 +13,25 @@ import '../../core/polling/poller.dart';
 import 'transcript_merge.dart';
 
 /// State of one open chat. Polls `POST /chat/transcript` every 2 s while
-/// visible, shows exactly the window the server answers (as the web page
-/// does), and feeds the outbox the user messages it sees (to settle
+/// visible and feeds the outbox the user messages it sees (to settle
 /// delivered/uncertain bubbles).
+///
+/// The poll brings the server's live window. Messages that leave it stay
+/// above it, and [loadOlder] brings the page above the oldest one kept, so
+/// the whole conversation can be read back; [ChatHistory] bounds how much is
+/// kept. Older pages are only ever asked for by [loadOlder], one at a time.
 class ChatController extends ChangeNotifier {
   ChatController({
     required this.session,
     String? pane,
     required Connection connection,
     required Outbox outbox,
+    int maxRetained = ChatHistory.maxRetainedMobile,
+    int maxOlderChars = ChatHistory.maxOlderCharsMobile,
   })  : _pane = pane,
         _connection = connection,
-        _outbox = outbox {
+        _outbox = outbox,
+        _history = ChatHistory(maxRetained: maxRetained, maxOlderChars: maxOlderChars) {
     _poller = Poller(interval: interval, task: _tick);
   }
 
@@ -40,6 +47,13 @@ class ChatController extends ChangeNotifier {
   /// message is not the assistant's (same rule as the web client).
   static const int workingAgeSec = 90;
 
+  /// Messages asked for per page of older ones: the size of the live window.
+  static const int pageSize = 80;
+
+  /// A page that found the desktop busy (it reads 2 transcripts at once) is
+  /// tried once more after this, then left to the reader.
+  static const Duration olderRetry = Duration(milliseconds: 1200);
+
   final String session;
   final Connection _connection;
   final Outbox _outbox;
@@ -47,7 +61,14 @@ class ChatController extends ChangeNotifier {
 
   String? _pane;
   String _token = '';
-  List<ChatMessage> _messages = const <ChatMessage>[];
+  final ChatHistory _history;
+  bool _loadingOlder = false;
+  ApiException? _olderError;
+  bool _disposed = false;
+
+  /// Bumps per page request and when the chat changes pane: only the request
+  /// that holds the current value may end the «loading» state.
+  int _olderRun = 0;
   int _gaps = 0;
   int? _age;
   int _ageAtMs = 0;
@@ -70,15 +91,38 @@ class ChatController extends ChangeNotifier {
   final ValueNotifier<int> listVersion = ValueNotifier<int>(0);
 
   String? get pane => _pane;
-  /// The server's latest window (≤ 80 messages), oldest first.
-  List<ChatMessage> get messages => _messages;
+  /// Everything kept of the conversation, oldest first: the older messages
+  /// loaded or seen before, then the server's live window. Bounded
+  /// ([ChatHistory]); the same list object until it changes.
+  List<ChatMessage> get messages => _history.messages;
+
+  /// The server's latest window (≤ 80 messages): the end of [messages].
+  List<ChatMessage> get live => _history.live;
+
+  /// Older messages exist above [messages] and [loadOlder] can bring them.
+  bool get hasOlder => _history.hasOlder;
+
+  /// A page of older messages is on its way.
+  bool get loadingOlder => _loadingOlder;
+
+  /// Why the last page did not come; cleared by the next try.
+  ApiException? get olderError => _olderError;
+
+  /// Where in [messages] the live window starts when the messages between it
+  /// and the older ones were let go to bound memory; null while none miss.
+  int? get gapIndex => _history.gapIndex;
+
+  /// Set by the view as the reader moves: in the upper half of the feed,
+  /// away from the latest messages. Says which end gives way when the kept
+  /// messages go over their bound.
+  bool readingOlder = false;
   AskPrompt? get ask => _ask;
   HubApproval? get hubApproval => _hubApproval;
   String? get agent => _agent;
   bool get loaded => _loaded;
 
   /// Loaded, and the pane has no Claude/Codex transcript (a plain terminal).
-  bool get noAgent => _loaded && _agent == null && _messages.isEmpty;
+  bool get noAgent => _loaded && _agent == null && messages.isEmpty;
 
   /// The session no longer exists on the desktop.
   bool get gone => _gone;
@@ -89,12 +133,12 @@ class ChatController extends ChangeNotifier {
     if (age == null) return false;
     final int elapsed = ((DateTime.now().millisecondsSinceEpoch - _ageAtMs) / 1000).floor();
     if (age + elapsed >= workingAgeSec) return false;
-    return _messages.isNotEmpty && _messages.last.role != ChatRole.assistant;
+    return live.isNotEmpty && live.last.role != ChatRole.assistant;
   }
 
   /// How many user messages equal [text] in the server's current window.
   /// Passed to the outbox at enqueue time.
-  int? baselineFor(String text) => _loaded ? countMatchingUserMessages(_messages, text) : null;
+  int? baselineFor(String text) => _loaded ? countMatchingUserMessages(live, text) : null;
 
   void setVisible(bool visible) {
     if (_visible == visible) return;
@@ -125,7 +169,11 @@ class ChatController extends ChangeNotifier {
     _gen++;
     _pane = pane;
     _token = '';
-    _messages = const <ChatMessage>[];
+    _history.reset();
+    _olderRun++;
+    _loadingOlder = false;
+    _olderError = null;
+    readingOlder = false;
     _gaps = 0;
     _loaded = false;
     _ask = null;
@@ -202,7 +250,7 @@ class ChatController extends ChangeNotifier {
       // «No agent here» while a conversation shows: a short gap keeps the
       // chat (agent restarting, transcript rotating); a lasting one is the
       // truth, and the chat says so instead of staying on old messages.
-      final bool gap = r.agent == null && r.messages.isEmpty && _messages.isNotEmpty;
+      final bool gap = r.agent == null && r.messages.isEmpty && messages.isNotEmpty;
       if (gap && _gaps < gapPolls) {
         _gaps++;
       } else {
@@ -211,18 +259,26 @@ class ChatController extends ChangeNotifier {
           _agent = r.agent;
           notify = true;
         }
-        final WindowUpdate w = adoptWindow(_messages, r.messages);
-        if (w.changed) {
-          _messages = w.messages;
+        final bool hadOlder = _history.hasOlder;
+        final String? cursor = _history.cursor;
+        final bool changed = _history.applyLive(
+          r.messages,
+          hasMore: r.hasMore,
+          cursor: r.oldestCursor,
+          keepOldest: readingOlder,
+        );
+        if (changed) {
           listVersion.value++;
           notify = true;
         }
+        if (cursor != _history.cursor) _olderError = null;
+        if (hadOlder != _history.hasOlder) notify = true;
         final bool reconcile = _reconcileDelivered;
         _reconcileDelivered = false;
         _outbox.observeTranscript(
           session,
           <String>[
-            for (final ChatMessage msg in _messages)
+            for (final ChatMessage msg in live)
               if (msg.role == ChatRole.user) msg.text,
           ],
           pane: _pane,
@@ -235,6 +291,58 @@ class ChatController extends ChangeNotifier {
       notify = true;
     }
     if (notify) notifyListeners();
+  }
+
+  /// Brings the page of messages above the oldest one kept. One request at a
+  /// time (a call while one is on its way does nothing), and only when asked:
+  /// the reader scrolls up or presses «Cargar anteriores». Never a poll.
+  Future<void> loadOlder() async {
+    final ComandosApi? api = _connection.api;
+    final String? cursor = _history.cursor;
+    if (_loadingOlder || _disposed || _gone || api == null || cursor == null || !_history.hasOlder) return;
+    final int run = ++_olderRun;
+    final String? pane = _pane;
+    _loadingOlder = true;
+    _olderError = null;
+    notifyListeners();
+    Future<TranscriptPage> ask() =>
+        api.transcriptBefore(session: session, pane: pane, before: cursor, limit: pageSize);
+    try {
+      TranscriptPage page;
+      try {
+        page = await ask();
+      } on BusyException {
+        await Future<void>.delayed(olderRetry);
+        if (_disposed || run != _olderRun) return;
+        page = await ask();
+      }
+      // The pane changed, or the chat was joined to another window meanwhile:
+      // this page is of a place that is no longer the top.
+      if (_disposed || run != _olderRun || cursor != _history.cursor) return;
+      if (_history.prepend(page) > 0) listVersion.value++;
+    } on ApiException catch (e) {
+      if (!_disposed && run == _olderRun) _olderError = e;
+    } catch (_) {
+      if (!_disposed && run == _olderRun) _olderError = const BadResponseException();
+    } finally {
+      if (!_disposed && run == _olderRun) {
+        _loadingOlder = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Lets go of the older messages kept apart from the live window and shows
+  /// the latest ones again; what was dropped can be loaded again from there.
+  void backToLatest() {
+    if (_history.messages.length == _history.live.length) return;
+    _olderRun++;
+    _loadingOlder = false;
+    _olderError = null;
+    readingOlder = false;
+    _history.dropOlder();
+    listVersion.value++;
+    notifyListeners();
   }
 
   /// Answers the permission menu: digit, then Enter 250 ms later.
@@ -356,10 +464,11 @@ class ChatController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _poller.stop();
     listVersion.dispose();
     // Drop the cache of a closed chat right away.
-    _messages = const <ChatMessage>[];
+    _history.reset();
     super.dispose();
   }
 }

@@ -1,20 +1,35 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/models/session_feed.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
+import '../../ui/widgets/async_view.dart';
+import '../../ui/widgets/skeletons.dart';
 import '../sessions/sections.dart';
 import 'project_avatar.dart';
 
 /// Quick Switcher (`Ctrl+K`): fuzzy search across sessions + `Ctrl+W` to close tab.
+///
+/// [sessions] es la foto del feed al abrir. Para distinguir «todavía cargando»
+/// de «no hay nada»:
+/// * [loading] = `true` si el feed aún no ha llegado (se pinta un skeleton, no
+///   «Sin coincidencias»); o
+/// * [liveSessions]: un listenable con la lista viva (`null` = aún cargando);
+///   el diálogo se actualiza solo cuando llega el feed y tiene prioridad sobre
+///   [sessions] y [loading].
 Future<void> showQuickSwitcher(
   BuildContext context, {
   required List<SessionSummary> sessions,
   required String? activeSession,
   required ValueChanged<SessionSummary> onSelect,
   required ValueChanged<String> onCloseSession,
+  bool loading = false,
+  ValueListenable<List<SessionSummary>?>? liveSessions,
 }) {
+  // Enter + clic (o doble clic) no deben cerrar dos rutas ni abrir dos veces.
+  bool picked = false;
   return showDialog<void>(
     context: context,
     builder: (BuildContext ctx) => Dialog(
@@ -25,7 +40,11 @@ Future<void> showQuickSwitcher(
         child: QuickSwitcherDialog(
           sessions: sessions,
           activeSession: activeSession,
+          loading: loading,
+          liveSessions: liveSessions,
           onSelect: (SessionSummary s) {
+            if (picked) return;
+            picked = true;
             Navigator.of(ctx).pop();
             onSelect(s);
           },
@@ -43,6 +62,8 @@ class QuickSwitcherDialog extends StatefulWidget {
     required this.activeSession,
     required this.onSelect,
     required this.onCloseSession,
+    this.loading = false,
+    this.liveSessions,
   });
 
   final List<SessionSummary> sessions;
@@ -50,73 +71,143 @@ class QuickSwitcherDialog extends StatefulWidget {
   final ValueChanged<SessionSummary> onSelect;
   final ValueChanged<String> onCloseSession;
 
+  /// El feed de sesiones todavía no ha llegado.
+  final bool loading;
+
+  /// Lista viva (`null` = cargando). Ver [showQuickSwitcher].
+  final ValueListenable<List<SessionSummary>?>? liveSessions;
+
+  /// Fuzzy subsequence + substring score (higher is better, -1 = no match).
+  static int fuzzyScore(String query, String haystack) => _fuzzyScoreLower(query, haystack.toLowerCase());
+
   @override
   State<QuickSwitcherDialog> createState() => _QuickSwitcherDialogState();
 }
 
+/// Igual que [QuickSwitcherDialog.fuzzyScore] con [h] ya en minúsculas.
+int _fuzzyScoreLower(String query, String h) {
+  if (query.isEmpty) return 1;
+  final int sub = h.indexOf(query);
+  if (sub >= 0) return 100 - sub.clamp(0, 80);
+  int qi = 0;
+  int bonus = 0;
+  for (int hi = 0; hi < h.length && qi < query.length; hi++) {
+    if (h.codeUnitAt(hi) == query.codeUnitAt(qi)) {
+      qi++;
+      bonus += (hi == 0) ? 4 : 2;
+    }
+  }
+  return qi == query.length ? bonus : -1;
+}
+
+/// Alto fijo de fila: scroll por teclado exacto y lista sin medir cada fila.
+const double _kRowExtent = 56;
+const double _kListPad = 8;
+
 class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
   final TextEditingController _ctrl = TextEditingController();
-  final FocusNode _focus = FocusNode();
+  final FocusNode _focus = FocusNode(debugLabel: 'quick-switcher-input');
   final ScrollController _scroll = ScrollController();
   String _query = '';
   int _selected = 0;
+  bool _closing = false;
+
+  // Filtro memoizado: ni se ordena ni se pasa a minúsculas en cada build
+  // (mover la selección con ↑/↓ reconstruye, pero no vuelve a filtrar).
+  List<SessionSummary>? _memoSource;
+  List<String> _memoHaystacks = const <String>[];
+  String? _memoQuery;
+  List<SessionSummary> _memoOut = const <SessionSummary>[];
+
+  @override
+  void initState() {
+    super.initState();
+    widget.liveSessions?.addListener(_onLive);
+  }
+
+  @override
+  void didUpdateWidget(QuickSwitcherDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.liveSessions, widget.liveSessions)) {
+      oldWidget.liveSessions?.removeListener(_onLive);
+      widget.liveSessions?.addListener(_onLive);
+    }
+  }
 
   @override
   void dispose() {
+    widget.liveSessions?.removeListener(_onLive);
     _ctrl.dispose();
     _focus.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
-  void _ensureVisible(int index) {
-    if (!_scroll.hasClients) return;
-    const double rowH = 54.0;
-    final double targetTop = index * rowH;
-    final double targetBottom = targetTop + rowH;
-    final double viewTop = _scroll.offset;
-    final double viewBottom = viewTop + _scroll.position.viewportDimension;
-    if (targetTop < viewTop) {
-      _scroll.jumpTo(targetTop.clamp(0.0, _scroll.position.maxScrollExtent));
-    } else if (targetBottom > viewBottom) {
-      _scroll.jumpTo((targetBottom - _scroll.position.viewportDimension).clamp(0.0, _scroll.position.maxScrollExtent));
-    }
+  void _onLive() {
+    if (mounted) setState(() {});
   }
 
-  /// Fuzzy subsequence + substring score (higher is better, -1 = no match).
-  static int fuzzyScore(String query, String haystack) {
-    if (query.isEmpty) return 1;
-    final String h = haystack.toLowerCase();
-    final int sub = h.indexOf(query);
-    if (sub >= 0) return 100 - sub.clamp(0, 80);
-    int qi = 0;
-    int bonus = 0;
-    for (int hi = 0; hi < h.length && qi < query.length; hi++) {
-      if (h.codeUnitAt(hi) == query.codeUnitAt(qi)) {
-        qi++;
-        bonus += (hi == 0) ? 4 : 2;
-      }
+  bool get _isLoading {
+    final ValueListenable<List<SessionSummary>?>? live = widget.liveSessions;
+    return live != null ? live.value == null : widget.loading;
+  }
+
+  List<SessionSummary> get _source => widget.liveSessions?.value ?? widget.sessions;
+
+  void _ensureVisible(int index) {
+    if (!_scroll.hasClients) return;
+    final ScrollPosition pos = _scroll.position;
+    final double targetTop = _kListPad + index * _kRowExtent;
+    final double targetBottom = targetTop + _kRowExtent;
+    final double viewTop = pos.pixels;
+    final double viewBottom = viewTop + pos.viewportDimension;
+    if (targetTop < viewTop) {
+      _scroll.jumpTo((targetTop - _kListPad).clamp(0.0, pos.maxScrollExtent));
+    } else if (targetBottom > viewBottom) {
+      _scroll.jumpTo((targetBottom + _kListPad - pos.viewportDimension).clamp(0.0, pos.maxScrollExtent));
     }
-    return qi == query.length ? bonus : -1;
   }
 
   List<SessionSummary> _filtered() {
-    if (_query.isEmpty) return widget.sessions;
-    final List<(int, SessionSummary)> scored = <(int, SessionSummary)>[];
-    for (final SessionSummary s in widget.sessions) {
-      final int sc = fuzzyScore(_query, '${s.label} ${s.session} ${s.agent} ${s.model} ${s.reply}');
-      if (sc > 0) scored.add((sc, s));
+    final List<SessionSummary> source = _source;
+    if (!identical(source, _memoSource)) {
+      _memoSource = source;
+      _memoHaystacks = <String>[
+        for (final SessionSummary s in source) '${s.label} ${s.session} ${s.agent} ${s.model} ${s.reply}'.toLowerCase(),
+      ];
+      _memoQuery = null;
     }
-    scored.sort(((int, SessionSummary) a, (int, SessionSummary) b) => b.$1.compareTo(a.$1));
-    return <SessionSummary>[for (final (int, SessionSummary) x in scored) x.$2];
+    if (_memoQuery != _query) {
+      _memoQuery = _query;
+      if (_query.isEmpty) {
+        _memoOut = source;
+      } else {
+        final List<(int, SessionSummary)> scored = <(int, SessionSummary)>[];
+        for (int i = 0; i < source.length; i++) {
+          final int sc = _fuzzyScoreLower(_query, _memoHaystacks[i]);
+          if (sc > 0) scored.add((sc, source[i]));
+        }
+        scored.sort(((int, SessionSummary) a, (int, SessionSummary) b) => b.$1.compareTo(a.$1));
+        _memoOut = <SessionSummary>[for (final (int, SessionSummary) x in scored) x.$2];
+      }
+    }
+    return _memoOut;
   }
 
-  KeyEventResult _onKey(FocusNode _, KeyEvent event, List<SessionSummary> items) {
+  void _closeTab(SessionSummary target) {
+    if (_closing || target.session == 'local') return;
+    _closing = true;
+    widget.onCloseSession(target.session);
+    Navigator.of(context).maybePop();
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final List<SessionSummary> items = _isLoading ? const <SessionSummary>[] : _filtered();
     final bool ctrl = HardwareKeyboard.instance.isControlPressed;
     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
       if (items.isNotEmpty) {
-        final int next = (_selected + 1) % items.length;
+        final int next = (_selected.clamp(0, items.length - 1) + 1) % items.length;
         setState(() => _selected = next);
         _ensureVisible(next);
       }
@@ -124,24 +215,18 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
       if (items.isNotEmpty) {
-        final int next = (_selected - 1 + items.length) % items.length;
+        final int next = (_selected.clamp(0, items.length - 1) - 1 + items.length) % items.length;
         setState(() => _selected = next);
         _ensureVisible(next);
       }
       return KeyEventResult.handled;
     }
-    if (event.logicalKey == LogicalKeyboardKey.enter) {
+    if (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter) {
       if (items.isNotEmpty) widget.onSelect(items[_selected.clamp(0, items.length - 1)]);
       return KeyEventResult.handled;
     }
     if (ctrl && event.logicalKey == LogicalKeyboardKey.keyW) {
-      if (items.isNotEmpty) {
-        final SessionSummary target = items[_selected.clamp(0, items.length - 1)];
-        if (target.session != 'local') {
-          widget.onCloseSession(target.session);
-          Navigator.of(context).pop();
-        }
-      }
+      if (items.isNotEmpty) _closeTab(items[_selected.clamp(0, items.length - 1)]);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -150,17 +235,44 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    final List<SessionSummary> items = _filtered();
+    final bool loading = _isLoading;
+    final List<SessionSummary> items = loading ? const <SessionSummary>[] : _filtered();
     final int idx = items.isEmpty ? 0 : _selected.clamp(0, items.length - 1);
 
+    final Widget body;
+    if (loading) {
+      // Sin feed todavía: carga, no «Sin coincidencias».
+      body = const AsyncLoadingView(
+        key: ValueKey<String>('quick-switcher-loading'),
+        label: 'Cargando sesiones…',
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
+        skeleton: SkeletonList(rows: 5, rowHeight: 40, spacing: 16),
+      );
+    } else if (items.isEmpty) {
+      body = Padding(
+        padding: const EdgeInsets.all(16),
+        child: AsyncEmptyView(
+          key: const ValueKey<String>('quick-switcher-empty'),
+          message: _query.isEmpty
+              ? 'No hay sesiones abiertas todavía.'
+              : 'Sin coincidencias para «${_ctrl.text.trim()}».',
+        ),
+      );
+    } else {
+      body = ListView.builder(
+        controller: _scroll,
+        padding: const EdgeInsets.all(_kListPad),
+        itemExtent: _kRowExtent,
+        itemCount: items.length,
+        itemBuilder: (BuildContext _, int i) => _buildRow(pal, items[i], selected: i == idx),
+      );
+    }
+
     return Focus(
-      onKeyEvent: (FocusNode node, KeyEvent e) => _onKey(node, e, items),
-      child: Container(
-        key: const ValueKey<String>('desktop-quick-switcher'),
+      onKeyEvent: _onKey,
+      child: DecoratedBox(
         decoration: BoxDecoration(
-          color: pal.panel,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: pal.line2),
           boxShadow: pal.isContrast
               ? null
               : <BoxShadow>[
@@ -170,114 +282,123 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                   ),
                 ],
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-              child: TextField(
-                key: const ValueKey<String>('quick-switcher-input'),
-                controller: _ctrl,
-                focusNode: _focus,
-                autofocus: true,
-                onChanged: (String v) => setState(() {
-                  _query = v.trim().toLowerCase();
-                  _selected = 0;
-                }),
-                onSubmitted: (_) {
-                  if (items.isNotEmpty) widget.onSelect(items[idx]);
-                },
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
-                decoration: InputDecoration(
-                  hintText: 'Ir a sesión… (↑/↓ Enter abrir · Ctrl+W cerrar)',
-                  prefixIcon: Icon(Icons.search_rounded, size: 17, color: pal.brand),
-                  isDense: true,
+        // Material (no Container opaco): el hover de las filas se ve.
+        child: Material(
+          key: const ValueKey<String>('desktop-quick-switcher'),
+          color: pal.panel,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: pal.line2),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                child: TextField(
+                  key: const ValueKey<String>('quick-switcher-input'),
+                  controller: _ctrl,
+                  focusNode: _focus,
+                  autofocus: true,
+                  onChanged: (String v) {
+                    final String q = v.trim().toLowerCase();
+                    if (q == _query) return;
+                    setState(() {
+                      _query = q;
+                      _selected = 0;
+                    });
+                    if (_scroll.hasClients) _scroll.jumpTo(0);
+                  },
+                  onSubmitted: (_) {
+                    if (items.isNotEmpty) widget.onSelect(items[idx]);
+                  },
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
+                  decoration: InputDecoration(
+                    hintText: 'Ir a sesión… (↑/↓ Enter abrir · Ctrl+W cerrar)',
+                    prefixIcon: Icon(Icons.search_rounded, size: 16, color: pal.brand),
+                    isDense: true,
+                  ),
                 ),
               ),
-            ),
-            Divider(height: 1, color: pal.line),
-            Expanded(
-              child: items.isEmpty
-                  ? Center(
-                      child: Text(
-                        'Sin coincidencias.',
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
+              Divider(height: 1, color: pal.line),
+              Expanded(child: body),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRow(DesktopPalette pal, SessionSummary s, {required bool selected}) {
+    final bool isCur = s.session == widget.activeSession;
+    final FeedMark mark = feedMark(s);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        key: ValueKey<String>('qs-item-${s.session}'),
+        color: selected ? pal.brand.withValues(alpha: 0.16) : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: selected ? pal.brand.withValues(alpha: 0.6) : Colors.transparent),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => widget.onSelect(s),
+          // El foco se queda en el campo de búsqueda: ↑/↓ y Enter mandan.
+          canRequestFocus: false,
+          hoverColor: pal.text.withValues(alpha: 0.06),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 12, right: 4),
+            child: Row(
+              children: <Widget>[
+                ProjectAvatar(
+                  session: s.session,
+                  label: s.label,
+                  size: 24,
+                  active: selected || isCur,
+                  working: mark == FeedMark.working,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        s.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 13,
+                          fontWeight: selected || isCur ? FontWeight.w700 : FontWeight.w500,
+                          color: pal.text,
+                        ),
                       ),
-                    )
-                  : ListView.builder(
-                      controller: _scroll,
-                      padding: const EdgeInsets.all(8),
-                      itemCount: items.length,
-                      itemBuilder: (BuildContext _, int i) {
-                        final SessionSummary s = items[i];
-                        final bool sel = i == idx;
-                        final bool isCur = s.session == widget.activeSession;
-                        final FeedMark mark = feedMark(s);
-                        return InkWell(
-                          key: ValueKey<String>('qs-item-${s.session}'),
-                          onTap: () => widget.onSelect(s),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: sel ? pal.brand.withValues(alpha: 0.16) : Colors.transparent,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: sel ? pal.brand.withValues(alpha: 0.6) : Colors.transparent),
-                            ),
-                            child: Row(
-                              children: <Widget>[
-                                ProjectAvatar(
-                                  session: s.session,
-                                  label: s.label,
-                                  size: 24,
-                                  active: sel || isCur,
-                                  working: mark == FeedMark.working,
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: <Widget>[
-                                      Text(
-                                        s.label,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontFamily: Orbita.sans,
-                                          fontSize: 13,
-                                          fontWeight: sel || isCur ? FontWeight.w700 : FontWeight.w500,
-                                          color: pal.text,
-                                        ),
-                                      ),
-                                      Text(
-                                        '${feedVerb(s)}${s.agentModel.isNotEmpty ? ' · ${s.agentModel}' : ''}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (s.session != 'local')
-                                  Tooltip(
-                                    message: 'Cerrar pestaña (Ctrl+W)',
-                                    child: IconButton(
-                                      onPressed: () {
-                                        widget.onCloseSession(s.session);
-                                        Navigator.of(context).pop();
-                                      },
-                                      icon: Icon(Icons.close_rounded, size: 14, color: pal.dim),
-                                      splashRadius: 14,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                      Text(
+                        '${feedVerb(s)}${s.agentModel.isNotEmpty ? ' · ${s.agentModel}' : ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
+                      ),
+                    ],
+                  ),
+                ),
+                if (s.session != 'local')
+                  IconButton(
+                    tooltip: 'Cerrar pestaña (Ctrl+W)',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => _closeTab(s),
+                    icon: Icon(Icons.close_rounded, size: 14, color: pal.dim),
+                  )
+                else
+                  const SizedBox(width: 8),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

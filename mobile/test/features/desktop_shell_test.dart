@@ -14,6 +14,7 @@ import 'package:comandos_mobile/core/outbox/outbox.dart';
 import 'package:comandos_mobile/core/outbox/outbox_store.dart';
 import 'package:comandos_mobile/core/platform/desktop_env.dart';
 import 'package:comandos_mobile/core/polling/app_visibility.dart';
+import 'package:comandos_mobile/features/chat/session_view.dart';
 import 'package:comandos_mobile/features/desktop/desktop_shell.dart';
 import 'package:comandos_mobile/features/desktop/native_terminal_pane.dart';
 import 'package:comandos_mobile/features/shell/shell_controller.dart';
@@ -254,13 +255,14 @@ void main() {
       await tmpDir.delete(recursive: true);
     });
 
-    Widget wrapShell() {
+    Widget wrapShell({int liveSurfaceCap = 4}) {
       return ValueListenableBuilder<DesktopPalette>(
         valueListenable: DesktopPaletteController.instance,
         builder: (BuildContext context, DesktopPalette pal, Widget? _) => MaterialApp(
           theme: pal.toThemeData(),
           home: DesktopShell(
             store: _MemShellStore(),
+            liveSurfaceCap: liveSurfaceCap,
             ptyStarter: ({required String session, required int rows, required int cols}) {
               final _FakePty pty = _FakePty();
               spawnedPtys.add(pty);
@@ -356,17 +358,73 @@ void main() {
       // Stream live ANSI output into xterm and switch VISTA preset
       spawnedPtys.first.emit('\x1b[32mhello-pty\x1b[0m\r\n');
       await tester.pump(const Duration(milliseconds: 100));
+      // VISTA is one compact control in the pane header row: open its menu, pick a preset.
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-term-vista')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.tap(find.byKey(const ValueKey<String>('desktop-vista-studio')));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
 
-      // Toggle back to Chat mode cleanly detaches PTY without touching tmux
+      // Back to Chat: the terminal is a recent surface, so it stays mounted
+      // (hidden) with its PTY attached instead of being torn down.
       await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));
       await tester.pump(const Duration(milliseconds: 150));
-      expect(spawnedPtys.first.killed, isTrue);
+      expect(spawnedPtys.first.killed, isFalse);
+      expect(find.byType(NativeTerminalPane), findsNothing);
+      expect(find.byType(NativeTerminalPane, skipOffstage: false), findsOneWidget);
 
-      // Clean unmount (dispose timers)
+      // …and Terminal again shows that same pane: no second attach.
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byType(NativeTerminalPane), findsOneWidget);
+      expect(spawnedPtys, hasLength(1));
+      expect(spawnedPtys.first.killed, isFalse);
+
+      // Clean unmount: the kept surfaces are disposed, PTY included.
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+      expect(spawnedPtys.first.killed, isTrue);
+    });
+
+    testWidgets('keeps recent surfaces alive under a strict LRU cap and disposes the evicted PTY',
+        (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1440, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(wrapShell(liveSurfaceCap: 2));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Chat of the first session, then its terminal: two surfaces, at the cap.
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(spawnedPtys, hasLength(1));
+      expect(find.byType(NativeTerminalPane), findsOneWidget);
+
+      // Another session in terminal mode: a third surface. The least recent
+      // one (the first chat) goes; both terminals stay attached.
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-row-term-perm')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(spawnedPtys, hasLength(2));
+      expect(spawnedPtys[0].killed, isFalse);
+      expect(spawnedPtys[1].killed, isFalse);
+      expect(find.byType(NativeTerminalPane), findsOneWidget);
+      expect(find.byType(NativeTerminalPane, skipOffstage: false), findsNWidgets(2));
+      expect(find.byType(SessionView, skipOffstage: false), findsNothing);
+
+      // Its chat: a third surface again. Now the first terminal is the least
+      // recent: it is unmounted and its PTY killed, for real.
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(spawnedPtys, hasLength(2));
+      expect(spawnedPtys[0].killed, isTrue);
+      expect(spawnedPtys[1].killed, isFalse);
+      expect(find.byType(NativeTerminalPane, skipOffstage: false), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(spawnedPtys[1].killed, isTrue);
     });
   });
 }

@@ -415,29 +415,67 @@ pub fn parse_active_window_id(xprop_root_stdout: &str) -> Option<String> {
     Some(format!("0x{}", hex.to_ascii_lowercase()))
 }
 
+/// Clases de ventana (`WM_CLASS`, instancia o clase, sin distinguir mayúsculas)
+/// de ComandOS Desktop: la app Flutter (`app.comandos.desktop`) y los nombres
+/// de sus versiones anteriores.
+const COMANDOS_WM_CLASSES: [&str; 4] =
+    ["app.comandos.desktop", "comandos_desktop", "comandos-app", "cc-app"];
+
 /// Comprueba si la salida de `xprop -id <win> WM_CLASS _NET_WM_NAME` pertenece a ComandOS Desktop.
+///
+/// Decide solo por `WM_CLASS` y por nombre exacto. Un «contiene comandos»
+/// también valía para el popup de `comandos-notifyd`, y el título valía para
+/// cualquier ventana que empezara por «ComandOS» (el gestor de archivos en la
+/// carpeta del repo, un editor, una pestaña del navegador): con el foco en
+/// una de esas, un aviso «listo» no se pintaba en ningún lado.
 pub fn is_comandos_window_props(xprop_win_stdout: &str) -> bool {
-    for line in xprop_win_stdout.lines() {
-        if line.starts_with("WM_CLASS") {
-            let lower = line.to_ascii_lowercase();
-            if lower.contains("comandos") || lower.contains("cc-app") {
-                return true;
-            }
-        }
-        if line.starts_with("_NET_WM_NAME") || line.starts_with("WM_NAME") {
-            let lower = line.to_ascii_lowercase();
-            if lower.contains("\"comandos") {
-                return true;
-            }
-        }
-    }
-    false
+    xprop_win_stdout
+        .lines()
+        .filter(|line| line.starts_with("WM_CLASS"))
+        .filter_map(|line| line.split_once('='))
+        .flat_map(|(_, value)| value.split(','))
+        .map(|name| name.trim().trim_matches('"').to_ascii_lowercase())
+        .any(|name| COMANDOS_WM_CLASSES.contains(&name.as_str()))
 }
 
-/// Suprime popups flotantes `context_limit` cuando ComandOS Desktop está enfocado
-/// (en ese caso `3E · Guardia de Pane` dentro de `comandos-app` maneja el aviso sin tapar nada).
+/// Tipos de aviso cuyo popup flotante sobra mientras ComandOS Desktop tiene el
+/// foco, porque la app ya los lleva por dentro y nadie tiene que decidir nada
+/// en el popup:
+/// - `context_limit`: lo maneja `3E · Guardia de Pane` dentro de `comandos-app`.
+/// - `info` (anuncios: noticias de skills/MCPs, modelos nuevos): quien lo
+///   manda ya lo dejó en app-state (`notice_emit("announcement", …)`), que es
+///   lo que sirve `/notices`.
+/// - `done` («listo»): la sesión queda marcada sin leer en la barra de sesiones.
+///
+/// Fuera a propósito, se pintan siempre: `waiting` («te espera») y
+/// `hub_approval` exigen una acción y la app enfocada puede estar mostrando
+/// otra sesión (en escritorio no corre `NoticeWatcher`, que es solo móvil);
+/// también cualquier tipo desconocido.
+pub fn focus_suppressible(kind: &str) -> bool {
+    matches!(kind, "context_limit" | "info" | "done")
+}
+
+/// Suprime el popup flotante de un aviso `focus_suppressible` cuando ComandOS
+/// Desktop está enfocado. Solo deja de pintarse: el registro del aviso (lo
+/// escribe quien lo manda, antes del POST) y los sonidos (cc-notifyd no emite
+/// ninguno) no pasan por aquí.
 pub fn should_suppress_popup(kind: &str, comandos_focused: bool) -> bool {
-    kind == "context_limit" && comandos_focused
+    comandos_focused && focus_suppressible(kind)
+}
+
+/// El foco de ComandOS para un aviso de tipo `kind`: `probe` (la consulta a
+/// X11, dos `xprop`) solo corre para los tipos que el foco puede suprimir.
+pub fn focus_for(kind: &str, probe: impl FnOnce() -> bool) -> bool {
+    focus_suppressible(kind) && probe()
+}
+
+/// Si el foco de ComandOS puede suprimir ESTE aviso. Un «listo» solo cuando
+/// nombra su sesión: ese es el fin de turno que la app enfocada ya muestra
+/// (sesión sin leer y aviso por dentro). Un `done` sin sesión es un popup
+/// pedido a propósito (recordatorios y enlaces guardados del tablero web por
+/// `/notify-popup`, alertas de modelo) que nadie más pinta: sale siempre.
+pub fn focus_suppressible_notice(kind: &str, session: &str) -> bool {
+    focus_suppressible(kind) && (kind != "done" || !session.trim().is_empty())
 }
 
 /// Consulta X11 (`xprop`, plazo corto 350 ms) fuera del hilo de GTK para saber si la
@@ -542,11 +580,75 @@ mod tests {
         assert!(!is_comandos_window_props(
             "WM_CLASS(STRING) = \"google-chrome\", \"Google-chrome\"\n_NET_WM_NAME(UTF8_STRING) = \"Docs\"\n"
         ));
+        // La app Flutter real.
+        assert!(is_comandos_window_props(
+            "WM_CLASS(STRING) = \"app.comandos.desktop\", \"App.comandos.desktop\"\n_NET_WM_NAME(UTF8_STRING) = \"ComandOS\"\n"
+        ));
+        // El propio popup de notifyd no es la app.
+        assert!(!is_comandos_window_props(
+            "WM_CLASS(STRING) = \"comandos-notifyd\", \"Comandos-notifyd\"\n_NET_WM_NAME(UTF8_STRING) = \"ComandOS\"\n"
+        ));
+        // Ni una ventana ajena cuyo título empieza por «ComandOS».
+        assert!(!is_comandos_window_props(
+            "WM_CLASS(STRING) = \"org.gnome.Nautilus\", \"Org.gnome.Nautilus\"\n_NET_WM_NAME(UTF8_STRING) = \"ComandOS\"\n"
+        ));
+        assert!(!is_comandos_window_props(
+            "WM_CLASS(STRING) = \"brave-browser\", \"Brave-browser\"\n_NET_WM_NAME(UTF8_STRING) = \"Comandos de git - Brave\"\n"
+        ));
+        // Sin WM_CLASS no se afirma nada.
+        assert!(!is_comandos_window_props("_NET_WM_NAME(UTF8_STRING) = \"ComandOS\"\n"));
+        assert!(!is_comandos_window_props(""));
 
         assert!(should_suppress_popup("context_limit", true));
         assert!(!should_suppress_popup("context_limit", false));
         assert!(!should_suppress_popup("waiting", true));
-        assert!(!should_suppress_popup("done", true));
+    }
+
+    #[test]
+    fn a_done_without_session_is_never_suppressed_by_focus() {
+        assert!(focus_suppressible_notice("done", "term-r1"));
+        assert!(!focus_suppressible_notice("done", ""));
+        assert!(!focus_suppressible_notice("done", "  "));
+        assert!(focus_suppressible_notice("info", ""));
+        assert!(focus_suppressible_notice("context_limit", ""));
+        assert!(!focus_suppressible_notice("waiting", "term-r1"));
+        assert!(!focus_suppressible_notice("hub_approval", "term-r1"));
+    }
+
+    #[test]
+    fn focus_suppresses_only_informational_kinds() {
+        // Informativos que la app ya lleva por dentro: sin popup con foco.
+        for kind in ["context_limit", "info", "done"] {
+            assert!(focus_suppressible(kind), "{kind}");
+            assert!(should_suppress_popup(kind, true), "{kind}");
+            // Sin foco (otra ventana, app minimizada o cerrada) se pintan.
+            assert!(!should_suppress_popup(kind, false), "{kind}");
+        }
+        // Exigen acción o son desconocidos: se pintan siempre.
+        for kind in ["waiting", "hub_approval", "", "error", "INFO", "done "] {
+            assert!(!focus_suppressible(kind), "{kind:?}");
+            assert!(!should_suppress_popup(kind, true), "{kind:?}");
+            assert!(!should_suppress_popup(kind, false), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn focus_is_probed_only_for_suppressible_kinds() {
+        let probes = std::cell::Cell::new(0);
+        let probe = |focused: bool| {
+            probes.set(probes.get() + 1);
+            focused
+        };
+        // Sin `xprop` para lo que se pinta de todos modos.
+        for kind in ["waiting", "hub_approval", "otro"] {
+            assert!(!focus_for(kind, || probe(true)), "{kind}");
+        }
+        assert_eq!(probes.get(), 0);
+        for kind in ["info", "done", "context_limit"] {
+            assert!(focus_for(kind, || probe(true)), "{kind}");
+            assert!(!focus_for(kind, || probe(false)), "{kind}");
+        }
+        assert_eq!(probes.get(), 6);
     }
 
     #[test]
