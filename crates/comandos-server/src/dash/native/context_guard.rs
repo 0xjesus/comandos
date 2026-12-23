@@ -1782,7 +1782,7 @@ async fn hub_approval_request(native: &Arc<Native>, request: &Request) -> Answer
         .map(str::trim)
         .unwrap_or("")
         .chars()
-        .take(1200)
+        .take(12_000)
         .collect::<String>();
     let pane = data
         .get("pane")

@@ -354,13 +354,35 @@ const HANDOFF_QUERY_MAX_BYTES: usize = 4800;
 const HANDOFF_TRANSCRIPT_TAIL_BYTES: usize = 8 * 1024 * 1024;
 const INTERACTIVE_APPROVAL_TTL_SECS: u64 = 90;
 
+fn clip_multiline(text: &str, limit: usize) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    let trimmed = normalized.trim();
+    if trimmed.chars().count() <= limit {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 fn format_approval_preview(server: &str, tool: &str, arguments: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(obj) = arguments.as_object() {
-        for (label, keys) in [
-            ("Para", &["recipient", "to", "chat_jid", "chat_id", "phone", "channel", "symbol"][..]),
-            ("Asunto", &["subject", "title", "name", "side"][..]),
-            ("Mensaje", &["message", "text", "body", "content", "amount", "quantity", "qty"][..]),
+        for (label, keys, max_len, preserve_lines) in [
+            (
+                "Para",
+                &["recipient", "to", "chat_jid", "chat_id", "phone", "channel", "symbol"][..],
+                600,
+                false,
+            ),
+            ("CC", &["cc", "bcc"][..], 600, false),
+            ("Asunto", &["subject", "title", "name", "side"][..], 600, false),
+            (
+                "Mensaje",
+                &["message", "text", "body", "content", "amount", "quantity", "qty"][..],
+                8_000,
+                true,
+            ),
         ] {
             for k in keys {
                 if let Some(val) = obj.get(*k) {
@@ -370,14 +392,18 @@ fn format_approval_preview(server: &str, tool: &str, arguments: &Value) -> Strin
                         Value::Array(a) => a
                             .iter()
                             .filter_map(Value::as_str)
-                            .take(3)
+                            .take(20)
                             .collect::<Vec<_>>()
                             .join(", "),
                         _ => continue,
                     };
-                    let short = clip(&s, 180);
-                    if !short.is_empty() {
-                        parts.push(format!("{label}: {short}"));
+                    let formatted = if preserve_lines {
+                        clip_multiline(&s, max_len)
+                    } else {
+                        clip(&s, max_len)
+                    };
+                    if !formatted.is_empty() {
+                        parts.push(format!("{label}: {formatted}"));
                         break;
                     }
                 }
@@ -385,7 +411,7 @@ fn format_approval_preview(server: &str, tool: &str, arguments: &Value) -> Strin
         }
     }
     if parts.is_empty() {
-        let fallback = clip(&arguments.to_string(), 220);
+        let fallback = clip_multiline(&arguments.to_string(), 4_000);
         format!("{server}/{tool} · {fallback}")
     } else {
         format!("{server}/{tool}\n{}", parts.join("\n"))
@@ -2910,5 +2936,25 @@ mod tests {
         assert!(p.contains("whatsapp/send_message"));
         assert!(p.contains("Para: +15550100123"));
         assert!(p.contains("Mensaje: Hola, mensaje de prueba."));
+    }
+
+    #[test]
+    fn format_approval_preview_preserves_full_long_email_body_and_newlines() {
+        let body = format!(
+            "Estimados:\n\n{}\n\nSaludos cordiales,\nJesús",
+            "Doy seguimiento urgente a mi reclamo enviado el lunes 21 de diciembre. ".repeat(12)
+        );
+        let args = json!({
+            "to": "servicioalcliente@toyota.com",
+            "cc": "soporte@ejemplo.com",
+            "subject": "Seguimiento urgente folio 01519909",
+            "body": body
+        });
+        let p = format_approval_preview("gmail", "send_message", &args);
+        assert!(p.contains("Para: servicioalcliente@toyota.com"));
+        assert!(p.contains("CC: soporte@ejemplo.com"));
+        assert!(p.contains("Asunto: Seguimiento urgente folio 01519909"));
+        assert!(p.contains("Saludos cordiales,\nJesús"), "body was truncated or flattened: {p}");
+        assert!(!p.ends_with('…'), "unexpected ellipsis truncation: {p}");
     }
 }
