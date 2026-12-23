@@ -1121,6 +1121,19 @@ mod web {
         for b in all(&scope, ".mtab-pane") {
             classes(&b, "active", get(&get(&b, "dataset"), "mpane") == name);
         }
+        let tab = string(&name);
+        if tab == "usage" {
+            let f = global("loadUsageBoard");
+            if f.is_function() {
+                let _ = invoke(&f, &[]);
+            }
+        } else if tab == "health" {
+            let f = global("loadSystemHealth");
+            if f.is_function() {
+                let _ = invoke(&f, &[]);
+            }
+        }
+        let _ = refresh_ranges();
         Ok(())
     }
     fn wire_tabs(root: JsValue) -> Result<(), JsValue> {
@@ -1332,11 +1345,7 @@ mod web {
     }
     pub fn attach_ranges() -> Result<(), JsValue> {
         wire_ranges()?;
-        call(
-            &js_sys::global(),
-            "setInterval",
-            &[void(|_| refresh_ranges()), 250.0.into()],
-        )?;
+        // Ranges update on `input`/`change`, `hydrate`, and tab activation — no 250ms idle polling.
         Ok(())
     }
     pub fn attach_preview() -> Result<(), JsValue> {

@@ -42,6 +42,7 @@ struct Peek {
 #[derive(Default)]
 struct Feed {
     data: Option<view::Feed>,
+    last_raw: String,
     chip: view::Chip,
     busy: bool,
     until: f64,
@@ -107,6 +108,7 @@ fn remote() -> bool {
 }
 fn visible() -> bool {
     get(&doc(), "visibilityState").as_string().as_deref() != Some("hidden")
+        && !truthy(&global("__appLeftHidden"))
 }
 fn day_start() -> f64 {
     let d = js_sys::Date::new_0();
@@ -298,6 +300,26 @@ fn tick() -> Result<JsValue, JsValue> {
             .as_ref()
             .map(|r| number(&get(r, "status")))
             .unwrap_or(0.0);
+        let raw_200 = match &result {
+            Ok(r) if status == 200.0 => js_sys::JSON::stringify(&get(r, "body"))
+                .ok()
+                .and_then(|s| s.as_string()),
+            _ => None,
+        };
+        if let Some(ref raw) = raw_200 {
+            let unchanged = with(|s| {
+                if s.data.is_some() && s.last_raw == *raw {
+                    s.busy = false;
+                    s.until = 0.0;
+                    true
+                } else {
+                    false
+                }
+            });
+            if unchanged {
+                return;
+            }
+        }
         let parsed = match &result {
             Ok(r) if status == 200.0 => view::parse(&to_utf16_json(&get(r, "body"))),
             _ => None,
@@ -310,10 +332,12 @@ fn tick() -> Result<JsValue, JsValue> {
             match parsed {
                 Some(feed) => {
                     s.data = Some(feed);
+                    s.last_raw = raw_200.unwrap_or_default();
                     s.until = 0.0;
                     true
                 }
                 None => {
+                    s.last_raw.clear();
                     s.until = now_ms() + if absent { ABSENT_MS } else { OFFLINE_MS };
                     absent && s.data.take().is_some()
                 }

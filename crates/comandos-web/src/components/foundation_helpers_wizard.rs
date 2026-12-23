@@ -1378,10 +1378,15 @@ pub fn attach() -> Result<(), JsValue> {
             Ok(())
         }),
     );
-    interval(1000.0, || {
-        if !truthy(&call_global("inApp", &[])) {
+    interval(2000.0, || {
+        if !truthy(&call_global("inApp", &[]))
+            || truthy(&get(&doc(), "hidden"))
+            || truthy(&global("__appLeftHidden"))
+            || truthy(&global("ACTIVE_TAB_BUSY"))
+        {
             return Ok(());
         }
+        let _ = global_set("ACTIVE_TAB_BUSY", &true.into());
         wasm_bindgen_futures::spawn_local(async {
             if let Ok(d) = api("/active-tab", None).await {
                 let current = global("ACTIVE_TAB");
@@ -1410,6 +1415,7 @@ pub fn attach() -> Result<(), JsValue> {
                     let _ = call(&global("Object"), "assign", &[current, d]);
                 }
             }
+            let _ = global_set("ACTIVE_TAB_BUSY", &false.into());
         });
         Ok(())
     });

@@ -19,9 +19,8 @@ mod web {
 
     /// Cada cuánto se vuelve a pedir el tablero mientras está a la vista.
     const REFRESH_MS: f64 = 60_000.0;
-    /// Cada cuánto se comprueba si el tablero está a la vista (barato: solo mira
-    /// si se ve); con 1,5 s Ajustes se quedaba en «Cargando consumos…».
-    const WATCH_MS: f64 = 400.0;
+    /// Solo refresco lento mientras Ajustes está abierto (cero reflows `offsetParent` en reposo).
+    const WATCH_MS: f64 = 5_000.0;
     thread_local! {
         static BOARD: RefCell<serde_json::Value> = const { RefCell::new(serde_json::Value::Null) };
         static VIEW: RefCell<view::View> = RefCell::new(view::View::default());
@@ -32,6 +31,17 @@ mod web {
         id("usage-board")
     }
     fn visible() -> bool {
+        let modal = id("settings");
+        let body = get(&doc(), "body");
+        let open = (truthy(&modal)
+            && call(&get(&modal, "classList"), "contains", &["open".into()])
+                .is_ok_and(|v| truthy(&v)))
+            || (truthy(&body)
+                && call(&get(&body, "classList"), "contains", &["only-panel".into()])
+                    .is_ok_and(|v| truthy(&v)));
+        if !open {
+            return false;
+        }
         let h = host();
         truthy(&h) && truthy(&get(&h, "offsetParent"))
     }
@@ -188,6 +198,10 @@ mod web {
                 Ok(JsValue::UNDEFINED)
             }),
         );
+        // Carga inmediata si esta ventana se abrió directo en ?panel=settings.
+        if visible() {
+            let _ = load();
+        }
         call(
             &js_sys::global(),
             "setInterval",

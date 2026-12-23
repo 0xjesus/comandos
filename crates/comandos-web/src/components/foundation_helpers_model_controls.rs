@@ -467,6 +467,12 @@ pub fn attach() -> Result<(), JsValue> {
         ],
     )?;
     interval(450.0, || {
+        // Avoid spawning a boxed Rust Future + JS Promise every 450ms when no switch is pending.
+        if truthy(&global("MOTOR_STATUS_BUSY"))
+            || !(number(&get(&global("MOTOR_PENDING"), "size")) > 0.0)
+        {
+            return Ok(());
+        }
         wasm_bindgen_futures::spawn_local(async {
             let _ = poll().await;
         });

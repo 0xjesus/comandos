@@ -50,6 +50,15 @@ pub fn call(function: &str, arg: &Value) -> String {
 
 /// A view showing the page; `on_message` gets each message the page posts.
 pub fn view(on_message: impl Fn(Value) + 'static) -> webkit2gtk::WebView {
+    view_in_context(None, on_message)
+}
+
+/// Same as [`view`], reusing `context` when provided so `cc-app` keeps a single
+/// `WebContext` / `WebKitNetworkProcess` with its memory-pressure policy.
+pub fn view_in_context(
+    context: Option<&webkit2gtk::WebContext>,
+    on_message: impl Fn(Value) + 'static,
+) -> webkit2gtk::WebView {
     let content = webkit2gtk::UserContentManager::new();
     content.add_script(&webkit2gtk::UserScript::new(
         MEDIA,
@@ -88,7 +97,13 @@ pub fn view(on_message: impl Fn(Value) + 'static) -> webkit2gtk::WebView {
     // «Leer» plays its audio seconds after the click (the voice is rendered first):
     // WebKit's default lets a page start only silent media by itself.
     let policies = webkit2gtk::WebsitePolicies::builder().autoplay(webkit2gtk::AutoplayPolicy::Allow).build();
-    let view = webkit2gtk::WebView::builder().user_content_manager(&content).website_policies(&policies).build();
+    let mut builder = webkit2gtk::WebView::builder()
+        .user_content_manager(&content)
+        .website_policies(&policies);
+    if let Some(ctx) = context {
+        builder = builder.web_context(ctx);
+    }
+    let view = builder.build();
     view.set_hexpand(true);
     view.set_vexpand(true);
     if let Some(settings) = WebViewExt::settings(&view) {

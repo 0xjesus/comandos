@@ -401,22 +401,27 @@ mod web {
             "pageshow",
             global("handleTermInteractionsPageShow"),
         );
+        let last_clock = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         call(
             &js_sys::global(),
             "setInterval",
             &[
-                function(|_| {
+                function(move |_| {
                     let date = new("Date", &[])?;
                     let h = number(&call(&date, "getHours", &[])?) as u32;
                     let m = number(&call(&date, "getMinutes", &[])?) as u32;
-                    set(
-                        &id("clock"),
-                        "textContent",
-                        &format!("{h:02}:{m:02}").into(),
-                    )?;
+                    let next = format!("{h:02}:{m:02}");
+                    let mut prev = last_clock.borrow_mut();
+                    if *prev != next {
+                        *prev = next.clone();
+                        let el = id("clock");
+                        if truthy(&el) {
+                            set(&el, "textContent", &next.into())?;
+                        }
+                    }
                     Ok(JsValue::UNDEFINED)
                 }),
-                1000.into(),
+                5000.into(),
             ],
         )?;
         // Idioma: se guarda y se aplica en el momento, sin recargar (recargar cerraba
@@ -652,22 +657,41 @@ mod web {
         );
         if Reflect::has(&global("navigator"), &"serviceWorker".into())? {
             let worker = get(&global("navigator"), "serviceWorker");
-            let mode = call(
-                &global("document"),
-                "querySelector",
-                &["meta[name=\"comandos-web-mode\"]".into()],
-            )?;
-            let path = if get(&mode, "content") == "native" {
-                "/sw.js?native=1"
+            if exported("inApp", &[]).is_ok_and(|v| truthy(&v)) {
+                // Inside cc-app WebKit talks to loopback directly; a PWA Service Worker
+                // duplicates hundreds of MB of font/asset blobs in CacheStorage for no benefit.
+                if get(&worker, "getRegistrations").is_function()
+                    && let Ok(regs) = call(&worker, "getRegistrations", &[])
+                {
+                    let _ = call(
+                        &regs,
+                        "then",
+                        &[function(|a| {
+                            for reg in js_sys::Array::from(&a.get(0)).iter() {
+                                let _ = call(&reg, "unregister", &[]);
+                            }
+                            Ok(JsValue::UNDEFINED)
+                        })],
+                    );
+                }
             } else {
-                "/sw.js"
-            };
-            let registered = call(&worker, "register", &[path.into()])?;
-            call(
-                &registered,
-                "catch",
-                &[function(|_| Ok(JsValue::UNDEFINED))],
-            )?;
+                let mode = call(
+                    &global("document"),
+                    "querySelector",
+                    &["meta[name=\"comandos-web-mode\"]".into()],
+                )?;
+                let path = if get(&mode, "content") == "native" {
+                    "/sw.js?native=1"
+                } else {
+                    "/sw.js"
+                };
+                let registered = call(&worker, "register", &[path.into()])?;
+                call(
+                    &registered,
+                    "catch",
+                    &[function(|_| Ok(JsValue::UNDEFINED))],
+                )?;
+            }
         }
         Ok(())
     }

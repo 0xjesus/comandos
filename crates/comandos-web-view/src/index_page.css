@@ -688,9 +688,10 @@
   .dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--faint)}
   .row.s-waiting .dot{background:var(--waiting);box-shadow:0 0 8px rgba(255,174,26,.5)}
   .row.s-done .dot{background:var(--done);box-shadow:0 0 8px rgba(46,229,157,.5)}
-  .row.s-working .dot{background:var(--working);animation:blink 2s ease-in-out infinite}
+  .row.s-working .dot{background:var(--working);animation:blink 2s steps(6) infinite}
   @keyframes blink{0%,100%{opacity:1}50%{opacity:.35}}
   @media (prefers-reduced-motion:reduce){.row.s-working .dot{animation:none}}
+  html body.app-left-hidden *,html body.app-left-hidden *::before,html body.app-left-hidden *::after{animation:none!important;transition:none!important}
   .row .fav{font-size:13px}
   .row.ext{opacity:.75}
   .row.sshoff .dot{background:var(--waiting);box-shadow:0 0 8px rgba(255,174,26,.4)}

@@ -459,6 +459,17 @@ impl App {
             Ok(())
         }
     }
+    fn drain_bridge_queue(self: &Rc<Self>) {
+        if !self.writable() {
+            return;
+        }
+        let messages = self.bridge_queue.borrow_mut().drain_ready(true);
+        for message in messages {
+            if let Err(error) = self.dispatch_bridge(message) {
+                self.status.set_text(&error.to_string());
+            }
+        }
+    }
     pub(in crate::ui) fn install_bridge(self: &Rc<Self>) -> glib::SourceId {
         if let Some(content) = self.webview.user_content_manager() {
             let weak = Rc::downgrade(self);
@@ -479,10 +490,18 @@ impl App {
                     let parsed = raw
                         .ok_or_else(|| CommandError::Invalid("missing JavaScript value".into()))
                         .and_then(|raw| ui::bridge::parse_bridge(&raw));
-                    if let Err(error) =
-                        parsed.and_then(|message| app.bridge_queue.borrow_mut().push(message))
-                    {
-                        app.status.set_text(&error.to_string());
+                    match parsed.and_then(|message| app.bridge_queue.borrow_mut().push(message)) {
+                        Ok(()) => {
+                            let weak_drain = Rc::downgrade(&app);
+                            glib::idle_add_local_once(move || {
+                                if let Some(app) =
+                                    weak_drain.upgrade().filter(|a| !a.closed.load(Ordering::Acquire))
+                                {
+                                    app.drain_bridge_queue();
+                                }
+                            });
+                        }
+                        Err(error) => app.status.set_text(&error.to_string()),
                     }
                 });
             self.protocol_signals
@@ -491,17 +510,14 @@ impl App {
         } else {
             self.status.set_text("Missing centro UserContentManager");
         }
+        // Slow safety drain only for messages queued before initial restore flips `writable()`.
+        // Live messages drain immediately via `idle_add_local_once` above (no 100 Hz idle wakeups).
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_millis(10), move || {
+        glib::timeout_add_local(Duration::from_millis(200), move || {
             let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
                 return glib::ControlFlow::Break;
             };
-            let messages = app.bridge_queue.borrow_mut().drain_ready(app.writable());
-            for message in messages {
-                if let Err(error) = app.dispatch_bridge(message) {
-                    app.status.set_text(&error.to_string());
-                }
-            }
+            app.drain_bridge_queue();
             glib::ControlFlow::Continue
         })
     }

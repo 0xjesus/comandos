@@ -489,7 +489,12 @@ fn limits(state: &Value) {
             ));
         }
     }
-    html(&strip, pills.join(""));
+    let next = pills.join("");
+    let prev = get(&strip, "_lastLimitsHtml").as_string().unwrap_or_default();
+    if prev != next {
+        let _ = set(&strip, "_lastLimitsHtml", &next.clone().into());
+        html(&strip, next);
+    }
     classes(&strip, "hidden", pills.is_empty());
 }
 fn limit_class(n: f64) -> &'static str {
@@ -901,7 +906,11 @@ pub fn mount() -> Result<(), JsValue> {
     method(&scope, "pickSel", |a| Ok(pick(a.get(0))))?;
     method(&scope, "copyText", |a| Ok(promise(copy_text(a.get(0)))))?;
     method(&scope, "tickUsage", |a| {
-        Ok(promise(tick_usage(truthy(&a.get(0)))))
+        let force = truthy(&a.get(0));
+        if !force && now() - number(&global("usagePollTs")) < 10000.0 {
+            return Ok(js_sys::Promise::resolve(&JsValue::UNDEFINED).into());
+        }
+        Ok(promise(tick_usage(force)))
     })?;
     method(&scope, "applyFavorites", |a| {
         apply_favorites(a.get(0))?;
@@ -911,6 +920,11 @@ pub fn mount() -> Result<(), JsValue> {
         favorite(a.get(0).as_string().unwrap_or_default(), truthy(&a.get(1)))
     })?;
     method(&scope, "refreshFavorites", |_| {
+        if truthy(&global("favoriteReadPending"))
+            || now() - number(&global("favoriteReadAt")) < 5000.0
+        {
+            return Ok(js_sys::Promise::resolve(&JsValue::UNDEFINED).into());
+        }
         Ok(promise(refresh_favorites()))
     })?;
     method(&scope, "updateFavoriteButton", |a| {

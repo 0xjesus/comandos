@@ -22,7 +22,7 @@ mod web {
     use wasm_bindgen::JsValue;
 
     const REFRESH_MS: f64 = 45_000.0;
-    const WATCH_MS: f64 = 450.0;
+    const WATCH_MS: f64 = 5_000.0;
 
     thread_local! {
         static DATA: RefCell<serde_json::Value> = const { RefCell::new(serde_json::Value::Null) };
@@ -36,6 +36,17 @@ mod web {
     }
 
     fn visible() -> bool {
+        let modal = id("settings");
+        let body = get(&doc(), "body");
+        let open = (truthy(&modal)
+            && call(&get(&modal, "classList"), "contains", &["open".into()])
+                .is_ok_and(|v| truthy(&v)))
+            || (truthy(&body)
+                && call(&get(&body, "classList"), "contains", &["only-panel".into()])
+                    .is_ok_and(|v| truthy(&v)));
+        if !open {
+            return false;
+        }
         let h = host();
         truthy(&h) && truthy(&get(&h, "offsetParent"))
     }
@@ -148,6 +159,9 @@ mod web {
                 Ok(JsValue::UNDEFINED)
             }),
         );
+        if visible() {
+            let _ = load();
+        }
         call(
             &js_sys::global(),
             "setInterval",

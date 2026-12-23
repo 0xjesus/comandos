@@ -441,7 +441,15 @@ mod web {
                 )?;
                 set(&opts, "body", &body)?;
                 let request = call(&js_sys::global(), "fetch", &["/ui-log".into(), opts])?;
-                call(&request, "catch", &[function(|_| Ok(JsValue::UNDEFINED))])?;
+                let noop = global("__ulogNoop");
+                let noop = if noop.is_function() {
+                    noop
+                } else {
+                    let f = function(|_| Ok(JsValue::UNDEFINED));
+                    let _ = set(&js_sys::global(), "__ulogNoop", &f);
+                    f
+                };
+                call(&request, "catch", &[noop])?;
             }
             Ok(())
         })();
@@ -788,11 +796,34 @@ mod web {
             Ok(tick().unwrap_or_else(|e| Promise::reject(&e).into()))
         })?;
         publish("remotePollSeconds", |_| {
+            let hidden =
+                truthy(&get(&doc(), "hidden")) || truthy(&global("__appLeftHidden"));
             Ok(poll_seconds(
                 number(&get(&get(&global("S"), "cfg"), "poll")),
-                truthy(&get(&doc(), "hidden")),
+                hidden,
             )
             .into())
+        })?;
+        publish("appLeftPanel", |a| {
+            let hidden = truthy(&a.get(0));
+            set(&js_sys::global(), "__appLeftHidden", &hidden.into())?;
+            let body = get(&doc(), "body");
+            if truthy(&body) {
+                let _ = call(
+                    &get(&body, "classList"),
+                    "toggle",
+                    &["app-left-hidden".into(), hidden.into()],
+                );
+            }
+            let _ = exported("arm", &[]);
+            if !hidden {
+                let _ = exported("tick", &[]);
+                let feed = global("ComandosFeed");
+                if truthy(&feed) && get(&feed, "refresh").is_function() {
+                    let _ = call(&feed, "refresh", &[]);
+                }
+            }
+            Ok(JsValue::UNDEFINED)
         })?;
         publish("arm", |_| {
             call(&js_sys::global(), "clearInterval", &[global("timer")])?;

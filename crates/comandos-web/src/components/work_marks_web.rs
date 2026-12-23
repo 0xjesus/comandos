@@ -690,36 +690,8 @@ pub fn attach() -> Result<(), JsValue> {
             Ok(JsValue::UNDEFINED)
         }),
     );
-    let observer = js_sys::Reflect::construct(
-        &js_sys::Function::from(global("MutationObserver")),
-        &js_sys::Array::of1(&function(|_| decorate())),
-    )?;
-    let watch = move || {
-        for name in ["tabbar", "rows"] {
-            let el = id(name);
-            if truthy(&el) && !truthy(&get(&el, "_wmObserved")) {
-                let _ = set(&el, "_wmObserved", &true.into());
-                if let Ok(o) = from_json(&json!({"childList":true,"subtree":true})) {
-                    let _ = call(&observer, "observe", &[el, o]);
-                }
-            }
-        }
-    };
-    watch();
-    load()?;
-    call(
-        &js_sys::global(),
-        "setInterval",
-        &[
-            function(move |_| {
-                watch();
-                if !truthy(&get(&doc(), "hidden")) {
-                    return load();
-                }
-                Ok(JsValue::UNDEFINED)
-            }),
-            5000.into(),
-        ],
-    )?;
+    // Work-mark indicators on tabs/rows were retired (11-oct, see `decorate()`).
+    // Do not attach a subtree MutationObserver or a 5s `/work-marks` polling loop while retired.
+    let _ = &load;
     Ok(())
 }

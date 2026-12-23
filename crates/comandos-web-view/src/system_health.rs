@@ -98,6 +98,22 @@ pub fn render(data: &Value, running: bool, en: bool) -> String {
         .and_then(Value::as_array)
         .map(Vec::len)
         .unwrap_or(0);
+    let perf = doctor.get("performance").unwrap_or(&Value::Null);
+    let perf_ok = perf.get("ok").and_then(Value::as_bool).unwrap_or(true);
+    let perf_issues = perf
+        .get("issues")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let perf_web_n = u64_at(perf, &["summary", "webkit_web_count"]);
+    let perf_net_n = u64_at(perf, &["summary", "webkit_net_count"]);
+    let perf_pss_mb = f64_at(perf, &["summary", "webkit_total_pss_mb"]);
+    let perf_max_rss = f64_at(perf, &["summary", "webkit_max_rss_mb"]);
+    let perf_web_cpu = f64_at(perf, &["summary", "webkit_cpu"]);
+    let perf_app_cpu = f64_at(perf, &["summary", "cc_app_cpu"]);
+    let perf_dash_cpu = f64_at(perf, &["summary", "dash_cpu"]);
+    let perf_cache_mb = f64_at(perf, &["summary", "cache_total_mb"]);
+    let perf_lag_mb = f64_at(perf, &["summary", "lag_log_mb"]);
 
     let warn_tok = u64_at(guards, &["warnTokens"]);
     let popup_tok = u64_at(guards, &["popupTokens"]);
@@ -221,6 +237,51 @@ pub fn render(data: &Value, running: bool, en: bool) -> String {
                     div class="sh-sec-t" { (if en { "Open findings" } else { "Hallazgos abiertos" }) }
                     ul class="sh-issues" {
                         @for it in issues.iter().take(8) {
+                            li { (it.as_str().unwrap_or("")) }
+                        }
+                    }
+                }
+            }
+
+            // Card 1B: Auditor de Rendimiento (WebKit, CPU & Caché)
+            section class="sh-card" {
+                header class="sh-card-h" {
+                    div {
+                        h4 { (if en { "Performance · WebKit & Runtime" } else { "Rendimiento · WebKit & Runtime" }) }
+                        p class="sh-sub" { (if en { "Live WebKit processes, real PSS/RSS, idle CPU & disk cache" } else { "Procesos WebKit vivos, RAM real (PSS/RSS), CPU y caché en disco" }) }
+                    }
+                    span class=(if perf_ok { "sh-badge ok" } else { "sh-badge warn" }) {
+                        (if perf_ok {
+                            if en { "Optimal" } else { "Óptimo" }.to_owned()
+                        } else if en {
+                            format!("{} alerts", perf_issues.len())
+                        } else {
+                            format!("{} alertas", perf_issues.len())
+                        })
+                    }
+                }
+                div class="sh-kpis" {
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (if en { "WebKit procs" } else { "Procesos WebKit" }) }
+                        b class="sh-kv" { (format!("{perf_web_n} web · {perf_net_n} net")) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { "WebKit RAM (PSS · max)" }
+                        b class="sh-kv" { (format!("{perf_pss_mb:.0} MB · {perf_max_rss:.0} MB")) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (if en { "Live CPU (web / app / dash)" } else { "CPU vivo (web / app / dash)" }) }
+                        b class="sh-kv" { (format!("{perf_web_cpu:.1}% / {perf_app_cpu:.1}% / {perf_dash_cpu:.1}%")) }
+                    }
+                    div class="sh-kpi" {
+                        span class="sh-kl" { (if en { "WebKit disk cache" } else { "Caché WebKit disco" }) }
+                        b class="sh-kv" { (format!("{perf_cache_mb:.0} MB · lag {perf_lag_mb:.1} MB")) }
+                    }
+                }
+                @if !perf_issues.is_empty() {
+                    div class="sh-sec-t" { (if en { "Performance alerts" } else { "Alertas de rendimiento" }) }
+                    ul class="sh-issues" {
+                        @for it in perf_issues.iter().take(6) {
                             li { (it.as_str().unwrap_or("")) }
                         }
                     }
@@ -432,7 +493,22 @@ mod tests {
                 "startup": { "summary": { "claude_24h_median": 55281, "claude_24h_n": 7, "agy_24h_median": 17845, "agy_24h_n": 41 } },
                 "skills": { "summary": { "count": 77, "est_tokens": 2944 } },
                 "runtime": { "summary": { "sqlite_mb": 2598.6, "top_procs": [{ "comm": "tmux", "mb": 3989.3 }] } },
-                "mcps": { "issues": [] }
+                "mcps": { "issues": [] },
+                "performance": {
+                    "ok": false,
+                    "issues": ["WebKit en cc-app quema 18.0% CPU en reposo (umbral 15%)"],
+                    "summary": {
+                        "webkit_web_count": 1,
+                        "webkit_net_count": 1,
+                        "webkit_total_pss_mb": 240.0,
+                        "webkit_max_rss_mb": 210.0,
+                        "webkit_cpu": 18.0,
+                        "cc_app_cpu": 4.2,
+                        "dash_cpu": 3.1,
+                        "cache_total_mb": 12.5,
+                        "lag_log_mb": 0.4
+                    }
+                }
             },
             "guards": {
                 "warnTokens": 220000, "popupTokens": 350000, "criticalTokens": 420000,
@@ -454,6 +530,8 @@ mod tests {
         });
         let html = render(&data, false, false);
         assert!(html.contains("Eficiencia Turno 1"));
+        assert!(html.contains("Rendimiento · WebKit &amp; Runtime"));
+        assert!(html.contains("1 web · 1 net"));
         assert!(html.contains("Guards &amp; Handoff v2"));
         assert!(html.contains("Guarda 1-Clic MCP"));
         assert!(html.contains("Auditores Dual-IA"));

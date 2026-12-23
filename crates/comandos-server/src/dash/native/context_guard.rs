@@ -2155,7 +2155,7 @@ fn extract_preserved_flags(cmdline: &[String]) -> Vec<String> {
             i += 1;
             continue;
         }
-        if matches!(arg.as_str(), "--model" | "--effort" | "--permission-mode") {
+        if matches!(arg.as_str(), "--model" | "--effort" | "--permission-mode" | "--mode") {
             if let Some(val) = cmdline.get(i + 1)
                 && !val.is_empty()
                 && !val.starts_with('-')
@@ -2166,7 +2166,7 @@ fn extract_preserved_flags(cmdline: &[String]) -> Vec<String> {
                 continue;
             }
         }
-        if ["--model=", "--effort=", "--permission-mode="]
+        if ["--model=", "--effort=", "--permission-mode=", "--mode="]
             .iter()
             .any(|p| arg.starts_with(p))
         {
@@ -2186,11 +2186,40 @@ pub fn build_reopen_command_with_identity(
     flags: &[String],
 ) -> String {
     let mut base = fresh_cmd.trim().to_owned();
-    for flag in flags {
-        if !base.contains(flag.as_str()) {
+    let has_flag = |cmd: &str, key: &str| {
+        let eq = format!("{key}=");
+        cmd.split_whitespace()
+            .map(|t| t.trim_matches('\''))
+            .any(|t| t == key || t.starts_with(&eq))
+    };
+    let mut i = 0usize;
+    while i < flags.len() {
+        let flag = &flags[i];
+        if matches!(flag.as_str(), "--model" | "--effort" | "--permission-mode" | "--mode") {
+            if let Some(val) = flags.get(i + 1)
+                && !val.is_empty()
+                && !val.starts_with('-')
+            {
+                if !has_flag(&base, flag) {
+                    base.push(' ');
+                    base.push_str(&shlex_quote(flag));
+                    base.push(' ');
+                    base.push_str(&shlex_quote(val));
+                }
+                i += 2;
+                continue;
+            }
+            // Never emit a dangling valued flag (e.g. `--effort` without value), which would
+            // swallow the following `--prompt-interactive` as its argument.
+            i += 1;
+            continue;
+        }
+        let key = flag.split_once('=').map(|(k, _)| k).unwrap_or(flag.as_str());
+        if !has_flag(&base, key) {
             base.push(' ');
             base.push_str(&shlex_quote(flag));
         }
+        i += 1;
     }
     let cmd = fresh_reopen_command(harness, &base, handoff_path);
     if env_vars.is_empty() {
@@ -4449,6 +4478,53 @@ mod tests {
         assert!(launched.contains("claude-opus-5-5"));
         assert!(launched.contains("--dangerously-skip-permissions"));
         assert!(launched.contains("/tmp/h.md"));
+    }
+
+    #[test]
+    fn reopen_identity_does_not_drop_effort_value_when_model_name_contains_it() {
+        // Regression: `agy --model gemini-4-neon-high --effort high` used to drop `high`
+        // because `"gemini-4-neon-high".contains("high")`, leaving `--effort --prompt-interactive`
+        // so Go's flag parser consumed `--prompt-interactive` as `--effort`'s value and rejected
+        // the handoff prompt as an unexpected positional argument.
+        let cmdline = vec![
+            "/home/someguy/.local/bin/agy".into(),
+            "--model".into(),
+            "gemini-4-neon-high".into(),
+            "--effort".into(),
+            "high".into(),
+        ];
+        let flags = extract_preserved_flags(&cmdline);
+        let launched = build_reopen_command_with_identity(
+            "agy",
+            "agy",
+            Path::new("/tmp/handoff.md"),
+            &[],
+            &flags,
+        );
+        assert!(
+            launched.contains("--model gemini-4-neon-high --effort high --prompt-interactive "),
+            "expected preserved --effort value before --prompt-interactive, got: {launched}"
+        );
+        assert!(
+            !launched.contains("--effort --prompt-interactive"),
+            "must never emit dangling --effort before --prompt-interactive: {launched}"
+        );
+
+        // Also defend against malformed dangling valued flags and preserve --mode.
+        let malformed = vec![
+            "--mode".into(),
+            "auto".into(),
+            "--effort".into(), // dangling with no value
+        ];
+        let safe = build_reopen_command_with_identity(
+            "agy",
+            "agy",
+            Path::new("/tmp/handoff.md"),
+            &[],
+            &malformed,
+        );
+        assert!(safe.contains("--mode auto --prompt-interactive "), "got: {safe}");
+        assert!(!safe.contains("--effort --prompt-interactive"), "got: {safe}");
     }
 
     #[test]

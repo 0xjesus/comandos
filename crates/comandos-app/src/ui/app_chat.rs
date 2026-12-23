@@ -48,7 +48,9 @@ pub(super) struct Owned {
 }
 struct View {
     stack: gtk::Stack,
-    web: webkit2gtk::WebView,
+    /// Lazily created on first `chat_show(true)` so tmux-only sessions do not spawn
+    /// a second WebKitWebProcess at startup.
+    web: RefCell<Option<webkit2gtk::WebView>>,
     overlay: gtk::Overlay,
     guard_strip: gtk::Box,
     guard_veil: RefCell<Option<gtk::Widget>>,
@@ -418,35 +420,7 @@ impl App {
         let (bar, tabs_scroll, tabs, title, model_box, right_chip) = build_head();
         let guard_strip = gtk::Box::new(gtk::Orientation::Vertical, 0);
         guard_strip.set_no_show_all(true);
-        let weak = Rc::downgrade(self);
-        let web = chat_page::view(move |message| {
-            if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
-                app.chat_message(&message);
-            }
-        });
-        // Right-click: the same menu as the terminal (copy, paste, the reply, splits,
-        // close…) for the pane the chat shows. The composer keeps WebKit's text menu.
-        let weak = Rc::downgrade(self);
-        web.connect_context_menu(move |_, _, event, hit| {
-            use webkit2gtk::HitTestResultExt;
-            if hit.context_is_editable() {
-                return false;
-            }
-            let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else { return false };
-            let Ok(button) = event.clone().downcast::<gdk::EventButton>() else { return false };
-            let Some(key) = app.current_session() else { return false };
-            let pane = {
-                let answered = app.chat.answered.borrow().clone();
-                if answered.starts_with('%') { answered } else { app.chat.pane.borrow().clone() }
-            };
-            if !pane.starts_with('%') {
-                return false;
-            }
-            app.terminal_menu(&key, &button, app_t16::MenuAt::Chat(pane));
-            true
-        });
         let overlay = gtk::Overlay::new();
-        overlay.add(&web);
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
         root.pack_start(&bar, false, false, 0);
@@ -484,7 +458,7 @@ impl App {
         toggle.show();
         *self.chat.view.borrow_mut() = Some(View {
             stack: stack.clone(),
-            web,
+            web: RefCell::new(None),
             overlay,
             guard_strip,
             guard_veil: RefCell::new(None),
@@ -525,21 +499,80 @@ impl App {
             glib::ControlFlow::Continue
         });
     }
+    /// Creates the chat WebView on first use, sharing the dashboard's `WebContext`
+    /// so `cc-app` never spawns a duplicate `WebKitNetworkProcess`.
+    fn ensure_chat_web(self: &Rc<Self>) -> Option<webkit2gtk::WebView> {
+        let overlay = {
+            let guard = self.chat.view.borrow();
+            let view = guard.as_ref()?;
+            if let Some(existing) = view.web.borrow().as_ref() {
+                return Some(existing.clone());
+            }
+            view.overlay.clone()
+        };
+        let weak = Rc::downgrade(self);
+        let shared_ctx = self.webview.context();
+        let web = chat_page::view_in_context(shared_ctx.as_ref(), move |message| {
+            if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
+                app.chat_message(&message);
+            }
+        });
+        // Right-click: the same menu as the terminal (copy, paste, the reply, splits,
+        // close…) for the pane the chat shows. The composer keeps WebKit's text menu.
+        let weak = Rc::downgrade(self);
+        web.connect_context_menu(move |_, _, event, hit| {
+            use webkit2gtk::HitTestResultExt;
+            if hit.context_is_editable() {
+                return false;
+            }
+            let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else { return false };
+            let Ok(button) = event.clone().downcast::<gdk::EventButton>() else { return false };
+            let Some(key) = app.current_session() else { return false };
+            let pane = {
+                let answered = app.chat.answered.borrow().clone();
+                if answered.starts_with('%') { answered } else { app.chat.pane.borrow().clone() }
+            };
+            if !pane.starts_with('%') {
+                return false;
+            }
+            app.terminal_menu(&key, &button, app_t16::MenuAt::Chat(pane));
+            true
+        });
+        overlay.add(&web);
+        web.show();
+        if let Some(view) = &*self.chat.view.borrow() {
+            *view.web.borrow_mut() = Some(web.clone());
+        }
+        Some(web)
+    }
     /// Copy or Paste in the chat page (the selected text; the composer).
     pub(super) fn chat_edit(&self, command: &str) {
-        if let Some(view) = &*self.chat.view.borrow() {
-            view.web.execute_editing_command(command);
+        if let Some(view) = &*self.chat.view.borrow()
+            && let Some(web) = view.web.borrow().as_ref()
+        {
+            web.execute_editing_command(command);
         }
     }
     /// Runs `CV.<function>(arg)` in the page, or queues it until the page is ready.
     fn chat_js(&self, function: &str, arg: &Value) {
+        let has_web = self
+            .chat
+            .view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.web.borrow().is_some());
+        if !has_web {
+            return;
+        }
         let script = chat_page::call(function, arg);
         if !self.chat.ready.get() {
             self.chat.queue.borrow_mut().push(script);
             return;
         }
-        if let Some(view) = &*self.chat.view.borrow() {
-            view.web.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
+        if let Some(view) = &*self.chat.view.borrow()
+            && let Some(web) = view.web.borrow().as_ref()
+        {
+            web.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
         }
     }
     /// What the page asks for.
@@ -554,9 +587,11 @@ impl App {
                 self.chat_js("theme", &theme);
                 self.chat_js("mdStyle", &json!(load_md_style()));
                 let queued: Vec<String> = self.chat.queue.borrow_mut().drain(..).collect();
-                if let Some(view) = &*self.chat.view.borrow() {
+                if let Some(view) = &*self.chat.view.borrow()
+                    && let Some(web) = view.web.borrow().as_ref()
+                {
                     for script in queued {
-                        view.web.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
+                        web.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
                     }
                 }
             }
@@ -751,10 +786,11 @@ impl App {
                 let _ = std::fs::remove_file(&mark);
             }
         }
+        let web = if on { self.ensure_chat_web() } else { None };
         if let Some(view) = &*self.chat.view.borrow() {
             view.stack.set_visible_child_name(if on { "chat" } else { "term" });
-            if on {
-                view.web.grab_focus();
+            if let Some(web) = web.as_ref() {
+                web.grab_focus();
             }
             view.toggle.set_tooltip_text(Some(if on { "Ver terminal" } else { "Ver como chat" }));
             let ctx = view.toggle.style_context();
