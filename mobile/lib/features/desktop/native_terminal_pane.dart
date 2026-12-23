@@ -606,6 +606,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
 
         final Widget guardedBody = widget.guardInfo != null
             ? ContextGuardBanner(
+                key: ValueKey<String>('desktop-guard:${widget.session}:${widget.guardInfo!.pane}'),
                 info: widget.guardInfo,
                 onActionDone: widget.onActionDone,
                 child: terminalSurface,

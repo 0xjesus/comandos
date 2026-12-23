@@ -218,7 +218,13 @@ void main() {
       ),
     );
 
+    // Urgent alerts (>=220k/danger/sleep) auto-expand the 3E danger veil per pane
     expect(find.byKey(const ValueKey<String>('desktop-guard-bar')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsOneWidget);
+    // Folding collapses back to the slim bar, and expand brings the veil back
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-guard-expand-btn')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsNothing);
     await tester.tap(find.byKey(const ValueKey<String>('desktop-guard-expand-btn')));
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsOneWidget);
@@ -344,7 +350,6 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byKey(const ValueKey<String>('desktop-guard-expand-btn')));
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsOneWidget);
     expect(tester.takeException(), isNull);

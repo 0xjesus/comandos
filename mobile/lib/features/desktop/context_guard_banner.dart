@@ -44,10 +44,18 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
   bool _feedbackError = false;
 
   @override
+  void initState() {
+    super.initState();
+    _expanded = widget.info?.urgent ?? false;
+  }
+
+  @override
   void didUpdateWidget(ContextGuardBanner old) {
     super.didUpdateWidget(old);
-    if (old.info?.session != widget.info?.session || old.info?.pane != widget.info?.pane) {
-      _expanded = false;
+    if (old.info?.session != widget.info?.session ||
+        old.info?.pane != widget.info?.pane ||
+        old.info?.eventKey != widget.info?.eventKey) {
+      _expanded = widget.info?.urgent ?? false;
       _forceHandoffArmed = false;
       _confirmCloseArmed = false;
       _feedback = null;
@@ -191,8 +199,8 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
           Expanded(
             child: Text(
               info.sleepActive
-                  ? 'Guard · proceso sleep detectado en ${info.pane}'
-                  : 'Guard · ${tokK}k tokens (~${info.costMultiplier.toStringAsFixed(1)}×)',
+                  ? '${info.project} (${info.pane}) · sleep detectado'
+                  : '${info.project}${info.pane.isNotEmpty ? ' (${info.pane})' : ''} · ${tokK}k tokens (~${info.costMultiplier.toStringAsFixed(1)}×)',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: accent),
@@ -227,8 +235,49 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
               child: Text(
                 _busy == 'handoff'
                     ? '…'
-                    : (_forceHandoffArmed ? 'Forzar Handoff' : 'Handoff v2'),
+                    : (_forceHandoffArmed ? 'Forzar Handoff' : 'Handoff'),
                 style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w800, color: pal.onBrand),
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          InkWell(
+            key: const ValueKey<String>('desktop-guard-quick-exit'),
+            onTap: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: false)),
+            borderRadius: BorderRadius.circular(5),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: pal.panel2,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: pal.line2),
+              ),
+              child: Text(
+                'Terminar',
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: pal.text),
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          InkWell(
+            key: const ValueKey<String>('desktop-guard-quick-close'),
+            onTap: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: true)),
+            borderRadius: BorderRadius.circular(5),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: _confirmCloseArmed ? pal.err : pal.err.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: pal.err.withValues(alpha: 0.55)),
+              ),
+              child: Text(
+                _confirmCloseArmed ? 'Sí, cerrar' : 'Cerrar',
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: _confirmCloseArmed ? pal.onBrand : pal.err,
+                ),
               ),
             ),
           ),

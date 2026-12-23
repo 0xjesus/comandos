@@ -45,6 +45,10 @@ dependency_overrides:
   # Android keeps full Keystore-backed flutter_secure_storage untouched.
   flutter_secure_storage_linux:
     path: packages/flutter_secure_storage_linux
+  # Fixes upstream xterm 4.0.0 paintCursor bug where verticalBar (ibeam) and
+  # underline cursors omitted `offset.dy` and rendered at y=0 (top of terminal).
+  xterm:
+    path: packages/xterm
 
 dev_dependencies:
   flutter_test:

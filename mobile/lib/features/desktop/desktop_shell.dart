@@ -135,6 +135,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _shell.addListener(_onShell);
     _feed.addListener(_onFeed);
     _tabs.addListener(_onTabs);
+    panePicks.addListener(_onPanePicks);
     _syncVisible();
     unawaited(_restoreAndApplyStartMode());
     unawaited(_syncServerPrefs());
@@ -182,6 +183,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _shell.removeListener(_onShell);
     _feed.removeListener(_onFeed);
     _tabs.removeListener(_onTabs);
+    panePicks.removeListener(_onPanePicks);
     if (AppNavigator.visibleChat.value == _shell.active) AppNavigator.visibleChat.value = null;
     _catchUp.dispose();
     _feed.dispose();
@@ -221,6 +223,10 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
 
   void _onTabs() {
     _autoSelectInitialSession();
+  }
+
+  void _onPanePicks() {
+    if (mounted) setState(() {});
   }
 
   void _autoSelectInitialSession() {
@@ -1274,23 +1280,36 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 };
                 final String label =
                     '${i + 1} · $agentDisplay${p.accountLabel.isNotEmpty ? ' · ${p.accountLabel}' : ''}';
+                final PaneGuardInfo? paneGuard = PaneGuardInfo.resolve(
+                  session: session,
+                  pane: p.pane,
+                  project: p.pane,
+                  guardHealth: p.guardHealth,
+                  alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
+                  warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
+                );
+                final Color? guardTone = paneGuard == null
+                    ? null
+                    : ((paneGuard.urgent || paneGuard.sleepActive) ? pal.err : pal.waiting);
                 return InkWell(
                   key: ValueKey<String>('desktop-subtab-${p.pane}'),
                   onTap: () => _openSession(session, pane: p.pane),
                   borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                   child: Container(
-                    constraints: const BoxConstraints(minHeight: 28, maxWidth: 260),
+                    constraints: const BoxConstraints(minHeight: 28, maxWidth: 320),
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: on ? pal.panel : Colors.transparent,
+                      color: on ? pal.panel : (guardTone != null ? guardTone.withValues(alpha: 0.08) : Colors.transparent),
                       borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                       border: on
                           ? Border(
-                              top: BorderSide(color: pal.line2),
+                              top: BorderSide(color: guardTone ?? pal.line2),
                               left: BorderSide(color: pal.line2),
                               right: BorderSide(color: pal.line2),
                             )
-                          : null,
+                          : (guardTone != null
+                              ? Border(top: BorderSide(color: guardTone.withValues(alpha: 0.65)))
+                              : null),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1326,6 +1345,34 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                             ),
                           ),
                         ),
+                        if (paneGuard != null && guardTone != null) ...<Widget>[
+                          const SizedBox(width: 6),
+                          Container(
+                            key: ValueKey<String>('desktop-subtab-guard-${p.pane}'),
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: guardTone.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: guardTone.withValues(alpha: 0.55)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.shield_outlined, size: 10, color: guardTone),
+                                const SizedBox(width: 3),
+                                Text(
+                                  paneGuard.sleepActive ? 'sleep' : '${paneGuard.tokens ~/ 1000}k',
+                                  style: TextStyle(
+                                    fontFamily: Orbita.mono,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: guardTone,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(width: 6),
                         InkWell(
                           onTap: () => unawaited(_closeSplitPane(session, p.pane)),
@@ -1455,6 +1502,14 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                               guardHealth: panes[i].guardHealth,
                             ),
                             guardHealth: panes[i].guardHealth,
+                            guardInfo: PaneGuardInfo.resolve(
+                              session: session,
+                              pane: panes[i].pane,
+                              project: title,
+                              guardHealth: panes[i].guardHealth,
+                              alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
+                              warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
+                            ),
                             canCloseSplit: panes.length > 1,
                             onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
                             onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
@@ -1546,6 +1601,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
 
     final Widget guardedChat = guardInfo != null
         ? ContextGuardBanner(
+            key: ValueKey<String>('desktop-guard:$session:${guardInfo.pane}'),
             info: guardInfo,
             onActionDone: () {
               _feed.poke();

@@ -1377,10 +1377,20 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                               maxLines: 6,
                               keyboardType: TextInputType.multiline,
                               cursorColor: pal.brand,
+                              cursorHeight: 18,
+                              textAlignVertical: TextAlignVertical.center,
+                              strutStyle: const StrutStyle(
+                                fontFamily: Orbita.sans,
+                                fontSize: 14.5,
+                                height: 1.4,
+                                forceStrutHeight: true,
+                                leadingDistribution: TextLeadingDistribution.even,
+                              ),
                               style: TextStyle(
                                 fontFamily: Orbita.sans,
                                 fontSize: 14.5,
                                 height: 1.4,
+                                leadingDistribution: TextLeadingDistribution.even,
                                 color: pal.text,
                               ),
                               decoration: InputDecoration(
@@ -1388,6 +1398,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                 hintStyle: TextStyle(
                                   fontFamily: Orbita.sans,
                                   fontSize: 14.5,
+                                  height: 1.4,
+                                  leadingDistribution: TextLeadingDistribution.even,
                                   color: pal.faint,
                                 ),
                                 filled: false,
