@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'core/platform/desktop_env.dart';
+import 'features/desktop/desktop_shell.dart';
 import 'features/pairing/pairing_screen.dart';
 import 'features/shell/app_shell.dart';
 import 'features/shell/shell_controller.dart';
@@ -29,14 +31,15 @@ abstract final class AppNavigator {
     ShellController.openSession(session, pane: pane);
   }
 
-  /// Replaces the whole stack with the sessions list.
+  /// Replaces the whole stack with the sessions list (or DesktopShell on desktop).
   static void showSessions() {
     final NavigatorState? nav = _nav;
     if (nav == null) return;
+    final bool desktop = isDesktopPlatform;
     nav.pushAndRemoveUntil<void>(
       MaterialPageRoute<void>(
-        settings: const RouteSettings(name: AppShell.routeName),
-        builder: (_) => const AppShell(),
+        settings: RouteSettings(name: desktop ? DesktopShell.routeName : AppShell.routeName),
+        builder: (_) => desktop ? const DesktopShell() : const AppShell(),
       ),
       (Route<dynamic> _) => false,
     );

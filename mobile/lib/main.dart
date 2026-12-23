@@ -8,6 +8,7 @@ import 'app.dart';
 import 'core/bootstrap.dart';
 import 'core/error_reporter.dart';
 import 'core/locator.dart';
+import 'core/platform/desktop_env.dart';
 import 'core/polling/app_visibility.dart';
 import 'ui/widgets/error_boundary_banner.dart';
 
@@ -65,6 +66,7 @@ void _initEngine() {
 }
 
 void _systemBars() {
+  if (isDesktopPlatform) return;
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,

@@ -1,0 +1,1021 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../../../core/models/json_read.dart';
+import '../../../ui/palettes.dart';
+import '../../../ui/theme.dart';
+import '../desktop_api.dart';
+
+/// Settings Tab 1 — Consumos (`GET /usage/board`).
+///
+/// Renders:
+/// - Insight cards (strictly ZERO `$USD` totals — only tokens / % / hours)
+/// - 14-day table expandable by project → session with inline sparklines,
+///   mini-bars and 48h hourly bar strip
+/// - Recommendation box «Dónde hay cupo»
+/// - Right panel with weekly usage curves (`CustomPainter`) & projection
+class SettingsUsageTab extends StatefulWidget {
+  const SettingsUsageTab({super.key, required this.api});
+
+  final DesktopApi? api;
+
+  @override
+  State<SettingsUsageTab> createState() => _SettingsUsageTabState();
+}
+
+class _SettingsUsageTabState extends State<SettingsUsageTab> {
+  Map<String, Object?>? _board;
+  bool _loading = true;
+  String? _error;
+  final Set<String> _expandedProjects = <String>{};
+  int _days = 14;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final DesktopApi? api = widget.api;
+    if (api == null) {
+      setState(() {
+        _loading = false;
+        _error = 'Sin conexión al servidor local.';
+      });
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final Map<String, Object?> data = await api.getUsageBoard(days: _days);
+      if (!mounted) return;
+      setState(() {
+        _board = data;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'No se pudo cargar el tablero de consumos: $e';
+        _loading = false;
+      });
+    }
+  }
+
+  static String _fmtTok(num n) {
+    final double v = n.toDouble();
+    if (v >= 1000000000) return '${(v / 1000000000).toStringAsFixed(2)}B';
+    if (v >= 1000000) return '${(v / 1000000).toStringAsFixed(1)}M';
+    if (v >= 1000) return '${(v / 1000).toStringAsFixed(1)}k';
+    return v.round().toString();
+  }
+
+  static String _readLabel(Object? raw) {
+    if (raw is String) return raw;
+    final Map<String, Object?>? m = asMap(raw);
+    if (m == null) return '';
+    return readString(m, 'es', readString(m, 'text', readString(m, 'en')));
+  }
+
+  static Color _accountColor(Map<String, Object?> acc, DesktopPalette pal) {
+    final String cli = readString(acc, 'cli', readString(acc, 'harness')).toLowerCase();
+    final Color? custom = tryParseHexColor(acc['color']);
+    if (custom != null) return custom;
+    switch (cli) {
+      case 'claude':
+        return const Color(0xFFD97757);
+      case 'codex':
+        return const Color(0xFF10A37F);
+      case 'gemini':
+      case 'agy':
+        return const Color(0xFF4285F4);
+      case 'grok':
+        return const Color(0xFFA78BFA);
+      case 'opencode':
+        return const Color(0xFF38BDF8);
+      default:
+        return pal.brand;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    if (_loading && _board == null) {
+      return Center(
+        key: const ValueKey<String>('settings-usage-loading'),
+        child: Text('Cargando tablero de consumos…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.dim)),
+      );
+    }
+    if (_error != null && _board == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(_error!, style: TextStyle(color: pal.err, fontSize: 12.5)),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => unawaited(_load()),
+              icon: const Icon(Icons.refresh_rounded, size: 15),
+              label: const Text('Reintentar'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final Map<String, Object?> board = _board ?? const <String, Object?>{};
+    final List<Map<String, Object?>> insights = readMapList(board, 'insights');
+    final List<Map<String, Object?>> accounts = readMapList(board, 'accounts');
+    final List<Map<String, Object?>> projects = readMapList(board, 'projects');
+    final List<Map<String, Object?>> free = readMapList(board, 'free');
+    final List<double> byHour = _extractByHour(board, projects);
+
+    final Map<String, Color> accountColors = <String, Color>{
+      for (final Map<String, Object?> a in accounts)
+        readString(a, 'id', readString(a, 'alias')): _accountColor(a, pal),
+    };
+
+    return Column(
+      key: const ValueKey<String>('settings-tab-usage'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        // Top toolbar
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: <Widget>[
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      'Tablero de consumos · últimos $_days días',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: pal.panel2,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: pal.line),
+                    ),
+                    child: Text(
+                      'Solo tokens y cupo',
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  for (final int d in const <int>[7, 14, 30])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: ChoiceChip(
+                        label: Text('${d}d', style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
+                        selected: _days == d,
+                        onSelected: (bool sel) {
+                          if (!sel || _days == d) return;
+                          setState(() => _days = d);
+                          unawaited(_load());
+                        },
+                      ),
+                    ),
+                  const SizedBox(width: 4),
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('usage-refresh-btn'),
+                    onPressed: _loading ? null : () => unawaited(_load()),
+                    icon: const Icon(Icons.refresh_rounded, size: 14),
+                    label: Text(_loading ? 'Actualizando…' : 'Actualizar', style: const TextStyle(fontSize: 11.5)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              // Left main column: insights + where capacity is + 48h hourly strip + 14-day project table
+              Expanded(
+                flex: 7,
+                child: ListView(
+                  children: <Widget>[
+                    if (insights.isNotEmpty) ...<Widget>[
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: <Widget>[
+                          for (final Map<String, Object?> ins in insights) _buildInsightCard(pal, ins),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+                    _buildCapacityRecommendation(pal, free, accounts),
+                    const SizedBox(height: 14),
+                    if (byHour.isNotEmpty) ...<Widget>[
+                      _buildHourlyStrip(pal, byHour),
+                      const SizedBox(height: 14),
+                    ],
+                    _buildProjectsTable(pal, projects, accountColors),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 14),
+              // Right panel: Weekly curves & projection per account
+              Expanded(
+                flex: 4,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: pal.panel2,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: pal.line),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(Icons.show_chart_rounded, size: 15, color: pal.brand),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Curvas semanales y proyección',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: Orbita.sans,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: pal.text,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Expanded(
+                        child: accounts.isEmpty
+                            ? Center(
+                                child: Text(
+                                  'Sin cuentas con curva semanal activa.',
+                                  style: TextStyle(fontSize: 12, color: pal.faint),
+                                ),
+                              )
+                            : ListView.separated(
+                                itemCount: accounts.length,
+                                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                                itemBuilder: (BuildContext _, int i) =>
+                                    _buildAccountCurveCard(pal, accounts[i]),
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInsightCard(DesktopPalette pal, Map<String, Object?> ins) {
+    // Live `/usage/board` nests localized `{title, text}` under `es` / `en` and uses `level` (`good`/`warn`/`bad`).
+    final Map<String, Object?>? loc = asMap(ins['es']) ?? asMap(ins['en']);
+    final String title = loc != null
+        ? readString(loc, 'title', _readLabel(ins['title'] ?? ins['label']))
+        : _readLabel(ins['title'] ?? ins['label']);
+    // Strip any accidental `$` currency figure to strictly enforce zero-$USD rule.
+    final String rawVal = loc != null
+        ? readString(loc, 'text', _readLabel(ins['value'] ?? ins['metric'] ?? ins['text']))
+        : _readLabel(ins['value'] ?? ins['metric'] ?? ins['text']);
+    final String val = rawVal.replaceAll(RegExp(r'\$\s?[0-9.,]+'), '').trim();
+    final String detail = _readLabel(ins['detail'] ?? ins['sub']).replaceAll(RegExp(r'\$\s?[0-9.,]+'), '').trim();
+    final String tone = readString(ins, 'level', readString(ins, 'tone', readString(ins, 'kind')));
+    final Color accent = tone == 'warn' || tone == 'amber'
+        ? pal.waiting
+        : tone == 'err' || tone == 'red' || tone == 'bad'
+            ? pal.err
+            : tone == 'ok' || tone == 'green' || tone == 'good'
+                ? pal.done
+                : pal.brand;
+
+    final bool isNarrative = loc != null && detail.isEmpty && val.length > 36;
+    return Container(
+      width: isNarrative ? 290 : 205,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: pal.panel2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            title,
+            style: TextStyle(
+              fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
+              fontSize: isNarrative ? 11.5 : 10,
+              fontWeight: isNarrative ? FontWeight.w700 : FontWeight.w500,
+              color: isNarrative ? accent : pal.dim,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            val.isEmpty ? '—' : val,
+            maxLines: isNarrative ? 4 : 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
+              fontSize: isNarrative ? 11.5 : 15,
+              fontWeight: isNarrative ? FontWeight.w400 : FontWeight.w700,
+              height: isNarrative ? 1.38 : 1.2,
+              color: isNarrative ? pal.text : accent,
+            ),
+          ),
+          if (detail.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 3),
+            Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: pal.faint)),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCapacityRecommendation(
+    DesktopPalette pal,
+    List<Map<String, Object?>> free,
+    List<Map<String, Object?>> accounts,
+  ) {
+    final Map<String, String> friendlyNames = <String, String>{
+      for (final Map<String, Object?> a in accounts)
+        if (readString(a, 'id').isNotEmpty)
+          readString(a, 'id'): '${readString(a, 'cli')} · ${readString(a, 'alias', readString(a, 'id'))}'.trim(),
+    };
+    final List<Map<String, Object?>> candidates = free.isNotEmpty ? free : accounts;
+    final List<Map<String, Object?>> open = candidates
+        .where((Map<String, Object?> a) => a['blocked'] != true)
+        .toList();
+    final List<Map<String, Object?>> blocked = candidates
+        .where((Map<String, Object?> a) => a['blocked'] == true)
+        .toList();
+
+    return Container(
+      key: const ValueKey<String>('usage-where-capacity'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: pal.panel2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: pal.done.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.bolt_rounded, size: 15, color: pal.done),
+              const SizedBox(width: 6),
+              Text(
+                'Dónde hay cupo',
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (open.isEmpty)
+            Text(
+              'Todas las cuentas monitoreadas están cerca del tope o sin datos recientes.',
+              style: TextStyle(fontSize: 12, color: pal.dim),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final Map<String, Object?> a in open.take(6))
+                  Builder(builder: (BuildContext _) {
+                    final String acctId = readString(a, 'account', readString(a, 'id'));
+                    final String label = readString(
+                      a,
+                      'label',
+                      readString(a, 'alias', friendlyNames[acctId] ?? acctId),
+                    );
+                    final int avail = a['left'] is num
+                        ? (a['left']! as num).round().clamp(0, 100)
+                        : (100 -
+                                readInt(
+                                  a,
+                                  'pct',
+                                  readInt(
+                                    asMap(a['week']) ?? const <String, Object?>{},
+                                    'percent',
+                                    readInt(asMap(a['week']) ?? const <String, Object?>{}, 'pct'),
+                                  ),
+                                ))
+                            .clamp(0, 100);
+                    final String reset = _readLabel(a['resetLabel'] ?? asMap(a['week'])?['resetLabel']);
+                    final Color c = avail >= 40 ? pal.done : (avail >= 15 ? pal.waiting : pal.err);
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: c.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: c.withValues(alpha: 0.45)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(label, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text)),
+                          const SizedBox(width: 6),
+                          Text('$avail% libre', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: c)),
+                          if (reset.isNotEmpty) ...<Widget>[
+                            const SizedBox(width: 5),
+                            Text('· $reset', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          if (blocked.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              'Bloqueadas temporalmente: ${blocked.map((Map<String, Object?> b) => readString(b, 'label', readString(b, 'alias', friendlyNames[readString(b, 'account')] ?? readString(b, 'account')))).join(', ')}',
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.waiting),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHourlyStrip(DesktopPalette pal, List<double> byHour) {
+    final List<double> slice = byHour.length > 48 ? byHour.sublist(byHour.length - 48) : byHour;
+    final double maxVal = slice.fold<double>(1, math.max);
+    return Container(
+      key: const ValueKey<String>('usage-hourly-48h'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: pal.panel2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: pal.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Text(
+                'Ritmo últimas 48 horas',
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
+              ),
+              const Spacer(),
+              Text(
+                'Pico ${_fmtTok(maxVal)} tok/h',
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 44,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                for (int i = 0; i < slice.length; i++)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 1),
+                      child: Tooltip(
+                        message: 'Hace ${slice.length - 1 - i}h: ${_fmtTok(slice[i])} tok',
+                        child: Container(
+                          height: math.max(3, (slice[i] / maxVal) * 42),
+                          decoration: BoxDecoration(
+                            color: slice[i] > 0
+                                ? pal.brand.withValues(alpha: 0.35 + 0.65 * (slice[i] / maxVal))
+                                : pal.line.withValues(alpha: 0.4),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProjectsTable(
+    DesktopPalette pal,
+    List<Map<String, Object?>> projects,
+    Map<String, Color> accountColors,
+  ) {
+    final double maxTok = projects.fold<double>(
+      1,
+      (double m, Map<String, Object?> p) =>
+          math.max(m, readDouble(p, 'newTokens', readDouble(p, 'tokens', readDouble(p, 'total')))),
+    );
+
+    return Container(
+      key: const ValueKey<String>('usage-projects-table'),
+      decoration: BoxDecoration(
+        color: pal.panel2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: pal.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  flex: 4,
+                  child: Text('Proyecto / Sesión', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text('Tokens', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 3,
+                  child: Text('Reparto cuentas', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                ),
+                const SizedBox(width: 12),
+                SizedBox(
+                  width: 84,
+                  child: Text('Tendencia', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint)),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: pal.line),
+          if (projects.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text('Sin actividad registrada en los últimos $_days días.', style: TextStyle(fontSize: 12, color: pal.faint)),
+            )
+          else
+            for (final Map<String, Object?> p in projects) ...<Widget>[
+              _buildProjectRow(pal, p, maxTok, accountColors),
+              Divider(height: 1, color: pal.line.withValues(alpha: 0.5)),
+            ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProjectRow(
+    DesktopPalette pal,
+    Map<String, Object?> p,
+    double maxTok,
+    Map<String, Color> accountColors,
+  ) {
+    final String key = readString(p, 'id', readString(p, 'name', readString(p, 'project')));
+    final String name = readString(p, 'name', readString(p, 'project', key));
+    final double tok = readDouble(p, 'newTokens', readDouble(p, 'tokens', readDouble(p, 'total')));
+    final int turns = readInt(p, 'turns', readInt(p, 'sessions'));
+    final double hrs = readDouble(p, 'hours');
+    final String last = _readLabel(p['lastLabel']);
+    final List<Map<String, Object?>> rows = readMapList(p, 'rows');
+    final bool expanded = _expandedProjects.contains(key);
+    final List<double> spark = _parseSpark(p['spark']);
+    final Map<String, Object?> share = asMap(p['share']) ?? const <String, Object?>{};
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        InkWell(
+          key: ValueKey<String>('usage-project-row-$key'),
+          onTap: rows.isEmpty
+              ? null
+              : () => setState(() {
+                    if (expanded) {
+                      _expandedProjects.remove(key);
+                    } else {
+                      _expandedProjects.add(key);
+                    }
+                  }),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  flex: 4,
+                  child: Row(
+                    children: <Widget>[
+                      if (rows.isNotEmpty)
+                        Icon(
+                          expanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
+                          size: 16,
+                          color: pal.dim,
+                        )
+                      else
+                        const SizedBox(width: 16),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: pal.text),
+                            ),
+                            if (last.isNotEmpty || turns > 0 || hrs > 0)
+                              Text(
+                                <String>[
+                                  if (turns > 0) '$turns turnos',
+                                  if (hrs > 0) '${hrs.toStringAsFixed(1)} h',
+                                  if (last.isNotEmpty) last,
+                                ].join(' · '),
+                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Text(
+                        _fmtTok(tok),
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
+                      ),
+                      const SizedBox(height: 3),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: SizedBox(
+                          height: 4,
+                          width: 72,
+                          child: LinearProgressIndicator(
+                            value: (tok / maxTok).clamp(0.0, 1.0),
+                            backgroundColor: pal.line,
+                            valueColor: AlwaysStoppedAnimation<Color>(pal.brand),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(flex: 3, child: _buildShareBar(pal, share, accountColors)),
+                const SizedBox(width: 12),
+                SizedBox(
+                  width: 84,
+                  height: 22,
+                  child: _Sparkline(values: spark, color: pal.brand),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (expanded)
+          Container(
+            color: pal.panel,
+            padding: const EdgeInsets.only(left: 28, right: 12, top: 6, bottom: 8),
+            child: Column(
+              children: <Widget>[
+                for (final Map<String, Object?> r in rows)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          flex: 4,
+                          child: Text(
+                            _rowLabel(r),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
+                          ),
+                        ),
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            _fmtTok(readDouble(r, 'newTokens', readDouble(r, 'tokens', readDouble(r, 'total')))),
+                            textAlign: TextAlign.right,
+                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 3,
+                          child: _buildShareBar(pal, asMap(r['share']) ?? const <String, Object?>{}, accountColors),
+                        ),
+                        const SizedBox(width: 12),
+                        SizedBox(
+                          width: 84,
+                          height: 16,
+                          child: _Sparkline(values: _parseSpark(r['spark']), color: pal.working),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildShareBar(DesktopPalette pal, Map<String, Object?> share, Map<String, Color> colors) {
+    final List<MapEntry<String, double>> entries = <MapEntry<String, double>>[
+      for (final MapEntry<String, Object?> e in share.entries)
+        if (e.value is num && (e.value! as num) > 0) MapEntry<String, double>(e.key, (e.value! as num).toDouble()),
+    ];
+    if (entries.isEmpty) {
+      return Container(
+        height: 6,
+        decoration: BoxDecoration(color: pal.line, borderRadius: BorderRadius.circular(3)),
+      );
+    }
+    final double sum = entries.fold<double>(0, (double s, MapEntry<String, double> e) => s + e.value);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: SizedBox(
+        height: 7,
+        child: Row(
+          children: <Widget>[
+            for (final MapEntry<String, double> e in entries)
+              Expanded(
+                flex: math.max(1, ((e.value / sum) * 100).round()),
+                child: Container(color: colors[e.key] ?? pal.brand),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAccountCurveCard(DesktopPalette pal, Map<String, Object?> acc) {
+    final String cli = readString(acc, 'cli');
+    final String alias = readString(acc, 'alias', readString(acc, 'id'));
+    final String label = readString(acc, 'label', cli.isNotEmpty ? '$cli · $alias' : alias);
+    final Color color = _accountColor(acc, pal);
+    final Map<String, Object?> week = asMap(acc['week']) ?? const <String, Object?>{};
+    final Map<String, Object?> h5 = asMap(acc['h5']) ?? const <String, Object?>{};
+    final int pct = (week['percent'] is num
+            ? (week['percent']! as num).round()
+            : readInt(week, 'pct', readInt(acc, 'percent', readInt(acc, 'pct'))))
+        .clamp(0, 100);
+    final int h5Pct = (h5['percent'] is num ? (h5['percent']! as num).round() : readInt(h5, 'pct')).clamp(0, 100);
+    final double? atReset = week['atReset'] is num ? (week['atReset']! as num).toDouble() : null;
+    final String reset = _readLabel(week['resetLabel']);
+    final String outLabel = _readLabel(week['outLabel']);
+    final bool stale = week['stale'] == true;
+    final bool estimated = week['estimated'] == true;
+
+    final List<double> points = <double>[
+      if (week['curve'] is List)
+        for (final Object? pt in week['curve']! as List<Object?>)
+          if (pt is num)
+            pt.toDouble()
+          else if (pt is Map && pt['y'] is num)
+            (pt['y']! as num).toDouble()
+          else if (pt is List && pt.length >= 2 && pt[1] is num)
+            (pt[1]! as num).toDouble(),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: pal.panel,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
+                ),
+              ),
+              Text(
+                '$pct%',
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: pct >= 90 ? pal.err : (pct >= 70 ? pal.waiting : color),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 54,
+            child: CustomPaint(
+              painter: _WeeklyCurvePainter(
+                points: points.isEmpty ? <double>[0, pct.toDouble()] : points,
+                color: color,
+                gridColor: pal.line,
+                warnColor: pal.err,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 3,
+            children: <Widget>[
+              if (reset.isNotEmpty)
+                Text('Reset: $reset', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+              if (outLabel.isNotEmpty)
+                Text('Proyección: $outLabel', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.waiting))
+              else if (atReset != null && atReset > 0)
+                Text('Al reinicio: ≈${atReset.round()}%', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+              if (h5.isNotEmpty && h5Pct > 0)
+                Text('5h: $h5Pct%', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+              if (estimated)
+                Text('estimado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.faint)),
+              if (stale)
+                Text('desactualizado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.waiting)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _rowLabel(Map<String, Object?> r) {
+    final String explicit = readString(r, 'label', readString(r, 'session', readString(r, 'name')));
+    if (explicit.isNotEmpty) return explicit;
+    final String model = readString(r, 'model');
+    final String account = readString(r, 'account');
+    final String last = _readLabel(r['lastLabel']);
+    final List<String> parts = <String>[
+      if (model.isNotEmpty) model,
+      if (account.isNotEmpty) account,
+      if (last.isNotEmpty) last,
+    ];
+    if (parts.isNotEmpty) return parts.join(' · ');
+    final String id = readString(r, 'id');
+    return id.length > 14 ? id.substring(0, 14) : id;
+  }
+
+  static List<double> _extractByHour(Map<String, Object?> board, List<Map<String, Object?>> projects) {
+    if (board['byHour'] is List) {
+      final List<double> direct = <double>[
+        for (final Object? v in board['byHour']! as List<Object?>)
+          if (v is num) v.toDouble() else 0,
+      ];
+      if (direct.isNotEmpty) return direct;
+    }
+    final List<double> sum = List<double>.filled(48, 0);
+    bool any = false;
+    for (final Map<String, Object?> p in projects) {
+      for (final Map<String, Object?> r in readMapList(p, 'rows')) {
+        final Object? raw = r['byHour'];
+        if (raw is List && raw.isNotEmpty) {
+          for (int i = 0; i < raw.length && i < 48; i++) {
+            final Object? v = raw[i];
+            if (v is num && v > 0) {
+              sum[i] += v.toDouble();
+              any = true;
+            }
+          }
+        }
+      }
+    }
+    return any ? sum : const <double>[];
+  }
+
+  static List<double> _parseSpark(Object? raw) {
+    if (raw is! List) return const <double>[];
+    return <double>[
+      for (final Object? v in raw)
+        if (v is num) v.toDouble() else 0,
+    ];
+  }
+}
+
+class _Sparkline extends StatelessWidget {
+  const _Sparkline({required this.values, required this.color});
+
+  final List<double> values;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    if (values.isEmpty) return const SizedBox.shrink();
+    final double maxV = values.fold<double>(1, math.max);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: <Widget>[
+        for (final double v in values)
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 0.7),
+              child: Container(
+                height: math.max(2, (v / maxV) * 20),
+                decoration: BoxDecoration(
+                  color: v > 0 ? color.withValues(alpha: 0.8) : color.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(1.5),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _WeeklyCurvePainter extends CustomPainter {
+  _WeeklyCurvePainter({
+    required this.points,
+    required this.color,
+    required this.gridColor,
+    required this.warnColor,
+  });
+
+  final List<double> points;
+  final Color color;
+  final Color gridColor;
+  final Color warnColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint grid = Paint()
+      ..color = gridColor.withValues(alpha: 0.65)
+      ..strokeWidth = 0.8;
+    // 50% and 100% guide lines
+    canvas.drawLine(Offset(0, size.height * 0.5), Offset(size.width, size.height * 0.5), grid);
+    canvas.drawLine(
+      Offset(0, 1),
+      Offset(size.width, 1),
+      Paint()
+        ..color = warnColor.withValues(alpha: 0.45)
+        ..strokeWidth = 0.9,
+    );
+    if (points.length < 2) return;
+    final Path line = Path();
+    final Path fill = Path();
+    for (int i = 0; i < points.length; i++) {
+      final double x = (i / (points.length - 1)) * size.width;
+      final double y = size.height - (points[i].clamp(0.0, 100.0) / 100.0) * (size.height - 2) - 1;
+      if (i == 0) {
+        line.moveTo(x, y);
+        fill.moveTo(x, size.height);
+        fill.lineTo(x, y);
+      } else {
+        line.lineTo(x, y);
+        fill.lineTo(x, y);
+      }
+    }
+    fill.lineTo(size.width, size.height);
+    fill.close();
+    canvas.drawPath(fill, Paint()..color = color.withValues(alpha: 0.16));
+    canvas.drawPath(
+      line,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_WeeklyCurvePainter old) =>
+      old.points != points || old.color != color || old.gridColor != gridColor;
+}

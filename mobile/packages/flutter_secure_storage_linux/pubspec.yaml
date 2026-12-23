@@ -1,0 +1,20 @@
+name: flutter_secure_storage_linux
+description: Pure-Dart Linux fallback for flutter_secure_storage (avoids libsecret-1-dev requirement on Linux desktop).
+version: 3.0.3
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+  flutter: '>=3.19.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_secure_storage_platform_interface: ^2.0.1
+
+flutter:
+  plugin:
+    implements: flutter_secure_storage
+    platforms:
+      linux:
+        dartPluginClass: FlutterSecureStorageLinuxStub

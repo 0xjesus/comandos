@@ -10,8 +10,10 @@ import 'core/error_reporter.dart';
 import 'core/locator.dart';
 import 'core/outbox/drafts.dart';
 import 'core/outbox/outbox.dart';
+import 'core/platform/desktop_env.dart';
 import 'core/polling/app_visibility.dart';
 import 'features/notifications/notifications_hook.dart';
+import 'ui/palettes.dart';
 import 'ui/theme.dart';
 import 'ui/widgets/error_boundary_banner.dart';
 
@@ -74,6 +76,29 @@ class _ComandosAppState extends State<ComandosApp> {
 
   @override
   Widget build(BuildContext context) {
+    if (isDesktopPlatform) {
+      return ValueListenableBuilder<DesktopPalette>(
+        valueListenable: DesktopPaletteController.instance,
+        builder: (BuildContext context, DesktopPalette palette, Widget? _) {
+          final ThemeData themed = palette.toThemeData();
+          return MaterialApp(
+            title: 'ComandOS',
+            debugShowCheckedModeBanner: false,
+            theme: themed,
+            darkTheme: themed,
+            themeMode: palette.isLight ? ThemeMode.light : ThemeMode.dark,
+            locale: const Locale('es'),
+            supportedLocales: const <Locale>[Locale('es')],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            navigatorKey: AppNavigator.key,
+            navigatorObservers: <NavigatorObserver>[AppNavigator.routes],
+            builder: (BuildContext context, Widget? child) =>
+                ErrorBoundaryBanner(child: child ?? const SizedBox.shrink()),
+            home: const _BootScreen(),
+          );
+        },
+      );
+    }
     return MaterialApp(
       title: 'ComandOS',
       debugShowCheckedModeBanner: false,

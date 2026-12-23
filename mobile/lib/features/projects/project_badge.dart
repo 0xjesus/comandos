@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../ui/stepped_ticker.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../sessions/sections.dart';
@@ -124,47 +125,13 @@ class ProjectBadge extends StatefulWidget {
   State<ProjectBadge> createState() => _ProjectBadgeState();
 }
 
-class _ProjectBadgeState extends State<ProjectBadge> with TickerProviderStateMixin {
-  /// Only while the halo breathes; null (no ticker at all) otherwise.
-  AnimationController? _breath;
-  CurvedAnimation? _curve;
+class _ProjectBadgeState extends State<ProjectBadge> {
   bool _still = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(ProjectBadge old) {
-    super.didUpdateWidget(old);
-    if (old.working != widget.working) _sync();
-  }
-
-  void _sync() {
-    final bool breathe = widget.working && !_still;
-    if (breathe && _breath == null) {
-      final AnimationController c = AnimationController(
-        vsync: this,
-        duration: Duration(microseconds: projectHaloPeriod.inMicroseconds ~/ 2),
-      )..repeat(reverse: true);
-      _breath = c;
-      _curve = CurvedAnimation(parent: c, curve: Curves.easeInOut);
-    } else if (!breathe && _breath != null) {
-      _curve!.dispose();
-      _breath!.dispose();
-      _breath = null;
-      _curve = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _curve?.dispose();
-    _breath?.dispose();
-    super.dispose();
   }
 
   @override
@@ -173,27 +140,42 @@ class _ProjectBadgeState extends State<ProjectBadge> with TickerProviderStateMix
     final ProjectLook? look = widget.look;
     final Color halo = projectColor(look);
     final BorderRadius radius = BorderRadius.circular(projectRadius(widget.size));
+    final bool breathe = widget.working && !_still;
     // Always one DecoratedBox (no shadow at rest) and one ColorFiltered (identity
     // when lit), so the image keeps its state when the session starts or stops
-    // working. The shadow paints outside the box: the layout never changes.
+    // working. Uses the shared stepped clock (matching CSS `2.4s steps(6)`) so
+    // multiple working sessions never spin 60fps tickers.
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(end: widget.lit ? 1 : 0),
       duration: projectLitDuration,
       curve: Curves.easeOut,
       child: face,
-      builder: (BuildContext context, double t, Widget? child) => AnimatedBuilder(
-        animation: _curve ?? kAlwaysDismissedAnimation,
-        child: child,
-        builder: (BuildContext context, Widget? child) => DecoratedBox(
-          key: const ValueKey<String>('proj-halo'),
-          decoration: BoxDecoration(borderRadius: radius, boxShadow: projectHalo(halo, _curve?.value ?? 0)),
-          child: ColorFiltered(
-            key: const ValueKey<String>('proj-calm'),
-            colorFilter: projectFaceFilter(t),
-            child: child,
+      builder: (BuildContext context, double t, Widget? child) {
+        final Widget filtered = ColorFiltered(
+          key: const ValueKey<String>('proj-calm'),
+          colorFilter: projectFaceFilter(t),
+          child: child,
+        );
+        if (!breathe) {
+          return DecoratedBox(
+            key: const ValueKey<String>('proj-halo'),
+            decoration: BoxDecoration(borderRadius: radius),
+            child: filtered,
+          );
+        }
+        return ListenableBuilder(
+          listenable: SteppedPulseClock.instance,
+          child: filtered,
+          builder: (BuildContext context, Widget? c) => DecoratedBox(
+            key: const ValueKey<String>('proj-halo'),
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              boxShadow: projectHalo(halo, SteppedPulseClock.instance.haloBreath),
+            ),
+            child: c,
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/models/session_feed.dart';
+import '../../ui/stepped_ticker.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../../ui/widgets/guard_health_pill.dart';
@@ -280,10 +281,14 @@ class _Dot extends StatelessWidget {
 /// [workRingPeriod] while it is on screen, which is only while its session
 /// works; still when animations are turned off.
 class WorkRing extends StatefulWidget {
-  const WorkRing({super.key, this.size = 8, this.color});
+  const WorkRing({super.key, this.size = 8, this.color, this.stepped = false});
 
   final double size;
   final Color? color;
+
+  /// When true (desktop), uses the shared low-CPU [SteppedPulseClock] (~4.5 FPS,
+  /// zero 60fps ticker) instead of an independent `AnimationController`.
+  final bool stepped;
 
   @override
   State<WorkRing> createState() => _WorkRingState();
@@ -293,16 +298,28 @@ class WorkRing extends StatefulWidget {
 const Duration workRingPeriod = Duration(milliseconds: 1100);
 
 class _WorkRingState extends State<WorkRing> with SingleTickerProviderStateMixin {
-  /// Only while it spins; null (no ticker at all) with animations off.
+  /// Only while it spins in smooth mode; null (no ticker at all) when stepped or still.
   AnimationController? _turn;
+  bool _still = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    if (!still && _turn == null) {
+    _still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(WorkRing old) {
+    super.didUpdateWidget(old);
+    if (old.stepped != widget.stepped) _sync();
+  }
+
+  void _sync() {
+    final bool smooth = !widget.stepped && !_still;
+    if (smooth && _turn == null) {
       _turn = AnimationController(vsync: this, duration: workRingPeriod)..repeat();
-    } else if (still && _turn != null) {
+    } else if (!smooth && _turn != null) {
       _turn!.dispose();
       _turn = null;
     }
@@ -317,10 +334,19 @@ class _WorkRingState extends State<WorkRing> with SingleTickerProviderStateMixin
   // The turn only repaints the ring (CustomPaint's `repaint`): no widget
   // rebuilds while it spins.
   @override
-  Widget build(BuildContext context) => SizedBox.square(
+  Widget build(BuildContext context) {
+    final Color c = widget.color ?? Orbita.brand.withValues(alpha: .6);
+    if (widget.stepped && !_still) {
+      return SizedBox.square(
         dimension: widget.size,
-        child: CustomPaint(painter: _RingPainter(widget.color ?? Orbita.brand.withValues(alpha: .6), _turn)),
+        child: CustomPaint(painter: _SteppedRingPainter(c, SteppedPulseClock.instance)),
       );
+    }
+    return SizedBox.square(
+      dimension: widget.size,
+      child: CustomPaint(painter: _RingPainter(c, _turn)),
+    );
+  }
 }
 
 /// «F · Anillo del color + cuánto lleva»: a working session's mark — the
@@ -328,10 +354,11 @@ class _WorkRingState extends State<WorkRing> with SingleTickerProviderStateMixin
 /// has been working ([feedWorkFor]) in the same color. One group that never
 /// shrinks or wraps; the text before it gives way instead.
 class WorkClock extends StatelessWidget {
-  const WorkClock({super.key, required this.color, this.ringSize = 8, this.time});
+  const WorkClock({super.key, required this.color, this.ringSize = 8, this.time, this.stepped = false});
 
   final Color color;
   final double ringSize;
+  final bool stepped;
 
   /// «<1 min», «7 min», «1 h 05»; null: the ring alone.
   final String? time;
@@ -353,7 +380,14 @@ class WorkClock extends StatelessWidget {
     final String? t = time;
     final Widget ring = SizedBox.square(
       dimension: ringSize,
-      child: Center(child: WorkRing(key: const ValueKey<String>('work-ring'), size: ringSize, color: color)),
+      child: Center(
+        child: WorkRing(
+          key: const ValueKey<String>('work-ring'),
+          size: ringSize,
+          color: color,
+          stepped: stepped,
+        ),
+      ),
     );
     if (t == null) return ring;
     final TextStyle st = style(color);
@@ -385,6 +419,36 @@ class WorkClock extends StatelessWidget {
       ],
     );
   }
+}
+
+class _SteppedRingPainter extends CustomPainter {
+  _SteppedRingPainter(this.color, this.clock) : super(repaint: clock);
+
+  final Color color;
+  final SteppedPulseClock clock;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const double w = 1.5;
+    const double pi = 3.141592653589793;
+    final double a = clock.ringTurn * 2 * pi;
+    if (a != 0) {
+      final Offset c = size.center(Offset.zero);
+      canvas
+        ..translate(c.dx, c.dy)
+        ..rotate(a)
+        ..translate(-c.dx, -c.dy);
+    }
+    final Rect r = (Offset.zero & size).deflate(w / 2);
+    final Paint p = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w;
+    canvas.drawArc(r, -pi / 4, pi * 1.5, false, p);
+  }
+
+  @override
+  bool shouldRepaint(_SteppedRingPainter old) => old.color != color || old.clock != clock;
 }
 
 class _RingPainter extends CustomPainter {

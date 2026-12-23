@@ -1,0 +1,558 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+
+import '../../core/api/api_client.dart';
+import '../../core/connection.dart';
+import '../../core/locator.dart';
+import '../../core/models/session_feed.dart';
+import '../../ui/palettes.dart';
+import '../../ui/theme.dart';
+import '../../ui/widgets/guard_health_pill.dart';
+import '../chat/pane_extensions.dart';
+import '../chat/pane_rows.dart';
+import 'desktop_api.dart';
+import 'pane_chip_popover.dart';
+
+const String _kHeaderShieldSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+    '</svg>';
+
+/// Zone C — Single Clean Workspace Context Header (`minHeight: 34`, `padding: 5px 14px`, `bg: panel`):
+/// - Left: Session title (`13px/700`) + `|` + `[14×14` colored motor badge `AG`/`A`/`O`/`G]`
+///   + clickable `model effort ✓` (`11px mono bold`) (or `Iniciar IA aquí` pill on bare shell).
+/// - Right: Unified 2B Chip (`[🛡 145k | ✨ · 1/1 MCP · 77 sk]`, `radius: 999px`) + split close `×` (only if `panes > 1`).
+class PaneHeaderBar extends StatefulWidget {
+  const PaneHeaderBar({
+    super.key,
+    required this.session,
+    this.sessionTitle,
+    required this.row,
+    required this.guardHealth,
+    this.extSummary,
+    this.canCloseSplit = false,
+    this.onSplitHorizontal,
+    this.onSplitVertical,
+    this.onCloseSplit,
+    this.onStartAiHere,
+    this.onOpenExtensions,
+    this.onActionDone,
+  });
+
+  final String session;
+  final String? sessionTitle;
+  final PaneRow row;
+  final GuardHealth guardHealth;
+  final Map<String, Object?>? extSummary;
+  final bool canCloseSplit;
+  final VoidCallback? onSplitHorizontal;
+  final VoidCallback? onSplitVertical;
+  final VoidCallback? onCloseSplit;
+  final VoidCallback? onStartAiHere;
+  final VoidCallback? onOpenExtensions;
+  final VoidCallback? onActionDone;
+
+  @override
+  State<PaneHeaderBar> createState() => _PaneHeaderBarState();
+}
+
+class _PaneHeaderBarState extends State<PaneHeaderBar> {
+  bool _switchingModel = false;
+  Map<String, Object?>? _loadedSummary;
+  String _summaryKey = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _maybeLoadSummary();
+  }
+
+  @override
+  void didUpdateWidget(PaneHeaderBar old) {
+    super.didUpdateWidget(old);
+    if (old.session != widget.session ||
+        old.row.pane != widget.row.pane ||
+        old.row.agent != widget.row.agent) {
+      _maybeLoadSummary();
+    }
+  }
+
+  void _maybeLoadSummary() {
+    if (widget.extSummary != null || !extHarness(widget.row.agent) || widget.row.pane.isEmpty) {
+      return;
+    }
+    final String key = '${widget.session}|${widget.row.pane}|${widget.row.agent}';
+    if (_summaryKey == key) return;
+    _summaryKey = key;
+    final ComandosApi? raw = sl.maybe<Connection>()?.api;
+    if (raw == null) return;
+    final DesktopApi api = DesktopApi(raw);
+    unawaited(() async {
+      try {
+        final Map<String, Object?> m = await api.getPaneExtensions(
+          session: widget.session,
+          pane: widget.row.pane,
+          harness: widget.row.agent,
+          account: widget.row.account,
+          summaryOnly: true,
+        );
+        if (mounted && _summaryKey == key && m['ok'] == true) {
+          setState(() => _loadedSummary = m);
+        }
+      } catch (_) {
+        // Best-effort badge summary.
+      }
+    }());
+  }
+
+  static Color motorColor(DesktopPalette pal, String agent) => switch (agent) {
+        'claude' => const Color(0xFFD97757),
+        'codex' => const Color(0xFF10A37F),
+        'opencode' => const Color(0xFF7AA5FF),
+        'agy' => const Color(0xFF8B7CFF),
+        'grok' => const Color(0xFFE5C68F),
+        'omp' || 'muse' => const Color(0xFF53F2A7),
+        _ => pal.dim,
+      };
+
+  static String motorLetters(String agent) => switch (agent) {
+        'claude' => 'A',
+        'codex' => 'O',
+        'agy' => 'AG',
+        'grok' => 'G',
+        'opencode' => 'OC',
+        'omp' => 'π',
+        'muse' => 'M',
+        _ => 'SH',
+      };
+
+  Future<void> _openModelSwitcher() async {
+    final ComandosApi? raw = sl.maybe<Connection>()?.api;
+    if (raw == null) return;
+    final DesktopApi api = DesktopApi(raw);
+    final List<String> candidates = <String>[];
+    String currentEffort = '';
+    try {
+      final List<Object?> res = await Future.wait<Object?>(<Future<Object?>>[
+        api.getProviders().catchError((Object _) => null),
+        if (widget.row.agent == 'opencode')
+          api.getOpencodeModels().then<Object?>((Object? v) => v).catchError((Object _) => null)
+        else
+          Future<Object?>.value(null),
+        api
+            .getModelStatus(session: widget.session, pane: widget.row.pane)
+            .then<Object?>((ModelStatusInfo s) => s)
+            .catchError((Object _) => null),
+      ]);
+      // Live `/providers` exposes canonical models under `motors[agent].models[]`.
+      if (res[0] case final Map<dynamic, dynamic> provRaw) {
+        final Object? motorsRaw = provRaw['motors'];
+        if (motorsRaw is Map) {
+          final Object? motorObj = motorsRaw[widget.row.agent] ?? motorsRaw['claude'];
+          if (motorObj is Map && motorObj['models'] is List) {
+            for (final Object? item in motorObj['models']! as List<Object?>) {
+              if (item is String && item.isNotEmpty) candidates.add(item);
+              if (item is Map && item['id'] is String && (item['id']! as String).isNotEmpty) {
+                candidates.add(item['id']! as String);
+              }
+            }
+          }
+        }
+      }
+      // Live `/opencode/models` returns `{providers: [{provider, models: [{id, name}]}]}`.
+      if (res[1] case final List<Object?> ocList) {
+        for (final Object? item in ocList) {
+          if (item is String && item.isNotEmpty) candidates.add(item);
+          if (item is Map && item['id'] is String) candidates.add(item['id']! as String);
+        }
+      } else if (res[1] case final Map<dynamic, dynamic> ocMap) {
+        if (ocMap['providers'] is List) {
+          for (final Object? p in ocMap['providers']! as List<Object?>) {
+            if (p is Map && p['models'] is List) {
+              for (final Object? item in p['models']! as List<Object?>) {
+                if (item is String && item.isNotEmpty) candidates.add(item);
+                if (item is Map && item['id'] is String) candidates.add(item['id']! as String);
+              }
+            }
+          }
+        }
+        if (ocMap['models'] is List) {
+          for (final Object? item in ocMap['models']! as List<Object?>) {
+            if (item is String && item.isNotEmpty) candidates.add(item);
+            if (item is Map && item['id'] is String) candidates.add(item['id']! as String);
+          }
+        }
+      }
+      if (res[2] case final ModelStatusInfo st) {
+        currentEffort = st.effort;
+      }
+    } catch (_) {
+      // Fallback presets below.
+    }
+    if (candidates.isEmpty) {
+      candidates.addAll(switch (widget.row.agent) {
+        'codex' => const <String>['gpt-5.4', 'gpt-5.3-codex', 'o3'],
+        'agy' => const <String>['gemini-2.5-pro', 'claude-opus-4-6', 'claude-sonnet-4-6'],
+        _ => const <String>['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
+      });
+    }
+    final List<String> unique = candidates.toSet().toList();
+    if (!mounted) return;
+
+    final ({String model, String effort})? picked = await showDialog<({String model, String effort})>(
+      context: context,
+      builder: (BuildContext ctx) => _ModelPickerDialog(
+        models: unique,
+        currentModel: widget.row.model,
+        currentEffort: currentEffort,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _switchingModel = true);
+    try {
+      await api.switchModel(
+        session: widget.session,
+        pane: widget.row.pane,
+        model: picked.model,
+        effort: picked.effort.isEmpty ? null : picked.effort,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Modelo cambiado a ${picked.model}')));
+      widget.onActionDone?.call();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text('No se pudo cambiar de modelo: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _switchingModel = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final PaneRow r = widget.row;
+    final bool isShell = r.agent.isEmpty;
+    final Color mc = motorColor(pal, r.agent);
+    final GuardVisual gv = GuardVisual.of(widget.guardHealth);
+    final Map<String, Object?>? summary = widget.extSummary ?? _loadedSummary;
+    final (String mcpTxt, String skillTxt) = acctChipText(summary);
+    final String shortSkillTxt = skillTxt.replaceFirst(' skills', ' sk');
+    final int tokK = widget.guardHealth.tokens ~/ 1000;
+    final String guardShort = widget.guardHealth.sleepActive
+        ? 'sleep'
+        : (tokK > 0 ? '${tokK}k' : gv.label);
+    final String titleText = (widget.sessionTitle != null && widget.sessionTitle!.isNotEmpty)
+        ? widget.sessionTitle!
+        : widget.session;
+
+    return Container(
+      key: ValueKey<String>('pane-header-${widget.session}-${r.pane}'),
+      constraints: const BoxConstraints(minHeight: 34),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+      decoration: BoxDecoration(
+        color: pal.panel,
+        border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    titleText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: Orbita.sans,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: pal.text,
+                    ),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 14,
+                    margin: const EdgeInsets.symmetric(horizontal: 10),
+                    color: pal.line2,
+                  ),
+                  if (isShell)
+                    InkWell(
+                      key: ValueKey<String>('pane-start-ai-${r.pane}'),
+                      onTap: widget.onStartAiHere,
+                      borderRadius: BorderRadius.circular(6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: pal.brand.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: pal.brand.withValues(alpha: 0.55)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(Icons.auto_awesome_rounded, size: 12, color: pal.brand),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Iniciar IA aquí',
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: pal.brand,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    // [14x14 colored motor badge] + clickable `model ✓`
+                    InkWell(
+                      key: ValueKey<String>('pane-model-switcher-${r.pane}'),
+                      onTap: _switchingModel ? null : () => unawaited(_openModelSwitcher()),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Container(
+                              width: 16,
+                              height: 16,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: mc.withValues(alpha: 0.22),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: mc.withValues(alpha: 0.6)),
+                              ),
+                              child: Text(
+                                motorLetters(r.agent),
+                                style: TextStyle(
+                                  fontFamily: Orbita.mono,
+                                  fontSize: 8.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: mc,
+                                  height: 1,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 220),
+                              child: Text(
+                                _switchingModel ? 'Cambiando…' : (r.model.isNotEmpty ? r.model : r.agent),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: Orbita.mono,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.text,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Icon(Icons.check_rounded, size: 12.5, color: pal.done),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          // Unified 2B Chip: [🛡 145k | ✨ · 1/1 MCP · 77 sk]
+          InkWell(
+            key: ValueKey<String>('pane-2b-chip-${r.pane}'),
+            onTap: () => unawaited(showPaneChipPopover(
+              context,
+              session: widget.session,
+              row: r,
+              guardHealth: widget.guardHealth,
+              extSummary: summary,
+              onActionDone: widget.onActionDone,
+              onOpenExtensions: widget.onOpenExtensions,
+            )),
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              height: 24,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+              decoration: BoxDecoration(
+                color: pal.bg.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: gv.color.withValues(alpha: 0.50)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  SvgPicture.string(
+                    _kHeaderShieldSvg,
+                    width: 11.5,
+                    height: 11.5,
+                    colorFilter: ColorFilter.mode(gv.color, BlendMode.srcIn),
+                    excludeFromSemantics: true,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    guardShort,
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: gv.color,
+                    ),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 11,
+                    margin: const EdgeInsets.symmetric(horizontal: 7),
+                    color: pal.line2,
+                  ),
+                  Icon(Icons.auto_awesome_rounded, size: 10.5, color: pal.dim),
+                  const SizedBox(width: 4),
+                  Text(
+                    isShell
+                        ? (r.account.isNotEmpty ? r.account : 'Guard')
+                        : '· $mcpTxt · $shortSkillTxt',
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 10.5,
+                      color: pal.dim,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (widget.canCloseSplit && widget.onCloseSplit != null) ...<Widget>[
+            const SizedBox(width: 6),
+            _PaneBtn(
+              tooltip: 'Cerrar split',
+              icon: Icons.close_rounded,
+              color: pal.dim,
+              onTap: widget.onCloseSplit!,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PaneBtn extends StatelessWidget {
+  const _PaneBtn({required this.tooltip, required this.icon, required this.onTap, this.color});
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(5),
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Icon(icon, size: 14, color: color ?? pal.dim),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelPickerDialog extends StatefulWidget {
+  const _ModelPickerDialog({
+    required this.models,
+    required this.currentModel,
+    required this.currentEffort,
+  });
+
+  final List<String> models;
+  final String currentModel;
+  final String currentEffort;
+
+  @override
+  State<_ModelPickerDialog> createState() => _ModelPickerDialogState();
+}
+
+class _ModelPickerDialogState extends State<_ModelPickerDialog> {
+  String _query = '';
+  late String _effort = widget.currentEffort;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final List<String> filtered = _query.isEmpty
+        ? widget.models
+        : widget.models.where((String m) => m.toLowerCase().contains(_query)).toList();
+
+    return AlertDialog(
+      backgroundColor: pal.panel,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: pal.line2)),
+      title: Text('Cambiar modelo / esfuerzo', style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: pal.text)),
+      content: SizedBox(
+        width: 380,
+        height: 320,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            TextField(
+              autofocus: true,
+              onChanged: (String v) => setState(() => _query = v.trim().toLowerCase()),
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.text),
+              decoration: const InputDecoration(hintText: 'Filtrar modelo…', isDense: true),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: <Widget>[
+                for (final String eff in const <String>['', 'low', 'medium', 'high', 'max'])
+                  ChoiceChip(
+                    label: Text(eff.isEmpty ? 'Auto' : eff, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
+                    selected: _effort == eff,
+                    onSelected: (_) => setState(() => _effort = eff),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: ListView.builder(
+                itemCount: filtered.length,
+                itemBuilder: (BuildContext _, int i) {
+                  final String m = filtered[i];
+                  final bool cur = m == widget.currentModel;
+                  return ListTile(
+                    dense: true,
+                    selected: cur,
+                    title: Text(m, style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: cur ? pal.brand : pal.text)),
+                    trailing: cur ? Icon(Icons.check_rounded, size: 15, color: pal.brand) : null,
+                    onTap: () => Navigator.of(context).pop((model: m, effort: _effort)),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancelar')),
+      ],
+    );
+  }
+}
