@@ -14,6 +14,8 @@ import 'package:comandos_mobile/core/outbox/outbox_store.dart';
 import 'package:comandos_mobile/core/polling/app_visibility.dart';
 import 'package:comandos_mobile/features/chat/ask_card.dart';
 import 'package:comandos_mobile/features/chat/chat_media.dart';
+import 'package:comandos_mobile/features/chat/markdown.dart';
+import 'package:comandos_mobile/features/chat/message_view.dart';
 import 'package:comandos_mobile/features/desktop/context_guard_banner.dart';
 import 'package:comandos_mobile/features/desktop/desktop_api.dart';
 import 'package:comandos_mobile/features/desktop/desktop_shell.dart';
@@ -23,6 +25,7 @@ import 'package:comandos_mobile/features/notifications/pane_guard.dart';
 import 'package:comandos_mobile/features/shell/shell_controller.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
 import 'package:comandos_mobile/ui/stepped_ticker.dart';
+import 'package:comandos_mobile/ui/style_prefs.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -233,13 +236,13 @@ void main() {
     sl.reset();
   });
 
-  testWidgets('HubApprovalCard renders long email previews in full inside scrollable SelectableText',
+  testWidgets('HubApprovalCard renders long email previews in full inside scrollable SelectableText with Copy button',
       (WidgetTester tester) async {
     final String longBody = 'Para: cliente@ejemplo.com\nAsunto: Propuesta final\nMensaje: '
         '${List<String>.filled(40, 'Este parrafo contiene detalles importantes del envio.').join(' ')} FIN_COMPLETO';
     await tester.pumpWidget(
       MaterialApp(
-        theme: DesktopPalette.noche.toThemeData(),
+        theme: DesktopPalette.dia.toThemeData(),
         home: Scaffold(
           body: SingleChildScrollView(
             child: HubApprovalCard(
@@ -260,6 +263,91 @@ void main() {
     final SelectableText st = tester.widget<SelectableText>(find.byType(SelectableText));
     expect(st.data, contains('FIN_COMPLETO'));
     expect(st.maxLines, isNull);
+    // Light theme (dia) uses dark readable text, not white Orbita.text
+    expect(st.style?.color, DesktopPalette.dia.text);
+    // Copy button copies full untruncated preview text and displays Copiado feedback
+    String? copiedText;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (MethodCall call) async {
+      if (call.method == 'Clipboard.setData') {
+        copiedText = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    expect(find.byKey(const ValueKey<String>('hub-copy-btn')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('hub-copy-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(copiedText, longBody);
+    expect(find.text('Copiado'), findsWidgets);
+    await tester.pump(const Duration(milliseconds: 1700));
+  });
+
+  testWidgets('Chat MarkdownView & MessageView use legible light-theme (dia) ink across all 5 ESTILO presets',
+      (WidgetTester tester) async {
+    final BubbleEdits edits = BubbleEdits();
+    addTearDown(() {
+      edits.dispose();
+      StylePrefs.instance.setChatStyle(ChatMarkdownStyle.lectura);
+    });
+    final ChatMessage aiMsg = ChatMessage(
+      ChatRole.assistant,
+      '## Titulo\nTexto normal con `codigo`.\n\n```dart\nfinal x = 42;\n```\n\n> [!TIP]\n> Consejo util',
+    );
+    for (final ChatMarkdownStyle st in ChatMarkdownStyle.values) {
+      StylePrefs.instance.setChatStyle(st);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DesktopPalette.dia.toThemeData(),
+          home: Scaffold(
+            backgroundColor: DesktopPalette.dia.bg,
+            body: SingleChildScrollView(
+              child: MessageView(aiMsg, edits: edits, desktop: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(ValueKey<String>('ai-card-${st.id}')), findsOneWidget);
+      // Verify MarkdownView is present and no overflow occurred
+      expect(find.byType(MarkdownView), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('ContextGuardBanner expanded veil scrolls cleanly inside a short 220px split pane',
+      (WidgetTester tester) async {
+    const PaneGuardInfo info = PaneGuardInfo(
+      session: 'local',
+      pane: '%1',
+      project: 'ComandOS',
+      tokens: 360000,
+      threshold: 350000,
+      sleepActive: false,
+      urgent: true,
+      critical: true,
+      eventKey: 'ev-short',
+      costMultiplier: 3.6,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: const Scaffold(
+          body: SizedBox(
+            width: 500,
+            height: 220,
+            child: ContextGuardBanner(
+              info: info,
+              child: Center(child: Text('Short pane')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-guard-expand-btn')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('DesktopShell exposes Wave 2 hooks, Mosaic view, Focus Shelf, Quick Switcher & Snippets',

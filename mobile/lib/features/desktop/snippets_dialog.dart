@@ -73,7 +73,15 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
 
   Future<void> _load() async {
     final DesktopApi? api = _api;
-    if (api == null) return;
+    if (api == null) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _status = 'Sin conexión con el servidor.';
+        });
+      }
+      return;
+    }
     setState(() => _loading = true);
     try {
       final List<SnippetItem> list = await api.getSnippets();
@@ -224,51 +232,59 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
               child: Text(_status!, style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.brand)),
             ),
           if (_editingId != null)
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  TextField(
-                    key: const ValueKey<String>('snippet-name-input'),
-                    controller: _nameCtrl,
-                    decoration: const InputDecoration(hintText: 'Nombre del snippet', isDense: true),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const ValueKey<String>('snippet-body-input'),
-                    controller: _bodyCtrl,
-                    minLines: 3,
-                    maxLines: 6,
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.text),
-                    decoration: const InputDecoration(hintText: 'Comando o prompt…'),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _tagsCtrl,
-                    decoration: const InputDecoration(hintText: 'Etiquetas separadas por coma', isDense: true),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: <Widget>[
-                      TextButton(onPressed: () => setState(() => _editingId = null), child: const Text('Cancelar')),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        key: const ValueKey<String>('snippet-save-btn'),
-                        onPressed: _busy ? null : () => unawaited(_save()),
-                        child: const Text('Guardar'),
-                      ),
-                    ],
-                  ),
-                ],
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    TextField(
+                      key: const ValueKey<String>('snippet-name-input'),
+                      controller: _nameCtrl,
+                      autofocus: true,
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
+                      decoration: const InputDecoration(hintText: 'Nombre del snippet', isDense: true),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      key: const ValueKey<String>('snippet-body-input'),
+                      controller: _bodyCtrl,
+                      minLines: 3,
+                      maxLines: 6,
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.text),
+                      decoration: const InputDecoration(hintText: 'Comando o prompt…'),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _tagsCtrl,
+                      onSubmitted: (_) => unawaited(_save()),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.text),
+                      decoration: const InputDecoration(hintText: 'Etiquetas separadas por coma', isDense: true),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: <Widget>[
+                        TextButton(onPressed: () => setState(() => _editingId = null), child: const Text('Cancelar')),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          key: const ValueKey<String>('snippet-save-btn'),
+                          onPressed: _busy ? null : () => unawaited(_save()),
+                          child: const Text('Guardar'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             )
           else ...<Widget>[
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
               child: TextField(
+                autofocus: true,
                 onChanged: (String v) => setState(() => _query = v.trim().toLowerCase()),
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
                 decoration: const InputDecoration(
                   hintText: 'Buscar snippet por nombre, texto o etiqueta…',
                   prefixIcon: Icon(Icons.search_rounded, size: 16),
@@ -282,7 +298,9 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                   : filtered.isEmpty
                       ? Center(
                           child: Text(
-                            'Sin snippets todavía. Crea uno con «Nuevo».',
+                            _query.isNotEmpty
+                                ? 'Sin snippets para «$_query».'
+                                : 'Sin snippets todavía. Crea uno con «Nuevo».',
                             style: TextStyle(color: pal.faint, fontSize: 12.5),
                           ),
                         )
@@ -292,6 +310,7 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                           separatorBuilder: (_, _) => const SizedBox(height: 8),
                           itemBuilder: (BuildContext _, int i) {
                             final SnippetItem s = filtered[i];
+                            final bool hasSession = widget.activeSession != null && widget.activeSession!.isNotEmpty;
                             return Container(
                               key: ValueKey<String>('snippet-row-${s.id}'),
                               padding: const EdgeInsets.all(10),
@@ -308,6 +327,8 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                                       Expanded(
                                         child: Text(
                                           s.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontFamily: Orbita.sans,
                                             fontSize: 13,
@@ -316,20 +337,28 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                                           ),
                                         ),
                                       ),
-                                      TextButton(
-                                        onPressed: _busy ? null : () => unawaited(_send(s, enter: false)),
-                                        child: const Text('Pegar'),
+                                      Tooltip(
+                                        message: hasSession ? 'Pegar sin Enter' : 'Abre una sesión primero',
+                                        child: TextButton(
+                                          onPressed: (_busy || !hasSession) ? null : () => unawaited(_send(s, enter: false)),
+                                          child: const Text('Pegar'),
+                                        ),
                                       ),
-                                      FilledButton(
-                                        key: ValueKey<String>('snippet-send-${s.id}'),
-                                        onPressed: _busy ? null : () => unawaited(_send(s, enter: true)),
-                                        child: const Text('Enviar'),
+                                      Tooltip(
+                                        message: hasSession ? 'Enviar al pane activo' : 'Abre una sesión primero',
+                                        child: FilledButton(
+                                          key: ValueKey<String>('snippet-send-${s.id}'),
+                                          onPressed: (_busy || !hasSession) ? null : () => unawaited(_send(s, enter: true)),
+                                          child: const Text('Enviar'),
+                                        ),
                                       ),
                                       IconButton(
+                                        tooltip: 'Editar',
                                         icon: Icon(Icons.edit_outlined, size: 15, color: pal.dim),
                                         onPressed: () => _startEdit(s),
                                       ),
                                       IconButton(
+                                        tooltip: _confirmDelId == s.id ? 'Confirmar eliminar' : 'Eliminar',
                                         icon: Icon(
                                           Icons.delete_outline_rounded,
                                           size: 15,
@@ -346,6 +375,28 @@ class _SnippetsDialogState extends State<SnippetsDialog> {
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: pal.dim),
                                   ),
+                                  if (s.tags.isNotEmpty) ...<Widget>[
+                                    const SizedBox(height: 6),
+                                    Wrap(
+                                      spacing: 5,
+                                      runSpacing: 4,
+                                      children: <Widget>[
+                                        for (final String tag in s.tags)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: pal.panel,
+                                              borderRadius: BorderRadius.circular(5),
+                                              border: Border.all(color: pal.line),
+                                            ),
+                                            child: Text(
+                                              '#$tag',
+                                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
                                 ],
                               ),
                             );

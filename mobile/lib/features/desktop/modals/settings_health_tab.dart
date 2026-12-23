@@ -12,9 +12,9 @@ import '../desktop_api.dart';
 ///
 /// Renders ALL 5 full cards matching `crates/comandos-web-view/src/system_health.rs`:
 /// 1. Eficiencia Turno 1 & Recursos + button «Correr doctor ahora (0 tok)»
-/// 2. Rendimiento · WebKit & Runtime (processes, PSS/RAM, CPU, cache, lag.log)
+/// 2. Rendimiento · Runtime (`Cliente activo: Flutter Nativo (0 WebKit)` + live host runtime metrics)
 /// 3. Guards & Handoff v2 (thresholds, cold cache, sleep guard, spill MCP, handoffs)
-/// 4. Guarda 1-Clic MCP (protected rules + live pending & recent 1-click decisions)
+/// 4. Guarda 1-Clic MCP (protected rules + full untruncated scrollable pending approvals with Aprobar 1 vez / Rechazar)
 /// 5. Auditores Dual-IA & Timers (7d/30d KPIs, systemd timers, audit history)
 class SettingsHealthTab extends StatefulWidget {
   const SettingsHealthTab({super.key, required this.api});
@@ -29,6 +29,8 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
   Map<String, Object?>? _data;
   bool _loading = true;
   bool _runningDoctor = false;
+  final Set<String> _decidingIds = <String>{};
+  String? _statusNote;
   String? _error;
 
   @override
@@ -82,6 +84,47 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     } finally {
       if (mounted) setState(() => _runningDoctor = false);
     }
+  }
+
+  Future<void> _decideApproval(String id, {required bool approve}) async {
+    final DesktopApi? api = widget.api;
+    if (api == null || id.isEmpty || _decidingIds.contains(id)) return;
+    setState(() {
+      _decidingIds.add(id);
+      _error = null;
+      _statusNote = null;
+    });
+    try {
+      final String? err = await api.decideHubApproval(id: id, approve: approve);
+      if (!mounted) return;
+      if (err != null) {
+        setState(() {
+          _decidingIds.remove(id);
+          _error = err;
+        });
+      } else {
+        setState(() {
+          _decidingIds.remove(id);
+          _statusNote = approve ? 'Solicitud aprobada 1 vez.' : 'Solicitud rechazada.';
+        });
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _decidingIds.remove(id);
+          _error = 'No se pudo decidir solicitud: $e';
+        });
+      }
+    }
+  }
+
+  static String _fmtEpoch(int secs) {
+    if (secs <= 0) return '';
+    final DateTime dt = DateTime.fromMillisecondsSinceEpoch(secs * 1000).toLocal();
+    final String hh = dt.hour.toString().padLeft(2, '0');
+    final String mm = dt.minute.toString().padLeft(2, '0');
+    return '${dt.month.toString().padLeft(2, '0')}/${dt.day.toString().padLeft(2, '0')} $hh:$mm';
   }
 
   static Map<String, Object?> _pathMap(Map<String, Object?> root, List<String> path) {
@@ -139,6 +182,11 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     return ListView(
       key: const ValueKey<String>('settings-tab-health'),
       children: <Widget>[
+        if (_statusNote != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(_statusNote!, style: TextStyle(color: pal.done, fontSize: 12, fontWeight: FontWeight.w600)),
+          ),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
@@ -176,9 +224,14 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Row(
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              Expanded(
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 220),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -242,6 +295,10 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     final int skillsCnt = readInt(skills, 'count');
     final int skillsTok = readInt(skills, 'est_tokens');
     final double sqliteMb = readDouble(runtime, 'sqlite_mb');
+    final int staleSessions = readInt(runtime, 'stale_ai_sessions');
+    final int shellTabs = readInt(runtime, 'shell_only_tabs');
+    final int stagedReleases = readInt(runtime, 'staged_releases');
+    final String docTs = _shortTs(readString(doctor, 'timestamp'));
     final List<Object?> issues = doctor['issues'] is List ? doctor['issues']! as List<Object?> : const <Object?>[];
     final List<Map<String, Object?>> topProcs = readMapList(runtime, 'top_procs');
     final List<Object?> mcpIssues = asMap(doctor['mcps'])?['issues'] is List
@@ -252,12 +309,15 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
       pal,
       key: const ValueKey<String>('health-card-efficiency'),
       title: 'Eficiencia Turno 1 & Recursos',
-      subtitle: 'Mediana de contexto inicial (24h), peso de skills, SQLite y procesos top',
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
+      subtitle: docTs.isNotEmpty
+          ? 'Mediana de contexto inicial (24h), skills, SQLite y procesos top · último doctor: $docTs'
+          : 'Mediana de contexto inicial (24h), peso de skills, SQLite y procesos top',
+      trailing: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
           _badge(pal, issues.isEmpty ? 'OK' : '${issues.length} alertas', ok: issues.isEmpty, warn: issues.isNotEmpty),
-          const SizedBox(width: 8),
           FilledButton.icon(
             key: const ValueKey<String>('health-run-doctor-btn'),
             onPressed: _runningDoctor ? null : () => unawaited(_runDoctor()),
@@ -274,7 +334,9 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
             _kpiBox(pal, 'Claude 24h (n=$claudeN)', claudeMed > 0 ? '${_fmtK(claudeMed)} tok' : '—'),
             _kpiBox(pal, 'AGY 24h (n=$agyN)', agyMed > 0 ? '${_fmtK(agyMed)} tok' : '—'),
             _kpiBox(pal, 'Skills cargadas', '$skillsCnt · ~${_fmtK(skillsTok)} tok'),
-            _kpiBox(pal, 'SQLite & MCPs', '${sqliteMb.toStringAsFixed(0)} MB · ${mcpIssues.length} alert'),
+            _kpiBox(pal, 'SQLite & MCPs', '${sqliteMb.toStringAsFixed(1)} MB · ${mcpIssues.length} alert'),
+            if (staleSessions > 0 || shellTabs > 0 || stagedReleases > 0)
+              _kpiBox(pal, 'Runtime host', '$staleSessions stale · $shellTabs shell · $stagedReleases rel'),
           ],
         ),
         if (topProcs.isNotEmpty) ...<Widget>[
@@ -311,7 +373,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     );
   }
 
-  // Card 2: Rendimiento · WebKit & Runtime
+  // Card 2: Rendimiento · Runtime
   Widget _buildCard2Performance(DesktopPalette pal, Map<String, Object?> doctor) {
     final Map<String, Object?> perf = asMap(doctor['performance']) ?? const <String, Object?>{};
     final Map<String, Object?> sum = asMap(perf['summary']) ?? const <String, Object?>{};
@@ -319,8 +381,9 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     final List<Object?> perfIssues = perf['issues'] is List ? perf['issues']! as List<Object?> : const <Object?>[];
     final int webN = readInt(sum, 'webkit_web_count');
     final int netN = readInt(sum, 'webkit_net_count');
-    final double pssMb = readDouble(sum, 'webkit_total_pss_mb');
-    final double maxRss = readDouble(sum, 'webkit_max_rss_mb');
+    final double appRss = readDouble(sum, 'cc_app_rss_mb');
+    final double appPss = readDouble(sum, 'cc_app_pss_mb', readDouble(sum, 'webkit_total_pss_mb'));
+    final double dashRss = readDouble(sum, 'dash_rss_mb');
     final double webCpu = readDouble(sum, 'webkit_cpu');
     final double appCpu = readDouble(sum, 'cc_app_cpu');
     final double dashCpu = readDouble(sum, 'dash_cpu');
@@ -330,18 +393,27 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     return _cardShell(
       pal,
       key: const ValueKey<String>('health-card-performance'),
-      title: 'Rendimiento · WebKit & Runtime',
-      subtitle: 'Procesos activos, memoria PSS/RSS, CPU en reposo, caché WebKit y lag.log',
-      trailing: _badge(pal, perfOk ? 'OK' : '${perfIssues.length} alertas', ok: perfOk, warn: !perfOk),
+      title: 'Rendimiento · Runtime',
+      subtitle: 'Cliente activo, memoria PSS/RSS del host, CPU en reposo, caché y lag.log',
+      trailing: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          _badge(pal, 'Cliente activo: Flutter Nativo (0 WebKit)', ok: true),
+          _badge(pal, perfOk ? 'OK' : '${perfIssues.length} alertas', ok: perfOk, warn: !perfOk),
+        ],
+      ),
       children: <Widget>[
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: <Widget>[
-            _kpiBox(pal, 'Procesos WebKit', '$webN web · $netN net'),
-            _kpiBox(pal, 'RAM PSS / Max RSS', '${pssMb.toStringAsFixed(0)} MB · ${maxRss.toStringAsFixed(0)} MB'),
-            _kpiBox(pal, 'CPU Web / App / Dash', '${webCpu.toStringAsFixed(1)}% / ${appCpu.toStringAsFixed(1)}% / ${dashCpu.toStringAsFixed(1)}%'),
-            _kpiBox(pal, 'Caché & lag.log', '${cacheMb.toStringAsFixed(0)} MB · lag ${lagMb.toStringAsFixed(1)} MB'),
+            _kpiBox(pal, 'Cliente activo', 'Flutter Nativo (0 WebKit)'),
+            _kpiBox(pal, 'App PSS / RSS', '${appPss.toStringAsFixed(0)} MB · ${appRss.toStringAsFixed(0)} MB'),
+            _kpiBox(pal, 'Daemon cc-dash', '${dashRss.toStringAsFixed(0)} MB · CPU ${dashCpu.toStringAsFixed(1)}%'),
+            _kpiBox(pal, 'CPU App / Host WebKit', '${appCpu.toStringAsFixed(1)}% / ${webCpu.toStringAsFixed(1)}% ($webN web · $netN net)'),
+            _kpiBox(pal, 'Caché & lag.log', '${cacheMb.toStringAsFixed(1)} MB · lag ${lagMb.toStringAsFixed(1)} MB'),
           ],
         ),
         if (perfIssues.isNotEmpty) ...<Widget>[
@@ -415,28 +487,40 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
   // Card 4: Guarda 1-Clic MCP
   Widget _buildCard4McpGuard(DesktopPalette pal, Map<String, Object?> hub) {
     final List<Map<String, Object?>> rules = readMapList(hub, 'protectedRules');
+    final bool customPolicy = hub['hasCustomPolicy'] == true;
     final Map<String, Object?> live = asMap(hub['live']) ?? const <String, Object?>{};
     final List<Map<String, Object?>> pending = readMapList(live, 'pending');
     final List<Map<String, Object?>> history = readMapList(live, 'history');
-    final List<Map<String, Object?>> decisions = <Map<String, Object?>>[...pending, ...history];
 
     return _cardShell(
       pal,
       key: const ValueKey<String>('health-card-mcp-guard'),
       title: 'Guarda 1-Clic MCP',
-      subtitle: 'Servidores protegidos e historial de aprobaciones/rechazos 1-clic',
-      trailing: _badge(pal, '${rules.length} reglas', ok: true),
+      subtitle: 'Servidores protegidos, solicitudes pendientes con aprobación 1-clic e historial',
+      trailing: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: <Widget>[
+          if (pending.isNotEmpty)
+            _badge(pal, '${pending.length} pendientes', ok: false, warn: true),
+          if (customPolicy)
+            _badge(pal, 'Política propia', ok: true),
+          _badge(pal, '${rules.length} reglas', ok: true),
+        ],
+      ),
       children: <Widget>[
         if (rules.isNotEmpty)
-          for (final Map<String, Object?> r in rules.take(8))
+          for (final Map<String, Object?> r in rules)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2.5),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   SizedBox(
-                    width: 120,
+                    width: 150,
                     child: Text(readString(r, 'scope'), style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: pal.text)),
                   ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       readString(r, 'patterns'),
@@ -448,13 +532,91 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
             )
         else
           Text('Sin reglas protegidas configuradas.', style: TextStyle(fontSize: 11.5, color: pal.faint)),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
+        Text(
+          'Solicitudes MCP pendientes (${pending.length})',
+          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pending.isNotEmpty ? pal.waiting : pal.dim),
+        ),
+        const SizedBox(height: 6),
+        if (pending.isEmpty)
+          Text('Sin solicitudes pendientes por aprobar.', style: TextStyle(fontSize: 11.5, color: pal.faint))
+        else
+          ConstrainedBox(
+            key: const ValueKey<String>('health-mcp-pending-list'),
+            constraints: const BoxConstraints(maxHeight: 280),
+            child: ListView.separated(
+              primary: false,
+              shrinkWrap: true,
+              itemCount: pending.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 6),
+              itemBuilder: (BuildContext _, int i) {
+                final Map<String, Object?> item = pending[i];
+                final String id = readString(item, 'id');
+                final String server = readString(item, 'server');
+                final String tool = readString(item, 'tool');
+                final String preview = readString(item, 'argsPreview', readString(item, 'preview', readString(item, 'reason')));
+                final bool busy = _decidingIds.contains(id);
+                return Container(
+                  key: ValueKey<String>('health-mcp-pending-$id'),
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: pal.panel,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: pal.waiting.withValues(alpha: 0.55)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              '$server/$tool',
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text),
+                            ),
+                          ),
+                          _badge(pal, 'pending', ok: false, warn: true),
+                        ],
+                      ),
+                      if (preview.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 4),
+                        SelectableText(
+                          preview,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          FilledButton.icon(
+                            key: ValueKey<String>('health-mcp-approve-$id'),
+                            onPressed: (busy || id.isEmpty) ? null : () => unawaited(_decideApproval(id, approve: true)),
+                            icon: const Icon(Icons.check_rounded, size: 14),
+                            label: const Text('Aprobar 1 vez', style: TextStyle(fontSize: 11.5)),
+                          ),
+                          OutlinedButton.icon(
+                            key: ValueKey<String>('health-mcp-deny-$id'),
+                            onPressed: (busy || id.isEmpty) ? null : () => unawaited(_decideApproval(id, approve: false)),
+                            icon: Icon(Icons.close_rounded, size: 14, color: pal.err),
+                            label: Text('Rechazar', style: TextStyle(fontSize: 11.5, color: pal.err)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        const SizedBox(height: 10),
         Text('Decisiones 1-Clic recientes', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
         const SizedBox(height: 4),
-        if (decisions.isEmpty)
-          Text('Sin solicitudes 1-clic pendientes o recientes en esta sesión.', style: TextStyle(fontSize: 11.5, color: pal.faint))
+        if (history.isEmpty)
+          Text('Sin decisiones recientes en esta sesión.', style: TextStyle(fontSize: 11.5, color: pal.faint))
         else
-          for (final Map<String, Object?> item in decisions.take(8))
+          for (final Map<String, Object?> item in history.take(12))
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2.5),
               child: Row(
@@ -465,6 +627,13 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                       style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
                     ),
                   ),
+                  if (readInt(item, 'decidedAtSecs') > 0) ...<Widget>[
+                    Text(
+                      _fmtEpoch(readInt(item, 'decidedAtSecs')),
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   _badge(
                     pal,
                     readString(item, 'status', 'pending'),
@@ -482,6 +651,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
   Widget _buildCard5Auditors(DesktopPalette pal, Map<String, Object?> auditors) {
     final Map<String, Object?> d7 = asMap(auditors['last7d']) ?? const <String, Object?>{};
     final Map<String, Object?> d30 = asMap(auditors['last30d']) ?? const <String, Object?>{};
+    final Map<String, Object?> lastRun = asMap(auditors['lastRun']) ?? const <String, Object?>{};
     final List<Map<String, Object?>> timers = readMapList(auditors, 'timers');
     final List<Map<String, Object?>> history = readMapList(auditors, 'history');
 
@@ -490,6 +660,14 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
       key: const ValueKey<String>('health-card-auditors'),
       title: 'Auditores Dual-IA & Timers',
       subtitle: 'Timers systemd activos, tasa de salud 7d/30d, gasto en tokens y veredictos',
+      trailing: lastRun.isNotEmpty
+          ? _badge(
+              pal,
+              'Última: ${readString(lastRun, 'kind', 'doctor')} · ${readInt(lastRun, 'duration_ms')}ms',
+              ok: lastRun['ok'] == true,
+              warn: lastRun['ok'] != true,
+            )
+          : null,
       children: <Widget>[
         Wrap(
           spacing: 8,

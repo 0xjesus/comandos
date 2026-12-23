@@ -76,6 +76,8 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     if (old.session != widget.session ||
         old.row.pane != widget.row.pane ||
         old.row.agent != widget.row.agent) {
+      _loadedSummary = null;
+      _summaryKey = '';
       _maybeLoadSummary();
     }
   }
@@ -92,14 +94,27 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     final DesktopApi api = DesktopApi(raw);
     unawaited(() async {
       try {
-        final Map<String, Object?> m = await api.getPaneExtensions(
-          session: widget.session,
-          pane: widget.row.pane,
-          harness: widget.row.agent,
-          account: widget.row.account,
-          summaryOnly: true,
-        );
-        if (mounted && _summaryKey == key && m['ok'] == true) {
+        Map<String, Object?> m;
+        try {
+          m = await api.getPaneExtensions(
+            session: widget.session,
+            pane: widget.row.pane,
+            harness: widget.row.agent,
+            account: widget.row.account,
+            summaryOnly: true,
+          );
+        } catch (_) {
+          // Fallback when `&summary=1` returns 409 (e.g. agy panes).
+          final Map<String, Object?> full = await api.getPaneExtensions(
+            session: widget.session,
+            pane: widget.row.pane,
+            harness: widget.row.agent,
+            account: widget.row.account,
+            summaryOnly: false,
+          );
+          m = PaneChipPopover.deriveSummaryFromFull(full);
+        }
+        if (mounted && _summaryKey == key) {
           setState(() => _loadedSummary = m);
         }
       } catch (_) {
@@ -242,6 +257,11 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     final bool isShell = r.agent.isEmpty;
     final Color mc = motorColor(pal, r.agent);
     final GuardVisual gv = GuardVisual.of(widget.guardHealth);
+    final Color guardColor = (widget.guardHealth.sleepActive || widget.guardHealth.isDanger)
+        ? pal.err
+        : widget.guardHealth.isWarn
+            ? pal.waiting
+            : pal.done;
     final Map<String, Object?>? summary = widget.extSummary ?? _loadedSummary;
     final (String mcpTxt, String skillTxt) = acctChipText(summary);
     final String shortSkillTxt = skillTxt.replaceFirst(' skills', ' sk');
@@ -318,53 +338,56 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                     )
                   else
                     // [14x14 colored motor badge] + clickable `model ✓`
-                    InkWell(
-                      key: ValueKey<String>('pane-model-switcher-${r.pane}'),
-                      onTap: _switchingModel ? null : () => unawaited(_openModelSwitcher()),
-                      borderRadius: BorderRadius.circular(6),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Container(
-                              width: 16,
-                              height: 16,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: mc.withValues(alpha: 0.22),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(color: mc.withValues(alpha: 0.6)),
-                              ),
-                              child: Text(
-                                motorLetters(r.agent),
-                                style: TextStyle(
-                                  fontFamily: Orbita.mono,
-                                  fontSize: 8.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: mc,
-                                  height: 1,
+                    Tooltip(
+                      message: 'Cambiar modelo / esfuerzo',
+                      child: InkWell(
+                        key: ValueKey<String>('pane-model-switcher-${r.pane}'),
+                        onTap: _switchingModel ? null : () => unawaited(_openModelSwitcher()),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Container(
+                                width: 16,
+                                height: 16,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: mc.withValues(alpha: 0.22),
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: mc.withValues(alpha: 0.6)),
+                                ),
+                                child: Text(
+                                  motorLetters(r.agent),
+                                  style: TextStyle(
+                                    fontFamily: Orbita.mono,
+                                    fontSize: 8.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: mc,
+                                    height: 1,
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 6),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 220),
-                              child: Text(
-                                _switchingModel ? 'Cambiando…' : (r.model.isNotEmpty ? r.model : r.agent),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: Orbita.mono,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: pal.text,
+                              const SizedBox(width: 6),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 220),
+                                child: Text(
+                                  _switchingModel ? 'Cambiando…' : (r.model.isNotEmpty ? r.model : r.agent),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontFamily: Orbita.mono,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: pal.text,
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 5),
-                            Icon(Icons.check_rounded, size: 12.5, color: pal.done),
-                          ],
+                              const SizedBox(width: 5),
+                              Icon(Icons.check_rounded, size: 12.5, color: pal.done),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -374,65 +397,68 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
           ),
           const SizedBox(width: 8),
           // Unified 2B Chip: [🛡 145k | ✨ · 1/1 MCP · 77 sk]
-          InkWell(
-            key: ValueKey<String>('pane-2b-chip-${r.pane}'),
-            onTap: () => unawaited(showPaneChipPopover(
-              context,
-              session: widget.session,
-              row: r,
-              guardHealth: widget.guardHealth,
-              extSummary: summary,
-              onActionDone: widget.onActionDone,
-              onOpenExtensions: widget.onOpenExtensions,
-            )),
-            borderRadius: BorderRadius.circular(999),
-            child: Container(
-              height: 24,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-              decoration: BoxDecoration(
-                color: pal.bg.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: gv.color.withValues(alpha: 0.50)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  SvgPicture.string(
-                    _kHeaderShieldSvg,
-                    width: 11.5,
-                    height: 11.5,
-                    colorFilter: ColorFilter.mode(gv.color, BlendMode.srcIn),
-                    excludeFromSemantics: true,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    guardShort,
-                    style: TextStyle(
-                      fontFamily: Orbita.mono,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: gv.color,
+          Tooltip(
+            message: 'Guard · Cuenta · MCPs · Skills',
+            child: InkWell(
+              key: ValueKey<String>('pane-2b-chip-${r.pane}'),
+              onTap: () => unawaited(showPaneChipPopover(
+                context,
+                session: widget.session,
+                row: r,
+                guardHealth: widget.guardHealth,
+                extSummary: summary,
+                onActionDone: widget.onActionDone,
+                onOpenExtensions: widget.onOpenExtensions,
+              )),
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                height: 24,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                decoration: BoxDecoration(
+                  color: pal.isLight ? pal.panel2 : pal.bg.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: guardColor.withValues(alpha: 0.55)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    SvgPicture.string(
+                      _kHeaderShieldSvg,
+                      width: 11.5,
+                      height: 11.5,
+                      colorFilter: ColorFilter.mode(guardColor, BlendMode.srcIn),
+                      excludeFromSemantics: true,
                     ),
-                  ),
-                  Container(
-                    width: 1,
-                    height: 11,
-                    margin: const EdgeInsets.symmetric(horizontal: 7),
-                    color: pal.line2,
-                  ),
-                  Icon(Icons.auto_awesome_rounded, size: 10.5, color: pal.dim),
-                  const SizedBox(width: 4),
-                  Text(
-                    isShell
-                        ? (r.account.isNotEmpty ? r.account : 'Guard')
-                        : '· $mcpTxt · $shortSkillTxt',
-                    style: TextStyle(
-                      fontFamily: Orbita.mono,
-                      fontSize: 10.5,
-                      color: pal.dim,
+                    const SizedBox(width: 4),
+                    Text(
+                      guardShort,
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: guardColor,
+                      ),
                     ),
-                  ),
-                ],
+                    Container(
+                      width: 1,
+                      height: 11,
+                      margin: const EdgeInsets.symmetric(horizontal: 7),
+                      color: pal.line2,
+                    ),
+                    Icon(Icons.auto_awesome_rounded, size: 10.5, color: pal.dim),
+                    const SizedBox(width: 4),
+                    Text(
+                      isShell
+                          ? (r.account.isNotEmpty ? r.account : 'Guard')
+                          : '· $mcpTxt · $shortSkillTxt',
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10.5,
+                        color: pal.dim,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -515,6 +541,11 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
             TextField(
               autofocus: true,
               onChanged: (String v) => setState(() => _query = v.trim().toLowerCase()),
+              onSubmitted: (_) {
+                if (filtered.isNotEmpty) {
+                  Navigator.of(context).pop((model: filtered.first, effort: _effort));
+                }
+              },
               style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.text),
               decoration: const InputDecoration(hintText: 'Filtrar modelo…', isDense: true),
             ),
@@ -532,20 +563,27 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
             ),
             const SizedBox(height: 8),
             Expanded(
-              child: ListView.builder(
-                itemCount: filtered.length,
-                itemBuilder: (BuildContext _, int i) {
-                  final String m = filtered[i];
-                  final bool cur = m == widget.currentModel;
-                  return ListTile(
-                    dense: true,
-                    selected: cur,
-                    title: Text(m, style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: cur ? pal.brand : pal.text)),
-                    trailing: cur ? Icon(Icons.check_rounded, size: 15, color: pal.brand) : null,
-                    onTap: () => Navigator.of(context).pop((model: m, effort: _effort)),
-                  );
-                },
-              ),
+              child: filtered.isEmpty
+                  ? Center(
+                      child: Text(
+                        'Sin modelos que coincidan.',
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.faint),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: filtered.length,
+                      itemBuilder: (BuildContext _, int i) {
+                        final String m = filtered[i];
+                        final bool cur = m == widget.currentModel;
+                        return ListTile(
+                          dense: true,
+                          selected: cur,
+                          title: Text(m, style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: cur ? pal.brand : pal.text)),
+                          trailing: cur ? Icon(Icons.check_rounded, size: 15, color: pal.brand) : null,
+                          onTap: () => Navigator.of(context).pop((model: m, effort: _effort)),
+                        );
+                      },
+                    ),
             ),
           ],
         ),

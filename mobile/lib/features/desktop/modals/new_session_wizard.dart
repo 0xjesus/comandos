@@ -73,13 +73,15 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
   String _selectedCwd = '';
   String _home = '';
   bool _cwdExists = true;
+  int _findSeq = 0;
   List<Map<String, Object?>> _findResults = const <Map<String, Object?>>[];
   List<Map<String, Object?>> _dirEntries = const <Map<String, Object?>>[];
 
-  // Extra accounts / opencode models / profiles
+  // Extra accounts / opencode models / model tiers / profiles
   List<AccountEntry> _extraHarnessAccounts = const <AccountEntry>[];
   List<AccountEntry> _extraMotorAccounts = const <AccountEntry>[];
   List<MotorModel> _opencodeModels = const <MotorModel>[];
+  List<(RegExp, String)> _tierRules = const <(RegExp, String)>[];
   List<Map<String, Object?>> _profiles = const <Map<String, Object?>>[];
   String? _selectedProfileId;
   bool _showSaveProfile = false;
@@ -131,6 +133,17 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
         _model.selectDefaults();
         _model.normalize();
       }
+      final Map<String, Object?> tiersMap = (res[1] as Map<String, Object?>?) ?? const <String, Object?>{};
+      final List<(RegExp, String)> parsedTiers = <(RegExp, String)>[];
+      for (final Map<String, Object?> r in readMapList(tiersMap, 'rules')) {
+        final String pat = readString(r, 'match');
+        final String tier = readString(r, 'tier');
+        if (pat.isNotEmpty && tier.isNotEmpty) {
+          try {
+            parsedTiers.add((RegExp(pat, caseSensitive: false), tier));
+          } catch (_) {}
+        }
+      }
       final Object? rawProf = res[2];
       final List<Map<String, Object?>> profs = rawProf is List
           ? <Map<String, Object?>>[for (final Object? x in rawProf) if (asMap(x) != null) asMap(x)!]
@@ -140,6 +153,7 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
       _applyDirsMap(dirsMap, setDefaultCwd: _selectedCwd.isEmpty);
 
       setState(() {
+        _tierRules = parsedTiers;
         _profiles = profs;
         _loading = false;
       });
@@ -184,6 +198,7 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
   Future<void> _onFolderQueryChanged(String q) async {
     final DesktopApi? api = _api;
     if (api == null) return;
+    final int seq = ++_findSeq;
     final String t = q.trim();
     if (t.isEmpty) {
       setState(() => _findResults = const <Map<String, Object?>>[]);
@@ -192,7 +207,7 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
     if (t.startsWith('/') || t.startsWith('~')) {
       try {
         final Map<String, Object?> d = await api.fsDirs(path: t);
-        if (!mounted) return;
+        if (!mounted || seq != _findSeq) return;
         setState(() {
           _findResults = const <Map<String, Object?>>[];
           _selectedCwd = readString(d, 'path', t);
@@ -203,6 +218,7 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
     }
     try {
       final Object? raw = await api.fsFind(t);
+      if (!mounted || seq != _findSeq) return;
       final Map<String, Object?> rawMap = asMap(raw) ?? const <String, Object?>{};
       final List<Map<String, Object?>> fromResults = readMapList(rawMap, 'results');
       final List<Map<String, Object?>> fromDirs = readMapList(rawMap, 'dirs');
@@ -211,8 +227,15 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
           : (fromResults.isNotEmpty
               ? fromResults
               : (fromDirs.isNotEmpty ? fromDirs : readMapList(rawMap, 'items')));
-      if (mounted) setState(() => _findResults = found);
+      setState(() => _findResults = found);
     } catch (_) {}
+  }
+
+  String _tierForModel(String modelId) {
+    for (final (RegExp re, String tier) in _tierRules) {
+      if (re.hasMatch(modelId)) return tier;
+    }
+    return '';
   }
 
   Future<void> _browseDir(String path) async {
@@ -313,6 +336,10 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
         _model.applyProfileDraft(profileId, asMap(res['launchDraft']) ?? const <String, Object?>{});
         _status = readString(res, 'note', 'Perfil aplicado.');
       });
+      unawaited(_syncAccountsForSelection());
+      if (_model.sel.motor == 'opencode' || _model.sel.harness == 'opencode') {
+        unawaited(_loadOpencodeModels());
+      }
     } catch (e) {
       if (mounted) setState(() => _status = 'Error aplicando perfil: $e');
     }
@@ -455,13 +482,16 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
               children: <Widget>[
                 Icon(widget.isConfigureMode ? Icons.auto_awesome_rounded : Icons.add_box_outlined, size: 18, color: pal.brand),
                 const SizedBox(width: 8),
-                Text(
-                  widget.isConfigureMode
-                      ? 'Iniciar IA aquí · ${widget.configureSession} ${widget.configurePane ?? ''}'
-                      : 'Nueva sesión (Ctrl+T)',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+                Expanded(
+                  child: Text(
+                    widget.isConfigureMode
+                        ? 'Iniciar IA aquí · ${widget.configureSession} ${widget.configurePane ?? ''}'
+                        : 'Nueva sesión (Ctrl+T)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+                  ),
                 ),
-                const Spacer(),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),
                   icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
@@ -620,6 +650,9 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
                                     : (_) {
                                         setState(() => _model.applyPresetId(c.id));
                                         unawaited(_syncAccountsForSelection());
+                                        if (_model.sel.motor == 'opencode' || _model.sel.harness == 'opencode') {
+                                          unawaited(_loadOpencodeModels());
+                                        }
                                       },
                               ),
                           ],
@@ -673,10 +706,13 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
                         ),
 
                         const SizedBox(height: 14),
-                        Row(
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: <Widget>[
                             _sectionTitle(pal, 'Modelo'),
-                            const Spacer(),
                             SizedBox(
                               width: 220,
                               child: TextField(
@@ -698,12 +734,18 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
                           runSpacing: 6,
                           children: <Widget>[
                             for (final MotorModel m in models.take(24))
-                              ChoiceChip(
-                                key: ValueKey<String>('wizard-model-${m.id}'),
-                                label: Text(m.name ?? m.id, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
-                                selected: _model.sel.model == m.id,
-                                onSelected: (_) => setState(() => _model.pickModel(m.id)),
-                              ),
+                              Builder(builder: (BuildContext _) {
+                                final String tier = _tierForModel(m.id);
+                                return ChoiceChip(
+                                  key: ValueKey<String>('wizard-model-${m.id}'),
+                                  label: Text(
+                                    tier.isNotEmpty ? '${m.name ?? m.id} · $tier' : (m.name ?? m.id),
+                                    style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11),
+                                  ),
+                                  selected: _model.sel.model == m.id,
+                                  onSelected: (_) => setState(() => _model.pickModel(m.id)),
+                                );
+                              }),
                           ],
                         ),
 

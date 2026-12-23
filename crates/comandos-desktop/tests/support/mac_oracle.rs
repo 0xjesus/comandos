@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-#[path = "../../../comandos-app/src/proc.rs"]
+#[path = "proc_fixture.rs"]
 mod proc;
 use serde_json::Value;
 pub fn original(mut input: Value) -> Value {

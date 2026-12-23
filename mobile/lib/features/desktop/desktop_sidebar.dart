@@ -215,6 +215,7 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
       required Key key,
       required String label,
       required VoidCallback? onTap,
+      String? tooltip,
       bool primary = false,
       bool active = false,
     }) {
@@ -229,7 +230,7 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
               ? pal.brand.withValues(alpha: 0.55)
               : pal.line;
       final Color ink = (primary || active) ? pal.brand : pal.dim;
-      return InkWell(
+      final Widget btn = InkWell(
         key: key,
         onTap: onTap,
         borderRadius: BorderRadius.circular(7),
@@ -253,6 +254,7 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
           ),
         ),
       );
+      return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
     }
 
     return Container(
@@ -273,6 +275,7 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
                   pill(
                     key: const ValueKey<String>('desktop-sidebar-new'),
                     label: '+ Nueva',
+                    tooltip: 'Nueva sesión (Ctrl+T)',
                     onTap: widget.onNewSession,
                     primary: true,
                   ),
@@ -280,12 +283,14 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
                   pill(
                     key: const ValueKey<String>('desktop-top-remote'),
                     label: 'Remoto',
+                    tooltip: 'Acceso remoto y QR móvil',
                     onTap: widget.onOpenRemote,
                   ),
                   const SizedBox(width: 4),
                   pill(
                     key: const ValueKey<String>('desktop-top-news'),
                     label: 'Resúmenes',
+                    tooltip: 'Lector de Resúmenes diarios',
                     onTap: widget.onToggleNews,
                     active: widget.newsOpen,
                   ),
@@ -786,31 +791,38 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                         Row(
                           children: <Widget>[
                             Expanded(
-                              child: Text.rich(
-                                TextSpan(
-                                  children: <InlineSpan>[
-                                    TextSpan(
-                                      text: e.label,
+                              child: Row(
+                                children: <Widget>[
+                                  Flexible(
+                                    child: Text(
+                                      e.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
+                                        fontFamily: Orbita.sans,
+                                        fontSize: 12.5,
+                                        height: 1.35,
                                         fontWeight: (unread || ask || widget.active) ? FontWeight.w600 : FontWeight.w500,
                                         color: strong ? pal.text : pal.text.withValues(alpha: 0.78),
                                       ),
                                     ),
-                                    if (ask) ...<InlineSpan>[
-                                      const TextSpan(text: ' '),
-                                      TextSpan(
-                                        text: feedVerb(e),
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                          color: pal.brand,
-                                        ),
+                                  ),
+                                  if (ask) ...<Widget>[
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      feedVerb(e),
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontFamily: Orbita.sans,
+                                        fontSize: 11.5,
+                                        height: 1.35,
+                                        fontWeight: FontWeight.w600,
+                                        color: pal.brand,
                                       ),
-                                    ],
+                                    ),
                                   ],
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, height: 1.35),
+                                ],
                               ),
                             ),
                             if (e.guardHealth.isWarn || e.guardHealth.isDanger || e.guardHealth.sleepActive) ...<Widget>[
@@ -822,7 +834,7 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                                   width: 12,
                                   height: 12,
                                   colorFilter: ColorFilter.mode(
-                                    GuardVisual.of(e.guardHealth).color,
+                                    (e.guardHealth.isDanger || e.guardHealth.sleepActive) ? pal.err : pal.waiting,
                                     BlendMode.srcIn,
                                   ),
                                   excludeFromSemantics: true,
@@ -994,7 +1006,15 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
 
   Future<void> _load({bool fresh = false}) async {
     final ComandosApi? rawApi = sl.maybe<Connection>()?.api;
-    if (rawApi == null) return;
+    if (rawApi == null) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Sin conexión con el servidor';
+        });
+      }
+      return;
+    }
     final DesktopApi api = DesktopApi(rawApi);
     if (fresh && mounted) setState(() => _loading = true);
 
@@ -1262,9 +1282,13 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    'tokens medidos',
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: pal.dim),
+                  Expanded(
+                    child: Text(
+                      'tokens medidos',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: pal.dim),
+                    ),
                   ),
                 ],
               ),
@@ -1373,6 +1397,8 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
                       children: <Widget>[
                         Text(
                           opt.alias,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: Orbita.mono,
                             fontSize: 12,
@@ -1784,13 +1810,14 @@ class _TwentySegmentMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final int lit = limit.segments.clamp(0, 20);
+    final bool isLight = DesktopPalette.of(context).isLight;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Row(
           children: <Widget>[
             SizedBox(
-              width: 66,
+              width: 62,
               child: Text(
                 limit.name,
                 maxLines: 1,
@@ -1809,7 +1836,7 @@ class _TwentySegmentMeter extends StatelessWidget {
                         child: Container(
                           margin: EdgeInsets.only(right: i == 19 ? 0 : 1.5),
                           decoration: BoxDecoration(
-                            color: i < lit ? color : trackColor.withValues(alpha: 0.65),
+                            color: i < lit ? color : trackColor.withValues(alpha: isLight ? 0.85 : 0.65),
                             borderRadius: BorderRadius.circular(1.5),
                           ),
                         ),
@@ -1820,27 +1847,33 @@ class _TwentySegmentMeter extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             SizedBox(
-              width: 32,
+              width: 36,
               child: Text(
                 '${limit.used}%',
+                maxLines: 1,
+                softWrap: false,
                 textAlign: TextAlign.right,
                 style: TextStyle(
                   fontFamily: Orbita.mono,
                   fontSize: 10.5,
                   fontWeight: FontWeight.w700,
+                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
                   color: textColor,
                 ),
               ),
             ),
           ],
         ),
-        Padding(
-          padding: const EdgeInsets.only(left: 72, top: 2),
-          child: Text(
-            limit.resetLine,
-            style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: faintColor),
+        if (limit.resetLine.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 68, top: 2),
+            child: Text(
+              limit.resetLine,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: faintColor),
+            ),
           ),
-        ),
       ],
     );
   }
@@ -1891,7 +1924,15 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
 
   Future<void> _load() async {
     final ComandosApi? rawApi = sl.maybe<Connection>()?.api;
-    if (rawApi == null) return;
+    if (rawApi == null) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Sin conexión con el servidor';
+        });
+      }
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -1944,9 +1985,6 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    final Set<String> liveSessions = <String>{
-      for (final SessionSummary s in widget.feed.feed?.sessions ?? const <SessionSummary>[]) s.session,
-    };
     final List<SshHostEntry> filtered = _query.isEmpty
         ? _hosts
         : _hosts
@@ -1975,8 +2013,16 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
                       hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
                       prefixIcon: Icon(Icons.search_rounded, size: 15, color: pal.faint),
                       prefixIconConstraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: Icon(Icons.close_rounded, size: 13, color: pal.dim),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                              onPressed: _search.clear,
+                            ),
                       filled: true,
-                      fillColor: pal.bg,
+                      fillColor: pal.panel,
                       isDense: true,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                       border: OutlineInputBorder(
@@ -1986,6 +2032,10 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
                       enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(8),
                         borderSide: BorderSide(color: pal.line),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: pal.brand),
                       ),
                     ),
                   ),
@@ -2041,96 +2091,109 @@ class _ServidoresPaneState extends State<_ServidoresPane> {
                             style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.faint),
                           ),
                         )
-                      : ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(8, 2, 8, 10),
-                          itemCount: filtered.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 6),
-                          itemBuilder: (BuildContext context, int i) {
-                            final SshHostEntry h = filtered[i];
-                            final bool live = h.live ||
-                                liveSessions.contains('ssh-${h.host}') ||
-                                liveSessions.contains(h.host);
-                            final bool busy = _connectingHost == h.host;
-                            return Container(
-                              key: ValueKey<String>('desktop-ssh-${h.host}'),
-                              decoration: BoxDecoration(
-                                color: pal.panel2,
-                                borderRadius: BorderRadius.circular(9),
-                                border: Border.all(
-                                  color: live ? pal.done.withValues(alpha: 0.5) : pal.line,
-                                ),
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: InkWell(
-                                      onTap: busy ? null : () => unawaited(_connect(h)),
-                                      borderRadius: BorderRadius.circular(9),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                        child: Row(
-                                          children: <Widget>[
-                                            Container(
-                                              width: 7,
-                                              height: 7,
-                                              decoration: BoxDecoration(
-                                                color: live ? pal.done : pal.faint,
-                                                shape: BoxShape.circle,
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
+                      : ListenableBuilder(
+                          listenable: widget.feed,
+                          builder: (BuildContext context, Widget? _) {
+                            final Set<String> liveSessions = <String>{
+                              for (final SessionSummary s in widget.feed.feed?.sessions ?? const <SessionSummary>[])
+                                s.session,
+                            };
+                            return ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(8, 2, 8, 10),
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, _) => const SizedBox(height: 6),
+                              itemBuilder: (BuildContext context, int i) {
+                                final SshHostEntry h = filtered[i];
+                                final bool live = h.live ||
+                                    liveSessions.contains('ssh-${h.host}') ||
+                                    liveSessions.contains(h.host);
+                                final bool busy = _connectingHost == h.host;
+                                return Container(
+                                  key: ValueKey<String>('desktop-ssh-${h.host}'),
+                                  decoration: BoxDecoration(
+                                    color: pal.panel2,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: live ? pal.done.withValues(alpha: 0.5) : pal.line,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: <Widget>[
+                                      Expanded(
+                                        child: Tooltip(
+                                          message: 'Conectar a ${h.host} (${h.detail})',
+                                          child: InkWell(
+                                            onTap: busy ? null : () => unawaited(_connect(h)),
+                                            borderRadius: BorderRadius.circular(9),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              child: Row(
                                                 children: <Widget>[
-                                                  Text(
-                                                    h.host,
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontFamily: Orbita.mono,
-                                                      fontSize: 12,
-                                                      fontWeight: FontWeight.w700,
-                                                      color: pal.text,
+                                                  Container(
+                                                    width: 7,
+                                                    height: 7,
+                                                    decoration: BoxDecoration(
+                                                      color: live ? pal.done : pal.faint,
+                                                      shape: BoxShape.circle,
                                                     ),
                                                   ),
-                                                  Text(
-                                                    h.detail,
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontFamily: Orbita.mono,
-                                                      fontSize: 10,
-                                                      color: pal.faint,
+                                                  const SizedBox(width: 8),
+                                                  Expanded(
+                                                    child: Column(
+                                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                                      children: <Widget>[
+                                                        Text(
+                                                          h.host,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: TextStyle(
+                                                            fontFamily: Orbita.mono,
+                                                            fontSize: 12,
+                                                            fontWeight: FontWeight.w700,
+                                                            color: pal.text,
+                                                          ),
+                                                        ),
+                                                        Text(
+                                                          h.detail,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: TextStyle(
+                                                            fontFamily: Orbita.mono,
+                                                            fontSize: 10,
+                                                            color: pal.faint,
+                                                          ),
+                                                        ),
+                                                      ],
                                                     ),
                                                   ),
+                                                  if (busy)
+                                                    Text(
+                                                      '…',
+                                                      style: TextStyle(
+                                                          fontFamily: Orbita.mono, fontSize: 11, color: pal.brand),
+                                                    ),
                                                 ],
                                               ),
                                             ),
-                                            if (busy)
-                                              Text(
-                                                '…',
-                                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.brand),
-                                              ),
-                                          ],
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  ),
-                                  Tooltip(
-                                    message: 'Abrir nueva pestaña SSH en ${h.host}',
-                                    child: InkWell(
-                                      key: ValueKey<String>('desktop-ssh-newtab-${h.host}'),
-                                      onTap: busy ? null : () => unawaited(_connect(h, newTab: true)),
-                                      borderRadius: BorderRadius.circular(7),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 10),
-                                        child: Icon(Icons.add_rounded, size: 15, color: pal.dim),
+                                      Tooltip(
+                                        message: 'Abrir nueva pestaña SSH en ${h.host}',
+                                        child: InkWell(
+                                          key: ValueKey<String>('desktop-ssh-newtab-${h.host}'),
+                                          onTap: busy ? null : () => unawaited(_connect(h, newTab: true)),
+                                          borderRadius: BorderRadius.circular(7),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 10),
+                                            child: Icon(Icons.add_rounded, size: 15, color: pal.dim),
+                                          ),
+                                        ),
                                       ),
-                                    ),
+                                    ],
                                   ),
-                                ],
-                              ),
+                                );
+                              },
                             );
                           },
                         ),

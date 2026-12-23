@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -117,12 +118,32 @@ class _HoverPeekTriggerState extends State<HoverPeekTrigger> {
 
     final Offset pos = box.localToGlobal(Offset.zero);
     final Size screen = MediaQuery.sizeOf(context);
-    const double cardW = 320;
+    final double cardW = math.min(320.0, (screen.width - 24).clamp(180.0, 320.0));
+    final double maxCardH = (screen.height - 24).clamp(160.0, screen.height);
+
+    // Estimate card height accurately (including up to 9 AskOptions) so it never
+    // overflows off the bottom of the window.
+    final int optCount = widget.entry.state == SessionState.ask
+        ? (widget.entry.ask?.options
+                .where((AskOption o) => o.kind == AskKind.option && o.key.isNotEmpty)
+                .length ??
+            0)
+            .clamp(0, 9)
+        : 0;
+    final bool hasPrompt = feedPrompt(widget.entry).isNotEmpty;
+    final bool hasQuote = feedQuote(widget.entry).isNotEmpty;
+    final double estH = (86.0 +
+            (hasPrompt ? 42.0 : 0.0) +
+            (hasQuote ? 88.0 : 0.0) +
+            (optCount > 0 ? 16.0 + optCount * 40.0 : 0.0))
+        .clamp(120.0, maxCardH);
+
     double left = pos.dx + box.size.width + 8;
     if (left + cardW > screen.width - 12) {
-      left = (pos.dx - cardW - 8).clamp(12.0, screen.width - cardW - 12);
+      left = (pos.dx - cardW - 8).clamp(12.0, math.max(12.0, screen.width - cardW - 12));
     }
-    final double top = pos.dy.clamp(48.0, (screen.height - 260).clamp(48.0, screen.height));
+    final double maxTop = math.max(12.0, screen.height - estH - 12);
+    final double top = pos.dy.clamp(12.0, maxTop);
 
     // Mark seen when peeking an unread idle session (like the web B4 card).
     if (widget.entry.unread && !widget.entry.state.waitsForHuman) {
@@ -135,19 +156,24 @@ class _HoverPeekTriggerState extends State<HoverPeekTrigger> {
         left: left,
         top: top,
         width: cardW,
-        child: MouseRegion(
-          onEnter: (_) => _onCardEnter(),
-          onExit: (_) => _onCardExit(),
-          child: Material(
-            color: Colors.transparent,
-            child: HoverPeekCard(
-              entry: widget.entry,
-              now: widget.now,
-              onOpen: () {
-                _removeOverlay();
-                widget.onOpen();
-              },
-              onAnswered: _removeOverlay,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxCardH),
+          child: MouseRegion(
+            onEnter: (_) => _onCardEnter(),
+            onExit: (_) => _onCardExit(),
+            child: Material(
+              color: Colors.transparent,
+              child: SingleChildScrollView(
+                child: HoverPeekCard(
+                  entry: widget.entry,
+                  now: widget.now,
+                  onOpen: () {
+                    _removeOverlay();
+                    widget.onOpen();
+                  },
+                  onAnswered: _removeOverlay,
+                ),
+              ),
             ),
           ),
         ),
@@ -264,8 +290,8 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
               ? null
               : <BoxShadow>[
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.48),
-                    blurRadius: 28,
+                    color: Colors.black.withValues(alpha: pal.isLight ? 0.16 : 0.48),
+                    blurRadius: pal.isLight ? 20 : 28,
                     offset: const Offset(0, 10),
                   ),
                 ],
@@ -311,16 +337,20 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
                       const SizedBox(height: 2),
                       Row(
                         children: <Widget>[
-                          Text(
-                            feedVerb(e),
-                            style: TextStyle(
-                              fontFamily: Orbita.sans,
-                              fontSize: 11.5,
-                              fontWeight: ask ? FontWeight.w700 : FontWeight.w500,
-                              color: ask ? pal.brand : pal.dim,
+                          Flexible(
+                            child: Text(
+                              feedVerb(e),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: Orbita.sans,
+                                fontSize: 11.5,
+                                fontWeight: ask ? FontWeight.w700 : FontWeight.w500,
+                                color: ask ? pal.brand : pal.dim,
+                              ),
                             ),
                           ),
-                          const Spacer(),
+                          const SizedBox(width: 8),
                           if (mark == FeedMark.working)
                             WorkClock(
                               color: resolveProjectColor(e.session, pal),

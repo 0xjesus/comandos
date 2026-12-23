@@ -40,6 +40,8 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
   bool _loading = true;
   bool _busy = false;
   String? _status;
+  String? _copiedLabel;
+  Timer? _copiedTimer;
 
   DesktopApi? get _api {
     final ComandosApi? raw = sl.maybe<Connection>()?.api;
@@ -50,6 +52,12 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
   void initState() {
     super.initState();
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -126,9 +134,16 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
     }
   }
 
-  Future<void> _copy(String label, String url) async {
-    await Clipboard.setData(ClipboardData(text: url));
-    if (mounted) setState(() => _status = '$label copiada al portapapeles.');
+  void _copy(String label, String url) {
+    unawaited(Clipboard.setData(ClipboardData(text: url)).catchError((Object _) {}));
+    _copiedTimer?.cancel();
+    setState(() {
+      _copiedLabel = label;
+      _status = 'Copiado: $label';
+    });
+    _copiedTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copiedLabel = null);
+    });
   }
 
   @override
@@ -138,6 +153,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
     final bool remoteOn = st['remoteOn'] == true;
     final bool webtermOn = st['webtermOn'] == true;
     final bool webtermDegraded = st['webtermDegraded'] == true;
+    final String host = readString(st, 'host');
     final Map<String, Object?> urls = asMap(st['urls']) ?? const <String, Object?>{};
     final String dashUrl = readString(urls, 'dashboard');
     final String termUrl = readString(urls, 'terminal');
@@ -159,9 +175,13 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
               children: <Widget>[
                 Icon(Icons.qr_code_2_rounded, size: 18, color: pal.brand),
                 const SizedBox(width: 8),
-                Text(
-                  'Acceso Remoto & QR',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+                Flexible(
+                  child: Text(
+                    'Acceso Remoto & QR',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Container(
@@ -202,9 +222,20 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
                     padding: const EdgeInsets.all(16),
                     children: <Widget>[
                       if (_status != null)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: pal.brand.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(color: pal.brand.withValues(alpha: 0.45)),
+                          ),
+                          child: Text(_status!, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: pal.text)),
+                        ),
+                      if (host.isNotEmpty)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Text(_status!, style: TextStyle(fontSize: 12, color: pal.brand)),
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text('Host Tailscale: $host', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
                         ),
                       SwitchListTile(
                         key: const ValueKey<String>('remote-toggle-switch'),
@@ -243,6 +274,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
                               width: 196,
                               height: 196,
                               fit: BoxFit.contain,
+                              filterQuality: FilterQuality.none,
                               errorBuilder: (_, _, _) => const SizedBox(
                                 width: 196,
                                 height: 196,
@@ -280,13 +312,14 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
   }
 
   Widget _urlRow(DesktopPalette pal, String label, String url) {
+    final bool copied = _copiedLabel == label;
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
         color: pal.panel2,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: pal.line),
+        border: Border.all(color: copied ? pal.done : pal.line),
       ),
       child: Row(
         children: <Widget>[
@@ -301,9 +334,13 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
             ),
           ),
           IconButton(
-            tooltip: 'Copiar $label',
-            onPressed: () => unawaited(_copy(label, url)),
-            icon: Icon(Icons.copy_rounded, size: 15, color: pal.brand),
+            tooltip: copied ? 'Copiado' : 'Copiar $label',
+            onPressed: () => _copy(label, url),
+            icon: Icon(
+              copied ? Icons.check_rounded : Icons.copy_rounded,
+              size: 15,
+              color: copied ? pal.done : pal.brand,
+            ),
           ),
         ],
       ),

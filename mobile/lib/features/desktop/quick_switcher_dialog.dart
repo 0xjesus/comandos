@@ -57,6 +57,7 @@ class QuickSwitcherDialog extends StatefulWidget {
 class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
   final TextEditingController _ctrl = TextEditingController();
   final FocusNode _focus = FocusNode();
+  final ScrollController _scroll = ScrollController();
   String _query = '';
   int _selected = 0;
 
@@ -64,7 +65,22 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
   void dispose() {
     _ctrl.dispose();
     _focus.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _ensureVisible(int index) {
+    if (!_scroll.hasClients) return;
+    const double rowH = 54.0;
+    final double targetTop = index * rowH;
+    final double targetBottom = targetTop + rowH;
+    final double viewTop = _scroll.offset;
+    final double viewBottom = viewTop + _scroll.position.viewportDimension;
+    if (targetTop < viewTop) {
+      _scroll.jumpTo(targetTop.clamp(0.0, _scroll.position.maxScrollExtent));
+    } else if (targetBottom > viewBottom) {
+      _scroll.jumpTo((targetBottom - _scroll.position.viewportDimension).clamp(0.0, _scroll.position.maxScrollExtent));
+    }
   }
 
   /// Fuzzy subsequence + substring score (higher is better, -1 = no match).
@@ -99,11 +115,19 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final bool ctrl = HardwareKeyboard.instance.isControlPressed;
     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-      if (items.isNotEmpty) setState(() => _selected = (_selected + 1) % items.length);
+      if (items.isNotEmpty) {
+        final int next = (_selected + 1) % items.length;
+        setState(() => _selected = next);
+        _ensureVisible(next);
+      }
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-      if (items.isNotEmpty) setState(() => _selected = (_selected - 1 + items.length) % items.length);
+      if (items.isNotEmpty) {
+        final int next = (_selected - 1 + items.length) % items.length;
+        setState(() => _selected = next);
+        _ensureVisible(next);
+      }
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.enter) {
@@ -139,7 +163,12 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
           border: Border.all(color: pal.line2),
           boxShadow: pal.isContrast
               ? null
-              : <BoxShadow>[BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 32)],
+              : <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: pal.isLight ? 0.18 : 0.5),
+                    blurRadius: pal.isLight ? 24 : 32,
+                  ),
+                ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -155,6 +184,9 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                   _query = v.trim().toLowerCase();
                   _selected = 0;
                 }),
+                onSubmitted: (_) {
+                  if (items.isNotEmpty) widget.onSelect(items[idx]);
+                },
                 style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, color: pal.text),
                 decoration: InputDecoration(
                   hintText: 'Ir a sesión… (↑/↓ Enter abrir · Ctrl+W cerrar)',
@@ -173,6 +205,7 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                       ),
                     )
                   : ListView.builder(
+                      controller: _scroll,
                       padding: const EdgeInsets.all(8),
                       itemCount: items.length,
                       itemBuilder: (BuildContext _, int i) {

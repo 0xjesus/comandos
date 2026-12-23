@@ -291,8 +291,13 @@ class _MeBubble extends StatelessWidget {
                 Wrap(
                   spacing: 6,
                   children: <Widget>[
-                    CopyAct(text: () => plainOf(message), label: 'Copiar'),
-                    CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                    if (desktop) ...<Widget>[
+                      _DesktopActPill(text: () => plainOf(message), label: 'Copiar'),
+                      _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado'),
+                    ] else ...<Widget>[
+                      CopyAct(text: () => plainOf(message), label: 'Copiar'),
+                      CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                    ],
                   ],
                 ),
               ],
@@ -303,17 +308,17 @@ class _MeBubble extends StatelessWidget {
         if (style == ChatMarkdownStyle.denso) {
           return Container(
             padding: const EdgeInsets.symmetric(vertical: 4),
-            decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Orbita.line))),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: line))),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const SizedBox(
+                SizedBox(
                   width: 50,
                   child: Padding(
-                    padding: EdgeInsets.only(top: 2),
+                    padding: const EdgeInsets.only(top: 2),
                     child: Text(
                       'TÚ',
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: Orbita.dim),
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: dim),
                     ),
                   ),
                 ),
@@ -327,8 +332,13 @@ class _MeBubble extends StatelessWidget {
                       Wrap(
                         spacing: 6,
                         children: <Widget>[
-                          CopyAct(text: () => plainOf(message), label: 'Copiar'),
-                          CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                          if (desktop) ...<Widget>[
+                            _DesktopActPill(text: () => plainOf(message), label: 'Copiar'),
+                            _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado'),
+                          ] else ...<Widget>[
+                            CopyAct(text: () => plainOf(message), label: 'Copiar'),
+                            CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                          ],
                         ],
                       ),
                     ],
@@ -349,9 +359,9 @@ class _MeBubble extends StatelessWidget {
               child: IntrinsicWidth(
                 child: Container(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-                  decoration: const BoxDecoration(
-                    color: Orbita.brand,
-                    borderRadius: BorderRadius.only(
+                  decoration: BoxDecoration(
+                    color: brand,
+                    borderRadius: const BorderRadius.only(
                       topLeft: Radius.circular(18),
                       topRight: Radius.circular(18),
                       bottomLeft: Radius.circular(18),
@@ -603,8 +613,12 @@ class _AiCard extends StatelessWidget {
             border: Border.all(color: border),
             borderRadius: radius,
             boxShadow: style == ChatMarkdownStyle.tarjetas
-                ? const <BoxShadow>[
-                    BoxShadow(color: Color(0x33000000), blurRadius: 14, offset: Offset(0, 6)),
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: dpal?.isLight == true ? 0.10 : 0.20),
+                      blurRadius: 14,
+                      offset: const Offset(0, 6),
+                    ),
                   ]
                 : null,
           ),
@@ -758,10 +772,12 @@ class _EditBodyState extends State<_EditBody> {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final Color brand = pal?.brand ?? Orbita.brand;
     return Container(
       padding: const EdgeInsets.all(5),
       decoration: BoxDecoration(
-        border: Border.all(color: Orbita.brand.withValues(alpha: .7), width: 2),
+        border: Border.all(color: brand.withValues(alpha: .7), width: 2),
         borderRadius: BorderRadius.circular(4),
       ),
       child: TextField(
@@ -769,7 +785,7 @@ class _EditBodyState extends State<_EditBody> {
         autofocus: true,
         maxLines: null,
         keyboardType: TextInputType.multiline,
-        cursorColor: Orbita.brand,
+        cursorColor: brand,
         style: widget.textStyle,
         decoration: const InputDecoration(
           isCollapsed: true,
@@ -1013,12 +1029,16 @@ class ChatSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final Color panel = pal?.panel ?? Orbita.panel;
+    final Color line = pal?.line ?? Orbita.line;
+    final Color brand = pal?.brand ?? Orbita.brand;
     Widget bar(double factor, double height, Alignment align, double delay) {
       final Widget box = Container(
         height: height,
         decoration: BoxDecoration(
-          color: Orbita.panel,
-          border: Border.all(color: Orbita.line),
+          color: panel,
+          border: Border.all(color: line),
           borderRadius: BorderRadius.circular(18),
         ),
       );
@@ -1064,9 +1084,9 @@ class ChatSkeleton extends StatelessWidget {
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
                                 colors: <Color>[
-                                  Orbita.brand.withValues(alpha: 0),
-                                  Orbita.brand,
-                                  Orbita.brand.withValues(alpha: 0),
+                                  brand.withValues(alpha: 0),
+                                  brand,
+                                  brand.withValues(alpha: 0),
                                 ],
                               ),
                             ),

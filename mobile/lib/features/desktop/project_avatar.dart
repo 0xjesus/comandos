@@ -49,7 +49,7 @@ class ProjectAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (lookOverride != null || ProjectIcons.current == null) {
+    if (lookOverride != null) {
       return _buildAvatar(context, lookOverride, imageOverride);
     }
     return ProjectIconsBuilder(

@@ -150,6 +150,86 @@ class DesktopAudio {
     return null;
   }
 
+  /// Checks if the system clipboard currently holds an image (`image/png` or
+  /// `image/jpeg` via `wl-paste` on Wayland or `xclip` on X11), saves it to a
+  /// temporary file, and returns its absolute path — or `null` if the clipboard
+  /// does not hold an image (so normal text paste proceeds).
+  static Future<String?> pasteClipboardImage() async {
+    if (!Platform.isLinux) return null;
+    final bool isWayland = (Platform.environment['WAYLAND_DISPLAY'] ?? '').isNotEmpty;
+    final List<String> mimes = const <String>['image/png', 'image/jpeg', 'image/webp'];
+
+    Future<String?> tryWayland() async {
+      try {
+        final ProcessResult list = await Process.run('wl-paste', const <String>['--list-types'])
+            .timeout(const Duration(milliseconds: 800));
+        if (list.exitCode != 0) return null;
+        final String types = (list.stdout as String?) ?? '';
+        String? mime;
+        for (final String m in mimes) {
+          if (types.contains(m)) {
+            mime = m;
+            break;
+          }
+        }
+        if (mime == null) return null;
+        final ProcessResult raw = await Process.run(
+          'wl-paste',
+          <String>['--no-newline', '--type', mime],
+          stdoutEncoding: null,
+        ).timeout(const Duration(seconds: 2));
+        if (raw.exitCode != 0 || raw.stdout is! List<int>) return null;
+        final List<int> bytes = raw.stdout as List<int>;
+        if (bytes.length < 16) return null;
+        final String ext = mime == 'image/jpeg' ? 'jpg' : (mime == 'image/webp' ? 'webp' : 'png');
+        final File out = File('${Directory.systemTemp.path}/comandos-clip-${DateTime.now().millisecondsSinceEpoch}.$ext');
+        await out.writeAsBytes(bytes, flush: true);
+        return out.path;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    Future<String?> tryX11() async {
+      try {
+        final ProcessResult list = await Process.run(
+          'xclip',
+          const <String>['-selection', 'clipboard', '-t', 'TARGETS', '-o'],
+        ).timeout(const Duration(milliseconds: 800));
+        if (list.exitCode != 0) return null;
+        final String types = (list.stdout as String?) ?? '';
+        String? mime;
+        for (final String m in mimes) {
+          if (types.contains(m)) {
+            mime = m;
+            break;
+          }
+        }
+        if (mime == null) return null;
+        final ProcessResult raw = await Process.run(
+          'xclip',
+          <String>['-selection', 'clipboard', '-t', mime, '-o'],
+          stdoutEncoding: null,
+        ).timeout(const Duration(seconds: 2));
+        if (raw.exitCode != 0 || raw.stdout is! List<int>) return null;
+        final List<int> bytes = raw.stdout as List<int>;
+        if (bytes.length < 16) return null;
+        final String ext = mime == 'image/jpeg' ? 'jpg' : (mime == 'image/webp' ? 'webp' : 'png');
+        final File out = File('${Directory.systemTemp.path}/comandos-clip-${DateTime.now().millisecondsSinceEpoch}.$ext');
+        await out.writeAsBytes(bytes, flush: true);
+        return out.path;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    if (isWayland) {
+      final String? w = await tryWayland();
+      if (w != null) return w;
+    }
+    return tryX11();
+  }
+
   /// Opens a URL or local file/directory in the desktop's default handler (`xdg-open`).
   static Future<bool> openExternal(String target) async {
     try {

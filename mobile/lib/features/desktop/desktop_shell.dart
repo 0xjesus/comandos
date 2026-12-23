@@ -396,7 +396,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       context,
       sessions: _feed.feed?.sessions ?? const <SessionSummary>[],
       activeSession: _shell.active,
-    ));
+    ).whenComplete(() {
+      if (!mounted) return;
+      _icons?.poke();
+      _feed.poke();
+      _tabs.poke();
+      unawaited(_syncServerPrefs());
+    }));
   }
 
   void _toggleNews() {
@@ -501,6 +507,10 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     if (api == null || session.isEmpty || pane.isEmpty) return;
     try {
       await api.closeSplitPane(session: session, pane: pane);
+      if (savedPanes[session] == pane) {
+        savedPanes.remove(session);
+        panePicks.value++;
+      }
       _feed.poke();
       _tabs.poke();
     } catch (e) {
@@ -512,16 +522,38 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final DesktopApi? api = _api;
     final String? s = _shell.active;
     if (api == null || s == null || s.isEmpty) return;
+    final DesktopPalette pal = DesktopPalette.of(context);
     final String curLabel = _tabs.find(s)?.label ?? _feed.entry(s)?.label ?? s;
     final TextEditingController ctrl = TextEditingController(text: curLabel);
     final String? next = await showDialog<String>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('Renombrar pestaña'),
-        content: TextField(controller: ctrl, autofocus: true),
+        backgroundColor: pal.panel2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: pal.line2),
+        ),
+        title: Text(
+          'Renombrar pestaña',
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          onSubmitted: (String v) => Navigator.of(ctx).pop(v.trim()),
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, color: pal.text),
+          decoration: const InputDecoration(hintText: 'Nombre de la pestaña'),
+        ),
         actions: <Widget>[
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancelar')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()), child: const Text('Guardar')),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancelar', style: TextStyle(color: pal.dim)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            style: FilledButton.styleFrom(backgroundColor: pal.brand, foregroundColor: pal.onBrand),
+            child: const Text('Guardar'),
+          ),
         ],
       ),
     );
@@ -635,8 +667,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       const SingleActivator(LogicalKeyboardKey.keyM, control: true, shift: true): () =>
           setState(() => _focusShelfOpen = !_focusShelfOpen),
       const SingleActivator(LogicalKeyboardKey.equal, control: true): () => _adjustTerminalZoom(1.0),
+      const SingleActivator(LogicalKeyboardKey.equal, control: true, shift: true): () => _adjustTerminalZoom(1.0),
+      const SingleActivator(LogicalKeyboardKey.add, control: true): () => _adjustTerminalZoom(1.0),
+      const SingleActivator(LogicalKeyboardKey.numpadAdd, control: true): () => _adjustTerminalZoom(1.0),
       const SingleActivator(LogicalKeyboardKey.minus, control: true): () => _adjustTerminalZoom(-1.0),
+      const SingleActivator(LogicalKeyboardKey.numpadSubtract, control: true): () => _adjustTerminalZoom(-1.0),
       const SingleActivator(LogicalKeyboardKey.digit0, control: true): () => _adjustTerminalZoom(0.0),
+      const SingleActivator(LogicalKeyboardKey.numpad0, control: true): () => _adjustTerminalZoom(0.0),
       const SingleActivator(LogicalKeyboardKey.comma, control: true): _openSettings,
       for (int i = 0; i < 9; i++)
         SingleActivator(
@@ -1790,13 +1827,17 @@ class _WorkspaceTabStrip extends StatelessWidget {
                       ),
                     ),
                     if (!rowsMode)
-                      InkWell(
-                        onTap: () => onStepTab(-1),
-                        borderRadius: BorderRadius.circular(6),
-                        child: SizedBox(
-                          width: 24,
-                          height: 36,
-                          child: Icon(Icons.chevron_left_rounded, size: 18, color: pal.dim),
+                      Tooltip(
+                        message: 'Pestaña anterior (Ctrl+Shift+Tab)',
+                        child: InkWell(
+                          key: const ValueKey<String>('desktop-tab-prev'),
+                          onTap: () => onStepTab(-1),
+                          borderRadius: BorderRadius.circular(6),
+                          child: SizedBox(
+                            width: 24,
+                            height: 36,
+                            child: Icon(Icons.chevron_left_rounded, size: 18, color: pal.dim),
+                          ),
                         ),
                       ),
                   ],
@@ -1837,6 +1878,23 @@ class _WorkspaceTabStrip extends StatelessWidget {
                         ),
                       ),
               ),
+              if (!rowsMode)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                  child: Tooltip(
+                    message: 'Pestaña siguiente (Ctrl+Tab)',
+                    child: InkWell(
+                      key: const ValueKey<String>('desktop-tab-next'),
+                      onTap: () => onStepTab(1),
+                      borderRadius: BorderRadius.circular(6),
+                      child: SizedBox(
+                        width: 24,
+                        height: 36,
+                        child: Icon(Icons.chevron_right_rounded, size: 18, color: pal.dim),
+                      ),
+                    ),
+                  ),
+                ),
               // Right: `.actions` (border-left: 1px line, 6 icons + `< >` cycle buttons underneath in `rows` mode)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),

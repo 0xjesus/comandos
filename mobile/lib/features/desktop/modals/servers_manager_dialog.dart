@@ -45,6 +45,7 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
   String? _editingOrig; // null = list, '' = new, '<host>' = edit
   String? _confirmDelHost;
   String? _status;
+  bool _statusIsError = false;
 
   final TextEditingController _hostCtrl = TextEditingController();
   final TextEditingController _hostnameCtrl = TextEditingController();
@@ -92,6 +93,7 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
       if (mounted) {
         setState(() {
           _status = 'Error cargando servidores: $e';
+          _statusIsError = true;
           _loading = false;
         });
       }
@@ -107,7 +109,16 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
       _portCtrl.text = h?.port ?? '';
       _identityCtrl.text = h?.identityFile ?? '';
       _status = null;
+      _statusIsError = false;
     });
+  }
+
+  void _clearFormFields() {
+    _hostCtrl.clear();
+    _hostnameCtrl.clear();
+    _userCtrl.clear();
+    _portCtrl.clear();
+    _identityCtrl.clear();
   }
 
   Future<void> _saveForm() async {
@@ -116,7 +127,10 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
     final String host = _hostCtrl.text.trim();
     final String hostname = _hostnameCtrl.text.trim();
     if (host.isEmpty || hostname.isEmpty) {
-      setState(() => _status = 'Alias y Hostname/IP son obligatorios.');
+      setState(() {
+        _status = 'Alias y Hostname/IP son obligatorios.';
+        _statusIsError = true;
+      });
       return;
     }
     final Map<String, Object?> payload = <String, Object?>{
@@ -126,21 +140,39 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
       if (_portCtrl.text.trim().isNotEmpty) 'port': _portCtrl.text.trim(),
       if (_identityCtrl.text.trim().isNotEmpty) 'identity': _identityCtrl.text.trim(),
     };
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _status = null;
+      _statusIsError = false;
+    });
     try {
-      if (_editingOrig == null || _editingOrig!.isEmpty) {
-        await api.addSshHost(payload);
-      } else {
-        await api.updateSshHost(<String, Object?>{'orig': _editingOrig, ...payload});
-      }
+      final Map<String, Object?> res = (_editingOrig == null || _editingOrig!.isEmpty)
+          ? await api.addSshHost(payload)
+          : await api.updateSshHost(<String, Object?>{'orig': _editingOrig, ...payload});
       if (!mounted) return;
+      final String err = readString(res, 'error');
+      final bool isOk = res['ok'] != false && err.isEmpty;
+      if (!isOk) {
+        setState(() {
+          _status = err.isNotEmpty ? err : 'No se pudo guardar el servidor.';
+          _statusIsError = true;
+        });
+        return;
+      }
+      _clearFormFields();
       setState(() {
         _editingOrig = null;
         _status = 'Servidor «$host» guardado.';
+        _statusIsError = false;
       });
       await _load();
     } catch (e) {
-      if (mounted) setState(() => _status = 'No se pudo guardar: $e');
+      if (mounted) {
+        setState(() {
+          _status = 'No se pudo guardar: $e';
+          _statusIsError = true;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -249,7 +281,7 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
           if (_status != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Text(_status!, style: TextStyle(fontSize: 12, color: pal.brand)),
+              child: Text(_status!, style: TextStyle(fontSize: 12, color: _statusIsError ? pal.err : pal.brand)),
             ),
           Expanded(
             child: _editingOrig != null
@@ -355,57 +387,85 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: pal.line),
       ),
-      child: Row(
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(color: h.live ? pal.done : pal.faint, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(h.host, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text)),
-                Text(
-                  '${h.detail}${h.port.isNotEmpty ? ':${h.port}' : ''}',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: h.live ? pal.done : pal.faint, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 120, maxWidth: 220),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      h.host,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+                    ),
+                    Text(
+                      '${h.detail}${h.port.isNotEmpty ? ':${h.port}' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-          OutlinedButton(
-            key: ValueKey<String>('server-key-${h.host}'),
-            onPressed: _busy ? null : () => unawaited(_setupKey(h.host)),
-            child: const Text('Recordar llave', style: TextStyle(fontSize: 11.5)),
-          ),
-          const SizedBox(width: 6),
-          FilledButton(
-            key: ValueKey<String>('server-connect-${h.host}'),
-            onPressed: _busy ? null : () => unawaited(_connect(h.host, newTab: false)),
-            child: const Text('Conectar', style: TextStyle(fontSize: 11.5)),
-          ),
-          const SizedBox(width: 4),
-          IconButton(
-            key: ValueKey<String>('server-newtab-${h.host}'),
-            tooltip: 'Nueva pestaña SSH',
-            onPressed: _busy ? null : () => unawaited(_connect(h.host, newTab: true)),
-            icon: Icon(Icons.add_box_outlined, size: 17, color: pal.brand),
-          ),
-          IconButton(
-            key: ValueKey<String>('server-edit-${h.host}'),
-            tooltip: 'Editar',
-            onPressed: _busy ? null : () => _openForm(h),
-            icon: Icon(Icons.edit_outlined, size: 16, color: pal.dim),
-          ),
-          TextButton(
-            key: ValueKey<String>('server-del-${h.host}'),
-            onPressed: _busy ? null : () => unawaited(_deleteHost(h.host)),
-            child: Text(
-              confirm ? 'Confirmar' : 'Borrar',
-              style: TextStyle(fontSize: 11.5, color: confirm ? pal.err : pal.dim, fontWeight: confirm ? FontWeight.w700 : FontWeight.w500),
-            ),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              OutlinedButton(
+                key: ValueKey<String>('server-key-${h.host}'),
+                style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                onPressed: _busy ? null : () => unawaited(_setupKey(h.host)),
+                child: const Text('Recordar llave', style: TextStyle(fontSize: 11.5)),
+              ),
+              FilledButton(
+                key: ValueKey<String>('server-connect-${h.host}'),
+                style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                onPressed: _busy ? null : () => unawaited(_connect(h.host, newTab: false)),
+                child: const Text('Conectar', style: TextStyle(fontSize: 11.5)),
+              ),
+              IconButton(
+                key: ValueKey<String>('server-newtab-${h.host}'),
+                tooltip: 'Nueva pestaña SSH',
+                onPressed: _busy ? null : () => unawaited(_connect(h.host, newTab: true)),
+                icon: Icon(Icons.add_box_outlined, size: 17, color: pal.brand),
+              ),
+              IconButton(
+                key: ValueKey<String>('server-edit-${h.host}'),
+                tooltip: 'Editar',
+                onPressed: _busy ? null : () => _openForm(h),
+                icon: Icon(Icons.edit_outlined, size: 16, color: pal.dim),
+              ),
+              TextButton(
+                key: ValueKey<String>('server-del-${h.host}'),
+                onPressed: _busy ? null : () => unawaited(_deleteHost(h.host)),
+                child: Text(
+                  confirm ? 'Confirmar' : 'Borrar',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: confirm ? pal.err : pal.dim,
+                    fontWeight: confirm ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

@@ -52,6 +52,10 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
   // Saved & global notes state
   List<Map<String, Object?>> _savedStories = const <Map<String, Object?>>[];
   List<Map<String, Object?>> _globalNotes = const <Map<String, Object?>>[];
+  bool _loadingSaved = false;
+  bool _loadingNotes = false;
+  String? _statusMsg;
+  bool _statusIsError = false;
   final TextEditingController _globalNotesQueryCtrl = TextEditingController();
 
   // Story 4-tab side panel state
@@ -62,11 +66,13 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
   final Map<int, Map<String, Object?>> _sourcesCache = <int, Map<String, Object?>>{};
   final Set<int> _showTranslatedSource = <int>{};
   int? _translatingSourceId;
+  final Map<int, Timer> _translatePollTimers = <int, Timer>{};
 
   // Tab 3 (Chat) state
   List<Map<String, Object?>> _chatMessages = const <Map<String, Object?>>[];
   final TextEditingController _chatCtrl = TextEditingController();
   bool _sendingChat = false;
+  Timer? _chatPollTimer;
 
   // Tab 4 (Notas) state
   List<Map<String, Object?>> _storyNotes = const <Map<String, Object?>>[];
@@ -99,10 +105,85 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
 
   @override
   void dispose() {
+    _chatPollTimer?.cancel();
+    for (final Timer t in _translatePollTimers.values) {
+      t.cancel();
+    }
+    _translatePollTimers.clear();
     _globalNotesQueryCtrl.dispose();
     _chatCtrl.dispose();
     _noteCtrl.dispose();
     super.dispose();
+  }
+
+  void _setNotice(String msg, {bool error = false}) {
+    if (!mounted) return;
+    setState(() {
+      _statusMsg = msg;
+      _statusIsError = error;
+    });
+  }
+
+  static bool _isMessagePending(Map<String, Object?> m) {
+    final String st = readString(m, 'state', readString(m, 'status')).toLowerCase();
+    return st == 'pending' || st == 'running';
+  }
+
+  void _syncChatPolling(int storyId, List<Map<String, Object?>> messages) {
+    final bool hasPending = messages.any(_isMessagePending);
+    if (!hasPending) {
+      _chatPollTimer?.cancel();
+      _chatPollTimer = null;
+      return;
+    }
+    if (_chatPollTimer != null && _chatPollTimer!.isActive) return;
+    int ticks = 0;
+    _chatPollTimer = Timer.periodic(const Duration(seconds: 2), (Timer t) {
+      ticks++;
+      if (!mounted || ticks > 45 || _openStory == null || readInt(_openStory!, 'id') != storyId) {
+        t.cancel();
+        if (_chatPollTimer == t) _chatPollTimer = null;
+        return;
+      }
+      unawaited(_loadStoryChat(storyId));
+    });
+  }
+
+  void _startTranslatePolling(int sourceId) {
+    _translatePollTimers[sourceId]?.cancel();
+    int ticks = 0;
+    _translatePollTimers[sourceId] = Timer.periodic(const Duration(seconds: 2), (Timer t) {
+      ticks++;
+      if (!mounted || ticks > 30) {
+        t.cancel();
+        _translatePollTimers.remove(sourceId);
+        if (mounted && _translatingSourceId == sourceId) {
+          setState(() => _translatingSourceId = null);
+        }
+        return;
+      }
+      final DesktopApi? api = _api;
+      if (api == null) return;
+      unawaited(api.getNewsSource('$sourceId').then((Map<String, Object?> fresh) {
+        if (!mounted) return;
+        final Map<String, Object?> trans = asMap(fresh['translation']) ?? const <String, Object?>{};
+        final String state = readString(trans, 'state', readString(trans, 'status')).toLowerCase();
+        final bool hasBody = (fresh['translation'] is String && (fresh['translation']! as String).isNotEmpty) ||
+            readString(trans, 'text').isNotEmpty ||
+            (trans['blocks'] is List && (trans['blocks']! as List<Object?>).isNotEmpty);
+        final bool stillRunning = (state == 'running' || state == 'pending') && !hasBody;
+        setState(() {
+          _sourcesCache[sourceId] = <String, Object?>{...?_sourcesCache[sourceId], ...fresh};
+          if (!stillRunning && _translatingSourceId == sourceId) {
+            _translatingSourceId = null;
+          }
+        });
+        if (!stillRunning) {
+          t.cancel();
+          _translatePollTimers.remove(sourceId);
+        }
+      }, onError: (Object _) {}));
+    });
   }
 
   Future<void> _loadEditionsAndLatest() async {
@@ -176,27 +257,79 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
   Future<void> _loadSaved() async {
     final DesktopApi? api = _api;
     if (api == null) return;
-    setState(() => _view = _ReaderView.saved);
+    setState(() {
+      _view = _ReaderView.saved;
+      _loadingSaved = true;
+    });
     try {
       final Object? raw = await api.getNewsSaved();
       final List<Map<String, Object?>> list = raw is List
           ? <Map<String, Object?>>[for (final Object? x in raw) if (asMap(x) != null) asMap(x)!]
           : readMapList(asMap(raw) ?? const <String, Object?>{}, 'stories');
-      if (mounted) setState(() => _savedStories = list);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _savedStories = list;
+          _loadingSaved = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _loadingSaved = false);
+      _setNotice('No se pudieron cargar guardados: $e', error: true);
+    }
   }
 
   Future<void> _loadGlobalNotes([String query = '']) async {
     final DesktopApi? api = _api;
     if (api == null) return;
-    setState(() => _view = _ReaderView.notes);
+    setState(() {
+      _view = _ReaderView.notes;
+      _loadingNotes = true;
+    });
     try {
       final Object? raw = await api.getNewsNotes(query: query.trim().isEmpty ? null : query.trim());
       final List<Map<String, Object?>> list = raw is List
           ? <Map<String, Object?>>[for (final Object? x in raw) if (asMap(x) != null) asMap(x)!]
           : readMapList(asMap(raw) ?? const <String, Object?>{}, 'notes');
-      if (mounted) setState(() => _globalNotes = list);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _globalNotes = list;
+          _loadingNotes = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _loadingNotes = false);
+      _setNotice('No se pudieron cargar notas: $e', error: true);
+    }
+  }
+
+  Future<void> _jumpToNoteStory(Map<String, Object?> note) async {
+    final int storyId = readInt(note, 'storyId');
+    final String editionId = readString(note, 'editionId');
+    final String storyTitle = readString(note, 'storyTitle', readString(note, 'headline'));
+    setState(() => _view = _ReaderView.edition);
+    if (editionId.isNotEmpty && editionId != _selectedEditionId) {
+      await _loadEdition(editionId);
+    }
+    if (!mounted) return;
+    final List<Map<String, Object?>> stories = readMapList(_edition ?? const <String, Object?>{}, 'stories');
+    Map<String, Object?>? match;
+    for (final Map<String, Object?> s in stories) {
+      if (readInt(s, 'id') == storyId && storyId > 0) {
+        match = s;
+        break;
+      }
+    }
+    if (match != null) {
+      _openStoryPanel(match);
+    } else if (storyId > 0) {
+      _openStoryPanel(<String, Object?>{
+        'id': storyId,
+        'title': storyTitle.isNotEmpty ? storyTitle : 'Historia #$storyId',
+      });
+      setState(() => _storyTab = 3);
+    } else {
+      _setNotice('Esta nota no está asociada a una noticia específica.', error: true);
+    }
   }
 
   Future<void> _toggleSaveStory(Map<String, Object?> story) async {
@@ -220,10 +353,15 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
         }
       });
       if (_view == _ReaderView.saved) unawaited(_loadSaved());
-    } catch (_) {}
+      _setNotice(next ? 'Historia guardada.' : 'Quitada de guardados.');
+    } catch (e) {
+      _setNotice('No se pudo guardar historia: $e', error: true);
+    }
   }
 
   void _openStoryPanel(Map<String, Object?> story) {
+    _chatPollTimer?.cancel();
+    _chatPollTimer = null;
     final int id = readInt(story, 'id');
     setState(() {
       _openStory = story;
@@ -257,22 +395,35 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
   Future<void> _translateSource(int sourceId) async {
     final DesktopApi? api = _api;
     if (api == null || _translatingSourceId == sourceId) return;
-    setState(() => _translatingSourceId = sourceId);
+    setState(() {
+      _translatingSourceId = sourceId;
+      _showTranslatedSource.add(sourceId);
+    });
     try {
       final Map<String, Object?> res = await api.translateNewsSource(<String, Object?>{'sourceId': sourceId});
       final Map<String, Object?> fresh = await api.getNewsSource('$sourceId').catchError((Object _) => res);
       if (!mounted) return;
+      final Map<String, Object?> merged = <String, Object?>{
+        ...?_sourcesCache[sourceId],
+        ...fresh,
+        if (res['translation'] != null && fresh['translation'] == null) 'translation': res['translation'],
+      };
+      final Map<String, Object?> trans = asMap(merged['translation']) ?? const <String, Object?>{};
+      final String state = readString(trans, 'state', readString(trans, 'status')).toLowerCase();
+      final bool hasBody = (merged['translation'] is String && (merged['translation']! as String).isNotEmpty) ||
+          readString(trans, 'text').isNotEmpty ||
+          (trans['blocks'] is List && (trans['blocks']! as List<Object?>).isNotEmpty);
+      final bool running = (state == 'running' || state == 'pending') && !hasBody;
       setState(() {
-        _sourcesCache[sourceId] = <String, Object?>{
-          ...?_sourcesCache[sourceId],
-          ...fresh,
-          if (res['translation'] != null) 'translation': res['translation'],
-        };
-        _showTranslatedSource.add(sourceId);
-        _translatingSourceId = null;
+        _sourcesCache[sourceId] = merged;
+        if (!running) _translatingSourceId = null;
       });
-    } catch (_) {
+      if (running) {
+        _startTranslatePolling(sourceId);
+      }
+    } catch (e) {
       if (mounted) setState(() => _translatingSourceId = null);
+      _setNotice('Error al traducir fuente: $e', error: true);
     }
   }
 
@@ -281,7 +432,10 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
     if (api == null) return;
     try {
       final Map<String, Object?> res = await api.getNewsChat(storyId: '$storyId', editionId: _selectedEditionId);
-      if (mounted) setState(() => _chatMessages = readMapList(res, 'messages'));
+      if (!mounted) return;
+      final List<Map<String, Object?>> msgs = readMapList(res, 'messages');
+      setState(() => _chatMessages = msgs);
+      _syncChatPolling(storyId, msgs);
     } catch (_) {}
   }
 
@@ -297,10 +451,15 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
       final String noteBody = msg.substring(6).trim();
       if (noteBody.isNotEmpty) {
         _chatCtrl.clear();
-        await api.postNewsNotes(<String, Object?>{'action': 'add', 'storyId': storyId, 'text': noteBody});
-        await _loadStoryNotes(storyId);
-        if (mounted) {
-          setState(() => _storyTab = 3);
+        try {
+          await api.postNewsNotes(<String, Object?>{'action': 'add', 'storyId': storyId, 'text': noteBody});
+          await _loadStoryNotes(storyId);
+          if (mounted) {
+            setState(() => _storyTab = 3);
+            _setNotice('Nota guardada desde /nota.');
+          }
+        } catch (e) {
+          _setNotice('No se pudo guardar nota: $e', error: true);
         }
       }
       return;
@@ -319,8 +478,12 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
         if (msgs.isNotEmpty) _chatMessages = msgs;
         _sendingChat = false;
       });
-    } catch (_) {
+      if (msgs.isNotEmpty) {
+        _syncChatPolling(storyId, msgs);
+      }
+    } catch (e) {
       if (mounted) setState(() => _sendingChat = false);
+      _setNotice('Error enviando mensaje al chat: $e', error: true);
     }
   }
 
@@ -371,8 +534,10 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
         });
       }
       await _loadStoryNotes(storyId);
-    } catch (_) {
+      _setNotice('Nota guardada.');
+    } catch (e) {
       if (mounted) setState(() => _savingNote = false);
+      _setNotice('No se pudo guardar nota: $e', error: true);
     }
   }
 
@@ -389,7 +554,10 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
       final int storyId = readInt(_openStory ?? const <String, Object?>{}, 'id');
       if (storyId > 0) await _loadStoryNotes(storyId);
       if (_view == _ReaderView.notes) await _loadGlobalNotes(_globalNotesQueryCtrl.text);
-    } catch (_) {}
+      _setNotice('Nota eliminada.');
+    } catch (e) {
+      _setNotice('No se pudo eliminar nota: $e', error: true);
+    }
   }
 
   Future<void> _pickCalendarDate() async {
@@ -430,23 +598,52 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
         children: <Widget>[
           _buildHeader(pal),
           if (_view == _ReaderView.edition) _buildDayAndSlotsBar(pal),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Expanded(
-                  flex: _openStory != null ? 46 : 100,
-                  child: switch (_view) {
-                    _ReaderView.edition => _buildEditionList(pal),
-                    _ReaderView.saved => _buildSavedView(pal),
-                    _ReaderView.notes => _buildGlobalNotesView(pal),
-                  },
-                ),
-                if (_openStory != null) ...<Widget>[
-                  Container(width: 1, color: pal.line),
-                  Expanded(flex: 54, child: _buildStorySidePanel(pal, _openStory!)),
+          if (_statusMsg != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              color: (_statusIsError ? pal.err : pal.brand).withValues(alpha: 0.14),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      _statusMsg!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: _statusIsError ? pal.err : pal.text),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => setState(() => _statusMsg = null),
+                    child: Icon(Icons.close_rounded, size: 14, color: pal.dim),
+                  ),
                 ],
-              ],
+              ),
+            ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (BuildContext _, BoxConstraints constraints) {
+                final bool narrow = constraints.maxWidth < 760;
+                if (narrow && _openStory != null) {
+                  return _buildStorySidePanel(pal, _openStory!, compactBack: true);
+                }
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Expanded(
+                      flex: _openStory != null ? 46 : 100,
+                      child: switch (_view) {
+                        _ReaderView.edition => _buildEditionList(pal),
+                        _ReaderView.saved => _buildSavedView(pal),
+                        _ReaderView.notes => _buildGlobalNotesView(pal),
+                      },
+                    ),
+                    if (_openStory != null) ...<Widget>[
+                      Container(width: 1, color: pal.line),
+                      Expanded(flex: 54, child: _buildStorySidePanel(pal, _openStory!)),
+                    ],
+                  ],
+                );
+              },
             ),
           ),
         ],
@@ -793,6 +990,9 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
   }
 
   Widget _buildSavedView(DesktopPalette pal) {
+    if (_loadingSaved) {
+      return Center(child: Text('Cargando guardados…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.dim)));
+    }
     return ListView(
       key: const ValueKey<String>('news-saved-list'),
       padding: const EdgeInsets.all(14),
@@ -837,51 +1037,73 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
           ),
         ),
         Expanded(
-          child: _globalNotes.isEmpty
-              ? Center(child: Text('No se encontraron notas.', style: TextStyle(color: pal.faint)))
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-                  itemCount: _globalNotes.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (BuildContext _, int i) {
-                    final Map<String, Object?> n = _globalNotes[i];
-                    final int noteId = readInt(n, 'id');
-                    return Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: pal.panel2,
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(color: pal.line),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                if (readString(n, 'storyTitle', readString(n, 'headline')).isNotEmpty)
-                                  Text(
+          child: _loadingNotes
+              ? Center(child: Text('Buscando notas…', style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.dim)))
+              : _globalNotes.isEmpty
+                  ? Center(child: Text('No se encontraron notas.', style: TextStyle(color: pal.faint)))
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                      itemCount: _globalNotes.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                      itemBuilder: (BuildContext _, int i) {
+                        final Map<String, Object?> n = _globalNotes[i];
+                        final int noteId = readInt(n, 'id');
+                        final int storyId = readInt(n, 'storyId');
+                        final String editionId = readString(n, 'editionId');
+                        final bool confirmDel = _confirmDeleteNoteId == noteId;
+                        return Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: pal.panel2,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: pal.line),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              if (readString(n, 'storyTitle', readString(n, 'headline')).isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: Text(
                                     readString(n, 'storyTitle', readString(n, 'headline')),
-                                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.brand),
+                                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.brand),
                                   ),
-                                Text(readString(n, 'text'), style: TextStyle(fontSize: _fontSize - 1, color: pal.text)),
-                              ],
-                            ),
+                                ),
+                              Text(readString(n, 'text'), style: TextStyle(fontSize: _fontSize - 1, color: pal.text)),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: <Widget>[
+                                  if (storyId > 0 || editionId.isNotEmpty)
+                                    OutlinedButton.icon(
+                                      key: ValueKey<String>('news-note-goto-$noteId'),
+                                      onPressed: () => unawaited(_jumpToNoteStory(n)),
+                                      style: OutlinedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      ),
+                                      icon: const Icon(Icons.open_in_new_rounded, size: 13),
+                                      label: const Text('Ir a la noticia', style: TextStyle(fontSize: 11)),
+                                    ),
+                                  TextButton.icon(
+                                    key: ValueKey<String>('news-global-note-del-$noteId'),
+                                    onPressed: () => unawaited(_deleteNote(noteId)),
+                                    style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                    icon: Icon(Icons.delete_outline_rounded, size: 14, color: confirmDel ? pal.err : pal.dim),
+                                    label: Text(
+                                      confirmDel ? 'Confirmar borrar' : 'Borrar',
+                                      style: TextStyle(fontSize: 11, color: confirmDel ? pal.err : pal.dim),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
-                          IconButton(
-                            icon: Icon(
-                              Icons.delete_outline_rounded,
-                              size: 16,
-                              color: _confirmDeleteNoteId == noteId ? pal.err : pal.dim,
-                            ),
-                            onPressed: () => unawaited(_deleteNote(noteId)),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
+                        );
+                      },
+                    ),
         ),
       ],
     );
@@ -891,7 +1113,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
   // 4-Tab Story Side Panel: Resumen IA | Fuentes | Chat | Notas
   // --------------------------------------------------------------------------
 
-  Widget _buildStorySidePanel(DesktopPalette pal, Map<String, Object?> story) {
+  Widget _buildStorySidePanel(DesktopPalette pal, Map<String, Object?> story, {bool compactBack = false}) {
     const List<String> tabNames = <String>['Resumen IA', 'Fuentes', 'Chat', 'Notas'];
     return Container(
       key: const ValueKey<String>('news-story-panel'),
@@ -904,6 +1126,15 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
+                if (compactBack) ...<Widget>[
+                  TextButton.icon(
+                    onPressed: () => setState(() => _openStory = null),
+                    style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                    icon: const Icon(Icons.arrow_back_rounded, size: 15),
+                    label: const Text('Lista', style: TextStyle(fontSize: 11)),
+                  ),
+                  const SizedBox(width: 4),
+                ],
                 Expanded(
                   child: Wrap(
                     spacing: 5,
@@ -921,7 +1152,11 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                   ),
                 ),
                 IconButton(
-                  onPressed: () => setState(() => _openStory = null),
+                  onPressed: () {
+                    _chatPollTimer?.cancel();
+                    _chatPollTimer = null;
+                    setState(() => _openStory = null);
+                  },
                   icon: Icon(Icons.close_rounded, size: 17, color: pal.dim),
                 ),
               ],
@@ -1067,7 +1302,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
               ),
               const SizedBox(height: 8),
               if (translatedView) ...<Widget>[
-                if (transBlocks.isNotEmpty)
+                if (transBlocks.isNotEmpty) ...<Widget>[
                   for (final Object? b in transBlocks)
                     if (b is Map ? readString(b.cast<String, Object?>(), 'text').isNotEmpty : '$b'.isNotEmpty)
                       Padding(
@@ -1076,14 +1311,21 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                           b is Map ? readString(b.cast<String, Object?>(), 'text') : '$b',
                           style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.text),
                         ),
-                      )
-                else
+                      ),
+                ] else
                   SelectableText(
-                    translatedText.isNotEmpty ? translatedText : 'Traducción en curso…',
-                    style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.text),
+                    translatedText.isNotEmpty
+                        ? translatedText
+                        : (readString(trans, 'state', readString(trans, 'status')) == 'error'
+                            ? readString(trans, 'error', 'Error al traducir la fuente.')
+                            : 'Traducción en curso…'),
+                    style: TextStyle(
+                      fontSize: _fontSize - 1,
+                      height: 1.5,
+                      color: readString(trans, 'state', readString(trans, 'status')) == 'error' ? pal.err : pal.text,
+                    ),
                   ),
-              ]
-              else if (blocks.isNotEmpty)
+              ] else if (blocks.isNotEmpty) ...<Widget>[
                 for (final Object? b in blocks)
                   if (b is Map
                       ? readString(b.cast<String, Object?>(), 'text', readString(b.cast<String, Object?>(), 'alt')).isNotEmpty
@@ -1102,8 +1344,8 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                             : '$b',
                         style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.dim),
                       ),
-                    )
-              else
+                    ),
+              ] else
                 SelectableText(
                   rawBody.isNotEmpty ? rawBody : 'Contenido offline capturado disponible.',
                   style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.dim),
@@ -1156,23 +1398,40 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                     final Map<String, Object?> m = _chatMessages[i];
                     final int chatId = readInt(m, 'id');
                     final bool isUser = readString(m, 'role') == 'user';
+                    final String state = readString(m, 'state', readString(m, 'status')).toLowerCase();
+                    final bool isPending = state == 'pending' || state == 'running';
+                    final bool isError = state == 'error' || state == 'failed';
                     final String text = readString(m, 'content', readString(m, 'text', readString(m, 'message')));
-                    final bool starred = m['starred'] == true || m['saved'] == true;
+                    final bool starred = m['starred'] == true || m['saved'] == true || m['noted'] == true;
                     return Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: isUser ? pal.brand.withValues(alpha: 0.14) : pal.panel2,
+                        color: isUser
+                            ? pal.brand.withValues(alpha: 0.14)
+                            : (isError ? pal.err.withValues(alpha: 0.12) : pal.panel2),
                         borderRadius: BorderRadius.circular(9),
-                        border: Border.all(color: isUser ? pal.brand.withValues(alpha: 0.45) : pal.line),
+                        border: Border.all(
+                          color: isUser
+                              ? pal.brand.withValues(alpha: 0.45)
+                              : (isError ? pal.err.withValues(alpha: 0.5) : pal.line),
+                        ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Row(
                             children: <Widget>[
-                              Text(isUser ? 'Tú' : 'IA', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.brand)),
+                              Text(
+                                isUser ? 'Tú' : (isPending ? 'IA · pensando…' : 'IA'),
+                                style: TextStyle(
+                                  fontFamily: Orbita.mono,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: isError ? pal.err : pal.brand,
+                                ),
+                              ),
                               const Spacer(),
-                              if (chatId > 0)
+                              if (chatId > 0 && !isPending)
                                 InkWell(
                                   key: ValueKey<String>('news-chat-star-$chatId'),
                                   onTap: () => unawaited(_toggleStarChat(m)),
@@ -1184,17 +1443,28 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                                     ),
                                   ),
                                 ),
-                              InkWell(
-                                onTap: () => unawaited(Clipboard.setData(ClipboardData(text: text))),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                  child: Icon(Icons.copy_rounded, size: 13, color: pal.dim),
+                              if (text.isNotEmpty)
+                                InkWell(
+                                  onTap: () {
+                                    unawaited(Clipboard.setData(ClipboardData(text: text)));
+                                    _setNotice('Copiado al portapapeles.');
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                    child: Icon(Icons.copy_rounded, size: 13, color: pal.dim),
+                                  ),
                                 ),
-                              ),
                             ],
                           ),
                           const SizedBox(height: 4),
-                          SelectableText(text, style: TextStyle(fontSize: _fontSize - 1, height: 1.45, color: pal.text)),
+                          SelectableText(
+                            isPending && text.isEmpty ? 'Consultando fuentes y preparando respuesta…' : text,
+                            style: TextStyle(
+                              fontSize: _fontSize - 1,
+                              height: 1.45,
+                              color: isPending && text.isEmpty ? pal.dim : (isError ? pal.err : pal.text),
+                            ),
+                          ),
                         ],
                       ),
                     );
@@ -1249,6 +1519,16 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                   onSubmitted: (_) => unawaited(_submitNote()),
                 ),
               ),
+              if (_editingNoteId != null) ...<Widget>[
+                const SizedBox(width: 6),
+                TextButton(
+                  onPressed: () {
+                    _noteCtrl.clear();
+                    setState(() => _editingNoteId = null);
+                  },
+                  child: const Text('Cancelar'),
+                ),
+              ],
               const SizedBox(width: 8),
               FilledButton(
                 key: const ValueKey<String>('news-note-save'),

@@ -705,12 +705,14 @@ class DesktopApi {
       if (m == null) continue;
       final String host = readString(m, 'host');
       if (host.isEmpty) continue;
+      final Object? rawPort = m['port'];
+      final String port = rawPort is num ? '${rawPort.toInt()}' : readString(m, 'port');
       out.add(SshHostEntry(
         host: host,
         hostname: readString(m, 'hostname'),
         user: readString(m, 'user'),
-        port: readString(m, 'port'),
-        identityFile: readString(m, 'identityFile', readString(m, 'identity_file')),
+        port: port,
+        identityFile: readString(m, 'identityFile', readString(m, 'identity_file', readString(m, 'identity'))),
         live: m['live'] == true,
       ));
     }

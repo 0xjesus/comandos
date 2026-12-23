@@ -250,6 +250,7 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     this.termFg,
     this.termCursor,
     this.ansiPalette,
+    this.baseId,
     this.isCustom = false,
   });
 
@@ -282,6 +283,7 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
   final Color? termFg;
   final Color? termCursor;
   final List<Color>? ansiPalette;
+  final String? baseId;
   final bool isCustom;
 
   bool get isLight => brightness == Brightness.light;
@@ -329,7 +331,7 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     line2: Color(0xFF687A90),
     text: Color(0xFF17202B),
     dim: Color(0xFF3E4D61),
-    faint: Color(0xFF5E7087),
+    faint: Color(0xFF4E6078),
     brand: Color(0xFF1D55C7),
     onBrand: Color(0xFFFFFFFF),
     waiting: Color(0xFF774A00),
@@ -635,6 +637,7 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
       termFg: fg,
       termCursor: cursor,
       ansiPalette: ansi,
+      baseId: basePal.id,
       isCustom: true,
     );
   }
@@ -643,8 +646,9 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
   /// `user_theme` schema accepted by `POST /prefs-set`.
   Map<String, Object?> toUserJson({
     DesktopButtonStyle buttonStyle = DesktopButtonStyle.sutil,
-    String base = 'noche',
+    String? base,
   }) {
+    final String resolvedBase = base ?? baseId ?? (isCustom ? 'noche' : id);
     final TerminalTheme tt = toTerminalTheme();
     final List<Color> pal16 = (ansiPalette != null && ansiPalette!.length == 16)
         ? ansiPalette!
@@ -669,7 +673,7 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     return <String, Object?>{
       'id': id,
       'label': label,
-      'base': base,
+      'base': resolvedBase,
       'treatment': treatment.id,
       'button_style': buttonStyle.id,
       'colors': <String, Object?>{
@@ -755,6 +759,25 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
         backgroundColor: panel2,
         contentTextStyle: TextStyle(color: text),
         behavior: SnackBarBehavior.floating,
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: panel,
+        selectedColor: brand.withValues(alpha: isLight ? 0.18 : 0.24),
+        disabledColor: panel.withValues(alpha: 0.45),
+        checkmarkColor: brand,
+        side: BorderSide(color: line),
+        labelStyle: TextStyle(color: text, fontSize: 12),
+        secondaryLabelStyle: TextStyle(color: isLight ? brand : text, fontWeight: FontWeight.w600, fontSize: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith<Color>(
+          (Set<WidgetState> states) => states.contains(WidgetState.selected) ? onBrand : dim,
+        ),
+        trackColor: WidgetStateProperty.resolveWith<Color>(
+          (Set<WidgetState> states) => states.contains(WidgetState.selected) ? brand : line,
+        ),
+        trackOutlineColor: WidgetStateProperty.all(line2),
       ),
       progressIndicatorTheme: ProgressIndicatorThemeData(color: brand),
       scrollbarTheme: ScrollbarThemeData(
@@ -877,6 +900,7 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     Color? termFg,
     Color? termCursor,
     List<Color>? ansiPalette,
+    String? baseId,
     bool? isCustom,
   }) =>
       DesktopPalette(
@@ -906,6 +930,7 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
         termFg: termFg ?? this.termFg,
         termCursor: termCursor ?? this.termCursor,
         ansiPalette: ansiPalette ?? this.ansiPalette,
+        baseId: baseId ?? this.baseId,
         isCustom: isCustom ?? this.isCustom,
       );
 
@@ -998,10 +1023,41 @@ class DesktopPaletteController extends ValueNotifier<DesktopPalette> {
       final Object? tr = prefs['treatment'];
       final DesktopPalette next =
           tr is String && tr.isNotEmpty ? base.copyWith(treatment: PaletteTreatment.parse(tr)) : base;
-      if (value.id != next.id || value.treatment != next.treatment || value.bg != next.bg) {
+      if (!_samePalette(value, next)) {
         value = next;
       }
     }
+  }
+
+  static bool _samePalette(DesktopPalette a, DesktopPalette b) {
+    if (a.id != b.id ||
+        a.label != b.label ||
+        a.brightness != b.brightness ||
+        a.treatment != b.treatment ||
+        a.bg != b.bg ||
+        a.bar != b.bar ||
+        a.panel != b.panel ||
+        a.panel2 != b.panel2 ||
+        a.line != b.line ||
+        a.line2 != b.line2 ||
+        a.text != b.text ||
+        a.dim != b.dim ||
+        a.faint != b.faint ||
+        a.brand != b.brand ||
+        a.onBrand != b.onBrand ||
+        a.termFg != b.termFg ||
+        a.termCursor != b.termCursor ||
+        a.isCustom != b.isCustom) {
+      return false;
+    }
+    final List<Color>? pa = a.ansiPalette;
+    final List<Color>? pb = b.ansiPalette;
+    if (pa == null && pb == null) return true;
+    if (pa == null || pb == null || pa.length != pb.length) return false;
+    for (int i = 0; i < pa.length; i++) {
+      if (pa[i] != pb[i]) return false;
+    }
+    return true;
   }
 
   void _applyStoredMap(Map<String, Object?> raw) {
@@ -1026,12 +1082,7 @@ class DesktopPaletteController extends ValueNotifier<DesktopPalette> {
   }
 
   void select(DesktopPalette palette) {
-    if (value.id == palette.id &&
-        value.treatment == palette.treatment &&
-        value.bg == palette.bg &&
-        value.brand == palette.brand) {
-      return;
-    }
+    if (_samePalette(value, palette)) return;
     value = palette;
     unawaited(_save());
   }

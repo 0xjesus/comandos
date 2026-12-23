@@ -87,6 +87,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
   bool _autoWorktree = true;
   int _pollSeconds = 3;
   String _tabsLayout = 'row';
+  List<String> _serverFonts = const <String>[];
   String? _statusMsg;
 
   DesktopApi? get _api {
@@ -98,6 +99,14 @@ class _SettingsDialogState extends State<SettingsDialog> {
   void initState() {
     super.initState();
     unawaited(_loadAllPrefs());
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTab != widget.initialTab) {
+      _tabIndex = widget.initialTab.clamp(0, _tabs.length - 1);
+    }
   }
 
   String? get _tmuxSession =>
@@ -138,6 +147,15 @@ class _SettingsDialogState extends State<SettingsDialog> {
         return fallback;
       }
 
+      final List<String> parsedFonts = <String>[
+        if (prefs['fonts'] is List)
+          for (final Object? item in prefs['fonts']! as List<Object?>)
+            if (item is Map && item['family'] is String && (item['family']! as String).trim().isNotEmpty)
+              (item['family']! as String).trim()
+            else if (item is String && item.trim().isNotEmpty)
+              item.trim(),
+      ];
+
       setState(() {
         _tmuxMouse = tmuxMouse;
         _noticesMuted = notices['muted'] == true;
@@ -157,6 +175,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
         _autoWorktree = flag(conf, 'AUTO_WORKTREE', true);
         _pollSeconds = intFrom(conf, 'POLL_SECONDS', readInt(prefs, 'pollInterval', 3)).clamp(1, 10);
         _tabsLayout = readString(prefs, 'tabs_layout', readString(prefs, 'tabsLayout', 'row'));
+        if (parsedFonts.isNotEmpty) _serverFonts = parsedFonts;
       });
     } catch (_) {
       // Best-effort initial sync.
@@ -220,9 +239,9 @@ class _SettingsDialogState extends State<SettingsDialog> {
     }
   }
 
-  void _updateTerminalPrefs(DesktopTerminalPrefs next) {
+  void _updateTerminalPrefs(DesktopTerminalPrefs next, {String? note}) {
     DesktopPaletteController.instance.setTerminalPrefs(next);
-    unawaited(_savePref(next.toJson()));
+    unawaited(_savePref(next.toJson(), note: note));
   }
 
   @override
@@ -322,7 +341,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: switch (_tabIndex) {
-                0 => SettingsUsageTab(api: _api),
+                0 => SettingsUsageTab(api: _api, lang: _lang == 'en' ? 'en' : 'es'),
                 1 => SettingsThemesTab(api: _api, sessions: widget.sessions, initialSession: widget.activeSession),
                 2 => _buildTerminalTab(pal),
                 3 => _buildNoticesTab(pal),
@@ -341,7 +360,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
   // --------------------------------------------------------------------------
 
   Widget _buildTerminalTab(DesktopPalette pal) {
-    const List<String> fonts = <String>[
+    const List<String> defaultFonts = <String>[
       'Ubuntu Sans Mono',
       Orbita.mono,
       'JetBrains Mono',
@@ -355,177 +374,209 @@ class _SettingsDialogState extends State<SettingsDialog> {
     return ValueListenableBuilder<DesktopTerminalPrefs>(
       valueListenable: DesktopPaletteController.instance.terminalPrefs,
       builder: (BuildContext _, DesktopTerminalPrefs prefs, Widget? _) {
+        final Set<String> merged = <String>{
+          ..._serverFonts,
+          ...defaultFonts,
+          if (prefs.fontFamily.trim().isNotEmpty) prefs.fontFamily.trim(),
+        };
+        final List<String> fonts = merged.toList();
         final String curFont = fonts.contains(prefs.fontFamily) ? prefs.fontFamily : fonts.first;
-        return ListView(
-          key: const ValueKey<String>('settings-tab-terminal'),
+
+        final Widget controls = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            DropdownButtonFormField<String>(
+              key: const ValueKey<String>('term-font-select'),
+              initialValue: curFont,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Fuente monoespaciada', isDense: true),
+              items: <DropdownMenuItem<String>>[
+                for (final String f in fonts)
+                  DropdownMenuItem<String>(value: f, child: Text(f, overflow: TextOverflow.ellipsis)),
+              ],
+              onChanged: (String? f) {
+                if (f != null) _updateTerminalPrefs(prefs.copyWith(fontFamily: f), note: 'Fuente: $f');
+              },
+            ),
+            const SizedBox(height: 12),
+            _sliderRow(
+              pal,
+              key: const ValueKey<String>('term-size-slider'),
+              label: 'Tamaño de fuente',
+              valueLabel: '${prefs.fontSize.toStringAsFixed(1)} px',
+              value: prefs.fontSize,
+              min: 8,
+              max: 28,
+              divisions: 40,
+              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(fontSize: v)),
+            ),
+            const SizedBox(height: 10),
+            Text('Cursor', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final DesktopCursorStyle c in DesktopCursorStyle.values)
+                  ChoiceChip(
+                    key: ValueKey<String>('term-cursor-${c.id}'),
+                    label: Text(c.label),
+                    selected: prefs.cursorStyle == c,
+                    onSelected: (bool sel) {
+                      if (sel) _updateTerminalPrefs(prefs.copyWith(cursorStyle: c), note: 'Cursor: ${c.label}');
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              key: const ValueKey<String>('term-blink-switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text('Parpadeo del cursor', style: TextStyle(fontSize: 12.5, color: pal.text)),
+              value: prefs.cursorBlink,
+              onChanged: (bool v) => _updateTerminalPrefs(prefs.copyWith(cursorBlink: v)),
+            ),
+            SwitchListTile(
+              key: const ValueKey<String>('term-ligatures-switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text('Ligaduras tipográficas (=>, !=, ===)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+              value: prefs.ligatures,
+              onChanged: (bool v) => _updateTerminalPrefs(prefs.copyWith(ligatures: v)),
+            ),
+            _sliderRow(
+              pal,
+              key: const ValueKey<String>('term-padding-slider'),
+              label: 'Padding interno',
+              valueLabel: '${prefs.padding.round()} px',
+              value: prefs.padding,
+              min: 0,
+              max: 40,
+              divisions: 40,
+              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(padding: v)),
+            ),
+            _sliderRow(
+              pal,
+              key: const ValueKey<String>('term-opacity-slider'),
+              label: 'Opacidad de fondo',
+              valueLabel: '${(prefs.opacity * 100).round()}%',
+              value: (prefs.opacity * 100).clamp(30.0, 100.0),
+              min: 30,
+              max: 100,
+              divisions: 70,
+              onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(opacity: v / 100.0)),
+            ),
+            const SizedBox(height: 6),
+            SwitchListTile(
+              key: const ValueKey<String>('term-tmux-mouse-switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text('Mouse en tmux (scroll y selección)', style: TextStyle(fontSize: 12.5, color: pal.text)),
+              subtitle: Text('Sincronizado con GET/POST /tmux-mouse', style: TextStyle(fontSize: 11, color: pal.faint)),
+              value: _tmuxMouse,
+              onChanged: (bool v) => unawaited(_setTmuxMouse(v)),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                key: const ValueKey<String>('term-reset-btn'),
+                onPressed: () => _updateTerminalPrefs(
+                  const DesktopTerminalPrefs(),
+                  note: 'Preferencias de terminal restauradas.',
+                ),
+                icon: const Icon(Icons.restart_alt_rounded, size: 15),
+                label: const Text('Restaurar valores por defecto'),
+              ),
+            ),
+          ],
+        );
+
+        final Widget preview = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Expanded(
-                  flex: 115,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      DropdownButtonFormField<String>(
-                        key: const ValueKey<String>('term-font-select'),
-                        initialValue: curFont,
-                        decoration: const InputDecoration(labelText: 'Fuente monoespaciada', isDense: true),
-                        items: <DropdownMenuItem<String>>[
-                          for (final String f in fonts) DropdownMenuItem<String>(value: f, child: Text(f)),
-                        ],
-                        onChanged: (String? f) {
-                          if (f != null) _updateTerminalPrefs(prefs.copyWith(fontFamily: f));
-                        },
-                      ),
-                      const SizedBox(height: 12),
-                      _sliderRow(
-                        pal,
-                        key: const ValueKey<String>('term-size-slider'),
-                        label: 'Tamaño de fuente',
-                        valueLabel: '${prefs.fontSize.toStringAsFixed(1)} px',
-                        value: prefs.fontSize,
-                        min: 8,
-                        max: 28,
-                        divisions: 40,
-                        onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(fontSize: v)),
-                      ),
-                      const SizedBox(height: 10),
-                      Text('Cursor', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        children: <Widget>[
-                          for (final DesktopCursorStyle c in DesktopCursorStyle.values)
-                            ChoiceChip(
-                              key: ValueKey<String>('term-cursor-${c.id}'),
-                              label: Text(c.label),
-                              selected: prefs.cursorStyle == c,
-                              onSelected: (bool sel) {
-                                if (sel) _updateTerminalPrefs(prefs.copyWith(cursorStyle: c));
-                              },
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      SwitchListTile(
-                        key: const ValueKey<String>('term-blink-switch'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: Text('Parpadeo del cursor', style: TextStyle(fontSize: 12.5, color: pal.text)),
-                        value: prefs.cursorBlink,
-                        onChanged: (bool v) => _updateTerminalPrefs(prefs.copyWith(cursorBlink: v)),
-                      ),
-                      SwitchListTile(
-                        key: const ValueKey<String>('term-ligatures-switch'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: Text('Ligaduras tipográficas (=>, !=, ===)', style: TextStyle(fontSize: 12.5, color: pal.text)),
-                        value: prefs.ligatures,
-                        onChanged: (bool v) => _updateTerminalPrefs(prefs.copyWith(ligatures: v)),
-                      ),
-                      _sliderRow(
-                        pal,
-                        key: const ValueKey<String>('term-padding-slider'),
-                        label: 'Padding interno',
-                        valueLabel: '${prefs.padding.round()} px',
-                        value: prefs.padding,
-                        min: 0,
-                        max: 40,
-                        divisions: 40,
-                        onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(padding: v)),
-                      ),
-                      _sliderRow(
-                        pal,
-                        key: const ValueKey<String>('term-opacity-slider'),
-                        label: 'Opacidad de fondo',
-                        valueLabel: '${(prefs.opacity * 100).round()}%',
-                        value: (prefs.opacity * 100).clamp(30.0, 100.0),
-                        min: 30,
-                        max: 100,
-                        divisions: 70,
-                        onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(opacity: v / 100.0)),
-                      ),
-                      const SizedBox(height: 6),
-                      SwitchListTile(
-                        key: const ValueKey<String>('term-tmux-mouse-switch'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: Text('Mouse en tmux (scroll y selección)', style: TextStyle(fontSize: 12.5, color: pal.text)),
-                        subtitle: Text('Sincronizado con GET/POST /tmux-mouse', style: TextStyle(fontSize: 11, color: pal.faint)),
-                        value: _tmuxMouse,
-                        onChanged: (bool v) => unawaited(_setTmuxMouse(v)),
-                      ),
-                      const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: OutlinedButton.icon(
-                          key: const ValueKey<String>('term-reset-btn'),
-                          onPressed: () => _updateTerminalPrefs(const DesktopTerminalPrefs()),
-                          icon: const Icon(Icons.restart_alt_rounded, size: 15),
-                          label: const Text('Restaurar valores por defecto'),
-                        ),
-                      ),
-                    ],
-                  ),
+                  child: Text('Vista previa en vivo', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
                 ),
-                const SizedBox(width: 16),
-                // Live ANSI terminal preview box
-                Expanded(
-                  flex: 100,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Text('Vista previa en vivo', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
-                      const SizedBox(height: 6),
-                      Container(
-                        key: const ValueKey<String>('term-live-preview'),
-                        padding: EdgeInsets.all(prefs.padding),
-                        decoration: BoxDecoration(
-                          color: pal.bg.withValues(alpha: prefs.opacity),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: pal.line2),
-                        ),
-                        child: DefaultTextStyle(
-                          style: TextStyle(
-                            fontFamily: prefs.fontFamily,
-                            fontSize: prefs.fontSize,
-                            height: 1.45,
-                            color: pal.termFg ?? pal.text,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text.rich(
-                                TextSpan(
-                                  children: <InlineSpan>[
-                                    TextSpan(text: 'jesus@comandos', style: TextStyle(color: pal.done, fontWeight: FontWeight.w700)),
-                                    const TextSpan(text: ':'),
-                                    TextSpan(text: '~/ComandOS', style: TextStyle(color: pal.working, fontWeight: FontWeight.w700)),
-                                    const TextSpan(text: '\$ git status -sb'),
-                                  ],
-                                ),
-                              ),
-                              Text('## flutter-desktop...origin/flutter-desktop', style: TextStyle(color: pal.code)),
-                              Text(' M lib/features/desktop/desktop_shell.dart', style: TextStyle(color: pal.waiting)),
-                              Text('?? lib/features/desktop/modals/settings_dialog.dart', style: TextStyle(color: pal.err)),
-                              const SizedBox(height: 6),
-                              Row(
-                                children: <Widget>[
-                                  Text(prefs.ligatures ? 'fn main() => x !== 0 ' : 'fn main() -> x != 0 '),
-                                  _cursorGlyph(pal, prefs.cursorStyle),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                Text(
+                  '${prefs.cursorStyle.label} · ${prefs.cursorBlink ? 'parpadeo ON' : 'fijo'} · ${(prefs.opacity * 100).round()}%',
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                 ),
               ],
             ),
+            const SizedBox(height: 6),
+            Container(
+              key: const ValueKey<String>('term-live-preview'),
+              padding: EdgeInsets.all(prefs.padding),
+              decoration: BoxDecoration(
+                color: (pal.isLight ? pal.panel : pal.bg).withValues(alpha: prefs.opacity),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: pal.line2),
+              ),
+              child: DefaultTextStyle(
+                style: TextStyle(
+                  fontFamily: prefs.fontFamily,
+                  fontSize: prefs.fontSize,
+                  height: 1.45,
+                  color: pal.termFg ?? pal.text,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text.rich(
+                      TextSpan(
+                        children: <InlineSpan>[
+                          TextSpan(text: 'jesus@comandos', style: TextStyle(color: pal.done, fontWeight: FontWeight.w700)),
+                          const TextSpan(text: ':'),
+                          TextSpan(text: '~/ComandOS', style: TextStyle(color: pal.working, fontWeight: FontWeight.w700)),
+                          const TextSpan(text: '\$ git status -sb'),
+                        ],
+                      ),
+                    ),
+                    Text('## main...origin/main', style: TextStyle(color: pal.code)),
+                    Text(' M lib/features/desktop/desktop_shell.dart', style: TextStyle(color: pal.waiting)),
+                    Text('?? lib/features/desktop/modals/settings_dialog.dart', style: TextStyle(color: pal.err)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(prefs.ligatures ? 'fn main() => x !== 0 ' : 'fn main() -> x != 0 '),
+                        _cursorGlyph(pal, prefs.cursorStyle),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ],
+        );
+
+        return LayoutBuilder(
+          builder: (BuildContext _, BoxConstraints constraints) {
+            final bool wide = constraints.maxWidth >= 680;
+            return ListView(
+              key: const ValueKey<String>('settings-tab-terminal'),
+              children: <Widget>[
+                if (wide)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(flex: 115, child: controls),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 100, child: preview),
+                    ],
+                  )
+                else ...<Widget>[
+                  controls,
+                  const SizedBox(height: 16),
+                  preview,
+                ],
+              ],
+            );
+          },
         );
       },
     );
@@ -591,7 +642,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           onChanged: (double v) {
             final int next = v.round();
             setState(() => _volume = next);
-            unawaited(_saveConf(<String, Object?>{'VOLUME': '$next'}));
+            unawaited(_saveConf(<String, Object?>{'VOLUME': '$next'}, note: 'Volumen: $next%'));
           },
         ),
         const SizedBox(height: 8),
@@ -599,66 +650,66 @@ class _SettingsDialogState extends State<SettingsDialog> {
           key: const ValueKey<String>('notices-done-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: const Text('Avisar cuando un agente termina (NOTIFY_ON_DONE)'),
+          title: Text('Avisar cuando un agente termina (NOTIFY_ON_DONE)', style: TextStyle(fontSize: 12.5, color: pal.text)),
           value: _notifyDone,
           onChanged: (bool v) {
             setState(() => _notifyDone = v);
-            unawaited(_saveConf(<String, Object?>{'NOTIFY_ON_DONE': v ? '1' : '0'}));
+            unawaited(_saveConf(<String, Object?>{'NOTIFY_ON_DONE': v ? '1' : '0'}, note: 'Aviso al terminar: ${v ? 'ON' : 'OFF'}'));
           },
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-attention-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: const Text('Avisar cuando pide permiso o atención (NOTIFY_ON_ATTENTION)'),
+          title: Text('Avisar cuando pide permiso o atención (NOTIFY_ON_ATTENTION)', style: TextStyle(fontSize: 12.5, color: pal.text)),
           value: _notifyAttention,
           onChanged: (bool v) {
             setState(() => _notifyAttention = v);
-            unawaited(_saveConf(<String, Object?>{'NOTIFY_ON_ATTENTION': v ? '1' : '0'}));
+            unawaited(_saveConf(<String, Object?>{'NOTIFY_ON_ATTENTION': v ? '1' : '0'}, note: 'Aviso atención: ${v ? 'ON' : 'OFF'}'));
           },
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-sound-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: const Text('Sonido activado (SOUND_ENABLED)'),
+          title: Text('Sonido activado (SOUND_ENABLED)', style: TextStyle(fontSize: 12.5, color: pal.text)),
           value: _soundEnabled,
           onChanged: (bool v) {
             setState(() => _soundEnabled = v);
-            unawaited(_saveConf(<String, Object?>{'SOUND_ENABLED': v ? '1' : '0'}));
+            unawaited(_saveConf(<String, Object?>{'SOUND_ENABLED': v ? '1' : '0'}, note: 'Sonido: ${v ? 'ON' : 'OFF'}'));
           },
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-desktop-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: const Text('Notificación de escritorio (DESKTOP_NOTIFY)'),
+          title: Text('Notificación de escritorio (DESKTOP_NOTIFY)', style: TextStyle(fontSize: 12.5, color: pal.text)),
           value: _desktopNotify,
           onChanged: (bool v) {
             setState(() => _desktopNotify = v);
-            unawaited(_saveConf(<String, Object?>{'DESKTOP_NOTIFY': v ? '1' : '0'}));
+            unawaited(_saveConf(<String, Object?>{'DESKTOP_NOTIFY': v ? '1' : '0'}, note: 'Escritorio: ${v ? 'ON' : 'OFF'}'));
           },
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-speak-done-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: const Text('Leer en voz alta al terminar (SPEAK_DONE)'),
+          title: Text('Leer en voz alta al terminar (SPEAK_DONE)', style: TextStyle(fontSize: 12.5, color: pal.text)),
           value: _speakDone,
           onChanged: (bool v) {
             setState(() => _speakDone = v);
-            unawaited(_saveConf(<String, Object?>{'SPEAK_DONE': v ? '1' : '0'}));
+            unawaited(_saveConf(<String, Object?>{'SPEAK_DONE': v ? '1' : '0'}, note: 'Voz al terminar: ${v ? 'ON' : 'OFF'}'));
           },
         ),
         SwitchListTile(
           key: const ValueKey<String>('notices-speak-attn-switch'),
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: const Text('Leer en voz alta si espera permiso (SPEAK_ATTENTION)'),
+          title: Text('Leer en voz alta si espera permiso (SPEAK_ATTENTION)', style: TextStyle(fontSize: 12.5, color: pal.text)),
           value: _speakAttention,
           onChanged: (bool v) {
             setState(() => _speakAttention = v);
-            unawaited(_saveConf(<String, Object?>{'SPEAK_ATTENTION': v ? '1' : '0'}));
+            unawaited(_saveConf(<String, Object?>{'SPEAK_ATTENTION': v ? '1' : '0'}, note: 'Voz atención: ${v ? 'ON' : 'OFF'}'));
           },
         ),
         const SizedBox(height: 12),
@@ -770,7 +821,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           onChanged: (double v) {
             final int next = v.round();
             setState(() => _pollSeconds = next);
-            unawaited(_saveConf(<String, Object?>{'POLL_SECONDS': '$next'}));
+            unawaited(_saveConf(<String, Object?>{'POLL_SECONDS': '$next'}, note: 'Sondeo: ${next}s'));
             unawaited(_savePref(<String, Object?>{'pollInterval': next}));
           },
         ),

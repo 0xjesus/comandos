@@ -7,8 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_pty/flutter_pty.dart';
 import 'package:xterm/xterm.dart';
 
+import '../../core/api/api_client.dart';
+import '../../core/connection.dart';
+import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/palettes.dart';
+import '../../ui/stepped_ticker.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../chat/pane_rows.dart';
@@ -153,7 +157,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   void initState() {
     super.initState();
     _initTerminal();
-    _connect();
+    _connect(fromInit: true);
   }
 
   void _initTerminal() {
@@ -180,13 +184,18 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     };
   }
 
-  void _connect() {
+  void _connect({bool fromInit = false}) {
     _disconnect();
     if (!mounted) return;
-    setState(() {
+    if (!fromInit) {
+      setState(() {
+        _connected = false;
+        _statusNote = null;
+      });
+    } else {
       _connected = false;
       _statusNote = null;
-    });
+    }
     try {
       final DesktopPtyStarter starter = widget.ptyStarter ?? _defaultTmuxPtyStarter;
       final DesktopPtyHandle pty = starter(
@@ -225,19 +234,69 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           });
         }
       }));
+      if (widget.pane != null && widget.pane!.startsWith('%') && widget.canCloseSplit) {
+        unawaited(_focusTmuxPane(widget.pane!));
+      }
       if (mounted) {
-        setState(() {});
+        if (!fromInit) setState(() {});
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _focusNode.requestFocus();
         });
       }
     } catch (e) {
       if (mounted) {
-        setState(() {
+        if (fromInit) {
           _connected = false;
           _statusNote = 'No pude abrir PTY para «${widget.session}»: $e';
-        });
+        } else {
+          setState(() {
+            _connected = false;
+            _statusNote = 'No pude abrir PTY para «${widget.session}»: $e';
+          });
+        }
       }
+    }
+  }
+
+  /// Focuses [pane] for this attached tmux client only (`scope: 'client'`) via
+  /// `POST /terminal-panes`, writing the returned `clientKeys` into our PTY.
+  Future<void> _focusTmuxPane(String pane) async {
+    final ComandosApi? api = sl.maybe<Connection>()?.api;
+    final DesktopPtyHandle? pty = _pty;
+    if (api == null || pty == null || pane.isEmpty) return;
+    try {
+      final ApiResponse list = await api.request(
+        'POST',
+        '/terminal-panes',
+        body: <String, Object?>{'session': widget.session, 'action': 'list'},
+      );
+      final Object? panes = list.map['panes'];
+      if (!list.ok || panes is! List) return;
+      Object? matched;
+      for (final Object? item in panes) {
+        if (item is Map && item['id'] == pane) {
+          matched = item;
+          break;
+        }
+      }
+      if (matched is! Map) return;
+      final ApiResponse sel = await api.request(
+        'POST',
+        '/terminal-panes',
+        body: <String, Object?>{
+          'session': widget.session,
+          'action': 'select',
+          'pane': matched['id'],
+          'identity': matched['identity'],
+          'scope': 'client',
+        },
+      );
+      final Object? keys = sel.map['clientKeys'];
+      if (mounted && identical(_pty, pty) && sel.ok && keys is String && keys.isNotEmpty) {
+        pty.write(Uint8List.fromList(utf8.encode(keys)));
+      }
+    } catch (_) {
+      // Best-effort client pane focus.
     }
   }
 
@@ -257,6 +316,8 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       _controller.dispose();
       _initTerminal();
       _connect();
+    } else if (old.pane != widget.pane && widget.pane != null && widget.pane!.startsWith('%')) {
+      unawaited(_focusTmuxPane(widget.pane!));
     }
   }
 
@@ -299,11 +360,40 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     DesktopPaletteController.instance.setTerminalPrefs(cur.copyWith(fontSize: 13.5));
   }
 
-  Future<void> _showContextMenu(TapDownDetails details) async {
+  ({String? url, String? path}) _detectTargetAtCell(CellOffset? cell) {
+    if (cell == null) return (url: null, path: null);
+    if (cell.y < 0 || cell.y >= _terminal.buffer.lines.length) return (url: null, path: null);
+    final String line = _terminal.buffer.lines[cell.y].getText();
+    if (line.isEmpty) return (url: null, path: null);
+    final int col = cell.x.clamp(0, line.length);
+    for (final RegExpMatch m in _urlRe.allMatches(line)) {
+      if (col >= m.start && col <= m.end) {
+        return (url: m.group(0), path: null);
+      }
+    }
+    for (final RegExpMatch m in _pathRe.allMatches(line)) {
+      if (col >= m.start && col <= m.end) {
+        return (url: null, path: m.group(1));
+      }
+    }
+    return (url: null, path: null);
+  }
+
+  void _handleTapUp(TapUpDetails details, CellOffset cellOffset) {
+    if (!HardwareKeyboard.instance.isControlPressed) return;
+    final ({String? url, String? path}) hit = _detectTargetAtCell(cellOffset);
+    final String? target = hit.url ?? hit.path;
+    if (target != null && target.isNotEmpty) {
+      unawaited(DesktopAudio.openExternal(target));
+    }
+  }
+
+  Future<void> _showContextMenu(TapDownDetails details, [CellOffset? cellOffset]) async {
     final DesktopPalette pal = DesktopPalette.of(context);
     final String sel = _selectedText().trim();
-    final String? detectedUrl = _urlRe.firstMatch(sel)?.group(0);
-    final String? detectedPath = detectedUrl == null ? _pathRe.firstMatch(sel)?.group(1) : null;
+    final ({String? url, String? path}) atCell = sel.isEmpty ? _detectTargetAtCell(cellOffset) : (url: null, path: null);
+    final String? detectedUrl = _urlRe.firstMatch(sel)?.group(0) ?? atCell.url;
+    final String? detectedPath = detectedUrl == null ? (_pathRe.firstMatch(sel)?.group(1) ?? atCell.path) : null;
     final Offset pos = details.globalPosition;
 
     final String? action = await showMenu<String>(
@@ -364,76 +454,75 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final bool ctrl = HardwareKeyboard.instance.isControlPressed;
     final bool shift = HardwareKeyboard.instance.isShiftPressed;
-    if (ctrl && shift && event.logicalKey == LogicalKeyboardKey.keyC) {
-      unawaited(_copySelection());
-      return KeyEventResult.handled;
-    }
-    if (ctrl && shift && event.logicalKey == LogicalKeyboardKey.keyV) {
-      unawaited(_pasteClipboard());
-      return KeyEventResult.handled;
-    }
-    if (ctrl &&
-        (event.logicalKey == LogicalKeyboardKey.equal || event.logicalKey == LogicalKeyboardKey.numpadAdd)) {
-      _adjustFont(1.0);
-      return KeyEventResult.handled;
-    }
-    if (ctrl &&
-        (event.logicalKey == LogicalKeyboardKey.minus || event.logicalKey == LogicalKeyboardKey.numpadSubtract)) {
-      _adjustFont(-1.0);
-      return KeyEventResult.handled;
-    }
-    if (ctrl && event.logicalKey == LogicalKeyboardKey.digit0) {
-      _resetFont();
-      return KeyEventResult.handled;
+    final bool alt = HardwareKeyboard.instance.isAltPressed;
+    if (ctrl && !alt) {
+      if (shift && event.logicalKey == LogicalKeyboardKey.keyC) {
+        unawaited(_copySelection());
+        return KeyEventResult.handled;
+      }
+      if (shift && event.logicalKey == LogicalKeyboardKey.keyV) {
+        unawaited(_pasteClipboard());
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.equal ||
+          event.logicalKey == LogicalKeyboardKey.add ||
+          event.logicalKey == LogicalKeyboardKey.numpadAdd) {
+        _adjustFont(1.0);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.minus || event.logicalKey == LogicalKeyboardKey.numpadSubtract) {
+        _adjustFont(-1.0);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.digit0 || event.logicalKey == LogicalKeyboardKey.numpad0) {
+        _resetFont();
+        return KeyEventResult.handled;
+      }
+      // Let explicit DesktopShell navigation/chrome shortcuts bubble past xterm
+      // without interfering with normal terminal/tmux/readline Ctrl+letters.
+      final LogicalKeyboardKey k = event.logicalKey;
+      final bool isTabDigit =
+          k.keyId >= LogicalKeyboardKey.digit1.keyId && k.keyId <= LogicalKeyboardKey.digit9.keyId;
+      final bool isShellShiftChord = shift &&
+          (k == LogicalKeyboardKey.keyT ||
+              k == LogicalKeyboardKey.keyK ||
+              k == LogicalKeyboardKey.keyA ||
+              k == LogicalKeyboardKey.keyW ||
+              k == LogicalKeyboardKey.keyM);
+      if (isShellShiftChord || k == LogicalKeyboardKey.tab || k == LogicalKeyboardKey.comma || isTabDigit) {
+        return KeyEventResult.skipRemainingHandlers;
+      }
     }
     return KeyEventResult.ignored;
   }
 
   @override
   Widget build(BuildContext context) {
-    final DesktopPalette pal = DesktopPalette.of(context);
-    final TerminalTheme termTheme = pal.toTerminalTheme();
-
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
+        DesktopPaletteController.instance,
         DesktopPaletteController.instance.terminalPrefs,
         StylePrefs.instance.terminalStyle,
       ]),
       builder: (BuildContext context, Widget? _) {
+        final DesktopPalette pal = DesktopPalette.of(context);
         final DesktopTerminalPrefs prefs = DesktopPaletteController.instance.terminalPrefs.value;
         final TerminalVisualStyle vista = StylePrefs.instance.terminalStyle.value;
+        final TerminalTheme baseTermTheme = pal.toTerminalTheme();
         final TerminalCursorType cursorType = switch (prefs.cursorStyle) {
           DesktopCursorStyle.block => TerminalCursorType.block,
           DesktopCursorStyle.ibeam => TerminalCursorType.verticalBar,
           DesktopCursorStyle.underline => TerminalCursorType.underline,
         };
+        final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
-        final Widget terminalSurface = Container(
-          padding: vista.padding,
-          color: pal.bg,
-          child: Container(
-            padding: EdgeInsets.all(prefs.padding),
-            decoration: BoxDecoration(
-              color: termTheme.background.withValues(alpha: prefs.opacity),
-              borderRadius: BorderRadius.circular(vista.radius),
-              border: vista.border == Colors.transparent
-                  ? null
-                  : Border(
-                      top: BorderSide(color: pal.line),
-                      right: BorderSide(color: pal.line),
-                      bottom: BorderSide(color: pal.line),
-                      left: BorderSide(
-                        color: vista.leftAccent > 0 ? pal.brand : pal.line,
-                        width: vista.leftAccent > 0 ? vista.leftAccent : 1,
-                      ),
-                    ),
-            ),
-            child: TerminalView(
+        Widget buildTerminalView(TerminalTheme activeTheme) => TerminalView(
               _terminal,
               controller: _controller,
               focusNode: _focusNode,
               autofocus: true,
-              theme: termTheme,
+              theme: activeTheme,
+              backgroundOpacity: prefs.opacity,
               cursorType: cursorType,
               hardwareKeyboardOnly: true,
               keyboardAppearance: pal.brightness,
@@ -450,8 +539,68 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                 ],
               ),
               onKeyEvent: _handleKeyEvent,
-              onSecondaryTapDown: (TapDownDetails d, _) => unawaited(_showContextMenu(d)),
+              onTapUp: _handleTapUp,
+              onSecondaryTapDown: (TapDownDetails d, CellOffset cell) => unawaited(_showContextMenu(d, cell)),
+            );
+
+        final Widget view = (prefs.cursorBlink && !still)
+            ? ListenableBuilder(
+                listenable: SteppedPulseClock.instance,
+                builder: (BuildContext _, Widget? _) {
+                  final bool dimCursor = ((SteppedPulseClock.instance.tick ~/ 2) % 2) == 1;
+                  final TerminalTheme blinked = dimCursor
+                      ? TerminalTheme(
+                          cursor: baseTermTheme.cursor.withValues(alpha: 0.25),
+                          selection: baseTermTheme.selection,
+                          foreground: baseTermTheme.foreground,
+                          background: baseTermTheme.background,
+                          black: baseTermTheme.black,
+                          red: baseTermTheme.red,
+                          green: baseTermTheme.green,
+                          yellow: baseTermTheme.yellow,
+                          blue: baseTermTheme.blue,
+                          magenta: baseTermTheme.magenta,
+                          cyan: baseTermTheme.cyan,
+                          white: baseTermTheme.white,
+                          brightBlack: baseTermTheme.brightBlack,
+                          brightRed: baseTermTheme.brightRed,
+                          brightGreen: baseTermTheme.brightGreen,
+                          brightYellow: baseTermTheme.brightYellow,
+                          brightBlue: baseTermTheme.brightBlue,
+                          brightMagenta: baseTermTheme.brightMagenta,
+                          brightCyan: baseTermTheme.brightCyan,
+                          brightWhite: baseTermTheme.brightWhite,
+                          searchHitBackground: baseTermTheme.searchHitBackground,
+                          searchHitBackgroundCurrent: baseTermTheme.searchHitBackgroundCurrent,
+                          searchHitForeground: baseTermTheme.searchHitForeground,
+                        )
+                      : baseTermTheme;
+                  return buildTerminalView(blinked);
+                },
+              )
+            : buildTerminalView(baseTermTheme);
+
+        final Widget terminalSurface = Container(
+          padding: vista.padding,
+          color: pal.bg,
+          child: Container(
+            padding: EdgeInsets.all(prefs.padding),
+            decoration: BoxDecoration(
+              color: baseTermTheme.background.withValues(alpha: prefs.opacity),
+              borderRadius: BorderRadius.circular(vista.radius),
+              border: vista.border == Colors.transparent
+                  ? null
+                  : Border(
+                      top: BorderSide(color: pal.line),
+                      right: BorderSide(color: pal.line),
+                      bottom: BorderSide(color: pal.line),
+                      left: BorderSide(
+                        color: vista.leftAccent > 0 ? pal.brand : pal.line,
+                        width: vista.leftAccent > 0 ? vista.leftAccent : 1,
+                      ),
+                    ),
             ),
+            child: view,
           ),
         );
 
@@ -465,7 +614,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
 
         return ColoredBox(
           key: ValueKey<String>('native-terminal-${widget.session}'),
-          color: termTheme.background,
+          color: baseTermTheme.background,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[

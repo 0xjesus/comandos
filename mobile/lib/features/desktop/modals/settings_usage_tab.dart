@@ -17,9 +17,10 @@ import '../desktop_api.dart';
 /// - Recommendation box «Dónde hay cupo»
 /// - Right panel with weekly usage curves (`CustomPainter`) & projection
 class SettingsUsageTab extends StatefulWidget {
-  const SettingsUsageTab({super.key, required this.api});
+  const SettingsUsageTab({super.key, required this.api, this.lang = 'es'});
 
   final DesktopApi? api;
+  final String lang;
 
   @override
   State<SettingsUsageTab> createState() => _SettingsUsageTabState();
@@ -75,32 +76,45 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     return v.round().toString();
   }
 
-  static String _readLabel(Object? raw) {
+  String _readLabel(Object? raw) {
     if (raw is String) return raw;
     final Map<String, Object?>? m = asMap(raw);
     if (m == null) return '';
-    return readString(m, 'es', readString(m, 'text', readString(m, 'en')));
+    final String primary = widget.lang == 'en' ? 'en' : 'es';
+    final String secondary = widget.lang == 'en' ? 'es' : 'en';
+    return readString(m, primary, readString(m, 'text', readString(m, secondary)));
   }
+
+  static String _scrubCurrency(String s) =>
+      s.replaceAll(RegExp(r'\$\s?[0-9.,]+(?:\s*USD)?', caseSensitive: false), '').trim();
 
   static Color _accountColor(Map<String, Object?> acc, DesktopPalette pal) {
     final String cli = readString(acc, 'cli', readString(acc, 'harness')).toLowerCase();
     final Color? custom = tryParseHexColor(acc['color']);
-    if (custom != null) return custom;
-    switch (cli) {
-      case 'claude':
-        return const Color(0xFFD97757);
-      case 'codex':
-        return const Color(0xFF10A37F);
-      case 'gemini':
-      case 'agy':
-        return const Color(0xFF4285F4);
-      case 'grok':
-        return const Color(0xFFA78BFA);
-      case 'opencode':
-        return const Color(0xFF38BDF8);
-      default:
-        return pal.brand;
+    Color base;
+    if (custom != null) {
+      base = custom;
+    } else {
+      switch (cli) {
+        case 'claude':
+          base = const Color(0xFFD97757);
+        case 'codex':
+          base = const Color(0xFF10A37F);
+        case 'gemini':
+        case 'agy':
+          base = const Color(0xFF4285F4);
+        case 'grok':
+          base = const Color(0xFFA78BFA);
+        case 'opencode':
+          base = const Color(0xFF38BDF8);
+        default:
+          base = pal.brand;
+      }
     }
+    if (pal.isLight && wcagContrastRatio(base, pal.panel) < 3.8) {
+      return Color.lerp(base, const Color(0xFF0B1220), 0.36)!;
+    }
+    return base;
   }
 
   @override
@@ -209,88 +223,111 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
           ),
         ),
         Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              // Left main column: insights + where capacity is + 48h hourly strip + 14-day project table
-              Expanded(
-                flex: 7,
-                child: ListView(
-                  children: <Widget>[
-                    if (insights.isNotEmpty) ...<Widget>[
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: <Widget>[
-                          for (final Map<String, Object?> ins in insights) _buildInsightCard(pal, ins),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                    ],
-                    _buildCapacityRecommendation(pal, free, accounts),
-                    const SizedBox(height: 14),
-                    if (byHour.isNotEmpty) ...<Widget>[
-                      _buildHourlyStrip(pal, byHour),
-                      const SizedBox(height: 14),
-                    ],
-                    _buildProjectsTable(pal, projects, accountColors),
-                  ],
+          child: LayoutBuilder(
+            builder: (BuildContext _, BoxConstraints constraints) {
+              final bool wide = constraints.maxWidth >= 780;
+              final Widget curvesPanel = Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: pal.panel2,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: pal.line),
                 ),
-              ),
-              const SizedBox(width: 14),
-              // Right panel: Weekly curves & projection per account
-              Expanded(
-                flex: 4,
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: pal.panel2,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: pal.line),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Icon(Icons.show_chart_rounded, size: 15, color: pal.brand),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              'Curvas semanales y proyección',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontFamily: Orbita.sans,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: pal.text,
-                              ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Icon(Icons.show_chart_rounded, size: 15, color: pal.brand),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Curvas semanales y proyección',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: Orbita.sans,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: pal.text,
                             ),
                           ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (accounts.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        child: Center(
+                          child: Text(
+                            'Sin cuentas con curva semanal activa.',
+                            style: TextStyle(fontSize: 12, color: pal.faint),
+                          ),
+                        ),
+                      )
+                    else if (wide)
+                      Expanded(
+                        child: ListView.separated(
+                          itemCount: accounts.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 10),
+                          itemBuilder: (BuildContext _, int i) =>
+                              _buildAccountCurveCard(pal, accounts[i]),
+                        ),
+                      )
+                    else
+                      Column(
+                        children: <Widget>[
+                          for (int i = 0; i < accounts.length; i++) ...<Widget>[
+                            if (i > 0) const SizedBox(height: 10),
+                            _buildAccountCurveCard(pal, accounts[i]),
+                          ],
                         ],
                       ),
-                      const SizedBox(height: 10),
-                      Expanded(
-                        child: accounts.isEmpty
-                            ? Center(
-                                child: Text(
-                                  'Sin cuentas con curva semanal activa.',
-                                  style: TextStyle(fontSize: 12, color: pal.faint),
-                                ),
-                              )
-                            : ListView.separated(
-                                itemCount: accounts.length,
-                                separatorBuilder: (_, _) => const SizedBox(height: 10),
-                                itemBuilder: (BuildContext _, int i) =>
-                                    _buildAccountCurveCard(pal, accounts[i]),
-                              ),
-                      ),
+                  ],
+                ),
+              );
+
+              final List<Widget> leftChildren = <Widget>[
+                if (insights.isNotEmpty) ...<Widget>[
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: <Widget>[
+                      for (final Map<String, Object?> ins in insights) _buildInsightCard(pal, ins),
                     ],
                   ),
-                ),
-              ),
-            ],
+                  const SizedBox(height: 14),
+                ],
+                _buildCapacityRecommendation(pal, free, accounts),
+                const SizedBox(height: 14),
+                if (byHour.isNotEmpty) ...<Widget>[
+                  _buildHourlyStrip(pal, byHour),
+                  const SizedBox(height: 14),
+                ],
+                _buildProjectsTable(pal, projects, accountColors),
+                if (!wide) ...<Widget>[
+                  const SizedBox(height: 14),
+                  curvesPanel,
+                ],
+              ];
+
+              if (!wide) {
+                return ListView(children: leftChildren);
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(
+                    flex: 7,
+                    child: ListView(children: leftChildren),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(flex: 4, child: curvesPanel),
+                ],
+              );
+            },
           ),
         ),
       ],
@@ -299,16 +336,19 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
 
   Widget _buildInsightCard(DesktopPalette pal, Map<String, Object?> ins) {
     // Live `/usage/board` nests localized `{title, text}` under `es` / `en` and uses `level` (`good`/`warn`/`bad`).
-    final Map<String, Object?>? loc = asMap(ins['es']) ?? asMap(ins['en']);
-    final String title = loc != null
+    final Map<String, Object?>? loc = widget.lang == 'en'
+        ? (asMap(ins['en']) ?? asMap(ins['es']))
+        : (asMap(ins['es']) ?? asMap(ins['en']));
+    final String rawTitle = loc != null
         ? readString(loc, 'title', _readLabel(ins['title'] ?? ins['label']))
         : _readLabel(ins['title'] ?? ins['label']);
+    final String title = _scrubCurrency(rawTitle);
     // Strip any accidental `$` currency figure to strictly enforce zero-$USD rule.
     final String rawVal = loc != null
         ? readString(loc, 'text', _readLabel(ins['value'] ?? ins['metric'] ?? ins['text']))
         : _readLabel(ins['value'] ?? ins['metric'] ?? ins['text']);
-    final String val = rawVal.replaceAll(RegExp(r'\$\s?[0-9.,]+'), '').trim();
-    final String detail = _readLabel(ins['detail'] ?? ins['sub']).replaceAll(RegExp(r'\$\s?[0-9.,]+'), '').trim();
+    final String val = _scrubCurrency(rawVal);
+    final String detail = _scrubCurrency(_readLabel(ins['detail'] ?? ins['sub']));
     final String tone = readString(ins, 'level', readString(ins, 'tone', readString(ins, 'kind')));
     final Color accent = tone == 'warn' || tone == 'amber'
         ? pal.waiting
@@ -319,44 +359,46 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                 : pal.brand;
 
     final bool isNarrative = loc != null && detail.isEmpty && val.length > 36;
-    return Container(
-      width: isNarrative ? 290 : 205,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: pal.panel2,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: accent.withValues(alpha: 0.45)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            title,
-            style: TextStyle(
-              fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
-              fontSize: isNarrative ? 11.5 : 10,
-              fontWeight: isNarrative ? FontWeight.w700 : FontWeight.w500,
-              color: isNarrative ? accent : pal.dim,
+    return ConstrainedBox(
+      constraints: BoxConstraints(minWidth: 185, maxWidth: isNarrative ? 310 : 220),
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: pal.panel2,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: accent.withValues(alpha: pal.isLight ? 0.6 : 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              title,
+              style: TextStyle(
+                fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
+                fontSize: isNarrative ? 11.5 : 10,
+                fontWeight: isNarrative ? FontWeight.w700 : FontWeight.w500,
+                color: isNarrative ? accent : pal.dim,
+              ),
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            val.isEmpty ? '—' : val,
-            maxLines: isNarrative ? 4 : 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
-              fontSize: isNarrative ? 11.5 : 15,
-              fontWeight: isNarrative ? FontWeight.w400 : FontWeight.w700,
-              height: isNarrative ? 1.38 : 1.2,
-              color: isNarrative ? pal.text : accent,
+            const SizedBox(height: 4),
+            Text(
+              val.isEmpty ? '—' : val,
+              maxLines: isNarrative ? 4 : 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
+                fontSize: isNarrative ? 11.5 : 15,
+                fontWeight: isNarrative ? FontWeight.w400 : FontWeight.w700,
+                height: isNarrative ? 1.38 : 1.2,
+                color: isNarrative ? pal.text : accent,
+              ),
             ),
-          ),
-          if (detail.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 3),
-            Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: pal.faint)),
+            if (detail.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 3),
+              Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: pal.faint)),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -599,7 +641,8 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     final String key = readString(p, 'id', readString(p, 'name', readString(p, 'project')));
     final String name = readString(p, 'name', readString(p, 'project', key));
     final double tok = readDouble(p, 'newTokens', readDouble(p, 'tokens', readDouble(p, 'total')));
-    final int turns = readInt(p, 'turns', readInt(p, 'sessions'));
+    final int turns = readInt(p, 'turns');
+    final int sessionsCount = readInt(p, 'sessions');
     final double hrs = readDouble(p, 'hours');
     final String last = _readLabel(p['lastLabel']);
     final List<Map<String, Object?>> rows = readMapList(p, 'rows');
@@ -648,9 +691,10 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: pal.text),
                             ),
-                            if (last.isNotEmpty || turns > 0 || hrs > 0)
+                            if (last.isNotEmpty || turns > 0 || sessionsCount > 0 || hrs > 0)
                               Text(
                                 <String>[
+                                  if (sessionsCount > 0) '$sessionsCount ses.',
                                   if (turns > 0) '$turns turnos',
                                   if (hrs > 0) '${hrs.toStringAsFixed(1)} h',
                                   if (last.isNotEmpty) last,
@@ -876,15 +920,19 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     );
   }
 
-  static String _rowLabel(Map<String, Object?> r) {
+  String _rowLabel(Map<String, Object?> r) {
     final String explicit = readString(r, 'label', readString(r, 'session', readString(r, 'name')));
-    if (explicit.isNotEmpty) return explicit;
+    final double hrs = readDouble(r, 'hours');
+    if (explicit.isNotEmpty) {
+      return hrs > 0 ? '$explicit · ${hrs.toStringAsFixed(1)}h' : explicit;
+    }
     final String model = readString(r, 'model');
     final String account = readString(r, 'account');
     final String last = _readLabel(r['lastLabel']);
     final List<String> parts = <String>[
       if (model.isNotEmpty) model,
       if (account.isNotEmpty) account,
+      if (hrs > 0) '${hrs.toStringAsFixed(1)}h',
       if (last.isNotEmpty) last,
     ];
     if (parts.isNotEmpty) return parts.join(' · ');

@@ -13,6 +13,8 @@ import 'package:comandos_mobile/features/desktop/desktop_api.dart';
 import 'package:comandos_mobile/features/desktop/modals/extensions_shelf.dart';
 import 'package:comandos_mobile/features/desktop/modals/new_session_wizard.dart';
 import 'package:comandos_mobile/features/desktop/modals/news_reader_pane.dart';
+import 'package:comandos_mobile/features/desktop/modals/remote_qr_dialog.dart';
+import 'package:comandos_mobile/features/desktop/modals/servers_manager_dialog.dart';
 import 'package:comandos_mobile/features/desktop/modals/settings_dialog.dart';
 import 'package:comandos_mobile/features/desktop/pane_header_bar.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
@@ -467,5 +469,395 @@ void main() {
     expect(DockKey.values, containsAll(<DockKey>[DockKey.space, DockKey.enter]));
     expect(dockKeyLabel(DockKey.space), 'Espacio');
     expect(dockKeyLabel(DockKey.enter), '↵');
+  });
+
+  testWidgets('Sections 5-7 QA regressions: dia contrast, Health 1-click MCP, News async+jump, Shelf 320px, Servers ok-only reset',
+      (WidgetTester tester) async {
+    sl.reset();
+    DesktopPaletteController.instance.resetForTest();
+    SteppedPulseClock.instance.resetForTest();
+    addTearDown(() {
+      sl.reset();
+      DesktopPaletteController.instance.resetForTest();
+      SteppedPulseClock.instance.resetForTest();
+      tester.binding.setSurfaceSize(null);
+    });
+
+    // 1. All 9 themes + dia light-theme WCAG AA contrast + palette live edit notification
+    expect(DesktopPalette.all.length, 9);
+    expect(wcagContrastRatio(DesktopPalette.dia.text, DesktopPalette.dia.panel), greaterThanOrEqualTo(7.0));
+    expect(wcagContrastRatio(DesktopPalette.dia.dim, DesktopPalette.dia.panel2), greaterThanOrEqualTo(4.5));
+    expect(wcagContrastRatio(DesktopPalette.dia.faint, DesktopPalette.dia.panel2), greaterThanOrEqualTo(4.5));
+
+    int paletteNotifies = 0;
+    void onPal() => paletteNotifies++;
+    DesktopPaletteController.instance.addListener(onPal);
+    DesktopPaletteController.instance.select(DesktopPalette.noche.copyWith(panel: const Color(0xFF1A2233)));
+    DesktopPaletteController.instance.removeListener(onPal);
+    expect(paletteNotifies, 1);
+    DesktopPaletteController.instance.resetForTest();
+
+    final List<_RecordedReq> recorded = <_RecordedReq>[];
+    int translatePolls = 0;
+    int chatPolls = 0;
+    int extPolls = 0;
+    bool sshAddShouldFail = true;
+
+    final MockClient client = MockClient((http.Request req) async {
+      final Map<String, Object?> reqMap = req.body.trim().isNotEmpty
+          ? (jsonDecode(req.body) as Map).cast<String, Object?>()
+          : const <String, Object?>{};
+      recorded.add(_RecordedReq(req.method, req.url.path, req.url.queryParameters, reqMap));
+
+      if (req.url.path == '/remote-qr.png') {
+        final List<int> tinyPng = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        );
+        return http.Response.bytes(tinyPng, 200, headers: const <String, String>{'content-type': 'image/png'});
+      }
+
+      Object body = const <String, Object?>{'ok': true};
+      switch (req.url.path) {
+        case '/prefs':
+          body = const <String, Object?>{
+            'theme': 'dia',
+            'font_family': 'Ubuntu Sans Mono',
+            'font_size': 28,
+            'fonts': <Object?>[
+              <String, Object?>{'family': 'Ubuntu Sans Mono', 'label': 'Ubuntu Sans Mono'},
+              <String, Object?>{'family': 'Iosevka Term', 'label': 'Iosevka Term'},
+            ],
+          };
+        case '/conf':
+          body = const <String, Object?>{'CC_LANG': 'es', 'VOLUME': '50'};
+        case '/notices/prefs':
+          body = const <String, Object?>{'muted': false};
+        case '/tmux-mouse':
+          body = const <String, Object?>{'mouse': 'on'};
+        case '/api/system-health':
+          body = <String, Object?>{
+            'ok': true,
+            'doctor': const <String, Object?>{
+              'timestamp': '2026-12-23T12:16:30',
+              'startup': <String, Object?>{'summary': <String, Object?>{'claude_24h_n': 2, 'claude_24h_median': 48000}},
+              'skills': <String, Object?>{'summary': <String, Object?>{'count': 10, 'est_tokens': 2500}},
+              'runtime': <String, Object?>{'summary': <String, Object?>{'sqlite_mb': 23.6, 'top_procs': <Object?>[]}},
+              'mcps': <String, Object?>{'issues': <Object?>[]},
+              'issues': <Object?>[],
+              'performance': <String, Object?>{
+                'ok': true,
+                'issues': <Object?>[],
+                'summary': <String, Object?>{
+                  'cc_app_rss_mb': 511.5,
+                  'cc_app_pss_mb': 291.9,
+                  'cc_app_cpu': 0.0,
+                  'dash_rss_mb': 139.5,
+                  'dash_cpu': 1.5,
+                  'webkit_web_count': 0,
+                  'webkit_net_count': 0,
+                  'cache_total_mb': 0.6,
+                  'lag_log_mb': 0.3,
+                },
+              },
+            },
+            'guards': const <String, Object?>{
+              'warnTokens': 220000,
+              'popupTokens': 350000,
+              'criticalTokens': 420000,
+              'coldCacheMinTokens': 150000,
+              'coldCacheIdleSecs': 300,
+              'sleepGuardEnabled': false,
+              'spill': <String, Object?>{'enabled': true, 'thresholdBytes': 8192, 'fileCount': 2, 'totalBytes': 12000},
+              'handoffs': <Object?>[],
+            },
+            'hubApproval': <String, Object?>{
+              'protectedRules': const <Object?>[
+                <String, Object?>{'scope': 'Mensajería', 'patterns': 'send_*'},
+              ],
+              'live': <String, Object?>{
+                'pending': <Object?>[
+                  for (int i = 1; i <= 10; i++)
+                    <String, Object?>{
+                      'id': 'ha-pend-$i',
+                      'server': 'whatsapp',
+                      'tool': 'send_message_$i',
+                      'argsPreview': 'to=contacto_$i',
+                      'status': 'pending',
+                    },
+                ],
+                'history': const <Object?>[],
+              },
+            },
+            'auditors': const <String, Object?>{
+              'last7d': <String, Object?>{'runs': 10, 'ok_pct': 90.0, 'tokens_total': 15000},
+              'last30d': <String, Object?>{'runs': 40, 'ok_pct': 92.0, 'tokens_total': 55000},
+              'timers': <Object?>[],
+              'history': <Object?>[],
+            },
+          };
+        case '/api/hub/approval-decide':
+          body = const <String, Object?>{'ok': true};
+        case '/news/editions':
+          body = const <String, Object?>{
+            'latest': '2026-12-23@09:00',
+            'editions': <Object?>[
+              <String, Object?>{'id': '2026-12-23@09:00'},
+            ],
+          };
+        case '/news/edition':
+          body = const <String, Object?>{
+            'edition': <String, Object?>{'id': '2026-12-23@09:00', 'sourceCount': 2},
+            'stories': <Object?>[
+              <String, Object?>{
+                'id': 501,
+                'title': 'Noticia de prueba QA',
+                'summary': 'Resumen corto.',
+                'sources': <Object?>[
+                  <String, Object?>{'id': 77, 'title': 'Fuente original', 'url': 'https://example.com'},
+                ],
+              },
+            ],
+          };
+        case '/news/source':
+          translatePolls++;
+          body = <String, Object?>{
+            'id': 77,
+            'title': 'Fuente original',
+            'capture': const <String, Object?>{
+              'blocks': <Object?>[<String, Object?>{'text': 'Original English text'}],
+            },
+            if (translatePolls >= 3)
+              'translation': const <String, Object?>{'state': 'done', 'text': 'Texto traducido completo'}
+            else if (translatePolls == 2)
+              'translation': const <String, Object?>{'state': 'running'},
+          };
+        case '/news/translate':
+          body = const <String, Object?>{'translation': <String, Object?>{'state': 'running'}};
+        case '/news/chat':
+          if (req.method == 'POST') {
+            body = const <String, Object?>{
+              'messages': <Object?>[
+                <String, Object?>{'id': 1, 'role': 'user', 'text': 'Pregunta'},
+                <String, Object?>{'id': 2, 'role': 'assistant', 'state': 'pending', 'text': ''},
+              ],
+            };
+          } else {
+            chatPolls++;
+            body = <String, Object?>{
+              'messages': chatPolls >= 2
+                  ? const <Object?>[
+                      <String, Object?>{'id': 1, 'role': 'user', 'text': 'Pregunta'},
+                      <String, Object?>{'id': 2, 'role': 'assistant', 'state': 'done', 'text': 'Respuesta lista tras polling.'},
+                    ]
+                  : const <Object?>[],
+            };
+          }
+        case '/news/notes':
+          body = const <String, Object?>{
+            'notes': <Object?>[
+              <String, Object?>{
+                'id': 9,
+                'storyId': 501,
+                'editionId': '2026-12-23@09:00',
+                'storyTitle': 'Noticia de prueba QA',
+                'text': 'Recordar probar salto',
+              },
+            ],
+          };
+        case '/pane-extensions':
+          extPolls++;
+          body = <String, Object?>{
+            'ok': true,
+            'revision': 4,
+            'conversationId': 'c-1',
+            'busy': true,
+            'operation': <String, Object?>{'operationId': 'op-1', 'pending': extPolls < 2},
+            'templates': const <Object?>[<String, Object?>{'id': 't1', 'name': 'Minimal'}],
+            'inventory': const <String, Object?>{
+              'mcps': <Object?>[
+                <String, Object?>{'id': 'm1', 'name': 'comandos', 'enabled': true, 'size': <String, Object?>{'tokens': 200}},
+              ],
+              'skills': <Object?>[],
+            },
+            'desired': const <String, Object?>{'mcps': <String, Object?>{'m1': true}, 'skills': <String, Object?>{}},
+            'usage': const <String, Object?>{'counts': <String, Object?>{'mcps': <String, Object?>{'m1': null}, 'skills': <String, Object?>{}}},
+          };
+        case '/ssh':
+          body = const <Object?>[
+            <String, Object?>{'host': 'vps1', 'hostname': '10.0.0.1', 'user': 'root', 'port': 2222},
+          ];
+        case '/ssh-add':
+          body = sshAddShouldFail
+              ? const <String, Object?>{'ok': false, 'error': 'Alias duplicado'}
+              : const <String, Object?>{'ok': true};
+        case '/remote-state':
+          body = const <String, Object?>{
+            'remoteOn': true,
+            'webtermOn': true,
+            'host': 'nodo-01.ts.net',
+            'urls': <String, Object?>{'dashboard': 'https://nodo-01.ts.net/?token=xyz'},
+          };
+      }
+      return http.Response(jsonEncode(body), 200, headers: const <String, String>{'content-type': 'application/json'});
+    });
+
+    final MemoryCredentialStore cred = MemoryCredentialStore()
+      ..value = const PairedServer(host: '127.0.0.1', port: 4777, scheme: 'http', token: 'tok');
+    final Connection conn = Connection(cred, apiFactory: (PairedServer s) => ComandosApi(s, client: client));
+    await tester.runAsync(() => conn.load());
+    sl.register<Connection>(conn);
+    sl.register<AppVisibility>(AppVisibility());
+
+    // 2. Settings Tab 3 (Terminal) narrow stacked layout with 28px font (zero overflow)
+    await tester.binding.setSurfaceSize(const Size(640, 720));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.dia.toThemeData(),
+        home: const Scaffold(body: SettingsDialog(initialTab: 2)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('term-live-preview')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 3. Settings Tab 5 (Health): Card 2 Flutter Nativo + Card 4 untruncated 10 pending MCP approvals + Approve/Deny
+    await tester.binding.setSurfaceSize(const Size(1280, 840));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: const Scaffold(body: SettingsDialog(initialTab: 4)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Cliente activo: Flutter Nativo (0 WebKit)'), findsOneWidget);
+    final Finder healthScroll = find
+        .descendant(of: find.byKey(const ValueKey<String>('settings-tab-health')), matching: find.byType(Scrollable))
+        .first;
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey<String>('health-mcp-pending-list')),
+      250,
+      scrollable: healthScroll,
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('health-mcp-approve-ha-pend-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('health-mcp-deny-ha-pend-1')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('health-mcp-approve-ha-pend-1')));
+    await tester.pumpAndSettle();
+    final _RecordedReq approveReq = recorded.lastWhere((_RecordedReq r) => r.path == '/api/hub/approval-decide');
+    expect(approveReq.body, const <String, Object?>{'id': 'ha-pend-1', 'decision': 'approve'});
+
+    // Scroll inner pending list to verify item #10 is NOT truncated
+    final Finder pendingScroll = find
+        .descendant(of: find.byKey(const ValueKey<String>('health-mcp-pending-list')), matching: find.byType(Scrollable))
+        .first;
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey<String>('health-mcp-deny-ha-pend-10')),
+      180,
+      scrollable: pendingScroll,
+    );
+    await tester.ensureVisible(find.byKey(const ValueKey<String>('health-mcp-deny-ha-pend-10')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('health-mcp-deny-ha-pend-10')));
+    await tester.pumpAndSettle();
+    final _RecordedReq denyReq = recorded.lastWhere((_RecordedReq r) => r.path == '/api/hub/approval-decide');
+    expect(denyReq.body, const <String, Object?>{'id': 'ha-pend-10', 'decision': 'deny'});
+
+    // 4. News Reader narrow split (480px) + Ir a la noticia + async translate & chat polling
+    await tester.binding.setSurfaceSize(const Size(480, 760));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: NewsReaderPane(showTerminalSplit: true, onToggleTerminalSplit: () {}, onClose: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('news-view-notes')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('news-note-goto-9')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('news-note-goto-9')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('news-story-panel')), findsOneWidget);
+    // Translate async running -> done via polling
+    await tester.tap(find.byKey(const ValueKey<String>('news-story-tab-1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('news-translate-src-77')));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Texto traducido completo'), findsOneWidget);
+    // Chat async pending -> done via polling
+    await tester.tap(find.byKey(const ValueKey<String>('news-story-tab-2')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const ValueKey<String>('news-chat-input')), 'Pregunta');
+    await tester.tap(find.byKey(const ValueKey<String>('news-chat-send')));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Respuesta lista tras polling.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 5. Extensions Shelf docked at 320px height + Plantillas form open + op.pending poll resolves
+    await tester.binding.setSurfaceSize(const Size(900, 320));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: const Scaffold(
+          body: ExtensionsShelfDialog(session: 'term-1', pane: '%1', docked: true),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const ValueKey<String>('ext-template-toggle')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('ext-template-name-input')), findsOneWidget);
+    // Wait for op.pending poll to resolve
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Aplicando…'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // 6. Servers Manager: integer port parsed + form reset ONLY on ok:true
+    await tester.binding.setSurfaceSize(const Size(800, 640));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: const Scaffold(body: ServersManagerDialog()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('root@10.0.0.1:2222'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('servers-add-btn')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const ValueKey<String>('server-host-input')), 'dup');
+    await tester.enterText(find.byKey(const ValueKey<String>('server-hostname-input')), '10.0.0.9');
+    await tester.tap(find.byKey(const ValueKey<String>('server-save-btn')));
+    await tester.pumpAndSettle();
+    // Form MUST stay open and preserve entered fields when ok:false
+    expect(find.byKey(const ValueKey<String>('servers-form')), findsOneWidget);
+    expect(find.text('Alias duplicado'), findsOneWidget);
+    expect(find.text('10.0.0.9'), findsOneWidget);
+    // Retry with ok:true -> closes form
+    sshAddShouldFail = false;
+    await tester.tap(find.byKey(const ValueKey<String>('server-save-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('servers-form')), findsNothing);
+    expect(find.text('Servidor «dup» guardado.'), findsOneWidget);
+
+    // 7. Remote/QR copy toast
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: const Scaffold(body: RemoteQrDialog()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Host Tailscale: nodo-01.ts.net'), findsOneWidget);
+    await tester.tap(find.byTooltip('Copiar URL Tablero'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Copiado: URL Tablero'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
   });
 }

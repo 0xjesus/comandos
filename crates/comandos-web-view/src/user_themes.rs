@@ -53,9 +53,7 @@ const LINES: &[&str] = &["line", "line2"];
 fn factory() -> &'static Value {
     static F: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     F.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../comandos-app/src/ui/desktop-themes.json"
-        ))
+        serde_json::from_str(include_str!("desktop-themes.json"))
         .unwrap_or(Value::Null)
     })
 }

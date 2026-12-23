@@ -6,10 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import '../../ui/palettes.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import 'chat_media.dart';
 import 'code_tokens.dart';
+
+DesktopPalette? _mdPal(BuildContext context) => Theme.of(context).extension<DesktopPalette>();
 
 /// Full CommonMark + GFM + Math + File-link Markdown engine for ComandOS Mobile:
 /// - Parsed with `package:markdown` (`ExtensionSet.gitHubWeb`): nested lists with
@@ -823,6 +826,29 @@ class MdInk {
     marker: Color(0xCCFFFFFF),
   );
 
+  static MdInk aiFor(DesktopPalette? pal) {
+    if (pal == null) return ai;
+    return MdInk(
+      codeFg: pal.isLight ? pal.code : Color.lerp(pal.brand, Colors.white, 0.35)!,
+      codeBg: pal.brand.withValues(alpha: pal.isLight ? 0.11 : 0.14),
+      link: pal.brand,
+      fileLink: pal.working,
+      marker: pal.brand,
+    );
+  }
+
+  static MdInk meFor(DesktopPalette? pal) {
+    if (pal == null) return me;
+    final Color ink = pal.onBrand;
+    return MdInk(
+      codeFg: ink,
+      codeBg: ink.withValues(alpha: 0.18),
+      link: ink,
+      fileLink: ink,
+      marker: ink.withValues(alpha: 0.8),
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       other is MdInk &&
@@ -942,7 +968,11 @@ WidgetSpan _mathChip(String text, TextStyle base, MdInk ink) => WidgetSpan(
       baseline: TextBaseline.alphabetic,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-        decoration: BoxDecoration(color: Orbita.panel2, borderRadius: BorderRadius.circular(5), border: Border.all(color: Orbita.line)),
+        decoration: BoxDecoration(
+          color: ink.codeBg,
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(color: ink.link.withValues(alpha: 0.25)),
+        ),
         child: Text(
           text,
           style: TextStyle(
@@ -951,7 +981,7 @@ WidgetSpan _mathChip(String text, TextStyle base, MdInk ink) => WidgetSpan(
             fontStyle: FontStyle.italic,
             fontSize: (base.fontSize ?? 14) * .96,
             height: 1.25,
-            color: Orbita.text,
+            color: base.color ?? Orbita.text,
           ),
         ),
       ),
@@ -1032,16 +1062,23 @@ class MarkdownView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
     final ChatMarkdownStyle s = style ?? StylePrefs.instance.chatStyle.value;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color dimCol = pal?.dim ?? Orbita.dim;
+    final Color onBrand = pal?.onBrand ?? Colors.white;
+    final bool onBrandSurface = me && (s == ChatMarkdownStyle.tarjetas || s == ChatMarkdownStyle.documento);
     final TextStyle base = TextStyle(
       fontFamily: me ? (s == ChatMarkdownStyle.terminal ? Orbita.mono : Orbita.sans) : s.fontFamily,
       fontFamilyFallback: me ? null : s.fontFamilyFallback,
       fontSize: fontSize ?? s.fontSize,
       height: lineHeight ?? s.lineHeight,
-      color: me && s == ChatMarkdownStyle.tarjetas ? Colors.white : (me && s == ChatMarkdownStyle.lectura ? Orbita.dim : (me ? Colors.white : Orbita.text)),
+      color: onBrandSurface
+          ? onBrand
+          : (me && s == ChatMarkdownStyle.lectura ? dimCol : textCol),
     );
-    final MdInk ink = me && (s == ChatMarkdownStyle.tarjetas || s == ChatMarkdownStyle.documento) ? MdInk.me : MdInk.ai;
-    return _blockColumn(blocks, base, ink, gap: me ? 8 : s.blockGap, me: me, style: s);
+    final MdInk ink = onBrandSurface ? MdInk.meFor(pal) : MdInk.aiFor(pal);
+    return _blockColumn(context, blocks, base, ink, gap: me ? 8 : s.blockGap, me: me, style: s);
   }
 }
 
@@ -1050,6 +1087,7 @@ const List<double> _headingSize = <double>[21, 18.5, 16, 15, 14.2, 13.4];
 double _numberWidth(int chars, double fontSize) => (chars * fontSize * .62 + 12).clamp(26, 56);
 
 Widget _blockColumn(
+  BuildContext context,
   List<MdBlock> blocks,
   TextStyle base,
   MdInk ink, {
@@ -1072,13 +1110,24 @@ Widget _blockColumn(
       children.add(_ListBlockView(items: group, base: base, ink: ink, showCopy: !me, style: style));
       continue;
     }
-    children.add(_block(b, base, ink, me: me, style: style));
+    children.add(_block(context, b, base, ink, me: me, style: style));
     i++;
   }
   return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: children);
 }
 
-Widget _block(MdBlock b, TextStyle base, MdInk ink, {bool me = false, required ChatMarkdownStyle style}) {
+Widget _block(
+  BuildContext context,
+  MdBlock b,
+  TextStyle base,
+  MdInk ink, {
+  bool me = false,
+  required ChatMarkdownStyle style,
+}) {
+  final DesktopPalette? pal = _mdPal(context);
+  final Color brand = pal?.brand ?? Orbita.brand;
+  final Color dim = pal?.dim ?? Orbita.dim;
+  final Color line = pal?.line ?? Orbita.line;
   switch (b) {
     case MdParagraph(:final String text, :final int heading):
       if (heading == 0) {
@@ -1095,13 +1144,13 @@ Widget _block(MdBlock b, TextStyle base, MdInk ink, {bool me = false, required C
         fontWeight: FontWeight.w700,
         height: 1.3,
         letterSpacing: isTerminal ? 0.5 : -0.2,
-        color: isTerminal ? Orbita.brand : (heading == 6 ? Orbita.dim : base.color),
+        color: isTerminal ? brand : (heading == 6 ? dim : base.color),
       );
       final Widget title = _RichMdText(isTerminal ? text.toUpperCase() : text, style: hs, ink: ink);
       return Container(
         padding: EdgeInsets.only(top: isDenso ? 4 : 6, bottom: (style == ChatMarkdownStyle.documento && heading == 2) ? 6 : 0),
         decoration: (style == ChatMarkdownStyle.documento && heading == 2)
-            ? const BoxDecoration(border: Border(bottom: BorderSide(color: Orbita.line)))
+            ? BoxDecoration(border: Border(bottom: BorderSide(color: line)))
             : null,
         child: title,
       );
@@ -1136,7 +1185,7 @@ Widget _block(MdBlock b, TextStyle base, MdInk ink, {bool me = false, required C
     case MdMath(:final String tex):
       return _MathBlockView(mathBlock: b, tex: tex, showCopy: !me);
     case MdRule():
-      return Container(height: 1, color: Orbita.line);
+      return Container(height: 1, color: line);
   }
 }
 
@@ -1159,6 +1208,11 @@ class _ListBlockView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final Color panel = pal?.panel ?? Orbita.panel;
+    final Color panel2 = pal?.panel2 ?? Orbita.panel2;
+    final Color line = pal?.line ?? Orbita.line;
+    final Color dim = pal?.dim ?? Orbita.dim;
     final Map<int, int> widest = <int, int>{};
     for (final MdListItem l in items) {
       if (l.marker != '•' && l.marker.length > (widest[l.indent] ?? 0)) {
@@ -1174,7 +1228,7 @@ class _ListBlockView extends StatelessWidget {
       children: <Widget>[
         for (final (int idx, MdListItem item) in items.indexed) ...<Widget>[
           if (idx > 0) SizedBox(height: style == ChatMarkdownStyle.denso ? 4 : 6),
-          _buildItem(item, widest[item.indent] ?? 0),
+          _buildItem(context, item, widest[item.indent] ?? 0, dim),
         ],
       ],
     );
@@ -1183,8 +1237,8 @@ class _ListBlockView extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Orbita.panel.withValues(alpha: 0.35),
-        border: Border.all(color: Orbita.line.withValues(alpha: 0.8)),
+        color: pal?.isLight == true ? panel : panel.withValues(alpha: 0.35),
+        border: Border.all(color: line.withValues(alpha: 0.8)),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -1194,16 +1248,16 @@ class _ListBlockView extends StatelessWidget {
           Container(
             padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
             decoration: BoxDecoration(
-              color: Orbita.panel2.withValues(alpha: 0.6),
+              color: pal?.isLight == true ? panel2 : panel2.withValues(alpha: 0.6),
               borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
-              border: const Border(bottom: BorderSide(color: Orbita.line)),
+              border: Border(bottom: BorderSide(color: line)),
             ),
             child: Row(
               children: <Widget>[
                 Expanded(
                   child: Text(
                     title,
-                    style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: Orbita.dim),
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: dim),
                   ),
                 ),
                 BlockCopyActions(
@@ -1223,11 +1277,11 @@ class _ListBlockView extends StatelessWidget {
     );
   }
 
-  Widget _buildItem(MdListItem item, int numberChars) {
+  Widget _buildItem(BuildContext context, MdListItem item, int numberChars, Color dim) {
     final bool bullet = item.marker == '•';
     final bool done = item.checked == true;
     final TextStyle itemStyle = done
-        ? base.copyWith(color: Orbita.dim, decoration: TextDecoration.lineThrough, decorationColor: Orbita.dim)
+        ? base.copyWith(color: dim, decoration: TextDecoration.lineThrough, decorationColor: dim)
         : base;
     final Widget mark = item.checked != null
         ? Padding(
@@ -1272,7 +1326,7 @@ class _ListBlockView extends StatelessWidget {
                 if (item.text.isNotEmpty) _withMedia(item, item.text, _RichMdText(item.text, style: itemStyle, ink: ink)),
                 if (item.children.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 6),
-                  _blockColumn(item.children, base, ink, gap: 6, style: style),
+                  _blockColumn(context, item.children, base, ink, gap: 6, style: style),
                 ],
               ],
             ),
@@ -1291,10 +1345,15 @@ class _MathBlockView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final Color bg = pal?.isLight == true ? pal!.panel : (pal?.panel2 ?? Orbita.panel2);
+    final Color line = pal?.line ?? Orbita.line;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color textCol = pal?.text ?? Orbita.text;
     return Container(
       decoration: BoxDecoration(
-        color: Orbita.panel2,
-        border: Border.all(color: Orbita.line),
+        color: bg,
+        border: Border.all(color: line),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -1304,11 +1363,11 @@ class _MathBlockView extends StatelessWidget {
           if (showCopy)
             Container(
               padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
-              decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Orbita.line))),
+              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: line))),
               child: Row(
                 children: <Widget>[
-                  const Expanded(
-                    child: Text('Fórmula', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: Orbita.dim)),
+                  Expanded(
+                    child: Text('Fórmula', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: dim)),
                   ),
                   BlockCopyActions(
                     kind: 'math',
@@ -1323,12 +1382,12 @@ class _MathBlockView extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             child: Text(
               formatMathText(tex),
-              style: const TextStyle(
+              style: TextStyle(
                 fontFamily: Orbita.serif,
                 fontFamilyFallback: Orbita.serifFallback,
                 fontStyle: FontStyle.italic,
                 fontSize: 16.5,
-                color: Orbita.text,
+                color: textCol,
               ),
             ),
           ),
@@ -1384,7 +1443,8 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
       ));
   }
 
-  Widget _btn({
+  Widget _btn(
+    BuildContext context, {
     required Key key,
     required String label,
     required IconData icon,
@@ -1392,7 +1452,12 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
     required String tooltip,
     required VoidCallback onTap,
   }) {
-    final Color ink = active ? Orbita.done : Orbita.dim;
+    final DesktopPalette? pal = _mdPal(context);
+    final Color done = pal?.done ?? Orbita.done;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color bg = pal?.isLight == true ? pal!.panel : (pal?.bg ?? Orbita.bg).withValues(alpha: 0.55);
+    final Color line2 = pal?.line2 ?? Orbita.line2;
+    final Color ink = active ? done : dim;
     return Tooltip(
       message: tooltip,
       child: GestureDetector(
@@ -1403,8 +1468,8 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
           constraints: const BoxConstraints(minHeight: 28),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
-            color: active ? Orbita.done.withValues(alpha: 0.14) : Orbita.bg.withValues(alpha: 0.55),
-            border: Border.all(color: active ? Orbita.done.withValues(alpha: 0.55) : Orbita.line2),
+            color: active ? done.withValues(alpha: 0.14) : bg,
+            border: Border.all(color: active ? done.withValues(alpha: 0.55) : line2),
             borderRadius: BorderRadius.circular(6),
           ),
           child: Row(
@@ -1435,6 +1500,7 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           _btn(
+            context,
             key: ValueKey<String>('copy-plain-${widget.kind}'),
             label: _copied == 'plain' ? 'Copiado' : 'Copiar',
             icon: Icons.content_copy_rounded,
@@ -1444,6 +1510,7 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
           ),
           const SizedBox(width: 5),
           _btn(
+            context,
             key: ValueKey<String>('copy-md-${widget.kind}'),
             label: _copied == 'md' ? 'MD listo' : 'MD',
             icon: Icons.code_rounded,
@@ -1473,16 +1540,21 @@ class _QuoteView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color faint = pal?.faint ?? Orbita.faint;
+    final Color brand = pal?.brand ?? Orbita.brand;
+    final Color panel2 = pal?.panel2 ?? Orbita.panel2;
     final TextStyle qStyle = base.copyWith(
-      color: Orbita.dim,
+      color: dim,
       fontStyle: style == ChatMarkdownStyle.lectura || style == ChatMarkdownStyle.tarjetas ? FontStyle.italic : FontStyle.normal,
     );
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 10, 10),
       decoration: BoxDecoration(
-        color: Orbita.panel2.withValues(alpha: 0.45),
+        color: pal?.isLight == true ? pal!.panel : panel2.withValues(alpha: 0.45),
         borderRadius: const BorderRadius.only(topRight: Radius.circular(10), bottomRight: Radius.circular(10)),
-        border: const Border(left: BorderSide(color: Orbita.brand, width: 3)),
+        border: Border(left: BorderSide(color: brand, width: 3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1493,10 +1565,10 @@ class _QuoteView extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: 6),
               child: Row(
                 children: <Widget>[
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'Cita',
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: Orbita.faint),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: faint),
                     ),
                   ),
                   BlockCopyActions(
@@ -1507,7 +1579,7 @@ class _QuoteView extends StatelessWidget {
                 ],
               ),
             ),
-          _blockColumn(quote.blocks, qStyle, ink, gap: 6, style: style),
+          _blockColumn(context, quote.blocks, qStyle, ink, gap: 6, style: style),
         ],
       ),
     );
@@ -1520,15 +1592,19 @@ class _CheckBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final Color brand = pal?.brand ?? Orbita.brand;
+    final Color onBrand = pal?.onBrand ?? Orbita.onBrand;
+    final Color line2 = pal?.line2 ?? Orbita.line2;
     return Container(
       width: 17,
       height: 17,
       decoration: BoxDecoration(
-        color: checked ? Orbita.brand : Colors.transparent,
-        border: Border.all(color: checked ? Orbita.brand : Orbita.line2, width: 1.5),
+        color: checked ? brand : Colors.transparent,
+        border: Border.all(color: checked ? brand : line2, width: 1.5),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: checked ? const Icon(Icons.check_rounded, size: 13, color: Orbita.onBrand) : null,
+      child: checked ? Icon(Icons.check_rounded, size: 13, color: onBrand) : null,
     );
   }
 }
@@ -1549,12 +1625,12 @@ IconData _alertIcon(String kind) => switch (kind) {
       _ => Icons.info_outline_rounded,
     };
 
-Color _alertColor(String kind) => switch (kind) {
-      'tip' => Orbita.done,
-      'important' => Orbita.brand,
-      'warning' => Orbita.waiting,
-      'caution' => Orbita.err,
-      _ => Orbita.working,
+Color _alertColor(String kind, DesktopPalette? pal) => switch (kind) {
+      'tip' => pal?.done ?? Orbita.done,
+      'important' => pal?.brand ?? Orbita.brand,
+      'warning' => pal?.waiting ?? Orbita.waiting,
+      'caution' => pal?.err ?? Orbita.err,
+      _ => pal?.working ?? Orbita.working,
     };
 
 class _Alert extends StatelessWidget {
@@ -1573,19 +1649,21 @@ class _Alert extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final Color line = pal?.line ?? Orbita.line;
     final String kind = quote.alert ?? 'note';
-    final Color bar = _alertColor(kind);
+    final Color bar = _alertColor(kind, pal);
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: Orbita.line),
+        border: Border.all(color: line),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10),
         child: Container(
           padding: const EdgeInsets.fromLTRB(12, 9, 10, 11),
           decoration: BoxDecoration(
-            color: bar.withValues(alpha: .09),
+            color: bar.withValues(alpha: pal?.isLight == true ? 0.12 : 0.09),
             border: Border(left: BorderSide(color: bar, width: 4)),
           ),
           child: Column(
@@ -1612,7 +1690,7 @@ class _Alert extends StatelessWidget {
               ),
               if (quote.blocks.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 6),
-                _blockColumn(quote.blocks, base.copyWith(fontFamily: Orbita.sans), ink, gap: 6, style: style),
+                _blockColumn(context, quote.blocks, base.copyWith(fontFamily: Orbita.sans), ink, gap: 6, style: style),
               ],
             ],
           ),
@@ -1646,19 +1724,30 @@ class _CodeBlockViewState extends State<CodeBlockView> {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final bool isLight = pal?.isLight == true;
+    final Color codeBg = isLight ? pal!.panel : (pal?.bg ?? Orbita.bg);
+    final Color headBg = pal?.panel2 ?? Orbita.panel2;
+    final Color line = pal?.line ?? Orbita.line;
+    final Color line2 = pal?.line2 ?? Orbita.line2;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color faint = pal?.faint ?? Orbita.faint;
+    final Color brand = pal?.brand ?? Orbita.brand;
+
     final String label = widget.lang.isEmpty ? 'código' : widget.lang;
     final String mdSource =
         widget.rawMarkdown.isNotEmpty ? widget.rawMarkdown : '```${widget.lang}\n${widget.code}\n```';
-    const TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 13, height: 1.55, color: Orbita.text);
-    final List<InlineSpan> spans = codeSpans(widget.lang, widget.code, mono);
+    final TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 13, height: 1.55, color: textCol);
+    final List<InlineSpan> spans = codeSpans(widget.lang, widget.code, mono, light: isLight);
     final Widget codeWidget = widget.showLineNumbers
-        ? _numberedCode(mono)
+        ? _numberedCode(mono, faint, isLight)
         : Text.rich(TextSpan(style: mono, children: spans), softWrap: _wrap);
 
     return Container(
       decoration: BoxDecoration(
-        color: Orbita.bg,
-        border: Border.all(color: Orbita.line),
+        color: codeBg,
+        border: Border.all(color: line),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -1667,17 +1756,17 @@ class _CodeBlockViewState extends State<CodeBlockView> {
         children: <Widget>[
           Container(
             padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
-            decoration: const BoxDecoration(
-              color: Orbita.panel2,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
-              border: Border(bottom: BorderSide(color: Orbita.line)),
+            decoration: BoxDecoration(
+              color: headBg,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
+              border: Border(bottom: BorderSide(color: line)),
             ),
             child: Row(
               children: <Widget>[
                 Expanded(
                   child: Text(
                     label,
-                    style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w600, color: Orbita.dim),
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
@@ -1691,8 +1780,8 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
                       margin: const EdgeInsets.only(right: 5),
                       decoration: BoxDecoration(
-                        color: _wrap ? Orbita.brand.withValues(alpha: 0.2) : Orbita.bg.withValues(alpha: 0.55),
-                        border: Border.all(color: _wrap ? Orbita.brand : Orbita.line2),
+                        color: _wrap ? brand.withValues(alpha: 0.2) : codeBg.withValues(alpha: isLight ? 1.0 : 0.55),
+                        border: Border.all(color: _wrap ? brand : line2),
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
@@ -1701,7 +1790,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                           fontFamily: Orbita.mono,
                           fontSize: 10.5,
                           fontWeight: FontWeight.w600,
-                          color: _wrap ? Orbita.brand : Orbita.dim,
+                          color: _wrap ? brand : dim,
                         ),
                       ),
                     ),
@@ -1731,7 +1820,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     );
   }
 
-  Widget _numberedCode(TextStyle mono) {
+  Widget _numberedCode(TextStyle mono, Color faint, bool isLight) {
     final List<String> lines = widget.code.split('\n');
     final int digits = lines.length.toString().length;
     final double gutterW = (digits * 8.5 + 14).clamp(24, 52);
@@ -1743,7 +1832,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
       }
     } else {
       for (final (Tok kind, String piece) in codeTokens(widget.lang, widget.code)) {
-        final TextStyle st = codeTokenStyle(kind, mono);
+        final TextStyle st = codeTokenStyle(kind, mono, light: isLight);
         final List<String> parts = piece.split('\n');
         for (int p = 0; p < parts.length; p++) {
           if (p > 0) perLine.add(<InlineSpan>[]);
@@ -1768,7 +1857,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                     child: Text(
                       '${i + 1}',
                       textAlign: TextAlign.right,
-                      style: mono.copyWith(color: Orbita.faint),
+                      style: mono.copyWith(color: faint),
                     ),
                   ),
                 ),
@@ -1832,6 +1921,13 @@ class _TableView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final bool isLight = pal?.isLight == true;
+    final Color tableBg = isLight ? pal!.panel : (pal?.bg ?? Orbita.bg);
+    final Color headBarBg = pal?.panel2 ?? Orbita.panel2;
+    final Color theadBg = isLight ? pal!.panel2.withValues(alpha: 0.7) : (pal?.panel ?? Orbita.panel);
+    final Color line = pal?.line ?? Orbita.line;
+    final Color dim = pal?.dim ?? Orbita.dim;
     final TextStyle cellStyle = base.copyWith(fontFamily: Orbita.sans, fontSize: compact ? 12.5 : 13.5, height: 1.4);
     final TextStyle headStyle = cellStyle.copyWith(fontWeight: FontWeight.w700);
     final EdgeInsets cellPad = compact ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6) : const EdgeInsets.symmetric(horizontal: 11, vertical: 8);
@@ -1859,8 +1955,8 @@ class _TableView extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Orbita.bg,
-        border: Border.all(color: Orbita.line),
+        color: tableBg,
+        border: Border.all(color: line),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -1870,17 +1966,17 @@ class _TableView extends StatelessWidget {
           if (showCopy)
             Container(
               padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
-              decoration: const BoxDecoration(
-                color: Orbita.panel2,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
-                border: Border(bottom: BorderSide(color: Orbita.line)),
+              decoration: BoxDecoration(
+                color: headBarBg,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
+                border: Border(bottom: BorderSide(color: line)),
               ),
               child: Row(
                 children: <Widget>[
                   Expanded(
                     child: Text(
                       rowLabel,
-                      style: const TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: Orbita.dim),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
                     ),
                   ),
                   BlockCopyActions(
@@ -1901,20 +1997,20 @@ class _TableView extends StatelessWidget {
                 scrollDirection: Axis.horizontal,
                 child: Table(
                   columnWidths: _columnWidths(box.maxWidth),
-                  border: const TableBorder(
-                    horizontalInside: BorderSide(color: Orbita.line),
-                    verticalInside: BorderSide(color: Orbita.line),
+                  border: TableBorder(
+                    horizontalInside: BorderSide(color: line),
+                    verticalInside: BorderSide(color: line),
                   ),
                   children: <TableRow>[
                     TableRow(
-                      decoration: const BoxDecoration(color: Orbita.panel),
+                      decoration: BoxDecoration(color: theadBg),
                       children: <Widget>[
                         for (int c = 0; c < table.header.length; c++) cell(table.header[c], c, headStyle),
                       ],
                     ),
                     for (final (int rIdx, List<String> r) in table.rows.indexed)
                       TableRow(
-                        decoration: (zebra && rIdx.isOdd) ? BoxDecoration(color: Orbita.panel2.withValues(alpha: 0.55)) : null,
+                        decoration: (zebra && rIdx.isOdd) ? BoxDecoration(color: headBarBg.withValues(alpha: 0.55)) : null,
                         children: <Widget>[
                           for (int c = 0; c < table.header.length; c++) cell(c < r.length ? r[c] : '', c, cellStyle),
                         ],

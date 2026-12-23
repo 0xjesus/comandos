@@ -98,6 +98,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
   List<Map<String, Object?>> _templates = const <Map<String, Object?>>[];
   final TextEditingController _templateNameCtrl = TextEditingController();
   bool _showSaveTemplate = false;
+  Timer? _opPollTimer;
 
   DesktopApi? get _api {
     final ComandosApi? raw = sl.maybe<Connection>()?.api;
@@ -112,8 +113,57 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
 
   @override
   void dispose() {
+    _opPollTimer?.cancel();
     _templateNameCtrl.dispose();
     super.dispose();
+  }
+
+  void _syncOpPolling(Map<String, Object?> res) {
+    final bool pending = asMap(res['operation'])?['pending'] == true;
+    if (!pending) {
+      _opPollTimer?.cancel();
+      _opPollTimer = null;
+      return;
+    }
+    if (_opPollTimer != null && _opPollTimer!.isActive) return;
+    int ticks = 0;
+    _opPollTimer = Timer.periodic(const Duration(seconds: 2), (Timer t) {
+      ticks++;
+      if (!mounted || ticks > 45) {
+        t.cancel();
+        if (_opPollTimer == t) _opPollTimer = null;
+        return;
+      }
+      unawaited(_pollOperationStatus());
+    });
+  }
+
+  Future<void> _pollOperationStatus() async {
+    final DesktopApi? api = _api;
+    if (api == null || !mounted) return;
+    try {
+      final Map<String, Object?> res = await api.getPaneExtensions(
+        session: widget.session,
+        pane: widget.pane,
+        harness: _harness,
+        account: widget.account,
+      );
+      if (!mounted) return;
+      final bool stillPending = asMap(res['operation'])?['pending'] == true;
+      if (!stillPending) {
+        _ingestPayload(res);
+      } else {
+        setState(() {
+          _data = res;
+        });
+      }
+      _syncOpPolling(res);
+    } catch (_) {}
+  }
+
+  static String _fmtTokBudget(int tokens) {
+    if (tokens >= 1000) return '~${(tokens / 1000).toStringAsFixed(1)}k tok';
+    return '~$tokens tok';
   }
 
   Future<void> _load() async {
@@ -153,8 +203,9 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
     final Map<String, Object?> desired = asMap(res['desired']) ?? const <String, Object?>{};
     final Map<String, Object?> desiredMcps = asMap(desired['mcps']) ?? const <String, Object?>{};
     final Map<String, Object?> desiredSkills = asMap(desired['skills']) ?? const <String, Object?>{};
-    final Map<String, Object?> usageCounts =
-        asMap(asMap(res['usage'])?['counts']) ?? const <String, Object?>{};
+    final Map<String, Object?>? usageCountsMap = asMap(asMap(res['usage'])?['counts']);
+    final bool hasUsageData = usageCountsMap != null;
+    final Map<String, Object?> usageCounts = usageCountsMap ?? const <String, Object?>{};
     final Map<String, Object?> mcpCalls = asMap(usageCounts['mcps']) ?? const <String, Object?>{};
     final Map<String, Object?> skillCalls = asMap(usageCounts['skills']) ?? const <String, Object?>{};
 
@@ -178,7 +229,9 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
         final int tokens = readInt(asMap(r['size']) ?? const <String, Object?>{}, 'tokens', readInt(r, 'tokens'));
         final bool hasKey = cMap.containsKey(id) || cMap.containsKey(name);
         final Object? rawCalls = cMap.containsKey(id) ? cMap[id] : cMap[name];
-        final int? calls = hasKey ? (rawCalls is num ? rawCalls.toInt() : null) : 0;
+        final int? calls = !hasUsageData
+            ? null
+            : (hasKey ? (rawCalls is num ? rawCalls.toInt() : null) : 0);
         parsed.add(_ExtRow(
           id: id,
           name: name,
@@ -202,6 +255,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
       _templates = readMapList(res, 'templates');
       _loading = false;
     });
+    _syncOpPolling(res);
   }
 
   bool _isSelected(_ExtRow r) => (r.kind == 'mcps' ? _selectedMcps[r.id] : _selectedSkills[r.id]) == true;
@@ -376,6 +430,101 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
     final String opId = op == null ? '' : readString(op, 'operationId', readString(op, 'id'));
     final bool opPending = op?['pending'] == true;
     final bool busyPane = _data['busy'] == true;
+    final bool applySupported = _data['applySupported'] != false;
+    final String applyReason = readString(_data, 'reason');
+
+    final List<Widget> toolbarControls = <Widget>[
+      for (final String cli in _clis)
+        ChoiceChip(
+          key: ValueKey<String>('ext-cli-$cli'),
+          label: Text(cli, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
+          selected: _harness == cli,
+          visualDensity: VisualDensity.compact,
+          onSelected: (bool sel) {
+            if (!sel || _harness == cli) return;
+            setState(() => _harness = cli);
+            unawaited(_load());
+          },
+        ),
+      SizedBox(
+        width: 180,
+        height: 30,
+        child: TextField(
+          key: const ValueKey<String>('ext-search-input'),
+          style: TextStyle(fontSize: 12, color: pal.text),
+          decoration: const InputDecoration(
+            hintText: 'Buscar MCP o skill…',
+            prefixIcon: Icon(Icons.search_rounded, size: 14),
+            isDense: true,
+            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          ),
+          onChanged: (String v) => setState(() => _query = v.trim().toLowerCase()),
+        ),
+      ),
+      for (final (String id, String lbl) in const <(String, String)>[
+        ('all', 'Todas'),
+        ('mcps', 'MCPs'),
+        ('skills', 'Skills'),
+      ])
+        ChoiceChip(
+          key: ValueKey<String>('ext-filter-$id'),
+          label: Text(lbl, style: const TextStyle(fontSize: 11)),
+          selected: _filter == id,
+          visualDensity: VisualDensity.compact,
+          onSelected: (_) => setState(() => _filter = id),
+        ),
+      OutlinedButton(
+        key: const ValueKey<String>('ext-select-all'),
+        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+        onPressed: () {
+          setState(() {
+            for (final _ExtRow r in visible) {
+              if (r.kind == 'mcps') {
+                _selectedMcps[r.id] = true;
+              } else {
+                _selectedSkills[r.id] = true;
+              }
+            }
+          });
+        },
+        child: const Text('Seleccionar todo', style: TextStyle(fontSize: 11)),
+      ),
+      OutlinedButton(
+        key: const ValueKey<String>('ext-clear-all'),
+        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+        onPressed: () {
+          setState(() {
+            for (final _ExtRow r in visible) {
+              if (r.kind == 'mcps') {
+                _selectedMcps[r.id] = false;
+              } else {
+                _selectedSkills[r.id] = false;
+              }
+            }
+          });
+        },
+        child: const Text('Limpiar', style: TextStyle(fontSize: 11)),
+      ),
+      if (zeroUse.isNotEmpty)
+        FilledButton.tonalIcon(
+          key: const ValueKey<String>('ext-prune-zero-btn'),
+          style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+          onPressed: () {
+            setState(() {
+              for (final _ExtRow r in zeroUse) {
+                if (r.kind == 'mcps') {
+                  _selectedMcps[r.id] = false;
+                } else {
+                  _selectedSkills[r.id] = false;
+                }
+              }
+              _status = 'Se desmarcaron ${zeroUse.length} extensiones con cero usos.';
+            });
+          },
+          icon: const Icon(Icons.cleaning_services_outlined, size: 13),
+          label: Text('Quitar ${zeroUse.length} con cero usos', style: const TextStyle(fontSize: 11)),
+        ),
+    ];
 
     return Container(
       key: const ValueKey<String>('desktop-extensions-shelf'),
@@ -389,14 +538,18 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
         children: <Widget>[
           // Compact Header
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+            padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
             child: Row(
               children: <Widget>[
                 Icon(Icons.extension_outlined, size: 15, color: pal.brand),
                 const SizedBox(width: 6),
-                Text(
-                  'Extensiones · ${widget.session} ${widget.pane}',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+                Flexible(
+                  child: Text(
+                    'Extensiones · ${widget.session} ${widget.pane}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Container(
@@ -407,10 +560,25 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                     border: Border.all(color: pal.line),
                   ),
                   child: Text(
-                    '~$selectedTokens tok',
+                    '${selected.length} sel · ${_fmtTokBudget(selectedTokens)}',
                     style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.brand),
                   ),
                 ),
+                if (opPending) ...<Widget>[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: pal.waiting.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: pal.waiting.withValues(alpha: 0.5)),
+                    ),
+                    child: Text(
+                      'Aplicando…',
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.waiting),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 IconButton(
                   padding: EdgeInsets.zero,
@@ -422,108 +590,37 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
             ),
           ),
           Divider(height: 1, color: pal.line),
-          // CLI selector + search + filter pills + batch actions
+          // CLI selector + search + filter pills + batch actions (single-row scroll when docked to avoid 320px vertical overflow)
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                for (final String cli in _clis)
-                  ChoiceChip(
-                    key: ValueKey<String>('ext-cli-$cli'),
-                    label: Text(cli, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
-                    selected: _harness == cli,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (bool sel) {
-                      if (!sel || _harness == cli) return;
-                      setState(() => _harness = cli);
-                      unawaited(_load());
-                    },
-                  ),
-                SizedBox(
-                  width: 190,
-                  height: 30,
-                  child: TextField(
-                    key: const ValueKey<String>('ext-search-input'),
-                    style: TextStyle(fontSize: 12, color: pal.text),
-                    decoration: const InputDecoration(
-                      hintText: 'Buscar MCP o skill…',
-                      prefixIcon: Icon(Icons.search_rounded, size: 14),
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            padding: const EdgeInsets.fromLTRB(12, 5, 12, 5),
+            child: widget.docked
+                ? SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        for (int i = 0; i < toolbarControls.length; i++) ...<Widget>[
+                          if (i > 0) const SizedBox(width: 6),
+                          toolbarControls[i],
+                        ],
+                      ],
                     ),
-                    onChanged: (String v) => setState(() => _query = v.trim().toLowerCase()),
+                  )
+                : Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: toolbarControls,
                   ),
-                ),
-                for (final (String id, String lbl) in const <(String, String)>[
-                  ('all', 'Todas'),
-                  ('mcps', 'MCPs'),
-                  ('skills', 'Skills'),
-                ])
-                  ChoiceChip(
-                    key: ValueKey<String>('ext-filter-$id'),
-                    label: Text(lbl, style: const TextStyle(fontSize: 11)),
-                    selected: _filter == id,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) => setState(() => _filter = id),
-                  ),
-                OutlinedButton(
-                  key: const ValueKey<String>('ext-select-all'),
-                  onPressed: () {
-                    setState(() {
-                      for (final _ExtRow r in visible) {
-                        if (r.kind == 'mcps') {
-                          _selectedMcps[r.id] = true;
-                        } else {
-                          _selectedSkills[r.id] = true;
-                        }
-                      }
-                    });
-                  },
-                  child: const Text('Seleccionar todo', style: TextStyle(fontSize: 11)),
-                ),
-                OutlinedButton(
-                  key: const ValueKey<String>('ext-clear-all'),
-                  onPressed: () {
-                    setState(() {
-                      for (final _ExtRow r in visible) {
-                        if (r.kind == 'mcps') {
-                          _selectedMcps[r.id] = false;
-                        } else {
-                          _selectedSkills[r.id] = false;
-                        }
-                      }
-                    });
-                  },
-                  child: const Text('Limpiar', style: TextStyle(fontSize: 11)),
-                ),
-                if (zeroUse.isNotEmpty)
-                  FilledButton.tonalIcon(
-                    key: const ValueKey<String>('ext-prune-zero-btn'),
-                    onPressed: () {
-                      setState(() {
-                        for (final _ExtRow r in zeroUse) {
-                          if (r.kind == 'mcps') {
-                            _selectedMcps[r.id] = false;
-                          } else {
-                            _selectedSkills[r.id] = false;
-                          }
-                        }
-                        _status = 'Se desmarcaron ${zeroUse.length} extensiones con cero usos.';
-                      });
-                    },
-                    icon: const Icon(Icons.cleaning_services_outlined, size: 13),
-                    label: Text('Quitar ${zeroUse.length} con cero usos', style: const TextStyle(fontSize: 11)),
-                  ),
-              ],
-            ),
           ),
-          if (_status != null)
+          if (_status != null || (!applySupported && applyReason.isNotEmpty))
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-              child: Text(_status!, style: TextStyle(fontSize: 11.5, color: pal.brand)),
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+              child: Text(
+                _status ?? applyReason,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: _status != null ? pal.brand : pal.waiting),
+              ),
             ),
           Divider(height: 1, color: pal.line),
           // Exact 3-column body: 142px Plantillas | Seleccionadas | Sin seleccionar
@@ -563,43 +660,68 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
           Divider(height: 1, color: pal.line),
           // Footer: Save, Apply, Interrupt, Cancel, Recover
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-            child: Row(
-              children: <Widget>[
-                if (opId.isNotEmpty) ...<Widget>[
-                  if (opPending)
-                    OutlinedButton(
-                      key: const ValueKey<String>('ext-cancel-op-btn'),
-                      onPressed: _busy ? null : () => unawaited(_cancelOperation(opId)),
-                      child: const Text('Cancelar'),
-                    ),
-                  const SizedBox(width: 6),
-                  OutlinedButton(
-                    key: const ValueKey<String>('ext-recover-op-btn'),
-                    onPressed: _busy ? null : () => unawaited(_recoverOperation(opId)),
-                    child: const Text('Recuperar'),
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+            child: LayoutBuilder(
+              builder: (BuildContext _, BoxConstraints constraints) => SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (opId.isNotEmpty) ...<Widget>[
+                            if (opPending)
+                              OutlinedButton(
+                                key: const ValueKey<String>('ext-cancel-op-btn'),
+                                style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                                onPressed: _busy ? null : () => unawaited(_cancelOperation(opId)),
+                                child: const Text('Cancelar'),
+                              ),
+                            const SizedBox(width: 6),
+                            OutlinedButton(
+                              key: const ValueKey<String>('ext-recover-op-btn'),
+                              style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                              onPressed: _busy ? null : () => unawaited(_recoverOperation(opId)),
+                              child: const Text('Recuperar'),
+                            ),
+                            const SizedBox(width: 12),
+                          ],
+                        ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          OutlinedButton(
+                            key: const ValueKey<String>('ext-save-btn'),
+                            style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                            onPressed: _busy ? null : () => unawaited(_saveSelection()),
+                            child: const Text('Guardar borrador'),
+                          ),
+                          const SizedBox(width: 8),
+                          if (busyPane) ...<Widget>[
+                            FilledButton.tonal(
+                              key: const ValueKey<String>('ext-interrupt-apply-btn'),
+                              style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                              onPressed: (_busy || !applySupported) ? null : () => unawaited(_apply(interrupt: true)),
+                              child: const Text('Interrumpir y aplicar'),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          FilledButton(
+                            key: const ValueKey<String>('ext-apply-btn'),
+                            style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                            onPressed: (_busy || !applySupported) ? null : () => unawaited(_apply(interrupt: false)),
+                            child: Text(_busy ? 'Aplicando…' : 'Aplicar'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                ],
-                const Spacer(),
-                OutlinedButton(
-                  key: const ValueKey<String>('ext-save-btn'),
-                  onPressed: _busy ? null : () => unawaited(_saveSelection()),
-                  child: const Text('Guardar borrador'),
                 ),
-                const SizedBox(width: 8),
-                if (busyPane)
-                  FilledButton.tonal(
-                    key: const ValueKey<String>('ext-interrupt-apply-btn'),
-                    onPressed: _busy ? null : () => unawaited(_apply(interrupt: true)),
-                    child: const Text('Interrumpir y aplicar'),
-                  ),
-                if (busyPane) const SizedBox(width: 8),
-                FilledButton(
-                  key: const ValueKey<String>('ext-apply-btn'),
-                  onPressed: _busy ? null : () => unawaited(_apply(interrupt: false)),
-                  child: Text(_busy ? 'Aplicando…' : 'Aplicar'),
-                ),
-              ],
+              ),
             ),
           ),
         ],
@@ -636,12 +758,11 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
             ],
           ),
         ),
-        if (_showSaveTemplate)
-          Padding(
+        Expanded(
+          child: ListView(
             padding: const EdgeInsets.all(6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
+            children: <Widget>[
+              if (_showSaveTemplate) ...<Widget>[
                 TextField(
                   key: const ValueKey<String>('ext-template-name-input'),
                   controller: _templateNameCtrl,
@@ -655,49 +776,43 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                   style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 4)),
                   child: const Text('Guardar', style: TextStyle(fontSize: 11)),
                 ),
+                const SizedBox(height: 6),
               ],
-            ),
-          ),
-        Expanded(
-          child: _templates.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(
-                      'Sin plantillas',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 11, color: pal.faint),
-                    ),
+              if (_templates.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 4),
+                  child: Text(
+                    'Sin plantillas',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11, color: pal.faint),
                   ),
                 )
-              : ListView(
-                  padding: const EdgeInsets.all(6),
-                  children: <Widget>[
-                    for (final Map<String, Object?> t in _templates)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: InkWell(
-                          key: ValueKey<String>('ext-tpl-${readString(t, 'id')}'),
-                          onTap: _busy ? null : () => unawaited(_applyTemplate(readString(t, 'id'))),
+              else
+                for (final Map<String, Object?> t in _templates)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: InkWell(
+                      key: ValueKey<String>('ext-tpl-${readString(t, 'id')}'),
+                      onTap: _busy ? null : () => unawaited(_applyTemplate(readString(t, 'id'))),
+                      borderRadius: BorderRadius.circular(7),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: pal.panel2,
                           borderRadius: BorderRadius.circular(7),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: pal.panel2,
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(color: pal.line),
-                            ),
-                            child: Text(
-                              readString(t, 'name', readString(t, 'id')),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 11.5, color: pal.text),
-                            ),
-                          ),
+                          border: Border.all(color: pal.line),
+                        ),
+                        child: Text(
+                          readString(t, 'name', readString(t, 'id')),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: pal.text),
                         ),
                       ),
-                  ],
-                ),
+                    ),
+                  ),
+            ],
+          ),
         ),
       ],
     );

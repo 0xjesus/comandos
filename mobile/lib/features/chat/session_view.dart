@@ -264,15 +264,20 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     };
     markdownFileTap = (String pathTarget) {
       if (isDesktopPlatform && mounted) {
+        final DesktopPalette pal = DesktopPalette.of(context);
         unawaited(showDialog<void>(
           context: context,
           builder: (BuildContext ctx) => AlertDialog(
-            backgroundColor: Orbita.panel,
+            backgroundColor: pal.panel,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: pal.line2),
+            ),
             title: Text(
               pathTarget,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontFamily: Orbita.mono, fontSize: 13, color: Orbita.text),
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 13, color: pal.text),
             ),
             actions: <Widget>[
               TextButton(
@@ -695,6 +700,41 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _focus.requestFocus();
   }
 
+  /// Handles `Ctrl+V` in the desktop Chat composer: if the system clipboard
+  /// currently holds an image (`image/png`, `image/jpeg`, `image/webp`), saves
+  /// it to a temp file and appends its path; otherwise falls back to pasting
+  /// plain text at the current cursor/selection.
+  Future<void> _pasteDesktopClipboard() async {
+    final String? imgPath = await DesktopAudio.pasteClipboardImage();
+    if (!mounted) return;
+    if (imgPath != null && imgPath.isNotEmpty) {
+      final String cur = _text.text;
+      final String next = cur.trim().isEmpty ? imgPath : '$cur $imgPath';
+      _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+      _focus.requestFocus();
+      _say('Imagen pegada: ${imgPath.split('/').last}');
+      return;
+    }
+    final ClipboardData? clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final String text = clip?.text ?? '';
+    if (!mounted || text.isEmpty) return;
+    final TextSelection sel = _text.selection;
+    final String cur = _text.text;
+    if (sel.isValid) {
+      final int start = sel.start.clamp(0, cur.length);
+      final int end = sel.end.clamp(start, cur.length);
+      final String next = cur.replaceRange(start, end, text);
+      _text.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: start + text.length),
+      );
+    } else {
+      final String next = '$cur$text';
+      _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+    }
+    _focus.requestFocus();
+  }
+
   Future<void> _toggleDesktopDictation() async {
     if (DesktopAudio.instance.recording.value) {
       final ({String text, String? error}) res = await DesktopAudio.instance.stopAndTranscribe();
@@ -977,7 +1017,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   @override
   Widget build(BuildContext context) {
     final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    final PaneGuardInfo? guardInfo = w.terminal
+    final DesktopPalette? pal = w.desktopPalette;
+    final bool isDesktop = pal != null;
+    // DesktopShell already renders Zone D ContextGuardBanner above SessionView;
+    // avoid double-stacking mobile PaneGuardOverlay on top of it.
+    final PaneGuardInfo? guardInfo = (w.terminal || isDesktop)
         ? null
         : PaneGuardInfo.resolve(
             session: session,
@@ -987,8 +1031,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             alerts: w.contextAlerts,
             warnings: w.contextWarnings,
           );
-    final DesktopPalette? pal = w.desktopPalette;
-    final bool isDesktop = pal != null;
     final Color surfaceBg = isDesktop ? pal.bg : Orbita.bg;
     return ColoredBox(
       color: surfaceBg,
@@ -1316,6 +1358,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                       ev.logicalKey == LogicalKeyboardKey.numpadEnter) &&
                                   !HardwareKeyboard.instance.isShiftPressed) {
                                 unawaited(_sendDesktopBox());
+                                return KeyEventResult.handled;
+                              }
+                              if (ev is KeyDownEvent &&
+                                  ev.logicalKey == LogicalKeyboardKey.keyV &&
+                                  HardwareKeyboard.instance.isControlPressed &&
+                                  !HardwareKeyboard.instance.isShiftPressed &&
+                                  !HardwareKeyboard.instance.isAltPressed) {
+                                unawaited(_pasteDesktopClipboard());
                                 return KeyEventResult.handled;
                               }
                               return KeyEventResult.ignored;
@@ -1727,12 +1777,13 @@ class _EmptyNote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 32 * 8.0),
         child: Text(text,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, height: 1.4, color: Orbita.dim)),
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, height: 1.4, color: pal?.dim ?? Orbita.dim)),
       ),
     );
   }
@@ -1744,20 +1795,23 @@ class _MorePill extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Center(
-        child: SelectionContainer.disabled(
-          child: WebButton(
-            onTap: onTap,
-            face: Orbita.panel,
-            ink: Orbita.dim,
-            radius: 999,
-            lip: 2,
-            minHeight: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(label, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600)),
-          ),
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    return Center(
+      child: SelectionContainer.disabled(
+        child: WebButton(
+          onTap: onTap,
+          face: pal?.panel ?? Orbita.panel,
+          ink: pal?.dim ?? Orbita.dim,
+          radius: 999,
+          lip: 2,
+          minHeight: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(label, style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600)),
         ),
-      );
+      ),
+    );
+  }
 }
 
 /// A one-line notice at the top of the feed (connection trouble, session gone).
@@ -1768,19 +1822,22 @@ class _Strip extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => GestureDetector(
-        onTap: onTap,
-        child: Container(
-          margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: .08),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Orbita.line),
-          ),
-          child: Text(text, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: color)),
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: .08),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: pal?.line ?? Orbita.line),
         ),
-      );
+        child: Text(text, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: color)),
+      ),
+    );
+  }
 }
 
 /// «Teclado directo»: every key typed here goes straight to the pane over the

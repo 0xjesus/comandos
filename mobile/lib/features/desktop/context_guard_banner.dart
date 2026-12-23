@@ -233,13 +233,16 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
             ),
           ),
           const SizedBox(width: 6),
-          InkWell(
-            key: const ValueKey<String>('desktop-guard-expand-btn'),
-            onTap: () => setState(() => _expanded = !_expanded),
-            borderRadius: BorderRadius.circular(5),
-            child: Padding(
-              padding: const EdgeInsets.all(2),
-              child: Icon(_expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16, color: accent),
+          Tooltip(
+            message: _expanded ? 'Plegar Guard' : 'Expandir opciones Guard',
+            child: InkWell(
+              key: const ValueKey<String>('desktop-guard-expand-btn'),
+              onTap: () => setState(() => _expanded = !_expanded),
+              borderRadius: BorderRadius.circular(5),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(_expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16, color: accent),
+              ),
             ),
           ),
         ],
@@ -273,84 +276,86 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
             color: pal.bg.withValues(alpha: 0.86),
             alignment: Alignment.center,
             padding: const EdgeInsets.all(20),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: pal.panel2,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: accent, width: 1.8),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Text(
-                      info.sleepActive ? 'Proceso sleep activo' : 'Contexto en ${tokK}k tokens',
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 14, fontWeight: FontWeight.w800, color: accent),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      info.sleepActive
-                          ? '${info.project} mantiene un proceso sleep activo. Libera la sesión o ejecuta Handoff v2.'
-                          : '${info.project} reenvía ${tokK}k tokens por turno (~${info.costMultiplier.toStringAsFixed(1)}×).',
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.text),
-                    ),
-                    if (_feedback != null) ...<Widget>[
-                      const SizedBox(height: 8),
+            child: SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: pal.panel2,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: accent, width: 1.8),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
                       Text(
-                        _feedback!,
-                        style: TextStyle(
-                          fontFamily: Orbita.sans,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: _feedbackError ? pal.err : pal.done,
+                        info.sleepActive ? 'Proceso sleep activo' : 'Contexto en ${tokK}k tokens',
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 14, fontWeight: FontWeight.w800, color: accent),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        info.sleepActive
+                            ? '${info.project} mantiene un proceso sleep activo. Libera la sesión o ejecuta Handoff v2.'
+                            : '${info.project} reenvía ${tokK}k tokens por turno (~${info.costMultiplier.toStringAsFixed(1)}×).',
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.text),
+                      ),
+                      if (_feedback != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(
+                          _feedback!,
+                          style: TextStyle(
+                            fontFamily: Orbita.sans,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: _feedbackError ? pal.err : pal.done,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        key: const ValueKey<String>('desktop-guard-veil-handoff'),
+                        onPressed: _busy != null ? null : () => unawaited(_handoff(info)),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _forceHandoffArmed ? pal.err : pal.brand,
+                          foregroundColor: pal.onBrand,
+                        ),
+                        icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                        label: Text(
+                          _busy == 'handoff'
+                              ? 'Ejecutando Handoff v2…'
+                              : (_forceHandoffArmed ? 'Forzar Handoff (409 · clic de nuevo)' : 'Handoff v2 (reabrir limpio)'),
                         ),
                       ),
+                      const SizedBox(height: 6),
+                      OutlinedButton.icon(
+                        key: const ValueKey<String>('desktop-guard-veil-exit'),
+                        onPressed: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: false)),
+                        icon: Icon(Icons.power_settings_new_rounded, size: 16, color: pal.text),
+                        label: Text('Terminar (/exit)', style: TextStyle(color: pal.text)),
+                      ),
+                      const SizedBox(height: 6),
+                      OutlinedButton.icon(
+                        key: const ValueKey<String>('desktop-guard-veil-exit-close'),
+                        onPressed: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: true)),
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: pal.err),
+                          backgroundColor: _confirmCloseArmed ? pal.err : Colors.transparent,
+                        ),
+                        icon: Icon(Icons.close_rounded, size: 16, color: _confirmCloseArmed ? pal.onBrand : pal.err),
+                        label: Text(
+                          _confirmCloseArmed ? '¿Confirmar cerrar terminal?' : 'Terminar y cerrar terminal',
+                          style: TextStyle(color: _confirmCloseArmed ? pal.onBrand : pal.err),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: () => setState(() => _expanded = false),
+                        child: Text('Plegar arriba', style: TextStyle(color: pal.dim)),
+                      ),
                     ],
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      key: const ValueKey<String>('desktop-guard-veil-handoff'),
-                      onPressed: _busy != null ? null : () => unawaited(_handoff(info)),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _forceHandoffArmed ? pal.err : pal.brand,
-                        foregroundColor: pal.onBrand,
-                      ),
-                      icon: const Icon(Icons.restart_alt_rounded, size: 16),
-                      label: Text(
-                        _busy == 'handoff'
-                            ? 'Ejecutando Handoff v2…'
-                            : (_forceHandoffArmed ? 'Forzar Handoff (409 · clic de nuevo)' : 'Handoff v2 (reabrir limpio)'),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    OutlinedButton.icon(
-                      key: const ValueKey<String>('desktop-guard-veil-exit'),
-                      onPressed: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: false)),
-                      icon: Icon(Icons.power_settings_new_rounded, size: 16, color: pal.text),
-                      label: Text('Terminar (/exit)', style: TextStyle(color: pal.text)),
-                    ),
-                    const SizedBox(height: 6),
-                    OutlinedButton.icon(
-                      key: const ValueKey<String>('desktop-guard-veil-exit-close'),
-                      onPressed: _busy != null ? null : () => unawaited(_exitPane(info, closeTerminal: true)),
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: pal.err),
-                        backgroundColor: _confirmCloseArmed ? pal.err : Colors.transparent,
-                      ),
-                      icon: Icon(Icons.close_rounded, size: 16, color: _confirmCloseArmed ? pal.onBrand : pal.err),
-                      label: Text(
-                        _confirmCloseArmed ? '¿Confirmar cerrar terminal?' : 'Terminar y cerrar terminal',
-                        style: TextStyle(color: _confirmCloseArmed ? pal.onBrand : pal.err),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextButton(
-                      onPressed: () => setState(() => _expanded = false),
-                      child: Text('Plegar arriba', style: TextStyle(color: pal.dim)),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),

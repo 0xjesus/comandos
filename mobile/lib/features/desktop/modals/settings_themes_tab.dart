@@ -83,6 +83,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
 
   // Theme editor state + Undo/Redo stack
   late DesktopPalette _draft;
+  String _baseThemeId = 'noche';
   final List<DesktopPalette> _undo = <DesktopPalette>[];
   final List<DesktopPalette> _redo = <DesktopPalette>[];
   final TextEditingController _themeNameCtrl = TextEditingController();
@@ -107,8 +108,14 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
   void initState() {
     super.initState();
     _draft = DesktopPaletteController.instance.value;
+    _baseThemeId = _draft.isCustom ? (_draft.baseId ?? 'noche') : _draft.id;
     _themeNameCtrl.text = _draft.label;
-    _selectedSession = widget.initialSession ?? (widget.sessions.isNotEmpty ? widget.sessions.first.session : null);
+    final Set<String> availableSessions = <String>{for (final SessionSummary s in widget.sessions) s.session};
+    if (widget.initialSession != null && availableSessions.contains(widget.initialSession)) {
+      _selectedSession = widget.initialSession;
+    } else if (widget.sessions.isNotEmpty) {
+      _selectedSession = widget.sessions.first.session;
+    }
     if (_selectedSession != null) {
       unawaited(_loadCandidates(_selectedSession!));
     }
@@ -134,13 +141,17 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
   void _doUndo() {
     if (_undo.isEmpty) return;
     _redo.add(_draft);
-    setState(() => _draft = _undo.removeLast());
+    final DesktopPalette prev = _undo.removeLast();
+    setState(() => _draft = prev);
+    DesktopPaletteController.instance.select(prev);
   }
 
   void _doRedo() {
     if (_redo.isEmpty) return;
     _undo.add(_draft);
-    setState(() => _draft = _redo.removeLast());
+    final DesktopPalette next = _redo.removeLast();
+    setState(() => _draft = next);
+    DesktopPaletteController.instance.select(next);
   }
 
   Color _readToken(DesktopPalette p, String key) {
@@ -212,6 +223,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     DesktopPaletteController.instance.select(p);
     setState(() {
       _draft = p;
+      _baseThemeId = p.isCustom ? (p.baseId ?? 'noche') : p.id;
       _themeNameCtrl.text = p.label;
       _undo.clear();
       _redo.clear();
@@ -245,6 +257,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
       id: id,
       label: label,
       desc: 'tema personalizado',
+      baseId: _baseThemeId,
       isCustom: true,
       ansiPalette: _effectiveAnsi(_draft),
     );
@@ -254,7 +267,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     });
     ctrl.upsertCustomTheme(next, activate: true);
     await _persistPrefs(<String, Object?>{
-      'user_theme': next.toUserJson(buttonStyle: ctrl.buttonStyle.value),
+      'user_theme': next.toUserJson(buttonStyle: ctrl.buttonStyle.value, base: _baseThemeId),
       'theme': next.id,
       'button_style': ctrl.buttonStyle.value.id,
     });
@@ -440,7 +453,12 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
       'kind': _iconKind,
     };
     if (_iconKind == 'letters' || _iconKind == 'emoji') {
-      payload['text'] = _iconTextCtrl.text.trim();
+      final String txt = _iconTextCtrl.text.trim();
+      if (txt.isEmpty) {
+        setState(() => _status = _iconKind == 'letters' ? 'Escribe 1 o 2 letras para el ícono.' : 'Escribe un emoji para el ícono.');
+        return;
+      }
+      payload['text'] = txt;
       payload['color'] = colorToHex(_iconColor);
     } else if (_iconKind == 'file') {
       if (_selectedCandidatePath == null || _selectedCandidatePath!.isEmpty) {
@@ -601,66 +619,79 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Column(
+                  LayoutBuilder(
+                    builder: (BuildContext _, BoxConstraints constraints) {
+                      final Widget finishSection = Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text('Acabado visual', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: <Widget>[
+                              for (final PaletteTreatment t in PaletteTreatment.values)
+                                ChoiceChip(
+                                  key: ValueKey<String>('theme-treatment-${t.id}'),
+                                  label: Text(t.label, style: const TextStyle(fontSize: 11.5)),
+                                  selected: _draft.treatment == t,
+                                  onSelected: (bool sel) {
+                                    if (!sel) return;
+                                    _pushDraft(_draft.copyWith(treatment: t));
+                                    ctrl.setTreatment(t);
+                                    unawaited(_persistPrefs(<String, Object?>{'treatment': t.id}));
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      );
+                      final Widget buttonStyleSection = ValueListenableBuilder<DesktopButtonStyle>(
+                        valueListenable: ctrl.buttonStyle,
+                        builder: (BuildContext _, DesktopButtonStyle bs, Widget? _) => Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Text('Acabado visual', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
+                            Text('Estilo de botones', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
                             const SizedBox(height: 6),
                             Wrap(
                               spacing: 6,
                               runSpacing: 6,
                               children: <Widget>[
-                                for (final PaletteTreatment t in PaletteTreatment.values)
+                                for (final DesktopButtonStyle s in DesktopButtonStyle.values)
                                   ChoiceChip(
-                                    key: ValueKey<String>('theme-treatment-${t.id}'),
-                                    label: Text(t.label, style: const TextStyle(fontSize: 11.5)),
-                                    selected: _draft.treatment == t,
+                                    key: ValueKey<String>('theme-btnstyle-${s.id}'),
+                                    label: Text(s.label, style: const TextStyle(fontSize: 11.5)),
+                                    selected: bs == s,
                                     onSelected: (bool sel) {
                                       if (!sel) return;
-                                      _pushDraft(_draft.copyWith(treatment: t));
-                                      ctrl.setTreatment(t);
-                                      unawaited(_persistPrefs(<String, Object?>{'treatment': t.id}));
+                                      ctrl.setButtonStyle(s);
+                                      unawaited(_persistPrefs(<String, Object?>{'button_style': s.id}));
                                     },
                                   ),
                               ],
                             ),
                           ],
                         ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: ValueListenableBuilder<DesktopButtonStyle>(
-                          valueListenable: ctrl.buttonStyle,
-                          builder: (BuildContext _, DesktopButtonStyle bs, Widget? _) => Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text('Estilo de botones', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
-                              const SizedBox(height: 6),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: <Widget>[
-                                  for (final DesktopButtonStyle s in DesktopButtonStyle.values)
-                                    ChoiceChip(
-                                      key: ValueKey<String>('theme-btnstyle-${s.id}'),
-                                      label: Text(s.label, style: const TextStyle(fontSize: 11.5)),
-                                      selected: bs == s,
-                                      onSelected: (bool sel) {
-                                        if (!sel) return;
-                                        ctrl.setButtonStyle(s);
-                                        unawaited(_persistPrefs(<String, Object?>{'button_style': s.id}));
-                                      },
-                                    ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
+                      );
+                      if (constraints.maxWidth >= 620) {
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Expanded(child: finishSection),
+                            const SizedBox(width: 14),
+                            Expanded(child: buttonStyleSection),
+                          ],
+                        );
+                      }
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          finishSection,
+                          const SizedBox(height: 12),
+                          buttonStyleSection,
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 10),
                   Divider(height: 1, color: pal.line),
@@ -706,9 +737,13 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
-                        Expanded(
+                        SizedBox(
+                          width: 240,
                           child: TextField(
                             key: const ValueKey<String>('custom-theme-name'),
                             controller: _themeNameCtrl,
@@ -718,7 +753,6 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
                         IconButton(
                           key: const ValueKey<String>('theme-undo-btn'),
                           tooltip: 'Deshacer',
@@ -731,20 +765,17 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                           onPressed: _redo.isEmpty ? null : _doRedo,
                           icon: const Icon(Icons.redo_rounded, size: 18),
                         ),
-                        const SizedBox(width: 6),
                         FilledButton(
                           key: const ValueKey<String>('theme-save-btn'),
                           onPressed: _savingTheme ? null : () => unawaited(_saveCustomTheme(asNew: false)),
                           child: const Text('Guardar'),
                         ),
-                        const SizedBox(width: 6),
                         OutlinedButton(
                           key: const ValueKey<String>('theme-save-new-btn'),
                           onPressed: _savingTheme ? null : () => unawaited(_saveCustomTheme(asNew: true)),
                           child: const Text('Guardar nuevo'),
                         ),
-                        if (_draft.isCustom) ...<Widget>[
-                          const SizedBox(width: 6),
+                        if (_draft.isCustom)
                           TextButton(
                             key: const ValueKey<String>('theme-delete-btn'),
                             onPressed: _savingTheme ? null : () => unawaited(_deleteCustomTheme()),
@@ -753,7 +784,6 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                               style: TextStyle(color: pal.err),
                             ),
                           ),
-                        ],
                       ],
                     ),
                     const SizedBox(height: 10),
@@ -915,11 +945,17 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                 Expanded(
                   child: DropdownButtonFormField<String>(
                     key: const ValueKey<String>('icon-session-select'),
-                    initialValue: _selectedSession,
+                    initialValue: widget.sessions.any((SessionSummary s) => s.session == _selectedSession)
+                        ? _selectedSession
+                        : widget.sessions.first.session,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Sesión', isDense: true),
                     items: <DropdownMenuItem<String>>[
                       for (final SessionSummary s in widget.sessions)
-                        DropdownMenuItem<String>(value: s.session, child: Text('${s.label} (${s.session})')),
+                        DropdownMenuItem<String>(
+                          value: s.session,
+                          child: Text('${s.label} (${s.session})', overflow: TextOverflow.ellipsis),
+                        ),
                     ],
                     onChanged: (String? v) {
                       if (v == null) return;

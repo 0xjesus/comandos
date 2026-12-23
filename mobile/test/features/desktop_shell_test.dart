@@ -328,12 +328,30 @@ void main() {
       expect(find.byKey(const ValueKey<String>('desktop-ssh-nodo-02')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('desktop-ssh-eacc')), findsOneWidget);
 
+      // Toggle tabs layout (rows <-> row) persists to /prefs-set and keeps < > buttons in both modes
+      expect(find.byKey(const ValueKey<String>('desktop-tab-prev')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('desktop-tab-next')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(postedPaths, contains('/prefs-set'));
+      expect(find.byKey(const ValueKey<String>('desktop-tab-prev')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('desktop-tab-next')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')));
+      await tester.pump(const Duration(milliseconds: 150));
+
       // Toggle to Native Terminal mode via Zone A action button (pure Flutter/GPU xterm + PTY, zero WebView!)
       await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.byType(NativeTerminalPane), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('desktop-term-vista')), findsOneWidget);
       expect(spawnedPtys, hasLength(1));
+
+      // Live terminal prefs & palette changes immediately update NativeTerminalPane
+      DesktopPaletteController.instance.setTerminalPrefs(
+        DesktopPaletteController.instance.terminalPrefs.value.copyWith(fontSize: 16, opacity: 0.9),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
 
       // Stream live ANSI output into xterm and switch VISTA preset
       spawnedPtys.first.emit('\x1b[32mhello-pty\x1b[0m\r\n');

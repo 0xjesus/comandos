@@ -554,27 +554,45 @@ List<(Tok, String)> codeTokens(String langName, String body) {
 }
 
 /// Token styles matching `.tk-*` in `index_page.css` and `chat_page.html`.
-TextStyle codeTokenStyle(Tok kind, TextStyle base) => switch (kind) {
+/// When [light] is true (e.g. `Día Mineral` desktop theme), uses high-contrast
+/// light-surface syntax colors.
+TextStyle codeTokenStyle(Tok kind, TextStyle base, {bool light = false}) {
+  if (light) {
+    return switch (kind) {
       Tok.plain => base,
-      Tok.keyword => base.copyWith(color: Orbita.brand, fontWeight: FontWeight.w600),
-      Tok.string => base.copyWith(color: Orbita.done),
-      Tok.number => base.copyWith(color: Orbita.waiting),
-      Tok.comment => base.copyWith(color: Orbita.faint, fontStyle: FontStyle.italic),
-      Tok.function => base.copyWith(color: Orbita.working),
-      Tok.kind => base.copyWith(color: const Color(0xFF56C3CC)),
-      Tok.meta => base.copyWith(color: Orbita.working),
-      Tok.added => base.copyWith(color: Orbita.done, backgroundColor: const Color(0x202EE59D)),
-      Tok.removed => base.copyWith(color: Orbita.err, backgroundColor: const Color(0x20FF7580)),
+      Tok.keyword => base.copyWith(color: const Color(0xFF5B21B6), fontWeight: FontWeight.w600),
+      Tok.string => base.copyWith(color: const Color(0xFF126642)),
+      Tok.number => base.copyWith(color: const Color(0xFF8A4B00)),
+      Tok.comment => base.copyWith(color: const Color(0xFF5E7087), fontStyle: FontStyle.italic),
+      Tok.function => base.copyWith(color: const Color(0xFF1D55C7)),
+      Tok.kind => base.copyWith(color: const Color(0xFF0E6D7A)),
+      Tok.meta => base.copyWith(color: const Color(0xFF1D55C7)),
+      Tok.added => base.copyWith(color: const Color(0xFF126642), backgroundColor: const Color(0x26126642)),
+      Tok.removed => base.copyWith(color: const Color(0xFFA81E32), backgroundColor: const Color(0x22A81E32)),
     };
+  }
+  return switch (kind) {
+    Tok.plain => base,
+    Tok.keyword => base.copyWith(color: Orbita.brand, fontWeight: FontWeight.w600),
+    Tok.string => base.copyWith(color: Orbita.done),
+    Tok.number => base.copyWith(color: Orbita.waiting),
+    Tok.comment => base.copyWith(color: Orbita.faint, fontStyle: FontStyle.italic),
+    Tok.function => base.copyWith(color: Orbita.working),
+    Tok.kind => base.copyWith(color: const Color(0xFF56C3CC)),
+    Tok.meta => base.copyWith(color: Orbita.working),
+    Tok.added => base.copyWith(color: Orbita.done, backgroundColor: const Color(0x202EE59D)),
+    Tok.removed => base.copyWith(color: Orbita.err, backgroundColor: const Color(0x20FF7580)),
+  };
+}
 
 /// Above this length a block is shown plain (same 64 KB cap as the web/server).
 const int kHighlightLimit = 65536;
 
 /// Highlighted `TextSpan`s for a code block.
-List<InlineSpan> codeSpans(String lang, String body, TextStyle base) {
+List<InlineSpan> codeSpans(String lang, String body, TextStyle base, {bool light = false}) {
   if (body.length > kHighlightLimit) return <InlineSpan>[TextSpan(text: body, style: base)];
   return <InlineSpan>[
     for (final (Tok kind, String piece) in codeTokens(lang, body))
-      TextSpan(text: piece, style: codeTokenStyle(kind, base)),
+      TextSpan(text: piece, style: codeTokenStyle(kind, base, light: light)),
   ];
 }

@@ -2,11 +2,17 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/models/ask_prompt.dart';
 import '../../core/models/transcript.dart';
+import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+
+/// Resolves palette tokens from [DesktopPalette] when present (desktop light/dark),
+/// falling back 100% to [Orbita] on Android/iOS mobile.
+DesktopPalette? _pal(BuildContext context) => Theme.of(context).extension<DesktopPalette>();
 
 /// The menu open in the pane (a permission, a plan, a question), at the end of
 /// the feed, drawn as the terminal draws it and as the web and desktop cards do
@@ -34,6 +40,12 @@ class AskCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color bg = p?.bg ?? Orbita.bg;
+    final Color line = p?.line ?? Orbita.line;
+    final Color textCol = p?.text ?? Orbita.text;
+    final Color faint = p?.faint ?? Orbita.faint;
+
     final List<String> detail = ask.detail.where((String l) => l.trim().isNotEmpty).toList();
     final String title = ask.opened
         ? 'Menú abierto'
@@ -44,8 +56,8 @@ class AskCard extends StatelessWidget {
       return _Frame(children: <Widget>[
         _Title(title),
         _Panel(lines: ask.panel),
-        const Text('Muévete con las flechas y Tab de la barra; Enviar vacío es Enter y Esc lo cierra.',
-            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.faint)),
+        Text('Muévete con las flechas y Tab de la barra; Enviar vacío es Enter y Esc lo cierra.',
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: faint)),
       ]);
     }
     return _Frame(children: <Widget>[
@@ -60,20 +72,20 @@ class AskCard extends StatelessWidget {
         Container(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
           decoration: BoxDecoration(
-            color: Orbita.bg,
+            color: p?.isLight == true ? p!.panel : bg,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Orbita.line),
+            border: Border.all(color: line),
           ),
           child: Text(
             detail.join('\n'),
             maxLines: 10,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.4, color: Orbita.text),
+            style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.4, color: textCol),
           ),
         ),
       Text(
         ask.question.isEmpty ? 'El agente espera tu respuesta' : ask.question,
-        style: const TextStyle(fontFamily: Orbita.sans, fontSize: 15.5, height: 1.4, color: Orbita.text, fontWeight: FontWeight.w600),
+        style: TextStyle(fontFamily: Orbita.sans, fontSize: 15.5, height: 1.4, color: textCol, fontWeight: FontWeight.w600),
       ),
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -96,15 +108,15 @@ class AskCard extends StatelessWidget {
         ],
       ),
       if (ask.multi)
-        const Text('Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
-            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.faint)),
+        Text('Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: faint)),
     ]);
   }
 }
 
 /// Inline confirmation card for a pending 1-use MCP hub approval (Camino B):
-/// lets the user approve (e.g. "Enviar ahora") or cancel right inside the chat.
-class HubApprovalCard extends StatelessWidget {
+/// shows full untruncated scrollable text + Copy button + Approve/Deny right inside chat.
+class HubApprovalCard extends StatefulWidget {
   const HubApprovalCard({
     super.key,
     required this.approval,
@@ -117,9 +129,55 @@ class HubApprovalCard extends StatelessWidget {
   final bool busy;
 
   @override
+  State<HubApprovalCard> createState() => _HubApprovalCardState();
+}
+
+class _HubApprovalCardState extends State<HubApprovalCard> {
+  bool _copied = false;
+  Timer? _copyTimer;
+
+  @override
+  void dispose() {
+    _copyTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copyPreview() async {
+    final String text = widget.approval.preview.trim();
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _copyTimer?.cancel();
+    _copyTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copied = false);
+    });
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(
+        content: Text('Copiado'),
+        duration: Duration(milliseconds: 1400),
+      ));
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color bg = p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg);
+    final Color line = p?.line ?? Orbita.line;
+    final Color line2 = p?.line2 ?? Orbita.line2;
+    final Color textCol = p?.text ?? Orbita.text;
+    final Color dim = p?.dim ?? Orbita.dim;
+    final Color faint = p?.faint ?? Orbita.faint;
+    final Color brand = p?.brand ?? Orbita.brand;
+    final Color onBrand = p?.onBrand ?? Orbita.onBrand;
+    final Color done = p?.done ?? Orbita.done;
+
+    final HubApproval approval = widget.approval;
     final String heading = approval.actionLabel == 'Enviar ahora' ? 'Confirmar envío' : 'Confirmar acción';
     final String meta = approval.tool.isEmpty ? approval.server : '${approval.server}/${approval.tool}';
+    final String preview = approval.preview.trim();
+
     return _Frame(children: <Widget>[
       Row(
         children: <Widget>[
@@ -130,25 +188,66 @@ class HubApprovalCard extends StatelessWidget {
                 meta,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: Orbita.dim, fontWeight: FontWeight.w600),
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: dim, fontWeight: FontWeight.w600),
               ),
             ),
+          if (preview.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 8),
+            SelectionContainer.disabled(
+              child: Tooltip(
+                message: 'Copiar texto completo',
+                child: InkWell(
+                  key: const ValueKey<String>('hub-copy-btn'),
+                  onTap: () => unawaited(_copyPreview()),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _copied ? done.withValues(alpha: 0.14) : bg,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: _copied ? done : line2),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+                          size: 12.5,
+                          color: _copied ? done : dim,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _copied ? 'Copiado' : 'Copiar',
+                          style: TextStyle(
+                            fontFamily: Orbita.sans,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: _copied ? done : dim,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
-      if (approval.preview.trim().isNotEmpty)
+      if (preview.isNotEmpty)
         Container(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
           decoration: BoxDecoration(
-            color: Orbita.bg,
+            color: bg,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Orbita.line),
+            border: Border.all(color: line),
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 360),
             child: SingleChildScrollView(
               child: SelectableText(
-                approval.preview.trim(),
-                style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: Orbita.text),
+                preview,
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: textCol),
               ),
             ),
           ),
@@ -160,10 +259,10 @@ class HubApprovalCard extends StatelessWidget {
               height: 44,
               child: FilledButton(
                 key: const ValueKey<String>('hub-approve-btn'),
-                onPressed: busy ? null : () => onDecide(true),
+                onPressed: widget.busy ? null : () => widget.onDecide(true),
                 style: FilledButton.styleFrom(
-                  backgroundColor: Orbita.brand,
-                  foregroundColor: Orbita.onBrand,
+                  backgroundColor: brand,
+                  foregroundColor: onBrand,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   textStyle: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w700),
                 ),
@@ -177,10 +276,10 @@ class HubApprovalCard extends StatelessWidget {
               height: 44,
               child: OutlinedButton(
                 key: const ValueKey<String>('hub-cancel-btn'),
-                onPressed: busy ? null : () => onDecide(false),
+                onPressed: widget.busy ? null : () => widget.onDecide(false),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Orbita.dim,
-                  side: const BorderSide(color: Orbita.line2),
+                  foregroundColor: dim,
+                  side: BorderSide(color: line2),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   textStyle: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600),
                 ),
@@ -190,9 +289,9 @@ class HubApprovalCard extends StatelessWidget {
           ),
         ],
       ),
-      const Text(
+      Text(
         'Confirmación de 1 uso en esta sesión. No necesitas ejecutar cc-approve.',
-        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.faint),
+        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: faint),
       ),
     ]);
   }
@@ -205,24 +304,30 @@ class _Frame extends StatelessWidget {
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
-        decoration: BoxDecoration(
-          color: webMix(Orbita.waiting, .06, Orbita.panel),
-          border: Border.all(color: webMix(Orbita.waiting, .55, Orbita.line)),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (final (int i, Widget c) in children.indexed) ...<Widget>[
-              if (i > 0) const SizedBox(height: 12),
-              c,
-            ],
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color waiting = p?.waiting ?? Orbita.waiting;
+    final Color panel = p?.panel ?? Orbita.panel;
+    final Color line = p?.line ?? Orbita.line;
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
+      decoration: BoxDecoration(
+        color: webMix(waiting, .06, panel),
+        border: Border.all(color: webMix(waiting, .55, line)),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (final (int i, Widget c) in children.indexed) ...<Widget>[
+            if (i > 0) const SizedBox(height: 12),
+            c,
           ],
-        ),
-      );
+        ],
+      ),
+    );
+  }
 }
 
 /// `.cv-ask-title`: an amber dot with a soft ring, then the title in capitals.
@@ -231,41 +336,48 @@ class _Title extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) => Row(
-        children: <Widget>[
-          Container(
-            width: 8,
-            height: 8,
-            decoration: const BoxDecoration(color: Orbita.waiting, shape: BoxShape.circle),
-            foregroundDecoration: const _Ring(),
+  Widget build(BuildContext context) {
+    final Color waiting = _pal(context)?.waiting ?? Orbita.waiting;
+    return Row(
+      children: <Widget>[
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: waiting, shape: BoxShape.circle),
+          foregroundDecoration: _Ring(waiting),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            text.toUpperCase(),
+            style: TextStyle(
+                fontFamily: Orbita.sans,
+                fontSize: 12,
+                height: 1,
+                fontWeight: FontWeight.w700,
+                letterSpacing: .5,
+                color: waiting),
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              text.toUpperCase(),
-              style: const TextStyle(
-                  fontFamily: Orbita.sans,
-                  fontSize: 12,
-                  height: 1,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: .5,
-                  color: Orbita.waiting),
-            ),
-          ),
-        ],
-      );
+        ),
+      ],
+    );
+  }
 }
 
 /// The 4 px ring around the title's dot (`box-shadow: 0 0 0 4px` at 20 %),
 /// painted outside the dot so it takes no room, as on the web.
 class _Ring extends Decoration {
-  const _Ring();
+  const _Ring(this.color);
+  final Color color;
 
   @override
-  BoxPainter createBoxPainter([VoidCallback? onChanged]) => _RingPainter();
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) => _RingPainter(color);
 }
 
 class _RingPainter extends BoxPainter {
+  _RingPainter(this.color);
+  final Color color;
+
   @override
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
     final Size size = configuration.size ?? Size.zero;
@@ -276,7 +388,7 @@ class _RingPainter extends BoxPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 4
-        ..color = Orbita.waiting.withValues(alpha: .2),
+        ..color = color.withValues(alpha: .2),
     );
   }
 }
@@ -288,22 +400,25 @@ class _Panel extends StatelessWidget {
   final List<String> lines;
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-        decoration: BoxDecoration(
-          color: Orbita.bg,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Orbita.line),
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: p?.line ?? Orbita.line),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Text(
+          lines.join('\n'),
+          softWrap: false,
+          style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: p?.text ?? Orbita.text),
         ),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Text(
-            lines.join('\n'),
-            softWrap: false,
-            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: Orbita.text),
-          ),
-        ),
-      );
+      ),
+    );
+  }
 }
 
 class _Tab extends StatelessWidget {
@@ -312,17 +427,23 @@ class _Tab extends StatelessWidget {
   final bool done;
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: done ? Orbita.done.withValues(alpha: 0.5) : Orbita.line2),
-        ),
-        child: Text(
-          '${done ? '✓ ' : ''}$label',
-          style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: done ? Orbita.done : Orbita.dim),
-        ),
-      );
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color doneCol = p?.done ?? Orbita.done;
+    final Color line2 = p?.line2 ?? Orbita.line2;
+    final Color dim = p?.dim ?? Orbita.dim;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: done ? doneCol.withValues(alpha: 0.5) : line2),
+      ),
+      child: Text(
+        '${done ? '✓ ' : ''}$label',
+        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: done ? doneCol : dim),
+      ),
+    );
+  }
 }
 
 /// `.cv-ask-opt b`: the row's number (☐/☑ in a multiple choice).
@@ -332,6 +453,12 @@ class _Badge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color brand = p?.brand ?? Orbita.brand;
+    final Color onBrand = p?.onBrand ?? Orbita.onBrand;
+    final Color panel = p?.panel ?? Orbita.panel;
+    final Color line2 = p?.line2 ?? Orbita.line2;
+    final Color dim = p?.dim ?? Orbita.dim;
     // A multiple choice: an empty box, or filled with a check when ticked.
     if (mark == '☑' || mark == '☐') {
       final bool on = mark == '☑';
@@ -340,26 +467,26 @@ class _Badge extends StatelessWidget {
         height: 24,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: on ? Orbita.brand : Orbita.panel,
+          color: on ? brand : panel,
           borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: on ? Orbita.brand : Orbita.line2, width: 1.5),
+          border: Border.all(color: on ? brand : line2, width: 1.5),
         ),
-        child: on ? const Icon(Icons.check_rounded, size: 17, color: Orbita.onBrand) : null,
+        child: on ? Icon(Icons.check_rounded, size: 17, color: onBrand) : null,
       );
     }
     return Container(
-        width: 24,
-        height: 24,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: Orbita.panel,
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: Orbita.line2),
-        ),
-        child: Text(mark,
-            maxLines: 1,
-            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12, height: 1, fontWeight: FontWeight.w600, color: Orbita.dim)),
-      );
+      width: 24,
+      height: 24,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: panel,
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(color: line2),
+      ),
+      child: Text(mark,
+          maxLines: 1,
+          style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, height: 1, fontWeight: FontWeight.w600, color: dim)),
+    );
   }
 }
 
@@ -388,6 +515,15 @@ class _OptionState extends State<_Option> {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color brand = p?.brand ?? Orbita.brand;
+    final Color onBrand = p?.onBrand ?? Orbita.onBrand;
+    final Color line2 = p?.line2 ?? Orbita.line2;
+    final Color bg = p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg);
+    final Color panel2 = p?.panel2 ?? Orbita.panel2;
+    final Color textCol = p?.text ?? Orbita.text;
+    final Color dim = p?.dim ?? Orbita.dim;
+
     final AskOption o = widget.option;
     final bool enabled = widget.onTap != null;
     final bool submit = o.kind == AskKind.submit;
@@ -399,11 +535,11 @@ class _OptionState extends State<_Option> {
             ? '☐'
             : o.key;
     final Color border = submit || lit
-        ? Orbita.brand
+        ? brand
         : o.highlighted
-            ? webMix(Orbita.brand, .55, Orbita.line2)
-            : Orbita.line2;
-    final Color face = submit ? Orbita.brand : (lit ? Orbita.panel2 : Orbita.bg);
+            ? webMix(brand, .55, line2)
+            : line2;
+    final Color face = submit ? brand : (lit ? panel2 : bg);
     Widget box = Container(
       constraints: const BoxConstraints(minHeight: 46),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
@@ -414,10 +550,10 @@ class _OptionState extends State<_Option> {
         border: Border.all(color: chat ? Colors.transparent : border),
       ),
       child: submit
-          ? const Center(
+          ? Center(
               widthFactor: 1,
               child: Text('Enviar',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: Orbita.onBrand)),
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: onBrand)),
             )
           : Row(
               crossAxisAlignment: o.desc.isEmpty ? CrossAxisAlignment.center : CrossAxisAlignment.start,
@@ -436,13 +572,13 @@ class _OptionState extends State<_Option> {
                             fontSize: 14,
                             height: 1.4,
                             fontWeight: FontWeight.w600,
-                            color: chat ? Orbita.dim : Orbita.text),
+                            color: chat ? dim : textCol),
                       ),
                       for (final String d in o.desc)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Text(d,
-                              style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, height: 1.35, color: Orbita.dim)),
+                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, height: 1.35, color: dim)),
                         ),
                     ],
                   ),
@@ -590,18 +726,26 @@ class _FreeState extends State<_Free> {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color brand = p?.brand ?? Orbita.brand;
+    final Color onBrand = p?.onBrand ?? Orbita.onBrand;
+    final Color line2 = p?.line2 ?? Orbita.line2;
+    final Color bg = p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg);
+    final Color textCol = p?.text ?? Orbita.text;
+    final Color faint = p?.faint ?? Orbita.faint;
+
     return Container(
       constraints: const BoxConstraints(minHeight: 46),
       padding: const EdgeInsets.fromLTRB(14, 5, 5, 5),
       decoration: BoxDecoration(
-        color: Orbita.bg,
+        color: bg,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
             color: _focus.hasFocus
-                ? Orbita.brand
+                ? brand
                 : widget.option.highlighted
-                    ? webMix(Orbita.brand, .55, Orbita.line2)
-                    : Orbita.line2),
+                    ? webMix(brand, .55, line2)
+                    : line2),
       ),
       child: Row(
         children: <Widget>[
@@ -622,14 +766,17 @@ class _FreeState extends State<_Free> {
               textInputAction: widget.multi ? TextInputAction.done : TextInputAction.send,
               onChanged: _changed,
               onSubmitted: (_) => _send(),
-              style: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: Orbita.text),
-              decoration: const InputDecoration(
+              style: TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: textCol),
+              decoration: InputDecoration(
                 hintText: 'Escribe otra respuesta…',
-                hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: Orbita.faint),
+                hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: faint),
                 counterText: '',
+                filled: false,
                 border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
                 isDense: true,
-                contentPadding: EdgeInsets.symmetric(vertical: 8),
+                contentPadding: const EdgeInsets.symmetric(vertical: 8),
               ),
             ),
           ),
@@ -638,7 +785,7 @@ class _FreeState extends State<_Free> {
             child: Opacity(
               opacity: widget.enabled ? 1 : .55,
               child: Material(
-                color: Orbita.brand,
+                color: brand,
                 borderRadius: BorderRadius.circular(9),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
@@ -650,7 +797,7 @@ class _FreeState extends State<_Free> {
                       child: Center(
                         widthFactor: 1,
                         child: Text(widget.multi ? 'Listo' : 'Enviar',
-                            style: const TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: Orbita.onBrand)),
+                            style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: onBrand)),
                       ),
                     ),
                   ),

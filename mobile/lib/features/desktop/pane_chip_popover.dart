@@ -63,6 +63,51 @@ class PaneChipPopover extends StatefulWidget {
   final VoidCallback? onActionDone;
   final VoidCallback? onOpenExtensions;
 
+  /// Derives `{mcps: {on, total, up, down}, skills: {on, list}}` from a full
+  /// `/pane-extensions` inventory payload when `&summary=1` returns 409.
+  static Map<String, Object?> deriveSummaryFromFull(Map<String, Object?> full) {
+    if (full['mcps'] is Map && full['skills'] is Map) return full;
+    final Map<String, Object?> inv =
+        full['inventory'] is Map ? (full['inventory']! as Map).cast<String, Object?>() : const <String, Object?>{};
+    final Map<String, Object?> desired =
+        full['desired'] is Map ? (full['desired']! as Map).cast<String, Object?>() : const <String, Object?>{};
+    final Map<String, Object?> dMcps =
+        desired['mcps'] is Map ? (desired['mcps']! as Map).cast<String, Object?>() : const <String, Object?>{};
+    final Map<String, Object?> dSkills =
+        desired['skills'] is Map ? (desired['skills']! as Map).cast<String, Object?>() : const <String, Object?>{};
+    final List<String> mcpUp = <String>[];
+    final List<String> mcpDown = <String>[];
+    if (inv['mcps'] is List) {
+      for (final Object? x in inv['mcps']! as List<Object?>) {
+        if (x is! Map) continue;
+        final String id = '${x['id'] ?? x['name'] ?? ''}';
+        final String name = '${x['name'] ?? id}';
+        if (name.isEmpty) continue;
+        final bool on = dMcps.containsKey(id) ? dMcps[id] == true : x['enabled'] != false;
+        if (on) {
+          mcpUp.add(name);
+        } else {
+          mcpDown.add(name);
+        }
+      }
+    }
+    final List<String> skillOn = <String>[];
+    if (inv['skills'] is List) {
+      for (final Object? x in inv['skills']! as List<Object?>) {
+        if (x is! Map) continue;
+        final String id = '${x['id'] ?? x['name'] ?? ''}';
+        final String name = '${x['name'] ?? id}';
+        if (name.isEmpty) continue;
+        final bool on = dSkills.containsKey(id) ? dSkills[id] == true : x['enabled'] != false;
+        if (on) skillOn.add(name);
+      }
+    }
+    return <String, Object?>{
+      'mcps': <String, Object?>{'on': mcpUp.length, 'total': mcpUp.length + mcpDown.length, 'up': mcpUp, 'down': mcpDown},
+      'skills': <String, Object?>{'on': skillOn.length, 'list': skillOn},
+    };
+  }
+
   @override
   State<PaneChipPopover> createState() => _PaneChipPopoverState();
 }
@@ -149,7 +194,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
           account: widget.row.account,
           summaryOnly: false,
         );
-        m = _deriveSummaryFromFull(full);
+        m = PaneChipPopover.deriveSummaryFromFull(full);
       }
       if (mounted) setState(() => _summary = m);
     } catch (_) {
@@ -157,49 +202,6 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
     } finally {
       if (mounted) setState(() => _loadingExt = false);
     }
-  }
-
-  static Map<String, Object?> _deriveSummaryFromFull(Map<String, Object?> full) {
-    if (full['mcps'] is Map && full['skills'] is Map) return full;
-    final Map<String, Object?> inv =
-        full['inventory'] is Map ? (full['inventory']! as Map).cast<String, Object?>() : const <String, Object?>{};
-    final Map<String, Object?> desired =
-        full['desired'] is Map ? (full['desired']! as Map).cast<String, Object?>() : const <String, Object?>{};
-    final Map<String, Object?> dMcps =
-        desired['mcps'] is Map ? (desired['mcps']! as Map).cast<String, Object?>() : const <String, Object?>{};
-    final Map<String, Object?> dSkills =
-        desired['skills'] is Map ? (desired['skills']! as Map).cast<String, Object?>() : const <String, Object?>{};
-    final List<String> mcpUp = <String>[];
-    final List<String> mcpDown = <String>[];
-    if (inv['mcps'] is List) {
-      for (final Object? x in inv['mcps']! as List<Object?>) {
-        if (x is! Map) continue;
-        final String id = '${x['id'] ?? x['name'] ?? ''}';
-        final String name = '${x['name'] ?? id}';
-        if (name.isEmpty) continue;
-        final bool on = dMcps.containsKey(id) ? dMcps[id] == true : x['enabled'] != false;
-        if (on) {
-          mcpUp.add(name);
-        } else {
-          mcpDown.add(name);
-        }
-      }
-    }
-    final List<String> skillOn = <String>[];
-    if (inv['skills'] is List) {
-      for (final Object? x in inv['skills']! as List<Object?>) {
-        if (x is! Map) continue;
-        final String id = '${x['id'] ?? x['name'] ?? ''}';
-        final String name = '${x['name'] ?? id}';
-        if (name.isEmpty) continue;
-        final bool on = dSkills.containsKey(id) ? dSkills[id] == true : x['enabled'] != false;
-        if (on) skillOn.add(name);
-      }
-    }
-    return <String, Object?>{
-      'mcps': <String, Object?>{'on': mcpUp.length, 'total': mcpUp.length + mcpDown.length, 'up': mcpUp, 'down': mcpDown},
-      'skills': <String, Object?>{'on': skillOn.length, 'list': skillOn},
-    };
   }
 
   void _setFeedback(String msg, {bool error = false}) {
@@ -325,6 +327,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
           content: TextField(
             controller: ctrl,
             autofocus: true,
+            onSubmitted: (String v) => Navigator.of(ctx).pop(v.trim()),
             style: TextStyle(fontFamily: Orbita.mono, fontSize: 13, color: pal.text),
             decoration: const InputDecoration(hintText: 'Nuevo alias'),
           ),
@@ -392,7 +395,12 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
         border: Border.all(color: pal.line2),
         boxShadow: pal.isContrast
             ? null
-            : <BoxShadow>[BoxShadow(color: Colors.black.withValues(alpha: 0.45), blurRadius: 32)],
+            : <BoxShadow>[
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: pal.isLight ? 0.18 : 0.45),
+                  blurRadius: pal.isLight ? 24 : 32,
+                ),
+              ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -469,6 +477,11 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
   Widget _buildGuardTab(DesktopPalette pal) {
     final GuardHealth g = widget.guardHealth;
     final GuardVisual v = GuardVisual.of(g);
+    final Color statusColor = (g.sleepActive || g.isDanger)
+        ? pal.err
+        : g.isWarn
+            ? pal.waiting
+            : pal.done;
     final int tokK = g.tokens ~/ 1000;
     final double ratio = (g.tokens / 350000.0).clamp(0.0, 1.0);
     return ListView(
@@ -477,24 +490,24 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: v.color.withValues(alpha: 0.1),
+            color: statusColor.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: v.color.withValues(alpha: 0.45)),
+            border: Border.all(color: statusColor.withValues(alpha: 0.45)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  Icon(v.icon, size: 17, color: v.color),
+                  Icon(v.icon, size: 17, color: statusColor),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       v.statusLabel,
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: v.color),
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: statusColor),
                     ),
                   ),
-                  Text('${tokK}k / 350k', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: v.color)),
+                  Text('${tokK}k / 350k', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: statusColor)),
                 ],
               ),
               const SizedBox(height: 8),
@@ -504,7 +517,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                   value: ratio,
                   minHeight: 6,
                   backgroundColor: pal.bg,
-                  color: v.color,
+                  color: statusColor,
                 ),
               ),
             ],
@@ -593,9 +606,13 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                       children: <Widget>[
                         Row(
                           children: <Widget>[
-                            Text(
-                              acc.alias,
-                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text),
+                            Flexible(
+                              child: Text(
+                                acc.alias,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text),
+                              ),
                             ),
                             if (acc.active || acc.alias == widget.row.account) ...<Widget>[
                               const SizedBox(width: 6),
@@ -604,7 +621,12 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                           ],
                         ),
                         if (acc.identity.isNotEmpty)
-                          Text(acc.identity, style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: pal.dim)),
+                          Text(
+                            acc.identity,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: pal.dim),
+                          ),
                       ],
                     ),
                   ),
@@ -639,6 +661,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                 child: TextField(
                   key: const ValueKey<String>('popover-add-account-input'),
                   controller: _addAliasCtrl,
+                  onSubmitted: (_) => unawaited(_addAccount()),
                   style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, color: pal.text),
                   decoration: const InputDecoration(
                     hintText: 'Nuevo alias de cuenta…',
