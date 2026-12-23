@@ -58,10 +58,16 @@ pub fn url_from_wrapped_text(
     });
     let frag = normalize_wrapped_url_text(fragment).trim().to_owned();
     let mut candidates = Vec::new();
-    for pattern in patterns {
+    for (index, pattern) in patterns.iter().enumerate() {
         for m in pattern.find_iter(text) {
-            let joined =
-                trim_trailing_punctuation(&wrap.replace_all(m.as_str(), "")).to_owned();
+            let joined = if index == 0 {
+                join_url_match(m.as_str(), false)
+            } else {
+                trim_trailing_punctuation(&wrap.replace_all(m.as_str(), "")).to_owned()
+            };
+            if joined.is_empty() {
+                continue;
+            }
             let body = joined
                 .rsplit_once(':')
                 .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))

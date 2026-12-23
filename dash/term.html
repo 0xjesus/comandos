@@ -515,8 +515,23 @@
         const re = /https?:\/\/[^\s'"<>\])]+/g; let m;
         while ((m = re.exec(joined))){
           // El punto o la coma que cierran la oración no son parte del link.
-          const text = m[0].replace(/[.,;:!?]+$/, '');
-          const s = m.index, e = m.index + text.length;
+          let text = m[0].replace(/[.,;:!?]+$/, '');
+          const s = m.index;
+          let e = s + text.length;
+          // No pegar la siguiente línea encima de un host sin ruta (ej. `https://app.example.io` + `python3/`).
+          for (const r of rows) {
+            if (r.off > s && r.off < e) {
+              const prefix = joined.slice(s, r.off);
+              const afterScheme = prefix.replace(/^https?:\/\//, '');
+              const nextCh = joined[r.off] || '';
+              if (!afterScheme.includes('/') && !/[/?#:]/.test(nextCh) && !/[.-]$/.test(prefix)) {
+                e = r.off;
+                text = joined.slice(s, e).replace(/[.,;:!?]+$/, '');
+                e = s + text.length;
+                break;
+              }
+            }
+          }
           const sr = rows.filter(r => r.off <= s).pop(), er = rows.filter(r => r.off < e).pop();
           if (!sr || !er || sr.i === er.i) continue;         // solo spans multi-fila
           if (y < sr.i || y > er.i) continue;                // debe tocar la fila pedida

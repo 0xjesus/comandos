@@ -835,7 +835,29 @@ fn tmux_wrapped(engine: &Engine, line: i32) -> Vec<UrlSpan> {
     joined.extend(below.into_iter().flatten());
     provider_matches(&joined)
         .into_iter()
-        .filter_map(|(s, e)| span_of(&joined, s, e))
+        .filter_map(|(s, e)| {
+            // Guard against gluing the next terminal line onto a bare host/TLD that
+            // happened to end at the right column (e.g. `https://app.example.io` + `python3/`).
+            let mut end = e;
+            for k in (s + 1)..e {
+                if joined[k].row != joined[k - 1].row {
+                    let prefix: String = joined[s..k].iter().map(|g| g.ch).collect();
+                    let after_scheme = prefix
+                        .strip_prefix("https://")
+                        .or_else(|| prefix.strip_prefix("http://"))
+                        .unwrap_or("");
+                    let next_ch = joined[k].ch;
+                    if !after_scheme.contains('/')
+                        && !matches!(next_ch, '/' | '?' | '#' | ':')
+                        && !prefix.ends_with(['.', '-'])
+                    {
+                        end = k;
+                        break;
+                    }
+                }
+            }
+            span_of(&joined, s, end)
+        })
         .filter(|span| span.start.0 != span.end.0)
         .filter(|span| span.start.0 <= line && line <= span.end.0)
         .collect()
