@@ -24,6 +24,7 @@ import 'package:comandos_mobile/features/shell/shell_controller.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
 import 'package:comandos_mobile/ui/stepped_ticker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -345,28 +346,48 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
 
-    // Wave 2 top bar buttons fire their hooks cleanly
+    // Sidebar `.sb-top` utility buttons fire their hooks cleanly
     await tester.tap(find.byKey(const ValueKey<String>('desktop-top-news')));
-    await tester.tap(find.byKey(const ValueKey<String>('desktop-top-extensions')));
     await tester.tap(find.byKey(const ValueKey<String>('desktop-top-remote')));
     await tester.tap(find.byKey(const ValueKey<String>('desktop-top-settings')));
     await tester.pump();
-    expect(hooksFired, <String>['news', 'extensions', 'remote', 'settings']);
+    expect(hooksFired, <String>['news', 'remote', 'settings']);
 
-    // Toggle Mosaic view
-    await tester.tap(find.byKey(const ValueKey<String>('desktop-top-mosaic')));
+    // Extensions hook reachable from Zone C 2B chip popover -> MCPs tab -> Abrir repisa de Extensiones
+    await tester.tap(find.byKey(const ValueKey<String>('pane-2b-chip-%1')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('MCPs'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Abrir repisa de Extensiones'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(hooksFired, contains('extensions'));
+
+    // Toggle Mosaic view via Ctrl+G (replaces workspace and collapses sidebar)
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyG);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyG);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('desktop-mosaic-view')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey<String>('desktop-top-mosaic')));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyG);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyG);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump();
 
-    // Toggle Focus shelf
+    // Toggle right-docked Focus shelf via Zone A `.actions` button
     await tester.tap(find.byKey(const ValueKey<String>('desktop-top-focus')));
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('desktop-focus-shelf')), findsOneWidget);
 
-    // Open Quick Switcher
-    await tester.tap(find.byKey(const ValueKey<String>('desktop-top-switcher')));
+    // Open Quick Switcher via Ctrl+K
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(QuickSwitcherDialog), findsOneWidget);
@@ -374,8 +395,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // Open Snippets dialog
-    await tester.tap(find.byKey(const ValueKey<String>('desktop-top-snippets')));
+    // Open Snippets dialog via Ctrl+Shift+K
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(SnippetsDialog), findsOneWidget);

@@ -148,45 +148,62 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
         // Top toolbar
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: Row(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
             children: <Widget>[
-              Text(
-                'Tablero de consumos · últimos $_days días',
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: pal.panel2,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: pal.line),
-                ),
-                child: Text(
-                  'Solo tokens y cupo',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
-                ),
-              ),
-              const Spacer(),
-              for (final int d in const <int>[7, 14, 30])
-                Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: ChoiceChip(
-                    label: Text('${d}d', style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
-                    selected: _days == d,
-                    onSelected: (bool sel) {
-                      if (!sel || _days == d) return;
-                      setState(() => _days = d);
-                      unawaited(_load());
-                    },
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      'Tablero de consumos · últimos $_days días',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text),
+                    ),
                   ),
-                ),
-              const SizedBox(width: 4),
-              OutlinedButton.icon(
-                key: const ValueKey<String>('usage-refresh-btn'),
-                onPressed: _loading ? null : () => unawaited(_load()),
-                icon: const Icon(Icons.refresh_rounded, size: 14),
-                label: Text(_loading ? 'Actualizando…' : 'Actualizar', style: const TextStyle(fontSize: 11.5)),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: pal.panel2,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: pal.line),
+                    ),
+                    child: Text(
+                      'Solo tokens y cupo',
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  for (final int d in const <int>[7, 14, 30])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: ChoiceChip(
+                        label: Text('${d}d', style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
+                        selected: _days == d,
+                        onSelected: (bool sel) {
+                          if (!sel || _days == d) return;
+                          setState(() => _days = d);
+                          unawaited(_load());
+                        },
+                      ),
+                    ),
+                  const SizedBox(width: 4),
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('usage-refresh-btn'),
+                    onPressed: _loading ? null : () => unawaited(_load()),
+                    icon: const Icon(Icons.refresh_rounded, size: 14),
+                    label: Text(_loading ? 'Actualizando…' : 'Actualizar', style: const TextStyle(fontSize: 11.5)),
+                  ),
+                ],
               ),
             ],
           ),
@@ -238,13 +255,17 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                         children: <Widget>[
                           Icon(Icons.show_chart_rounded, size: 15, color: pal.brand),
                           const SizedBox(width: 6),
-                          Text(
-                            'Curvas semanales y proyección',
-                            style: TextStyle(
-                              fontFamily: Orbita.sans,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: pal.text,
+                          Expanded(
+                            child: Text(
+                              'Curvas semanales y proyección',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: Orbita.sans,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: pal.text,
+                              ),
                             ),
                           ),
                         ],

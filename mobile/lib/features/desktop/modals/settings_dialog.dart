@@ -23,18 +23,24 @@ Future<void> showSettingsDialog(
 }) {
   return showDialog<void>(
     context: context,
-    builder: (BuildContext ctx) => Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(20),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 760),
-        child: SettingsDialog(
-          initialTab: initialTab,
-          sessions: sessions,
-          activeSession: activeSession,
+    builder: (BuildContext ctx) {
+      final Size sz = MediaQuery.sizeOf(ctx);
+      final double w = (sz.width * 0.84).clamp(640.0, 1240.0);
+      final double h = (sz.height * 0.84).clamp(420.0, 820.0);
+      return Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(20),
+        child: SizedBox(
+          width: w,
+          height: h,
+          child: SettingsDialog(
+            initialTab: initialTab,
+            sessions: sessions,
+            activeSession: activeSession,
+          ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }
 
@@ -57,7 +63,7 @@ class SettingsDialog extends StatefulWidget {
 class _SettingsDialogState extends State<SettingsDialog> {
   static const List<(String, String, IconData)> _tabs = <(String, String, IconData)>[
     ('usage', 'Consumos', Icons.analytics_outlined),
-    ('themes', 'Temas e Íconos', Icons.palette_outlined),
+    ('themes', 'Temas', Icons.palette_outlined),
     ('terminal', 'Terminal', Icons.terminal_rounded),
     ('notices', 'Avisos', Icons.notifications_outlined),
     ('health', 'Salud · Auditores', Icons.health_and_safety_outlined),
@@ -233,83 +239,82 @@ class _SettingsDialogState extends State<SettingsDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // Header
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 10, 10),
-            child: Row(
-              children: <Widget>[
-                Icon(Icons.settings_outlined, size: 18, color: pal.brand),
-                const SizedBox(width: 8),
-                Text(
-                  'Ajustes de ComandOS',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
-                ),
-                const SizedBox(width: 12),
-                if (_statusMsg != null)
-                  Expanded(
-                    child: Text(
-                      _statusMsg!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.brand),
-                    ),
-                  )
-                else
-                  const Spacer(),
-                IconButton(
-                  key: const ValueKey<String>('settings-close-btn'),
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
-                ),
-              ],
-            ),
-          ),
-          // 6 Tab Bar
+          // Top horizontal tabs bar (height: 44px, 2px brand bottom underline, 34x34 × top-right)
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            height: 44,
+            padding: const EdgeInsets.only(left: 14, right: 6),
             decoration: BoxDecoration(
               color: pal.bar,
-              border: Border.symmetric(horizontal: BorderSide(color: pal.line)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(13)),
+              border: Border(bottom: BorderSide(color: pal.line)),
             ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  for (int i = 0; i < _tabs.length; i++)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: InkWell(
-                        key: ValueKey<String>('settings-nav-${_tabs[i].$1}'),
-                        onTap: () => setState(() => _tabIndex = i),
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: _tabIndex == i ? pal.brand : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: _tabIndex == i ? pal.brand : pal.line),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Icon(_tabs[i].$3, size: 14, color: _tabIndex == i ? pal.onBrand : pal.dim),
-                              const SizedBox(width: 6),
-                              Text(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        for (int i = 0; i < _tabs.length; i++)
+                          InkWell(
+                            key: ValueKey<String>('settings-nav-${_tabs[i].$1}'),
+                            onTap: () => setState(() => _tabIndex = i),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(
+                                    color: _tabIndex == i ? pal.brand : Colors.transparent,
+                                    width: 2,
+                                  ),
+                                ),
+                              ),
+                              child: Text(
                                 _tabs[i].$2,
                                 style: TextStyle(
                                   fontFamily: Orbita.sans,
-                                  fontSize: 12,
+                                  fontSize: 12.5,
                                   fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
-                                  color: _tabIndex == i ? pal.onBrand : pal.text,
+                                  color: _tabIndex == i ? pal.text : pal.dim,
                                 ),
                               ),
-                            ],
+                            ),
                           ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_statusMsg != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 220),
+                        child: Text(
+                          _statusMsg!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.brand),
                         ),
                       ),
                     ),
-                ],
-              ),
+                  ),
+                Center(
+                  child: SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: IconButton(
+                      key: const ValueKey<String>('settings-close-btn'),
+                      padding: EdgeInsets.zero,
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           // Active tab body
@@ -358,6 +363,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Expanded(
+                  flex: 115,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
@@ -466,6 +472,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 const SizedBox(width: 16),
                 // Live ANSI terminal preview box
                 Expanded(
+                  flex: 100,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[

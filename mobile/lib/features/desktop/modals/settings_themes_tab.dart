@@ -510,11 +510,15 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
             // 1. Theme gallery (9 built-in + up to 40 custom)
             Row(
               children: <Widget>[
-                Text(
-                  'Temas (${DesktopPalette.all.length} integrados · ${ctrl.customThemes.length}/40 propios)',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+                Expanded(
+                  child: Text(
+                    'Temas (${DesktopPalette.all.length} integrados · ${ctrl.customThemes.length}/40 propios)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+                  ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 OutlinedButton.icon(
                   key: const ValueKey<String>('theme-editor-toggle'),
                   onPressed: () => setState(() => _editorOpen = !_editorOpen),

@@ -268,13 +268,6 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     super.dispose();
   }
 
-  void _sendRaw(String bytes) {
-    final DesktopPtyHandle? pty = _pty;
-    if (pty == null) return;
-    pty.write(Uint8List.fromList(utf8.encode(bytes)));
-    _focusNode.requestFocus();
-  }
-
   String _selectedText() {
     final BufferRange? sel = _controller.selection;
     if (sel == null) return '';
@@ -479,6 +472,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
               if (widget.paneRow != null)
                 PaneHeaderBar(
                   session: widget.session,
+                  sessionTitle: widget.label,
                   row: widget.paneRow!,
                   guardHealth: widget.guardHealth ?? widget.paneRow!.guardHealth,
                   extSummary: widget.extSummary,
@@ -490,20 +484,9 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                   onOpenExtensions: widget.onOpenExtensions,
                   onActionDone: widget.onActionDone,
                 ),
-              _TerminalTopStrip(
-                session: widget.session,
-                label: widget.label ?? widget.session,
-                pane: widget.pane,
-                connected: _connected,
-                fontSize: prefs.fontSize,
+              _TerminalVistaStrip(
                 vista: vista,
                 onVista: StylePrefs.instance.setTerminalStyle,
-                onKey: _sendRaw,
-                onCopy: () => unawaited(_copySelection()),
-                onPaste: () => unawaited(_pasteClipboard()),
-                onZoomIn: () => _adjustFont(1.0),
-                onZoomOut: () => _adjustFont(-1.0),
-                onReconnect: _connect,
               ),
               if (_statusNote != null && !_connected)
                 Container(
@@ -543,197 +526,80 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   }
 }
 
-class _TerminalTopStrip extends StatelessWidget {
-  const _TerminalTopStrip({
-    required this.session,
-    required this.label,
-    this.pane,
-    required this.connected,
-    required this.fontSize,
+/// Thin 26px `VISTA` bar directly below Zone C in Terminal mode:
+/// `VISTA   Linear | Studio | Editorial | Bloques | Zen` — NO extra chrome bars!
+class _TerminalVistaStrip extends StatelessWidget {
+  const _TerminalVistaStrip({
     required this.vista,
     required this.onVista,
-    required this.onKey,
-    required this.onCopy,
-    required this.onPaste,
-    required this.onZoomIn,
-    required this.onZoomOut,
-    required this.onReconnect,
   });
 
-  final String session;
-  final String label;
-  final String? pane;
-  final bool connected;
-  final double fontSize;
   final TerminalVisualStyle vista;
   final ValueChanged<TerminalVisualStyle> onVista;
-  final ValueChanged<String> onKey;
-  final VoidCallback onCopy;
-  final VoidCallback onPaste;
-  final VoidCallback onZoomIn;
-  final VoidCallback onZoomOut;
-  final VoidCallback onReconnect;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     return Container(
-      height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      key: const ValueKey<String>('desktop-term-vista'),
+      height: 26,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
-        color: pal.panel,
+        color: pal.bg,
         border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
       ),
       child: Row(
         children: <Widget>[
-          Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(
-              color: connected ? pal.done : pal.waiting,
-              shape: BoxShape.circle,
-            ),
-          ),
-          const SizedBox(width: 7),
           Text(
-            'PTY · $session',
-            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: pal.dim),
-          ),
-          if (pane != null && pane!.isNotEmpty) ...<Widget>[
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-              decoration: BoxDecoration(
-                color: pal.panel2,
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: pal.line),
-              ),
-              child: Text(pane!, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
+            'VISTA',
+            style: TextStyle(
+              fontFamily: Orbita.mono,
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 1.0,
+              color: pal.faint,
             ),
-          ],
-          const SizedBox(width: 10),
+          ),
+          const SizedBox(width: 12),
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: <Widget>[
-                  _MiniKey(label: 'Esc', onTap: () => onKey('\x1b')),
-                  _MiniKey(label: 'Ctrl+C', onTap: () => onKey('\x03')),
-                  _MiniKey(label: 'Tab', onTap: () => onKey('\t')),
-                  _MiniKey(label: '↑', onTap: () => onKey('\x1b[A')),
-                  _MiniKey(label: '↓', onTap: () => onKey('\x1b[B')),
-                  _MiniKey(label: '↵', onTap: () => onKey('\r')),
+                  for (final TerminalVisualStyle s in TerminalVisualStyle.values) ...<Widget>[
+                    InkWell(
+                      key: ValueKey<String>('desktop-vista-${s.id}'),
+                      onTap: () => onVista(s),
+                      borderRadius: BorderRadius.circular(5),
+                      child: Container(
+                        height: 20,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        margin: const EdgeInsets.only(right: 4),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: s == vista ? pal.brand.withValues(alpha: 0.14) : Colors.transparent,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: s == vista ? pal.brand.withValues(alpha: 0.55) : Colors.transparent,
+                          ),
+                        ),
+                        child: Text(
+                          s.label,
+                          style: TextStyle(
+                            fontFamily: Orbita.sans,
+                            fontSize: 11,
+                            fontWeight: s == vista ? FontWeight.w600 : FontWeight.w500,
+                            color: s == vista ? pal.text : pal.dim,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
-          // 5 VISTA styles dropdown (Linear, Studio, Editorial, Bloques, Zen)
-          PopupMenuButton<TerminalVisualStyle>(
-            key: const ValueKey<String>('desktop-term-vista'),
-            tooltip: 'Estilo VISTA (${vista.label})',
-            color: pal.panel2,
-            onSelected: onVista,
-            itemBuilder: (BuildContext _) => <PopupMenuEntry<TerminalVisualStyle>>[
-              for (final TerminalVisualStyle s in TerminalVisualStyle.values)
-                PopupMenuItem<TerminalVisualStyle>(
-                  value: s,
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          s.label,
-                          style: TextStyle(
-                            fontFamily: Orbita.mono,
-                            fontSize: 12,
-                            fontWeight: s == vista ? FontWeight.w700 : FontWeight.w500,
-                            color: s == vista ? pal.brand : pal.text,
-                          ),
-                        ),
-                      ),
-                      if (s == vista) Icon(Icons.check_rounded, size: 14, color: pal.brand),
-                    ],
-                  ),
-                ),
-            ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              margin: const EdgeInsets.only(right: 6),
-              decoration: BoxDecoration(
-                color: pal.panel2,
-                borderRadius: BorderRadius.circular(5),
-                border: Border.all(color: pal.line),
-              ),
-              child: Text(
-                'VISTA: ${vista.label}',
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: pal.dim),
-              ),
-            ),
-          ),
-          _IconAction(icon: Icons.content_copy_rounded, tooltip: 'Copiar selección (Ctrl+Shift+C)', onTap: onCopy),
-          _IconAction(icon: Icons.content_paste_rounded, tooltip: 'Pegar (Ctrl+Shift+V)', onTap: onPaste),
-          _IconAction(icon: Icons.text_decrease_rounded, tooltip: 'Reducir fuente (Ctrl+-)', onTap: onZoomOut),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2),
-            child: Text(
-              fontSize.toStringAsFixed(0),
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint),
-            ),
-          ),
-          _IconAction(icon: Icons.text_increase_rounded, tooltip: 'Aumentar fuente (Ctrl++)', onTap: onZoomIn),
-          _IconAction(icon: Icons.refresh_rounded, tooltip: 'Reconectar PTY', onTap: onReconnect),
         ],
-      ),
-    );
-  }
-}
-
-class _MiniKey extends StatelessWidget {
-  const _MiniKey({required this.label, required this.onTap});
-
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final DesktopPalette pal = DesktopPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(right: 5),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(5),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-          decoration: BoxDecoration(
-            color: pal.panel2,
-            borderRadius: BorderRadius.circular(5),
-            border: Border.all(color: pal.line),
-          ),
-          child: Text(label, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim)),
-        ),
-      ),
-    );
-  }
-}
-
-class _IconAction extends StatelessWidget {
-  const _IconAction({required this.icon, required this.tooltip, required this.onTap});
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final DesktopPalette pal = DesktopPalette.of(context);
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(5),
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: Icon(icon, size: 14, color: pal.dim),
-        ),
       ),
     );
   }

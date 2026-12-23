@@ -435,7 +435,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Expanded(
-                  flex: _openStory != null ? 5 : 10,
+                  flex: _openStory != null ? 46 : 100,
                   child: switch (_view) {
                     _ReaderView.edition => _buildEditionList(pal),
                     _ReaderView.saved => _buildSavedView(pal),
@@ -444,7 +444,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                 ),
                 if (_openStory != null) ...<Widget>[
                   Container(width: 1, color: pal.line),
-                  Expanded(flex: 6, child: _buildStorySidePanel(pal, _openStory!)),
+                  Expanded(flex: 54, child: _buildStorySidePanel(pal, _openStory!)),
                 ],
               ],
             ),
@@ -470,17 +470,28 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Icon(Icons.newspaper_rounded, size: 16, color: pal.brand),
-                  const SizedBox(width: 7),
-                  Text(
-                    'Resúmenes',
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text),
+                  InkWell(
+                    key: const ValueKey<String>('news-close-btn'),
+                    onTap: widget.onClose,
+                    borderRadius: BorderRadius.circular(7),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: pal.panel,
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(color: pal.line),
+                      ),
+                      child: Text(
+                        '← Volver',
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: pal.text),
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   _headerChip(
                     pal,
                     key: const ValueKey<String>('news-view-edition'),
-                    label: 'Ediciones',
+                    label: 'Resúmenes',
                     active: _view == _ReaderView.edition,
                     onTap: () => setState(() => _view = _ReaderView.edition),
                   ),
@@ -499,6 +510,13 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                     onTap: () => unawaited(_loadGlobalNotes()),
                   ),
                   const SizedBox(width: 8),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey<String>('news-toggle-terminal-btn'),
+                    onPressed: widget.onToggleTerminalSplit,
+                    icon: Icon(widget.showTerminalSplit ? Icons.fullscreen_rounded : Icons.vertical_split_rounded, size: 14),
+                    label: Text(widget.showTerminalSplit ? 'Solo lector' : 'Ver terminal', style: const TextStyle(fontSize: 11)),
+                  ),
+                  const SizedBox(width: 6),
                   OutlinedButton(
                     key: const ValueKey<String>('news-font-minus'),
                     onPressed: () => setState(() => _fontSize = (_fontSize - 1).clamp(11.0, 22.0)),
@@ -512,22 +530,9 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                     style: OutlinedButton.styleFrom(minimumSize: const Size(32, 28), padding: const EdgeInsets.symmetric(horizontal: 7)),
                     child: const Text('A+', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
                   ),
-                  const SizedBox(width: 6),
-                  FilledButton.tonalIcon(
-                    key: const ValueKey<String>('news-toggle-terminal-btn'),
-                    onPressed: widget.onToggleTerminalSplit,
-                    icon: Icon(widget.showTerminalSplit ? Icons.fullscreen_rounded : Icons.vertical_split_rounded, size: 14),
-                    label: Text(widget.showTerminalSplit ? 'Solo lector' : 'Ver terminal', style: const TextStyle(fontSize: 11)),
-                  ),
                 ],
               ),
             ),
-          ),
-          IconButton(
-            key: const ValueKey<String>('news-close-btn'),
-            tooltip: 'Cerrar Resúmenes',
-            onPressed: widget.onClose,
-            icon: Icon(Icons.close_rounded, size: 17, color: pal.dim),
           ),
         ],
       ),

@@ -1,12 +1,9 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:comandos_mobile/core/api/api_client.dart';
-import 'package:comandos_mobile/core/api/api_response.dart';
 import 'package:comandos_mobile/core/config/paired_server.dart';
 import 'package:comandos_mobile/core/models/session_feed.dart';
 import 'package:comandos_mobile/core/models/transcript.dart';
-import 'package:comandos_mobile/features/chat/markdown.dart';
 import 'package:comandos_mobile/features/chat/message_view.dart';
 import 'package:comandos_mobile/features/chat/pane_extensions.dart';
 import 'package:comandos_mobile/features/chat/pane_rows.dart';
@@ -317,12 +314,8 @@ final x = 42;
   group('Entrega 3 — 3E PaneGuardOverlay (sleep/200k veil, 120k slim bar, re-expand on prompt, never silent)', () {
     testWidgets('>=200k starts as veil, folds to slim bar, re-expands on promptEpoch, and shows explicit error feedback',
         (WidgetTester tester) async {
-      bool failApi = true;
       final MockClient client = MockClient((http.Request req) async {
-        if (failApi) {
-          return http.Response(jsonEncode(<String, Object?>{'ok': false, 'error': 'Backend ocupado'}), 200);
-        }
-        return http.Response(jsonEncode(<String, Object?>{'ok': true}), 200);
+        return http.Response(jsonEncode(<String, Object?>{'ok': false, 'error': 'Backend ocupado'}), 200);
       });
       final ComandosApi api = ComandosApi(
         const PairedServer(host: '127.0.0.1', port: 4777, token: 'test'),

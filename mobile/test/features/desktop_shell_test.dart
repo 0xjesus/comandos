@@ -293,22 +293,24 @@ void main() {
       await tester.enterText(find.byKey(const ValueKey<String>('desktop-session-search')), '');
       await tester.pump();
 
-      // Switch palette ("paletitas"): Noche -> Día Mineral -> Superglass
-      await tester.tap(find.byKey(const ValueKey<String>('desktop-palette-switcher')));
+      // Switch palette ("paletitas") via Ajustes › Temas (no invented top-bar theme dropdown)
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-top-settings')));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.byKey(const ValueKey<String>('desktop-palette-opt-dia')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byKey(const ValueKey<String>('settings-nav-themes')));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.byKey(const ValueKey<String>('theme-card-dia')));
+      await tester.pump();
       expect(DesktopPaletteController.instance.value.id, 'dia');
 
-      await tester.tap(find.byKey(const ValueKey<String>('desktop-palette-switcher')));
+      await tester.tap(find.byKey(const ValueKey<String>('theme-card-superglass')));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.byKey(const ValueKey<String>('desktop-palette-opt-superglass')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
       expect(DesktopPaletteController.instance.value.id, 'superglass');
+
+      await tester.tap(find.byKey(const ValueKey<String>('settings-close-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
 
       // Consumos tab shows live /usage/state + quota bar + /accounts switcher
       await tester.tap(find.byKey(const ValueKey<String>('desktop-sb-consumos')));
@@ -326,21 +328,21 @@ void main() {
       expect(find.byKey(const ValueKey<String>('desktop-ssh-nodo-02')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('desktop-ssh-eacc')), findsOneWidget);
 
-      // Toggle to Native Terminal mode (pure Flutter/GPU xterm + PTY, zero WebView!)
-      await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-terminal')));
+      // Toggle to Native Terminal mode via Zone A action button (pure Flutter/GPU xterm + PTY, zero WebView!)
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.byType(NativeTerminalPane), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('desktop-term-vista')), findsOneWidget);
       expect(spawnedPtys, hasLength(1));
 
-      // Stream live ANSI output into xterm and send Esc quick-key
+      // Stream live ANSI output into xterm and switch VISTA preset
       spawnedPtys.first.emit('\x1b[32mhello-pty\x1b[0m\r\n');
       await tester.pump(const Duration(milliseconds: 100));
-      await tester.tap(find.text('Esc'));
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-vista-studio')));
       await tester.pump();
-      expect(spawnedPtys.first.written, contains('\x1b'));
 
       // Toggle back to Chat mode cleanly detaches PTY without touching tmux
-      await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-chat')));
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));
       await tester.pump(const Duration(milliseconds: 150));
       expect(spawnedPtys.first.killed, isTrue);
 

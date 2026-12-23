@@ -7,6 +7,7 @@ import '../../ui/theme.dart';
 import '../projects/project_badge.dart';
 import '../projects/project_icons.dart';
 import '../sessions/sections.dart';
+import '../usage/usage_logos.dart';
 
 /// Desktop project avatar (`.proj-ic`) with 100% ComandOS visual parity:
 /// - Rounded square with `radius = (size * 0.3).roundToDouble()` (`32px -> 10px`, `20px -> 6px`).
@@ -25,6 +26,7 @@ class ProjectAvatar extends StatelessWidget {
     this.active = false,
     this.working = false,
     this.hovered = false,
+    this.agentBadge = '',
     this.lookOverride,
     this.imageOverride,
   });
@@ -35,6 +37,11 @@ class ProjectAvatar extends StatelessWidget {
   final bool active;
   final bool working;
   final bool hovered;
+
+  /// Optional agent id (`claude`, `codex`, `agy`, `opencode`, `grok`, `omp`, `muse`).
+  /// When non-empty on a sidebar avatar (`size >= 28`), renders the 15×15px
+  /// circular `.fs-ag` badge overlapping bottom-right (`right: -4, bottom: -4`).
+  final String agentBadge;
   final ProjectLook? lookOverride;
   final ProjectImage? imageOverride;
 
@@ -68,24 +75,55 @@ class ProjectAvatar extends StatelessWidget {
       child: face,
     );
 
+    Widget body;
     if (!working || still) {
-      return DecoratedBox(
+      body = DecoratedBox(
         key: ValueKey<String>('proj-halo-$session'),
         decoration: BoxDecoration(borderRadius: radius),
         child: filtered,
       );
+    } else {
+      body = ListenableBuilder(
+        listenable: SteppedPulseClock.instance,
+        child: filtered,
+        builder: (BuildContext ctx, Widget? child) => DecoratedBox(
+          key: ValueKey<String>('proj-halo-$session'),
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            boxShadow: projectHalo(pc, SteppedPulseClock.instance.haloBreath),
+          ),
+          child: child,
+        ),
+      );
     }
 
-    return ListenableBuilder(
-      listenable: SteppedPulseClock.instance,
-      child: filtered,
-      builder: (BuildContext ctx, Widget? child) => DecoratedBox(
-        key: ValueKey<String>('proj-halo-$session'),
-        decoration: BoxDecoration(
-          borderRadius: radius,
-          boxShadow: projectHalo(pc, SteppedPulseClock.instance.haloBreath),
-        ),
-        child: child,
+    if (agentBadge.isEmpty || size < 26 || !hasUsageLogo(agentBadge)) {
+      return body;
+    }
+
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          body,
+          Positioned(
+            right: -4,
+            bottom: -4,
+            child: Container(
+              width: 15,
+              height: 15,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: pal.panel,
+                shape: BoxShape.circle,
+                border: Border.all(color: pal.panel, width: 1.5),
+              ),
+              child: UsageLogo(agentBadge, size: 10, ink: pal.text),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -182,7 +220,7 @@ Color resolveProjectColor(String session, DesktopPalette pal, {ProjectIcons? ico
 }
 
 /// Exact CSS row tint decoration: `linear-gradient(90deg, 18% --ptint, transparent 65%)`
-/// blended cleanly over base row fill.
+/// blended cleanly over base row fill (`radius: 10px`, calm rows stay clean & quiet).
 BoxDecoration projectRowDecoration({
   required DesktopPalette pal,
   required bool active,
@@ -191,26 +229,21 @@ BoxDecoration projectRowDecoration({
   Color? ptint,
 }) {
   final bool ask = mark == FeedMark.waiting;
-  final bool unread = mark == FeedMark.unread;
   final Color baseFill = active
-      ? pal.brand.withValues(alpha: pal.isLight ? 0.14 : 0.12)
+      ? pal.text.withValues(alpha: pal.isLight ? 0.08 : 0.05)
       : ask
           ? pal.brand.withValues(alpha: 0.08)
           : hovered
-              ? pal.panel2.withValues(alpha: 0.85)
-              : pal.panel2.withValues(alpha: 0.50);
+              ? pal.text.withValues(alpha: 0.045)
+              : Colors.transparent;
 
   final Color borderColor = active
-      ? pal.brand.withValues(alpha: 0.72)
+      ? pal.line2
       : ask
-          ? pal.brand.withValues(alpha: 0.58)
-          : unread
-              ? pal.brand.withValues(alpha: 0.55)
-              : hovered
-                  ? pal.line2
-                  : pal.line.withValues(alpha: 0.7);
+          ? pal.brand.withValues(alpha: 0.55)
+          : Colors.transparent;
 
-  final bool showTint = ptint != null && (active || mark == FeedMark.working || hovered);
+  final bool showTint = ptint != null && (active || mark == FeedMark.working);
   return BoxDecoration(
     color: showTint ? null : baseFill,
     gradient: showTint
@@ -225,42 +258,59 @@ BoxDecoration projectRowDecoration({
             ],
           )
         : null,
-    borderRadius: BorderRadius.circular(9),
-    border: Border.all(
-      color: borderColor,
-      width: pal.isContrast && active ? 1.8 : 1,
-    ),
+    borderRadius: BorderRadius.circular(10),
+    border: borderColor == Colors.transparent
+        ? null
+        : Border.all(
+            color: borderColor,
+            width: pal.isContrast && active ? 1.6 : 1,
+          ),
   );
 }
 
-/// Exact CSS tab tint decoration: `16% --ptint` fill + `30%` inner border on tabs
-/// (except `Ask`/`Limit` tabs which stay solid `--brand` with `--on-brand` ink!).
+/// Exact CSS tab tint decoration:
+/// - `rows` mode: `radius: 8px`, active has `border: 1px alpha(text, 0.55)` + `16% --ptint` fill.
+/// - `row` mode: `border-right: 1px line`, active has `mix(bar, line2, 0.35)` + `16% --ptint` fill.
+/// - Urgent `Ask`/`Limit` tab: solid `@BRAND@` fill with `@ON_BRAND@` dark text.
 BoxDecoration projectTabDecoration({
   required DesktopPalette pal,
   required bool active,
   required FeedMark mark,
   Color? ptint,
+  bool rowsMode = true,
 }) {
   if (mark == FeedMark.waiting) {
     return BoxDecoration(
       color: pal.brand,
-      borderRadius: BorderRadius.circular(7),
-      border: Border.all(color: pal.brand, width: pal.isContrast ? 1.5 : 1),
+      borderRadius: rowsMode ? BorderRadius.circular(8) : BorderRadius.zero,
+      border: rowsMode
+          ? Border.all(color: pal.brand, width: pal.isContrast ? 1.5 : 1)
+          : Border(right: BorderSide(color: pal.line)),
     );
   }
   final bool lit = active || mark == FeedMark.working;
   final Color? tint = lit ? ptint : null;
+  final Color inactiveBase = rowsMode ? pal.panel : Colors.transparent;
+  final Color activeBase = rowsMode ? pal.panel2 : Color.lerp(pal.bar, pal.line2, 0.35)!;
   final Color fill = tint != null
-      ? Color.alphaBlend(tint.withValues(alpha: 0.16), active ? pal.panel2 : pal.panel)
-      : (active ? pal.panel2 : Colors.transparent);
-  final Color border = mark == FeedMark.unread
-      ? pal.brand.withValues(alpha: 0.55)
-      : tint != null
-          ? tint.withValues(alpha: 0.30)
-          : (active ? (pal.isContrast ? pal.brand : pal.line) : Colors.transparent);
+      ? Color.alphaBlend(tint.withValues(alpha: 0.16), active ? activeBase : inactiveBase)
+      : (active ? activeBase : inactiveBase);
+  if (!rowsMode) {
+    return BoxDecoration(
+      color: fill,
+      border: Border(right: BorderSide(color: pal.line)),
+    );
+  }
+  final Color border = active
+      ? pal.text.withValues(alpha: 0.55)
+      : mark == FeedMark.unread
+          ? pal.brand.withValues(alpha: 0.45)
+          : tint != null
+              ? tint.withValues(alpha: 0.30)
+              : pal.line.withValues(alpha: 0.75);
   return BoxDecoration(
     color: fill,
-    borderRadius: BorderRadius.circular(7),
+    borderRadius: BorderRadius.circular(8),
     border: Border.all(color: border, width: pal.isContrast && active ? 1.5 : 1),
   );
 }

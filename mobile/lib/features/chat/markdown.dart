@@ -8,7 +8,6 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
-import '../../ui/web_kit.dart';
 import 'chat_media.dart';
 import 'code_tokens.dart';
 

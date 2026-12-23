@@ -64,12 +64,18 @@ class ExtensionsShelfDialog extends StatefulWidget {
     required this.pane,
     this.initialHarness = 'claude',
     this.account = '',
+    this.docked = false,
+    this.onClose,
   });
 
   final String session;
   final String pane;
   final String initialHarness;
   final String account;
+
+  /// True when mounted as the bottom resizable drawer inside [DesktopShell].
+  final bool docked;
+  final VoidCallback? onClose;
 
   @override
   State<ExtensionsShelfDialog> createState() => _ExtensionsShelfDialogState();
@@ -375,26 +381,26 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
       key: const ValueKey<String>('desktop-extensions-shelf'),
       decoration: BoxDecoration(
         color: pal.panel,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: pal.line2),
+        borderRadius: widget.docked ? BorderRadius.zero : BorderRadius.circular(14),
+        border: widget.docked ? null : Border.all(color: pal.line2),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // Header
+          // Compact Header
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 10, 10),
+            padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
             child: Row(
               children: <Widget>[
-                Icon(Icons.extension_outlined, size: 18, color: pal.brand),
-                const SizedBox(width: 8),
+                Icon(Icons.extension_outlined, size: 15, color: pal.brand),
+                const SizedBox(width: 6),
                 Text(
-                  'Repisa de Extensiones · ${widget.session} ${widget.pane}',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: pal.text),
+                  'Extensiones · ${widget.session} ${widget.pane}',
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
                     color: pal.panel2,
                     borderRadius: BorderRadius.circular(6),
@@ -402,46 +408,51 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                   ),
                   child: Text(
                     '~$selectedTokens tok',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.brand),
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.brand),
                   ),
                 ),
                 const Spacer(),
                 IconButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  onPressed: widget.onClose ?? () => Navigator.of(context).pop(),
+                  icon: Icon(Icons.close_rounded, size: 16, color: pal.dim),
                 ),
               ],
             ),
           ),
           Divider(height: 1, color: pal.line),
-          // CLI selector + search + filter pills
+          // CLI selector + search + filter pills + batch actions
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
             child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 for (final String cli in _clis)
                   ChoiceChip(
                     key: ValueKey<String>('ext-cli-$cli'),
-                    label: Text(cli, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
+                    label: Text(cli, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
                     selected: _harness == cli,
+                    visualDensity: VisualDensity.compact,
                     onSelected: (bool sel) {
                       if (!sel || _harness == cli) return;
                       setState(() => _harness = cli);
                       unawaited(_load());
                     },
                   ),
-                const SizedBox(width: 8),
                 SizedBox(
-                  width: 210,
+                  width: 190,
+                  height: 30,
                   child: TextField(
                     key: const ValueKey<String>('ext-search-input'),
+                    style: TextStyle(fontSize: 12, color: pal.text),
                     decoration: const InputDecoration(
                       hintText: 'Buscar MCP o skill…',
-                      prefixIcon: Icon(Icons.search_rounded, size: 15),
+                      prefixIcon: Icon(Icons.search_rounded, size: 14),
                       isDense: true,
+                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     ),
                     onChanged: (String v) => setState(() => _query = v.trim().toLowerCase()),
                   ),
@@ -453,21 +464,11 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                 ])
                   ChoiceChip(
                     key: ValueKey<String>('ext-filter-$id'),
-                    label: Text(lbl, style: const TextStyle(fontSize: 11.5)),
+                    label: Text(lbl, style: const TextStyle(fontSize: 11)),
                     selected: _filter == id,
+                    visualDensity: VisualDensity.compact,
                     onSelected: (_) => setState(() => _filter = id),
                   ),
-              ],
-            ),
-          ),
-          // Batch actions + zero-use prune + templates strip
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
                 OutlinedButton(
                   key: const ValueKey<String>('ext-select-all'),
                   onPressed: () {
@@ -481,7 +482,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                       }
                     });
                   },
-                  child: const Text('Seleccionar todo', style: TextStyle(fontSize: 11.5)),
+                  child: const Text('Seleccionar todo', style: TextStyle(fontSize: 11)),
                 ),
                 OutlinedButton(
                   key: const ValueKey<String>('ext-clear-all'),
@@ -496,7 +497,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                       }
                     });
                   },
-                  child: const Text('Limpiar', style: TextStyle(fontSize: 11.5)),
+                  child: const Text('Limpiar', style: TextStyle(fontSize: 11)),
                 ),
                 if (zeroUse.isNotEmpty)
                   FilledButton.tonalIcon(
@@ -513,58 +514,30 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                         _status = 'Se desmarcaron ${zeroUse.length} extensiones con cero usos.';
                       });
                     },
-                    icon: const Icon(Icons.cleaning_services_outlined, size: 14),
-                    label: Text('Quitar ${zeroUse.length} con cero usos', style: const TextStyle(fontSize: 11.5)),
-                  ),
-                TextButton.icon(
-                  key: const ValueKey<String>('ext-template-toggle'),
-                  onPressed: () => setState(() => _showSaveTemplate = !_showSaveTemplate),
-                  icon: const Icon(Icons.bookmark_add_outlined, size: 14),
-                  label: const Text('Plantillas', style: TextStyle(fontSize: 11.5)),
-                ),
-                for (final Map<String, Object?> t in _templates.take(4))
-                  ActionChip(
-                    key: ValueKey<String>('ext-tpl-${readString(t, 'id')}'),
-                    label: Text(readString(t, 'name', readString(t, 'id')), style: const TextStyle(fontSize: 11)),
-                    onPressed: _busy ? null : () => unawaited(_applyTemplate(readString(t, 'id'))),
+                    icon: const Icon(Icons.cleaning_services_outlined, size: 13),
+                    label: Text('Quitar ${zeroUse.length} con cero usos', style: const TextStyle(fontSize: 11)),
                   ),
               ],
             ),
           ),
-          if (_showSaveTemplate)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey<String>('ext-template-name-input'),
-                      controller: _templateNameCtrl,
-                      decoration: const InputDecoration(hintText: 'Nombre de la nueva plantilla…', isDense: true),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey<String>('ext-template-save-btn'),
-                    onPressed: _busy ? null : () => unawaited(_saveTemplate()),
-                    child: const Text('Guardar plantilla'),
-                  ),
-                ],
-              ),
-            ),
           if (_status != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Text(_status!, style: TextStyle(fontSize: 12, color: pal.brand)),
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              child: Text(_status!, style: TextStyle(fontSize: 11.5, color: pal.brand)),
             ),
           Divider(height: 1, color: pal.line),
-          // 2-zone body: Seleccionadas | Sin seleccionar (grouped by origin)
+          // Exact 3-column body: 142px Plantillas | Seleccionadas | Sin seleccionar
           Expanded(
             child: _loading
                 ? Center(child: Text('Cargando inventario de extensiones…', style: TextStyle(color: pal.dim)))
                 : Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
+                      SizedBox(
+                        width: 142,
+                        child: _buildTemplatesColumn(pal),
+                      ),
+                      Container(width: 1, color: pal.line),
                       Expanded(
                         child: _buildZone(
                           pal,
@@ -590,7 +563,7 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
           Divider(height: 1, color: pal.line),
           // Footer: Save, Apply, Interrupt, Cancel, Recover
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
             child: Row(
               children: <Widget>[
                 if (opId.isNotEmpty) ...<Widget>[
@@ -631,6 +604,102 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildTemplatesColumn(DesktopPalette pal) {
+    return Column(
+      key: const ValueKey<String>('ext-zone-templates'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          color: pal.bar,
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  'Plantillas',
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal.text),
+                ),
+              ),
+              InkWell(
+                key: const ValueKey<String>('ext-template-toggle'),
+                onTap: () => setState(() => _showSaveTemplate = !_showSaveTemplate),
+                borderRadius: BorderRadius.circular(4),
+                child: Icon(
+                  _showSaveTemplate ? Icons.close_rounded : Icons.add_rounded,
+                  size: 14,
+                  color: pal.brand,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_showSaveTemplate)
+          Padding(
+            padding: const EdgeInsets.all(6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                TextField(
+                  key: const ValueKey<String>('ext-template-name-input'),
+                  controller: _templateNameCtrl,
+                  style: TextStyle(fontSize: 11, color: pal.text),
+                  decoration: const InputDecoration(hintText: 'Nombre…', isDense: true),
+                ),
+                const SizedBox(height: 4),
+                FilledButton(
+                  key: const ValueKey<String>('ext-template-save-btn'),
+                  onPressed: _busy ? null : () => unawaited(_saveTemplate()),
+                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 4)),
+                  child: const Text('Guardar', style: TextStyle(fontSize: 11)),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: _templates.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text(
+                      'Sin plantillas',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 11, color: pal.faint),
+                    ),
+                  ),
+                )
+              : ListView(
+                  padding: const EdgeInsets.all(6),
+                  children: <Widget>[
+                    for (final Map<String, Object?> t in _templates)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: InkWell(
+                          key: ValueKey<String>('ext-tpl-${readString(t, 'id')}'),
+                          onTap: _busy ? null : () => unawaited(_applyTemplate(readString(t, 'id'))),
+                          borderRadius: BorderRadius.circular(7),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: pal.panel2,
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(color: pal.line),
+                            ),
+                            child: Text(
+                              readString(t, 'name', readString(t, 'id')),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11.5, color: pal.text),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+        ),
+      ],
     );
   }
 
