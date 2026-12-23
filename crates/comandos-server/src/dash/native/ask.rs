@@ -102,28 +102,47 @@ fn cursor_of(line: &str) -> (bool, &str) {
     }
 }
 
-/// `❯ 1. Yes` → (cursor, "1", "Yes"); `2) No` → (false, "2", "No").
+/// `❯ 1. Yes` → (cursor, "1", "Yes"); `2) No` → (false, "2", "No");
+/// `> [ ] 1. Yes` → (true, "1", "[ ] Yes") so AGY prefix-checkbox numbered menus parse too.
 fn option_line(line: &str) -> Option<(bool, String, String)> {
     let (cursor, rest) = cursor_of(line);
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let (prefix_box, after_box) = checkbox_prefix(rest);
+    let digits: String = after_box.chars().take_while(char::is_ascii_digit).collect();
     if digits.is_empty() || digits.len() > 2 {
         return None;
     }
-    let after = &rest[digits.len()..];
+    let after = &after_box[digits.len()..];
     let label = after.strip_prefix('.').or_else(|| after.strip_prefix(')'))?;
     if !label.starts_with(' ') || label.trim().is_empty() {
         return None;
     }
-    Some((cursor, digits, label.trim().to_owned()))
+    let full = match prefix_box {
+        Some(mark) => format!("{mark} {}", label.trim()),
+        None => label.trim().to_owned(),
+    };
+    Some((cursor, digits, full))
 }
 
 /// The unnumbered row that closes a multiple choice, with or without the cursor.
 fn submit_line(line: &str) -> Option<(bool, String)> {
     let (cursor, rest) = cursor_of(line);
     let word = rest.trim();
-    let known = ["Submit", "Next", "Enviar", "Siguiente", "Continue", "Continuar"]
-        .iter()
-        .any(|w| word.eq_ignore_ascii_case(w));
+    let known = [
+        "Submit",
+        "Submit answers",
+        "Next",
+        "Done",
+        "Confirm",
+        "Confirmar",
+        "Enviar",
+        "Siguiente",
+        "Continue",
+        "Continuar",
+        "Skip",
+        "Omitir",
+    ]
+    .iter()
+    .any(|w| word.eq_ignore_ascii_case(w));
     known.then(|| (cursor, word.to_owned()))
 }
 
@@ -140,7 +159,24 @@ const MAX_BELOW: usize = 2;
 /// `Enter to select · Tab/Arrow keys to navigate · Esc to cancel` and the like.
 fn hint_line(line: &str) -> bool {
     let t = screen_line(line).to_lowercase();
-    ["enter to", "esc to", "to navigate", "to cancel", "to confirm", "tab to", "shift+tab", "ctrl+"].iter().any(|h| t.contains(h))
+    [
+        "enter to",
+        "enter submit",
+        "enter confirm",
+        "esc to",
+        "esc skip",
+        "space to",
+        "space toggle",
+        "to toggle",
+        "to navigate",
+        "to cancel",
+        "to confirm",
+        "tab to",
+        "shift+tab",
+        "ctrl+",
+    ]
+    .iter()
+    .any(|h| t.contains(h))
 }
 
 /// `←  ☐ Imágenes  ☒ Extras  ✔ Submit  →`: the question tabs (label, answered);
@@ -212,9 +248,37 @@ fn quoted(line: &str) -> bool {
     t.starts_with('│') && !t.ends_with('│') && !screen_line(line).is_empty()
 }
 
-/// `[ ] Label` / `[✔] Label` → (Some(ticked), "Label").
+const CHECKBOX_MARKS: [(&str, bool); 16] = [
+    ("[ ]", false),
+    ("[✔]", true),
+    ("[x]", true),
+    ("[X]", true),
+    ("[✓]", true),
+    ("[*]", true),
+    ("[●]", true),
+    ("☐", false),
+    ("☑", true),
+    ("☒", true),
+    ("□", false),
+    ("■", true),
+    ("( )", false),
+    ("(●)", true),
+    ("(•)", true),
+    ("(x)", true),
+];
+
+fn checkbox_prefix(text: &str) -> (Option<&'static str>, &str) {
+    for (mark, _) in CHECKBOX_MARKS {
+        if let Some(rest) = text.strip_prefix(mark) {
+            return (Some(mark), rest.trim_start());
+        }
+    }
+    (None, text)
+}
+
+/// `[ ] Label` / `[✔] Label` / `☐ Label` / `☑ Label` → (Some(ticked), "Label").
 fn checkbox(label: &str) -> (Option<bool>, String) {
-    for (mark, on) in [("[ ]", false), ("[✔]", true), ("[x]", true), ("[X]", true), ("[✓]", true), ("☐", false), ("☒", true)] {
+    for (mark, on) in CHECKBOX_MARKS {
         if let Some(rest) = label.strip_prefix(mark) {
             return (Some(on), rest.trim().to_owned());
         }
@@ -224,7 +288,21 @@ fn checkbox(label: &str) -> (Option<bool>, String) {
 
 fn kind_of(label: &str) -> Kind {
     let l = label.trim().trim_end_matches('.').to_lowercase();
-    if ["type something", "type something else", "escribe algo", "escribe otra cosa", "escribe algo más"].contains(&l.as_str()) {
+    if [
+        "type something",
+        "type something else",
+        "type your own",
+        "other",
+        "otra",
+        "otro",
+        "otra opción",
+        "otra respuesta",
+        "escribe algo",
+        "escribe otra cosa",
+        "escribe algo más",
+    ]
+    .contains(&l.as_str())
+    {
         Kind::Free
     } else if l == "chat about this" || l == "hablar de esto" {
         Kind::Chat
@@ -526,9 +604,25 @@ const MAX_ROWS: usize = 40;
 /// · Esc to close`). Never the working line (`esc to interrupt`) nor the mode line.
 fn panel_hint(line: &str) -> bool {
     let t = screen_line(line).to_lowercase();
-    ["esc to cancel", "esc to close", "esc to exit", "esc to go back", "enter to select", "enter to confirm", "enter to save", "to navigate", "enter confirm", "↑/↓ navigate"]
-        .iter()
-        .any(|h| t.contains(h))
+    [
+        "esc to cancel",
+        "esc to close",
+        "esc to exit",
+        "esc to go back",
+        "esc skip",
+        "enter to select",
+        "enter to confirm",
+        "enter to submit",
+        "enter to save",
+        "space to toggle",
+        "space toggle",
+        "to navigate",
+        "enter confirm",
+        "enter submit",
+        "↑/↓ navigate",
+    ]
+    .iter()
+    .any(|h| t.contains(h))
 }
 
 /// Columns of a line as a terminal counts them (box drawing and arrows are one each).
@@ -614,11 +708,15 @@ fn listed(body: &[&str]) -> Option<Menu> {
         .enumerate()
         .map(|(n, i)| {
             let text = if i == at { cursor_of(body[i]).1 } else { body[i].trim() };
-            let label = match text.strip_prefix('✔') {
+            let (checked, stripped) = checkbox(text);
+            let label = match stripped.strip_prefix('✔') {
                 Some(rest) => format!("{} ✔", columns(rest)),
-                None => columns(text),
+                None => columns(&stripped),
             };
-            Row { key: (n + 1).to_string(), label, desc: Vec::new(), cursor: i == at, checked: None, kind: Kind::Option }
+            let is_submit = checked.is_none() && submit_line(body[i]).is_some();
+            let kind = if is_submit { Kind::Submit } else { kind_of(&label) };
+            let key = if is_submit { String::new() } else { (n + 1).to_string() };
+            Row { key, label, desc: Vec::new(), cursor: i == at, checked, kind }
         })
         .collect();
     // Above the rows: the panel's title, then what it explains (not a search box).
@@ -731,7 +829,36 @@ pub fn signature(m: &Menu) -> String {
 }
 
 /// The menu as the clients draw it (`ask` of `/chat/transcript`).
+/// When a multiple-choice menu (e.g. AGY `ask_question` with `space to toggle · enter to confirm`)
+/// has checkboxes but no explicit `Submit` row, appends a virtual `Submit` button at index
+/// `m.rows.len()` so every client (APK, Web, Desktop) can submit with one tap.
 pub fn to_json(m: &Menu) -> Value {
+    let mut options: Vec<Value> = m
+        .rows
+        .iter()
+        .map(|r| {
+            json!({
+                "key": r.key,
+                "label": r.label,
+                "desc": r.desc,
+                "on": r.cursor,
+                "checked": r.checked,
+                "kind": r.kind.name(),
+                "value": free_value(r),
+            })
+        })
+        .collect();
+    if m.multi() && !m.rows.iter().any(|r| r.kind == Kind::Submit) {
+        options.push(json!({
+            "key": "",
+            "label": "Enviar",
+            "desc": [],
+            "on": false,
+            "checked": Value::Null,
+            "kind": Kind::Submit.name(),
+            "value": "",
+        }));
+    }
     json!({
         "question": m.question,
         "detail": m.detail,
@@ -741,15 +868,7 @@ pub fn to_json(m: &Menu) -> Value {
         "opened": m.opened,
         "across": m.across,
         "panel": m.panel,
-        "options": m.rows.iter().map(|r| json!({
-            "key": r.key,
-            "label": r.label,
-            "desc": r.desc,
-            "on": r.cursor,
-            "checked": r.checked,
-            "kind": r.kind.name(),
-            "value": free_value(r),
-        })).collect::<Vec<_>>(),
+        "options": options,
     })
 }
 
@@ -825,7 +944,14 @@ async fn drive(tmux: &super::tmux::Tmux, pane: &str, menu: &Menu, row: usize, te
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
     }
-    if enter && !tmux.run(&["send-keys", "-t", pane, "Enter"]).await.is_ok_and(|o| o.ok) {
+    // Multiple-choice checkbox rows (AGY & Claude Code `space to toggle`) toggle with Space;
+    // Submit rows, single-choice options, and free-text entries confirm with Enter.
+    let confirm_key = if menu.rows[row].checked.is_some() && menu.rows[row].kind == Kind::Option {
+        "Space"
+    } else {
+        "Enter"
+    };
+    if enter && !tmux.run(&["send-keys", "-t", pane, confirm_key]).await.is_ok_and(|o| o.ok) {
         return Err("tmux no pudo confirmar");
     }
     Ok(())
@@ -909,6 +1035,16 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         };
         if signature(&menu) != sig {
             return Err("La pregunta cambió; no respondí");
+        }
+        // Synthetic Submit row appended by `to_json` for multi-select menus without a Submit row
+        // (e.g. AGY `space to toggle · enter to confirm`): confirm directly with Enter.
+        let virtual_submit =
+            row == menu.rows.len() && menu.multi() && !menu.rows.iter().any(|r| r.kind == Kind::Submit);
+        if virtual_submit {
+            if !tmux.run(&["send-keys", "-t", pane, "Enter"]).await.is_ok_and(|o| o.ok) {
+                return Err("tmux no pudo confirmar");
+            }
+            return Ok(());
         }
         if row >= menu.rows.len() {
             return Err("Esa opción ya no está; no respondí");
@@ -1435,6 +1571,46 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         assert_eq!(v["options"][1]["desc"][1], "esté donde esté.");
         assert_eq!(v["multi"], false);
         assert!(v["sig"].as_str().is_some_and(|s| s.len() == 16));
+    }
+
+    #[test]
+    fn agy_multi_select_prompts_parse_checkboxes_other_and_virtual_submit() {
+        let agy_numbered = "\
+Which platforms do you want? (select all that apply)
+
+> 1. [ ] Linux
+  2. [x] macOS
+  3. [ ] Windows
+  4. [ ] Other
+
+  ↑/↓ Navigate · space to toggle · enter to confirm · esc skip
+";
+        let m = parse(agy_numbered).expect("agy numbered multi");
+        assert!(m.multi());
+        assert_eq!(m.rows[0].checked, Some(false));
+        assert_eq!(m.rows[1].checked, Some(true));
+        assert_eq!(m.rows[3].kind, Kind::Free);
+        let j = to_json(&m);
+        let opts = j["options"].as_array().unwrap();
+        assert_eq!(opts.len(), 5, "virtual Submit appended when menu has no Submit row");
+        assert_eq!(opts[4]["kind"], "submit");
+
+        let agy_unnumbered = "\
+Pick targets? (select all that apply)
+
+> ☐ Linux
+  ☑ macOS
+  ☐ Other
+
+  ↑/↓ Navigate · space to toggle · enter to submit
+";
+        let m2 = parse(agy_unnumbered).expect("agy unnumbered multi");
+        assert!(m2.multi());
+        assert_eq!(m2.rows[0].checked, Some(false));
+        assert_eq!(m2.rows[1].checked, Some(true));
+        assert_eq!(m2.rows[2].kind, Kind::Free);
+        let j2 = to_json(&m2);
+        assert_eq!(j2["options"].as_array().unwrap().last().unwrap()["kind"], "submit");
     }
 
     /// Claude Code 2.1.341, as tmux captured it: two questions, the first a

@@ -22,6 +22,8 @@ enum DockKey {
   up,
   down,
   right,
+  space,
+  enter,
   one,
   two,
 }
@@ -43,6 +45,8 @@ String dockKeyLabel(DockKey k) => switch (k) {
       DockKey.up => 'Arriba',
       DockKey.down => 'Abajo',
       DockKey.right => 'Derecha',
+      DockKey.space => 'Espacio',
+      DockKey.enter => '↵',
       DockKey.one => '1',
       DockKey.two => '2',
     };
@@ -119,6 +123,8 @@ class DockKeys extends StatelessWidget {
             DockKey.ctrlc => 'Interrumpir (Ctrl+C)',
             DockKey.backspace => 'Borrar un carácter (Backspace)',
             DockKey.keyboard => 'Escribir directo en la terminal',
+            DockKey.space => 'Marcar / desmarcar opción (Space)',
+            DockKey.enter => 'Confirmar / Enviar (Enter)',
             _ => null,
           },
           onTap: () => onKey(k),

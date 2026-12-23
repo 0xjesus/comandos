@@ -562,7 +562,7 @@ void main() {
       ];
       const List<String> web = <String>[
         'Esc', 'Ctrl+C', 'Seleccionar', 'Paneles', '⌫', 'Historial', 'Copiar', 'Pegar', 'Teclado directo', 'Ctrl', 'Tab',
-        'Izquierda', 'Arriba', 'Abajo', 'Derecha', '1', '2',
+        'Izquierda', 'Arriba', 'Abajo', 'Derecha', 'Espacio', '↵', '1', '2',
       ];
       final int n = labels.length < web.length ? labels.length : web.length;
       expect(n, greaterThan(2));

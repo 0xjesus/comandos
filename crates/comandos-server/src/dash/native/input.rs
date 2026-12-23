@@ -99,9 +99,9 @@ pub const ROUTES: &[super::Entry] = &[
     entry(InputRoute::Export),
 ];
 
-/// `ALLOWED_KEYS` (5588).
-pub const ALLOWED_KEYS: [&str; 16] = [
-    "Enter", "Escape", "Up", "Down", "Tab", "y", "n", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+/// `ALLOWED_KEYS` (5588) + `Space`, `Left`, `Right` for AGY/multi-select navigation.
+pub const ALLOWED_KEYS: [&str; 19] = [
+    "Enter", "Escape", "Space", "Up", "Down", "Left", "Right", "Tab", "y", "n", "1", "2", "3", "4", "5", "6", "7", "8", "9",
 ];
 
 /// `HIDDEN_SESSIONS` (6307): nunca se matan.

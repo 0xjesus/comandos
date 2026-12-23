@@ -10,7 +10,7 @@ import '../../core/config/paired_server.dart';
 import '../../core/connection.dart';
 
 /// A key of the dock's key row (`data-key` in `chat_view.rs` `BARS`).
-enum TermKey { escape, ctrlc, backspace, tab, left, up, down, right, enter }
+enum TermKey { escape, ctrlc, backspace, tab, left, up, down, right, space, enter }
 
 /// Bytes the terminal page types for each key (`comandos-term-web` `parent.rs`
 /// `toolbar_key`).
@@ -23,16 +23,20 @@ const Map<TermKey, String> termKeyBytes = <TermKey, String>{
   TermKey.down: '\x1b[B',
   TermKey.right: '\x1b[C',
   TermKey.left: '\x1b[D',
+  TermKey.space: ' ',
   TermKey.enter: '\r',
 };
 
-/// `POST /key` names (the route allows Enter Escape Up Down Tab y n 1-9).
-/// Keys missing here (Ctrl+C, ⌫, ←, →) only exist on the terminal WebSocket.
+/// `POST /key` names (the route allows Enter Escape Space Up Down Left Right Tab y n 1-9).
+/// Keys missing here (Ctrl+C, ⌫) use the terminal WebSocket.
 const Map<TermKey, String> termKeyHttp = <TermKey, String>{
   TermKey.escape: 'Escape',
   TermKey.tab: 'Tab',
+  TermKey.left: 'Left',
   TermKey.up: 'Up',
   TermKey.down: 'Down',
+  TermKey.right: 'Right',
+  TermKey.space: 'Space',
   TermKey.enter: 'Enter',
 };
 

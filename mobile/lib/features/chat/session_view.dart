@@ -709,12 +709,19 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       DockKey.up => TermKey.up,
       DockKey.down => TermKey.down,
       DockKey.right => TermKey.right,
+      DockKey.space => TermKey.space,
+      DockKey.enter => TermKey.enter,
       _ => null,
     };
     if (term != null) {
       final String? e = await _keys.press(term, session: session, pane: _pane, split: _split);
       if (e != null) _say(e);
-      if (term == TermKey.escape || term == TermKey.ctrlc) _chat.poke();
+      if (term == TermKey.escape ||
+          term == TermKey.ctrlc ||
+          term == TermKey.space ||
+          term == TermKey.enter) {
+        _chat.poke();
+      }
       return;
     }
     switch (k) {
