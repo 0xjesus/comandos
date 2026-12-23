@@ -1,10 +1,8 @@
 use super::*;
-use javascriptcore::ValueExt;
 use ui::{
     app_commands::{self as commands, CommandError},
     bridge::BridgeMsg,
 };
-use webkit2gtk::{UserContentManagerExt, WebViewExt};
 
 impl App {
     pub(super) fn dispatch_message(self: &Rc<Self>, message: &Value) -> Result<(), CommandError> {
@@ -400,13 +398,7 @@ impl App {
                 .active_notebook()
                 .set_visible(args.get("on").is_none_or(comandos_core::json::truthy)),
             "reload_dashboard" => {
-                if let Some(uri) =
-                    ui::webview::dashboard_uri(self.cfg.dash_url(), env!("CARGO_PKG_VERSION"))
-                {
-                    self.webview.load_uri(&uri);
-                } else {
-                    return Err(CommandError::Failed("dashboard disconnected".into()));
-                }
+                self.sidebar_refresh_feed();
             }
             "font_scale" => {
                 self.with_current_term(|term| {
@@ -471,47 +463,8 @@ impl App {
         }
     }
     pub(in crate::ui) fn install_bridge(self: &Rc<Self>) -> glib::SourceId {
-        if let Some(content) = self.webview.user_content_manager() {
-            let weak = Rc::downgrade(self);
-            let signal =
-                content.connect_script_message_received(Some("centro"), move |_, result| {
-                    let Some(app) = weak.upgrade().filter(|a| {
-                        !a.closed.load(Ordering::Acquire) && a.cfg.mode() != RunMode::Shadow
-                    }) else {
-                        return;
-                    };
-                    let raw = result.js_value().map(|js| js.to_str().to_string());
-                    // Ficha viva: hover of a web feed row lights its tile; UI only, never queued.
-                    if let Some(session) = raw.as_deref().and_then(crate::feed::feed_hover_message)
-                    {
-                        app.feed_highlight(&session);
-                        return;
-                    }
-                    let parsed = raw
-                        .ok_or_else(|| CommandError::Invalid("missing JavaScript value".into()))
-                        .and_then(|raw| ui::bridge::parse_bridge(&raw));
-                    match parsed.and_then(|message| app.bridge_queue.borrow_mut().push(message)) {
-                        Ok(()) => {
-                            let weak_drain = Rc::downgrade(&app);
-                            glib::idle_add_local_once(move || {
-                                if let Some(app) =
-                                    weak_drain.upgrade().filter(|a| !a.closed.load(Ordering::Acquire))
-                                {
-                                    app.drain_bridge_queue();
-                                }
-                            });
-                        }
-                        Err(error) => app.status.set_text(&error.to_string()),
-                    }
-                });
-            self.protocol_signals
-                .borrow_mut()
-                .push((content.upcast(), signal));
-        } else {
-            self.status.set_text("Missing centro UserContentManager");
-        }
-        // Slow safety drain only for messages queued before initial restore flips `writable()`.
-        // Live messages drain immediately via `idle_add_local_once` above (no 100 Hz idle wakeups).
+        // Left sidebar is native GTK (no persistent dashboard WebView).
+        // Aux modals dispatch directly via `bind_aux_bridge`; keep slow drain for any queued IPC.
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(200), move || {
             let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) else {
@@ -521,35 +474,17 @@ impl App {
             glib::ControlFlow::Continue
         })
     }
-    /// Known Rust→JS entry point for consumers installed in subsequent slices.
+    /// Known Rust→JS entry point retained for compatibility (no persistent dashboard WebView).
     pub fn call_dashboard(
         self: &Rc<Self>,
-        function: ui::bridge::JsFunction,
-        args: &[Value],
+        _function: ui::bridge::JsFunction,
+        _args: &[Value],
     ) -> Result<(), CommandError> {
         if !self.writable() {
             return Err(CommandError::Refused(
                 "restore not ready, shadow, or closed".into(),
             ));
         }
-        // These calls return no value to Rust. An async dashboard function
-        // returns a Promise which WebKit cannot serialize as a result.
-        let script = format!("{}\nvoid 0;", ui::bridge::js_call(function, args)?);
-        let weak = Rc::downgrade(self);
-        self.webview.evaluate_javascript(
-            &script,
-            None,
-            None,
-            Some(&self.protocol_cancellable),
-            move |result| {
-                if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire))
-                    && let Err(error) = result
-                {
-                    app.status
-                        .set_text(&format!("Dashboard JavaScript: {error}"));
-                }
-            },
-        );
         Ok(())
     }
     fn report_presence(self: &Rc<Self>, interaction: bool) {

@@ -23,6 +23,7 @@ pub mod overlays;
 pub mod presence;
 pub mod reader;
 pub mod side;
+pub mod sidebar;
 pub mod signals;
 pub mod snippets;
 pub mod switcher;

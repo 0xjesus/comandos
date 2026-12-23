@@ -3,7 +3,6 @@
 //! web feed and the «seen» marks.
 use super::*;
 use crate::feed::{self, Feed, TileLook};
-use webkit2gtk::WebViewExt;
 
 #[derive(Default)]
 pub(super) struct Owned {
@@ -217,19 +216,13 @@ impl App {
         }
     }
 
-    /// `window.ComandosFeed.hover(session)` in the dashboard, without revealing it.
+    /// Highlights the matching row in the native GTK left sidebar on tab hover.
     fn feed_web_hover(&self, session: &str) {
         if *self.feed.web_hover.borrow() == session {
             return;
         }
         *self.feed.web_hover.borrow_mut() = session.to_string();
-        self.webview.evaluate_javascript(
-            &feed::hover_script(session),
-            None,
-            None,
-            Some(&self.protocol_cancellable),
-            |_| {},
-        );
+        self.sidebar.highlight_session(session);
     }
 
     /// Bridge `{"feedHover": "<session>" | ""}` from the web feed.
@@ -253,6 +246,7 @@ impl App {
         self.feed_seen_on_poll();
         self.focus_refresh();
         self.sync_pane_guards();
+        self.sidebar_refresh_feed();
     }
 
     /// The session of the tab you are on.
@@ -345,6 +339,7 @@ impl App {
         self.focus_refresh();
         // The open tab's project icon gets its colour right away.
         self.update_tab_model_labels();
+        self.sidebar_refresh_feed();
     }
 
     fn feed_seen_on_poll(&self) {

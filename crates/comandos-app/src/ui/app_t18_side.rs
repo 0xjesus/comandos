@@ -1,6 +1,5 @@
 use super::*;
 use ui::app_commands::{self as commands, CommandError};
-use webkit2gtk::WebViewExt;
 impl App {
     pub(super) fn install_auxiliary_views(self: &Rc<Self>) {
         for name in [
@@ -261,11 +260,10 @@ impl App {
                     match result {
                         Ok(code) => {
                             println!(
-                                "NFGTK paned_pos={} wv_alloc={}x{} zoom={}",
+                                "NFGTK paned_pos={} left_alloc={}x{} native_sidebar=1",
                                 app.paned.position(),
-                                app.webview.allocated_width(),
-                                app.webview.allocated_height(),
-                                app.webview.zoom_level()
+                                app.t18.left.allocated_width(),
+                                app.t18.left.allocated_height(),
                             );
                             app.quiet_js(&code);
                         }

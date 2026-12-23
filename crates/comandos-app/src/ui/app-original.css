@@ -340,3 +340,79 @@ button.fs-rail:hover label { color: @TEXT@; }
 /* Native X of the centre window (Ajustes…), over the page's own corner. */
 button.center-close { min-width: 34px; min-height: 34px; padding: 0; border-radius: 8px; border: 1px solid transparent; background: transparent; box-shadow: none; }
 button.center-close:hover { background: alpha(@TEXT@, 0.08); border-color: alpha(@TEXT@, 0.12); }
+
+/* Pure native GTK left sidebar (ui/sidebar.rs) — 0 WebKit */
+.sb-root { background-color: @BG@; border-right: 1px solid @LINE@; }
+.sb-root label { font-family: 'Inter', sans-serif; }
+.sb-top { padding: 6px 8px; border-bottom: 1px solid @LINE@; background-color: @PANEL@; }
+button.sb-top-btn { padding: 3px 8px; min-height: 24px; border-radius: 7px; border: 1px solid @LINE@; background: transparent; background-image: none; box-shadow: none; text-shadow: none; }
+button.sb-top-btn label { color: @DIM@; font-size: 11px; font-weight: 600; }
+button.sb-top-btn:hover { border-color: @LINE2@; background-color: @PANEL2@; }
+button.sb-top-btn:hover label { color: @TEXT@; }
+button.sb-top-pri { border-color: alpha(@BRAND@, 0.55); background-color: alpha(@BRAND@, 0.12); }
+button.sb-top-pri label { color: @BRAND@; }
+button.sb-top-pri:hover { border-color: @BRAND@; background-color: alpha(@BRAND@, 0.22); }
+label.sb-clock { color: @FAINT@; font-family: 'JetBrainsMono Nerd Font Mono', monospace; font-size: 11px; font-weight: 600; }
+
+.sb-tabs { padding: 6px 8px 4px 8px; border-bottom: 1px solid @LINE@; background-color: @BG@; }
+button.sb-tab { padding: 4px 6px; min-height: 24px; border-radius: 7px; border: 1px solid transparent; background: transparent; background-image: none; box-shadow: none; text-shadow: none; }
+button.sb-tab label { color: @DIM@; font-size: 11.5px; font-weight: 600; }
+button.sb-tab:hover { background-color: @PANEL@; }
+button.sb-tab.sb-tab-on { background-color: @PANEL2@; border-color: @LINE2@; }
+button.sb-tab.sb-tab-on label { color: @TEXT@; }
+
+.sb-page { padding: 6px 8px 8px 8px; background-color: @BG@; }
+.sb-chips { padding: 0 0 2px 0; }
+button.sb-chip { padding: 2px 7px; min-height: 20px; border-radius: 999px; border: 1px solid @LINE@; background: transparent; background-image: none; box-shadow: none; text-shadow: none; }
+button.sb-chip label { color: @DIM@; font-size: 10.5px; font-weight: 600; }
+button.sb-chip:hover { border-color: @LINE2@; }
+button.sb-chip.sb-chip-on { border-color: alpha(@BRAND@, 0.65); background-color: alpha(@BRAND@, 0.16); }
+button.sb-chip.sb-chip-on label { color: @TEXT@; }
+
+entry.sb-search { min-height: 26px; padding: 2px 8px; border-radius: 7px; border: 1px solid @LINE@; background-color: @PANEL@; color: @TEXT@; font-size: 12px; box-shadow: none; }
+entry.sb-search:focus { border-color: @BRAND@; }
+
+scrolledwindow.sb-scroll { background-color: @BG@; }
+scrolledwindow.sb-scroll undershoot, scrolledwindow.sb-scroll overshoot { background: none; }
+.sb-list { padding: 2px 0 10px 0; }
+
+label.sb-group { color: @FAINT@; font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; margin: 6px 2px 2px 2px; }
+label.sb-group-wait { color: @WAITING@; }
+label.sb-empty { color: @FAINT@; font-size: 12px; }
+
+.sb-row { padding: 7px 9px; border-radius: 9px; border: 1px solid transparent; background-color: @PANEL@; }
+.sb-row:hover { background-color: @PANEL2@; border-color: @LINE2@; }
+.sb-row.sb-active { background-color: alpha(@BRAND@, 0.14); border-color: alpha(@BRAND@, 0.45); }
+.sb-row.sb-hl { border-color: @BRAND@; }
+.sb-row.sb-ask { border-color: alpha(@WAITING@, 0.55); background-color: alpha(@WAITING@, 0.08); }
+.sb-row.sb-work label.sb-state-dot, .sb-row.sb-work label.sb-dot { color: @WORKING@; }
+.sb-row.sb-ask label.sb-state-dot, .sb-row.sb-ask label.sb-dot { color: @WAITING@; }
+.sb-row.sb-unread label.sb-state-dot, .sb-row.sb-unread label.sb-dot { color: @DONE@; }
+
+label.sb-dot, label.sb-state-dot { font-size: 9px; color: @FAINT@; }
+label.sb-title { color: @TEXT@; font-size: 12.5px; font-weight: 600; }
+label.sb-time { color: @FAINT@; font-size: 10px; font-family: 'JetBrainsMono Nerd Font Mono', monospace; }
+label.sb-meta { color: @FAINT@; font-size: 10.5px; font-family: 'JetBrainsMono Nerd Font Mono', monospace; }
+label.sb-snippet { color: @DIM@; font-size: 11.5px; }
+label.sb-guard-pill { font-size: 10px; font-weight: 700; font-family: 'JetBrainsMono Nerd Font Mono', monospace; padding: 0 5px; border-radius: 999px; color: @WAITING@; background-color: alpha(@WAITING@, 0.15); }
+label.sb-guard-pill.sb-guard-danger { color: @ERR@; background-color: alpha(@ERR@, 0.18); }
+
+.sb-sec-head { padding: 2px 0; }
+label.sb-sec-title { color: @TEXT@; font-size: 12px; font-weight: 700; }
+label.sb-sec-meta { color: @FAINT@; font-size: 10.5px; font-family: 'JetBrainsMono Nerd Font Mono', monospace; }
+button.sb-mini-btn { padding: 2px 8px; min-height: 22px; border-radius: 6px; border: 1px solid @LINE2@; background: transparent; background-image: none; box-shadow: none; text-shadow: none; }
+button.sb-mini-btn label { color: @DIM@; font-size: 11px; font-weight: 600; }
+button.sb-mini-btn:hover { border-color: @BRAND@; }
+button.sb-mini-btn:hover label { color: @TEXT@; }
+
+.sb-card { padding: 8px 10px; border-radius: 9px; border: 1px solid @LINE@; background-color: @PANEL@; }
+label.sb-pct { color: @DONE@; font-size: 11.5px; font-weight: 700; font-family: 'JetBrainsMono Nerd Font Mono', monospace; }
+label.sb-pct-warn { color: @WAITING@; }
+label.sb-pct-danger { color: @ERR@; }
+progressbar.sb-bar trough { min-height: 6px; border-radius: 999px; background-color: @BG@; border: 1px solid @LINE@; }
+progressbar.sb-bar progress { min-height: 6px; border-radius: 999px; background-color: @DONE@; }
+progressbar.sb-bar.sb-bar-warn progress { background-color: @WAITING@; }
+progressbar.sb-bar.sb-bar-danger progress { background-color: @ERR@; }
+
+button.sb-ssh-btn { padding: 7px 10px; border-radius: 8px; border: 1px solid @LINE@; background-color: @PANEL@; background-image: none; box-shadow: none; text-shadow: none; }
+button.sb-ssh-btn:hover { background-color: @PANEL2@; border-color: @BRAND@; }

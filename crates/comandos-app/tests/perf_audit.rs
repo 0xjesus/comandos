@@ -34,8 +34,8 @@ fn chat_webview_is_lazy_and_shares_dashboard_web_context() {
         "app_chat.rs View.web must remain lazy (RefCell<Option<WebView>>) to avoid spawning a 2nd WebKitWebProcess at startup"
     );
     assert!(
-        app_chat.contains("chat_page::view_in_context(shared_ctx.as_ref()"),
-        "app_chat.rs must pass dashboard WebContext to chat_page::view_in_context to prevent duplicate WebKitNetworkProcess"
+        app_chat.contains("chat_page::view_in_context(Some(&shared_ctx)"),
+        "app_chat.rs must pass shared WebContext to chat_page::view_in_context to prevent duplicate WebKitNetworkProcess"
     );
 }
 
@@ -133,5 +133,16 @@ fn left_panel_hide_hook_and_animation_pause_exist() {
     assert!(
         !css.contains("animation:blink 2s ease-in-out infinite"),
         "index_page.css .row.s-working .dot must use stepped animation instead of 60fps ease-in-out"
+    );
+}
+
+#[test]
+fn startup_uses_native_gtk_sidebar_and_lazy_web_context() {
+    let app = read_src("crates/comandos-app/src/ui/app.rs");
+    assert!(
+        app.contains("ui::sidebar::Sidebar::new(")
+            && app.contains("web_context: RefCell<Option<webkit2gtk::WebContext>>")
+            && !app.contains("ui::webview::create_observed("),
+        "app.rs must boot with pure native GTK sidebar and lazy WebContext (0 WebKit processes at startup)"
     );
 }

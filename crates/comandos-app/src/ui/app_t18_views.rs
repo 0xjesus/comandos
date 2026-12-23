@@ -27,7 +27,8 @@ impl App {
                     && self.t18.reader.borrow().is_some();
                 if !reuse {
                     self.reader_close();
-                    let page = ui::webview::create_page(&self.cfg, &self.webview, "centro", &uri)
+                    let ctx = self.ensure_web_context();
+                    let page = ui::webview::create_page(&self.cfg, &ctx, "centro", &uri)
                         .map_err(|e| CommandError::Failed(format!("{e:?}")))?;
                     let ticket = self.t18.reader_scope.ticket();
                     self.bind_aux_bridge(&page.view, &ticket, &uri, "reader");
@@ -218,23 +219,70 @@ impl App {
             if self.english.get() { "Settings" } else { "Ajustes" },
         )
     }
-    /// «Nueva sesión» en la ventana del centro (`?panel=chains&open=newsess`):
-    /// el tablero toma el contexto que dejó la barra lateral en
-    /// `cc-center-panel` (un pane para «IA aquí», la carpeta, el borrador).
-    pub(in crate::ui) fn open_new_session_window(self: &Rc<Self>) -> Result<(), CommandError> {
+    pub(in crate::ui) fn open_remote_window(self: &Rc<Self>) -> Result<(), CommandError> {
         let base = self
             .cfg
             .dash_url()
             .ok_or_else(|| CommandError::Refused("dashboard unavailable".into()))?
             .to_string();
-        self.open_window_page_as(
+        self.open_window_page(
             &format!(
-                "{}/?panel=chains&open=newsess&v={}&session=&pane=",
+                "{}/?panel=remote&v={}&session=&pane=",
                 base.trim_end_matches('/'),
                 env!("CARGO_PKG_VERSION")
             ),
             ui::modals::CENTER,
-            "Nueva sesión",
+            if self.english.get() { "Remote" } else { "Remoto" },
+        )
+    }
+    pub(in crate::ui) fn open_servers_window(self: &Rc<Self>) -> Result<(), CommandError> {
+        let base = self
+            .cfg
+            .dash_url()
+            .ok_or_else(|| CommandError::Refused("dashboard unavailable".into()))?
+            .to_string();
+        self.open_window_page(
+            &format!(
+                "{}/?panel=servers&v={}&session=&pane=",
+                base.trim_end_matches('/'),
+                env!("CARGO_PKG_VERSION")
+            ),
+            ui::modals::CENTER,
+            if self.english.get() { "Servers" } else { "Servidores" },
+        )
+    }
+    /// «Nueva sesión» en la ventana del centro (`?panel=chains&open=newsess`):
+    /// el tablero toma el contexto que dejó la barra lateral en
+    /// `cc-center-panel` (un pane para «IA aquí», la carpeta, el borrador).
+    pub(in crate::ui) fn open_new_session_window(self: &Rc<Self>) -> Result<(), CommandError> {
+        self.open_new_session_window_for("", "", "")
+    }
+    pub(in crate::ui) fn open_new_session_window_for(
+        self: &Rc<Self>,
+        session: &str,
+        pane: &str,
+        cwd: &str,
+    ) -> Result<(), CommandError> {
+        let base = self
+            .cfg
+            .dash_url()
+            .ok_or_else(|| CommandError::Refused("dashboard unavailable".into()))?
+            .to_string();
+        let mut uri = format!(
+            "{}/?panel=chains&open=newsess&v={}&session={}&pane={}",
+            base.trim_end_matches('/'),
+            env!("CARGO_PKG_VERSION"),
+            ui::webview::encode_query(session),
+            ui::webview::encode_query(pane),
+        );
+        if !cwd.is_empty() {
+            uri.push_str("&cwd=");
+            uri.push_str(&ui::webview::encode_query(cwd));
+        }
+        self.open_window_page_as(
+            &uri,
+            ui::modals::CENTER,
+            if self.english.get() { "New session" } else { "Nueva sesión" },
             Some(ModalKind::NewSession),
         )
     }
@@ -275,7 +323,8 @@ impl App {
         let size = ui::modals::modal_size(kind, w, h);
         window.set_default_size(size.0, size.1);
         window.set_position(gtk::WindowPosition::CenterOnParent);
-        let page = ui::webview::create_page(&self.cfg, &self.webview, "centro", uri)
+        let ctx = self.ensure_web_context();
+        let page = ui::webview::create_page(&self.cfg, &ctx, "centro", uri)
             .map_err(|e| CommandError::Failed(format!("{e:?}")))?;
         let scope = Rc::new(ui::snippets::Scope::default());
         let ticket = scope.ticket();
@@ -416,7 +465,8 @@ impl App {
         if self.t18.web_tabs.borrow().len() >= 40 {
             return Err(CommandError::Refused("web tab limit".into()));
         }
-        let page = ui::webview::create_page(&self.cfg, &self.webview, "centro", uri)
+        let ctx = self.ensure_web_context();
+        let page = ui::webview::create_page(&self.cfg, &ctx, "centro", uri)
             .map_err(|e| CommandError::Failed(format!("{e:?}")))?;
         let label = if label.is_empty() {
             uri.split('/').nth(2).unwrap_or(uri)

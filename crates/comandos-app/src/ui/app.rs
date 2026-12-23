@@ -81,7 +81,12 @@ pub struct App {
     cleanup: Arc<dyn crate::agent_stop::CleanupService>,
     pub paned: gtk::Paned,
     pub notebook: gtk::Notebook,
-    pub webview: webkit2gtk::WebView,
+    /// Lazily initialized only when opening a remaining WebView dialog (Phases 2–4);
+    /// startup runs with 0 WebKit processes.
+    web_context: RefCell<Option<webkit2gtk::WebContext>>,
+    pub sidebar: Rc<ui::sidebar::Sidebar>,
+    sidebar_usage_busy: Cell<bool>,
+    sidebar_servers_busy: Cell<bool>,
     handlers: ui::app_commands::Registry,
     protocol_signals: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
     protocol_cancellable: gio::Cancellable,
@@ -833,7 +838,6 @@ impl App {
         window: gtk::ApplicationWindow,
         paned: gtk::Paned,
         notebook: gtk::Notebook,
-        webview: webkit2gtk::WebView,
     ) -> Rc<Self> {
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let tab_layout = ui::tabstrip::TabStripLayout::new(&toolbar);
@@ -886,6 +890,7 @@ impl App {
         let strip = RefCell::new(ui::tabstrip::TabStripNotebook::new(notebook.clone()));
         let english =
             config::ui_lang(cfg.hooks_dir(), std::env::var("LANG").ok().as_deref()) == "en";
+        let sidebar = ui::sidebar::Sidebar::new(english);
         let closed = Arc::new(AtomicBool::new(false));
         let t16 = app_t16::Owned::new(cfg.mode(), closed.clone());
         Rc::new(Self {
@@ -910,7 +915,10 @@ impl App {
             window: window.clone(),
             paned,
             notebook,
-            webview,
+            web_context: RefCell::new(None),
+            sidebar,
+            sidebar_usage_busy: Cell::new(false),
+            sidebar_servers_busy: Cell::new(false),
             toolbar,
             status_box,
             status_spinner,
@@ -2373,17 +2381,6 @@ pub fn run(args: &[String], default_live: bool) -> ExitCode {
         let notebook = gtk::Notebook::new();
         notebook.set_hexpand(true);
         notebook.set_vexpand(true);
-        let observation =
-            crate::layout_dump::enabled(std::env::var("COMANDOS_APP_LAYOUT_DUMP").ok().as_deref())
-                .then(|| Rc::new(RefCell::new(ui::webview::LoadObservation::default())));
-        let webview = match ui::webview::create_observed(&cfg, observation.clone()) {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("comandos-app: WebKit: {e:?}");
-                application.quit();
-                return;
-            }
-        };
         let app = App::new(
             cfg.clone(),
             tmux,
@@ -2393,9 +2390,7 @@ pub fn run(args: &[String], default_live: bool) -> ExitCode {
             window.clone(),
             paned.clone(),
             notebook.clone(),
-            webview.clone(),
         );
-        *app.dashboard_observation.borrow_mut() = observation;
         let terminals = gtk::Box::new(gtk::Orientation::Vertical, 0);
         terminals.pack_start(app.tab_layout.widget(), false, false, 0);
         // The tabs or the mosaic are the `term` page; the chat is its own page, so
@@ -2421,7 +2416,8 @@ pub fn run(args: &[String], default_live: bool) -> ExitCode {
         app.install_chat(&pages);
         pages.set_visible_child_name("term");
         terminals.pack_start(&pages, true, true, 0);
-        app.t18.left.pack_start(&webview, true, true, 0);
+        app.t18.left.pack_start(&app.sidebar.root, true, true, 0);
+        app.install_sidebar();
         // The left panel keeps its width in pixels; a window that grows or
         // shrinks gives the difference to the terminals.
         paned.pack1(&app.t18.left, false, false);
@@ -2554,6 +2550,15 @@ pub fn run(args: &[String], default_live: bool) -> ExitCode {
                 }
             },
         ));
+        let weak = Rc::downgrade(&app);
+        sources.push(glib::timeout_add_local(Duration::from_secs(15), move || {
+            if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
+                app.sidebar.tick_clock();
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        }));
         let weak = Rc::downgrade(&app);
         sources.push(glib::timeout_add_local(Duration::from_secs(5), move || {
             if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
@@ -2724,4 +2729,6 @@ mod app_chat;
 mod app_feed;
 #[path = "app_focus.rs"]
 mod app_focus;
+#[path = "app_sidebar.rs"]
+mod app_sidebar;
 pub use app_t17_panes::header_preview;

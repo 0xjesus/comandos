@@ -212,7 +212,8 @@ impl App {
         let shelf = &self.t17.shelf;
         let was_open = shelf.extension.borrow().is_some();
         shelf.close_extension();
-        let page = match ui::webview::create_page(&self.cfg, &self.webview, "extensions", uri) {
+        let ctx = self.ensure_web_context();
+        let page = match ui::webview::create_page(&self.cfg, &ctx, "extensions", uri) {
             Ok(page) => page,
             Err(error) => {
                 self.status.set_text(&format!("Extension view: {error:?}"));
@@ -450,10 +451,9 @@ impl App {
                         {
                             return;
                         }
-                        if let Err(error) = app.call_dashboard(
-                            ui::bridge::JsFunction::NewSessionForPane,
-                            &[json!(session), json!(pane), json!(cwd)],
-                        ) {
+                        if let Err(error) =
+                            app.open_new_session_window_for(&session, &pane, &cwd)
+                        {
                             app.status.set_text(&error.to_string());
                         }
                     }

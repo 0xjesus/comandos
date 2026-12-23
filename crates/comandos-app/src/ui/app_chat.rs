@@ -511,8 +511,8 @@ impl App {
             view.overlay.clone()
         };
         let weak = Rc::downgrade(self);
-        let shared_ctx = self.webview.context();
-        let web = chat_page::view_in_context(shared_ctx.as_ref(), move |message| {
+        let shared_ctx = self.ensure_web_context();
+        let web = chat_page::view_in_context(Some(&shared_ctx), move |message| {
             if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire)) {
                 app.chat_message(&message);
             }

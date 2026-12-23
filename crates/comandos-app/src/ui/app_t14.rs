@@ -1,6 +1,5 @@
 //! Adaptadores de Task14, con propietario débil y respuestas versionadas.
 use super::*;
-use webkit2gtk::WebViewExt;
 const SHOW_FAVORITES: bool = false;
 impl App {
     pub(in crate::ui) fn install_header(self: &Rc<Self>) {
@@ -117,32 +116,10 @@ impl App {
             None,
         );
     }
-    pub(in crate::ui) fn dashboard_script(self: &Rc<Self>, script: &str) {
-        let weak = Rc::downgrade(self);
-        self.webview.evaluate_javascript(
-            script,
-            None,
-            None,
-            Some(&self.protocol_cancellable),
-            move |result| {
-                if let Some(app) = weak.upgrade().filter(|a| !a.closed.load(Ordering::Acquire))
-                    && let Err(e) = result
-                {
-                    app.status.set_text(&format!("Tablero: {e}"));
-                }
-            },
-        );
+    pub(in crate::ui) fn dashboard_script(self: &Rc<Self>, _script: &str) {
+        // Left sidebar is native GTK (no persistent dashboard WebView).
     }
-    fn dashboard_click(self: &Rc<Self>, id: &str) {
-        if !self.writable() {
-            return;
-        }
-        self.webview.show();
-        self.dashboard_script(&format!(
-            "try{{document.getElementById({}).click()}}catch(e){{}}",
-            json!(id)
-        ));
-    }
+    fn dashboard_click(self: &Rc<Self>, _id: &str) {}
     pub(super) fn shutdown_header(&self) {
         self.favorite_queue.borrow_mut().clear();
     }

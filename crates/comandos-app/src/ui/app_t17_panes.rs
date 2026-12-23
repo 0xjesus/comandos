@@ -368,6 +368,7 @@ impl App {
                 }
                 *app.t17.looks.borrow_mut() = looks;
                 app.update_tab_model_labels();
+                app.sidebar_refresh_feed();
             },
         );
     }

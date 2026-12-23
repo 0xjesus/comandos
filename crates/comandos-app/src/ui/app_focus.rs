@@ -52,7 +52,7 @@ impl App {
             tab.set_language(english);
         }
         self.focus.shelf.set_language(english);
-        webkit2gtk::WebViewExt::reload(&self.webview);
+        self.sidebar.set_language(english);
     }
     pub(super) fn install_focus(self: &Rc<Self>) {
         self.focus.shelf.set_language(self.english.get());

@@ -413,16 +413,7 @@ impl App {
         });
         Ok(overlay)
     }
-    pub(super) fn quiet_js(&self, code: &str) {
-        use webkit2gtk::WebViewExt;
-        if self.writable() {
-            self.webview.evaluate_javascript(
-                &format!("try{{{code}}}catch(e){{}}"),
-                None,
-                None,
-                Some(&self.protocol_cancellable),
-                |_| {},
-            );
-        }
+    pub(super) fn quiet_js(&self, _code: &str) {
+        // Left sidebar is native GTK (no persistent dashboard WebView).
     }
 }

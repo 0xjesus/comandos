@@ -91,16 +91,37 @@ impl Drop for OwnedPage {
         self.cancel();
     }
 }
+pub(crate) fn build_web_context(cfg: &AppConfig) -> WebContext {
+    let mut mp = MemoryPressureSettings::new();
+    mp.set_memory_limit(512);
+    mp.set_conservative_threshold(0.55);
+    mp.set_strict_threshold(0.80);
+    mp.set_kill_threshold(0.0);
+    mp.set_poll_interval(5.0);
+    WebsiteDataManager::set_memory_pressure_settings(&mut mp);
+    let manager = match cfg.mode() {
+        RunMode::Shadow => WebsiteDataManager::new_ephemeral(),
+        RunMode::Sandbox | RunMode::Live => WebsiteDataManager::builder()
+            .base_data_directory(cfg.web_data_dir().to_string_lossy().as_ref())
+            .base_cache_directory(cfg.web_cache_dir().to_string_lossy().as_ref())
+            .build(),
+    };
+    let ctx = WebContext::with_website_data_manager(&manager);
+    ctx.set_cache_model(CacheModel::DocumentViewer);
+    ctx
+}
+
 pub(crate) fn create_page(
     cfg: &AppConfig,
-    parent: &WebView,
+    context: &WebContext,
     handler: &str,
     uri: &str,
 ) -> Result<OwnedPage, WebError> {
     if !matches!(handler, "centro" | "extensions") {
         return Err(WebError::Gtk("unknown shelf bridge".into()));
     }
-    let (view, (retry, closed)) = create_for_page(cfg, Some(parent), handler, Some(uri), None)?;
+    let (view, (retry, closed)) =
+        create_for_page(cfg, Some(context), handler, Some(uri), None)?;
     Ok(OwnedPage {
         view,
         retry,
@@ -111,35 +132,14 @@ pub(crate) fn create_page(
 type PageControl = (Rc<RefCell<Option<glib::SourceId>>>, Rc<Cell<bool>>);
 fn create_for_page(
     cfg: &AppConfig,
-    parent: Option<&WebView>,
+    shared_context: Option<&WebContext>,
     handler: &str,
     uri: Option<&str>,
     observation: Option<Rc<RefCell<LoadObservation>>>,
 ) -> Result<(WebView, PageControl), WebError> {
-    let context = if let Some(parent) = parent {
-        // The dashboard hands modal requests through localStorage. Reusing its
-        // context keeps that storage live across views, including before disk flush.
-        parent
-            .context()
-            .ok_or_else(|| WebError::Gtk("parent page context unavailable".into()))?
-    } else {
-        let mut mp = MemoryPressureSettings::new();
-        mp.set_memory_limit(512);
-        mp.set_conservative_threshold(0.55);
-        mp.set_strict_threshold(0.80);
-        mp.set_kill_threshold(0.0);
-        mp.set_poll_interval(5.0);
-        WebsiteDataManager::set_memory_pressure_settings(&mut mp);
-        let manager = match cfg.mode() {
-            RunMode::Shadow => WebsiteDataManager::new_ephemeral(),
-            RunMode::Sandbox | RunMode::Live => WebsiteDataManager::builder()
-                .base_data_directory(cfg.web_data_dir().to_string_lossy().as_ref())
-                .base_cache_directory(cfg.web_cache_dir().to_string_lossy().as_ref())
-                .build(),
-        };
-        let ctx = WebContext::with_website_data_manager(&manager);
-        ctx.set_cache_model(CacheModel::DocumentViewer);
-        ctx
+    let context = match shared_context {
+        Some(ctx) => ctx.clone(),
+        None => build_web_context(cfg),
     };
     let content = webkit2gtk::UserContentManager::new();
     if !content.register_script_message_handler(handler) {
