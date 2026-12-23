@@ -99,8 +99,11 @@ pub fn view(on_message: impl Fn(Value) + 'static) -> webkit2gtk::WebView {
         settings.set_enable_media_stream(true);
     }
     // The page's own address counts as secure, as the microphone requires.
-    if let Some(security) = view.context().and_then(|c| c.security_manager()) {
-        security.register_uri_scheme_as_secure("comandos-chat");
+    if let Some(ctx) = view.context() {
+        ctx.set_cache_model(webkit2gtk::CacheModel::DocumentViewer);
+        if let Some(security) = ctx.security_manager() {
+            security.register_uri_scheme_as_secure("comandos-chat");
+        }
     }
     // The microphone, only when the person pressed the mic (the page asks then).
     view.connect_permission_request(|_, request| {

@@ -6,8 +6,9 @@ use std::{
     time::Duration,
 };
 use webkit2gtk::{
-    NavigationPolicyDecisionExt, PermissionRequestExt, PolicyDecisionExt, SettingsExt,
-    URIRequestExt, UserContentManagerExt, WebContext, WebViewExt,
+    CacheModel, MemoryPressureSettings, NavigationPolicyDecisionExt, PermissionRequestExt,
+    PolicyDecisionExt, SettingsExt, URIRequestExt, UserContentManagerExt, WebContext,
+    WebContextExt, WebViewExt, WebsiteDataManager,
 };
 
 pub type WebView = webkit2gtk::WebView;
@@ -122,14 +123,23 @@ fn create_for_page(
             .context()
             .ok_or_else(|| WebError::Gtk("parent page context unavailable".into()))?
     } else {
+        let mut mp = MemoryPressureSettings::new();
+        mp.set_memory_limit(512);
+        mp.set_conservative_threshold(0.55);
+        mp.set_strict_threshold(0.80);
+        mp.set_kill_threshold(0.0);
+        mp.set_poll_interval(5.0);
+        WebsiteDataManager::set_memory_pressure_settings(&mut mp);
         let manager = match cfg.mode() {
-            RunMode::Shadow => webkit2gtk::WebsiteDataManager::new_ephemeral(),
-            RunMode::Sandbox | RunMode::Live => webkit2gtk::WebsiteDataManager::builder()
+            RunMode::Shadow => WebsiteDataManager::new_ephemeral(),
+            RunMode::Sandbox | RunMode::Live => WebsiteDataManager::builder()
                 .base_data_directory(cfg.web_data_dir().to_string_lossy().as_ref())
                 .base_cache_directory(cfg.web_cache_dir().to_string_lossy().as_ref())
                 .build(),
         };
-        WebContext::with_website_data_manager(&manager)
+        let ctx = WebContext::with_website_data_manager(&manager);
+        ctx.set_cache_model(CacheModel::DocumentViewer);
+        ctx
     };
     let content = webkit2gtk::UserContentManager::new();
     if !content.register_script_message_handler(handler) {
