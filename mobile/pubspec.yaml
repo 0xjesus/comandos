@@ -36,6 +36,15 @@ dependencies:
   flutter_svg: 2.3.0
   # Full CommonMark + GFM AST parser (pure Dart, zero native plugins).
   markdown: ^7.2.2
+  # Native GPU terminal emulator + PTY for Linux/macOS/Windows desktop (zero WebView).
+  xterm: ^4.0.0
+  flutter_pty: ^0.4.2
+
+dependency_overrides:
+  # Pure-Dart fallback on Linux so desktop builds cleanly without libsecret-1-dev;
+  # Android keeps full Keystore-backed flutter_secure_storage untouched.
+  flutter_secure_storage_linux:
+    path: packages/flutter_secure_storage_linux
 
 dev_dependencies:
   flutter_test:

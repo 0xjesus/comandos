@@ -18,6 +18,7 @@ import '../../core/outbox/outbox.dart';
 import '../../core/outbox/outbox_item.dart';
 import '../../core/platform/native_channel.dart';
 import '../../core/polling/app_visibility.dart';
+import '../../ui/palettes.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
@@ -79,6 +80,8 @@ class SessionView extends StatefulWidget {
     this.contextWarnings = const <ContextLimitAlert>[],
     this.onGuardActionDone,
     required this.terminal,
+    this.terminalBuilder,
+    this.desktopPalette,
     this.onPrev,
     this.onNext,
     this.onDone,
@@ -116,6 +119,13 @@ class SessionView extends StatefulWidget {
 
   /// false = chat feed, true = live terminal.
   final bool terminal;
+
+  /// Optional override for the terminal surface (used by DesktopShell to mount
+  /// pure Flutter/GPU [NativeTerminalPane] with zero WebView).
+  final Widget Function(BuildContext context, String session, String? pane, String title)? terminalBuilder;
+
+  /// Optional active desktop palette (null on Android -> exact [Orbita] colors).
+  final DesktopPalette? desktopPalette;
 
   /// The ‹ › buttons of cv-head (and a sideways swipe on the feed).
   final VoidCallback? onPrev, onNext;
@@ -877,8 +887,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             alerts: w.contextAlerts,
             warnings: w.contextWarnings,
           );
+    final DesktopPalette? pal = w.desktopPalette;
+    final Color surfaceBg = (pal != null && !pal.isLight) ? pal.bg : Orbita.bg;
     return ColoredBox(
-      color: Orbita.bg,
+      color: surfaceBg,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -895,7 +907,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             ),
           Expanded(
             child: w.terminal
-                ? TerminalPane(session: session, pane: _pane, label: w.title)
+                ? (w.terminalBuilder?.call(context, session, _pane, w.title) ??
+                    TerminalPane(session: session, pane: _pane, label: w.title))
                 : PaneGuardOverlay(
                     info: guardInfo,
                     promptEpoch: _promptEpoch,
@@ -1071,10 +1084,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final double safe = keyboard > 0 ? 0 : MediaQuery.paddingOf(context).bottom;
     final List<PaneRow> rows = _panes.rows;
     final String pane = _pane ?? '';
+    final DesktopPalette? pal = w.desktopPalette;
+    final Color dockBg = (pal != null && !pal.isLight) ? pal.panel : Orbita.panel;
+    final Color dockLine = (pal != null && !pal.isLight) ? pal.line : Orbita.line;
     return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: Orbita.panel,
-        border: Border(top: BorderSide(color: Orbita.line)),
+      decoration: BoxDecoration(
+        color: dockBg,
+        border: Border(top: BorderSide(color: dockLine)),
       ),
       child: Padding(
         padding: EdgeInsets.only(bottom: keyboard + safe),

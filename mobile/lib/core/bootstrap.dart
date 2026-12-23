@@ -6,6 +6,7 @@ import '../features/car/car_mode.dart';
 import '../features/notifications/notifications_hook.dart';
 import '../features/projects/project_icons.dart';
 import '../features/voice/voice.dart';
+import '../ui/palettes.dart';
 import 'connection.dart';
 import 'config/credential_store.dart';
 import 'error_reporter.dart';
@@ -14,6 +15,7 @@ import 'outbox/drafts.dart';
 import 'outbox/message_transport.dart';
 import 'outbox/outbox.dart';
 import 'outbox/outbox_store.dart';
+import 'platform/desktop_env.dart';
 import 'polling/app_visibility.dart';
 import 'polling/connectivity_watch.dart';
 
@@ -30,20 +32,29 @@ Future<void>? _booting;
 
 Future<void> _bootstrap() async {
   final String dir = (await getApplicationSupportDirectory()).path;
+  final bool desktop = isDesktopPlatform;
 
-  final Connection connection = Connection(SecureCredentialStore());
+  final Connection connection = Connection(
+    desktop ? LocalDesktopCredentialStore() : SecureCredentialStore(),
+  );
   final Outbox outbox = Outbox(
     store: FileOutboxStore('$dir/outbox.json'),
     transport: ApiMessageTransport(() => connection.api),
   );
   final DraftStore drafts = DraftStore('$dir/drafts.json');
 
-  await Future.wait(<Future<void>>[connection.load(), outbox.load(), drafts.load()]);
+  await Future.wait(<Future<void>>[
+    connection.load(),
+    outbox.load(),
+    drafts.load(),
+    if (desktop) DesktopPaletteController.instance.load(),
+  ]);
 
   outbox.setHost(connection.server?.displayHost);
   connection.addListener(() => outbox.setHost(connection.server?.displayHost));
 
-  final ConnectivityWatch connectivity = ConnectivityWatch(onRegained: outbox.nudge)..start();
+  final ConnectivityWatch connectivity = ConnectivityWatch(onRegained: outbox.nudge);
+  if (!desktop) connectivity.start();
 
   sl
     ..register<Connection>(connection)
@@ -53,12 +64,17 @@ Future<void> _bootstrap() async {
     // Polled only while the shell is on screen (it calls setVisible).
     ..register<ProjectIcons>(ProjectIcons(() => connection.api, disk: FileProjectIconDisk()));
 
-  // Feature hooks. The voice, car and notifications work replaces these
-  // registrations inside their own register functions; nothing else changes.
-  registerVoice();
-  registerCarMode();
-  registerNotifications();
-  if (connection.isPaired) unawaited(sl.get<NotificationsHook>().onPaired());
+  if (desktop) {
+    // Desktop skips Android-only voice, car mode, and foreground service hooks.
+    sl.register<NotificationsHook>(NoNotifications());
+  } else {
+    // Feature hooks. The voice, car and notifications work replaces these
+    // registrations inside their own register functions; nothing else changes.
+    registerVoice();
+    registerCarMode();
+    registerNotifications();
+    if (connection.isPaired) unawaited(sl.get<NotificationsHook>().onPaired());
+  }
 }
 
 /// Services that must exist before the first frame (cheap, no I/O).
