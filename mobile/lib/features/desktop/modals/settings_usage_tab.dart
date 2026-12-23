@@ -134,11 +134,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     final List<Map<String, Object?>> accounts = readMapList(board, 'accounts');
     final List<Map<String, Object?>> projects = readMapList(board, 'projects');
     final List<Map<String, Object?>> free = readMapList(board, 'free');
-    final List<double> byHour = <double>[
-      if (board['byHour'] is List)
-        for (final Object? v in board['byHour']! as List<Object?>)
-          if (v is num) v.toDouble() else 0,
-    ];
+    final List<double> byHour = _extractByHour(board, projects);
 
     final Map<String, Color> accountColors = <String, Color>{
       for (final Map<String, Object?> a in accounts)
@@ -281,22 +277,29 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
   }
 
   Widget _buildInsightCard(DesktopPalette pal, Map<String, Object?> ins) {
-    final String title = _readLabel(ins['title'] ?? ins['label']);
+    // Live `/usage/board` nests localized `{title, text}` under `es` / `en` and uses `level` (`good`/`warn`/`bad`).
+    final Map<String, Object?>? loc = asMap(ins['es']) ?? asMap(ins['en']);
+    final String title = loc != null
+        ? readString(loc, 'title', _readLabel(ins['title'] ?? ins['label']))
+        : _readLabel(ins['title'] ?? ins['label']);
     // Strip any accidental `$` currency figure to strictly enforce zero-$USD rule.
-    final String rawVal = _readLabel(ins['value'] ?? ins['metric'] ?? ins['text']);
+    final String rawVal = loc != null
+        ? readString(loc, 'text', _readLabel(ins['value'] ?? ins['metric'] ?? ins['text']))
+        : _readLabel(ins['value'] ?? ins['metric'] ?? ins['text']);
     final String val = rawVal.replaceAll(RegExp(r'\$\s?[0-9.,]+'), '').trim();
     final String detail = _readLabel(ins['detail'] ?? ins['sub']).replaceAll(RegExp(r'\$\s?[0-9.,]+'), '').trim();
-    final String tone = readString(ins, 'tone', readString(ins, 'kind'));
+    final String tone = readString(ins, 'level', readString(ins, 'tone', readString(ins, 'kind')));
     final Color accent = tone == 'warn' || tone == 'amber'
         ? pal.waiting
-        : tone == 'err' || tone == 'red'
+        : tone == 'err' || tone == 'red' || tone == 'bad'
             ? pal.err
-            : tone == 'ok' || tone == 'green'
+            : tone == 'ok' || tone == 'green' || tone == 'good'
                 ? pal.done
                 : pal.brand;
 
+    final bool isNarrative = loc != null && detail.isEmpty && val.length > 36;
     return Container(
-      width: 205,
+      width: isNarrative ? 290 : 205,
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: pal.panel2,
@@ -306,11 +309,27 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(title, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+          Text(
+            title,
+            style: TextStyle(
+              fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
+              fontSize: isNarrative ? 11.5 : 10,
+              fontWeight: isNarrative ? FontWeight.w700 : FontWeight.w500,
+              color: isNarrative ? accent : pal.dim,
+            ),
+          ),
           const SizedBox(height: 4),
           Text(
             val.isEmpty ? '—' : val,
-            style: TextStyle(fontFamily: Orbita.mono, fontSize: 15, fontWeight: FontWeight.w700, color: accent),
+            maxLines: isNarrative ? 4 : 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: isNarrative ? Orbita.sans : Orbita.mono,
+              fontSize: isNarrative ? 11.5 : 15,
+              fontWeight: isNarrative ? FontWeight.w400 : FontWeight.w700,
+              height: isNarrative ? 1.38 : 1.2,
+              color: isNarrative ? pal.text : accent,
+            ),
           ),
           if (detail.isNotEmpty) ...<Widget>[
             const SizedBox(height: 3),
@@ -326,6 +345,11 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     List<Map<String, Object?>> free,
     List<Map<String, Object?>> accounts,
   ) {
+    final Map<String, String> friendlyNames = <String, String>{
+      for (final Map<String, Object?> a in accounts)
+        if (readString(a, 'id').isNotEmpty)
+          readString(a, 'id'): '${readString(a, 'cli')} · ${readString(a, 'alias', readString(a, 'id'))}'.trim(),
+    };
     final List<Map<String, Object?>> candidates = free.isNotEmpty ? free : accounts;
     final List<Map<String, Object?>> open = candidates
         .where((Map<String, Object?> a) => a['blocked'] != true)
@@ -368,9 +392,25 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               children: <Widget>[
                 for (final Map<String, Object?> a in open.take(6))
                   Builder(builder: (BuildContext _) {
-                    final String label = readString(a, 'label', readString(a, 'alias', readString(a, 'id')));
-                    final int pct = readInt(a, 'pct', readInt(asMap(a['week']) ?? const <String, Object?>{}, 'pct'));
-                    final int avail = (100 - pct).clamp(0, 100);
+                    final String acctId = readString(a, 'account', readString(a, 'id'));
+                    final String label = readString(
+                      a,
+                      'label',
+                      readString(a, 'alias', friendlyNames[acctId] ?? acctId),
+                    );
+                    final int avail = a['left'] is num
+                        ? (a['left']! as num).round().clamp(0, 100)
+                        : (100 -
+                                readInt(
+                                  a,
+                                  'pct',
+                                  readInt(
+                                    asMap(a['week']) ?? const <String, Object?>{},
+                                    'percent',
+                                    readInt(asMap(a['week']) ?? const <String, Object?>{}, 'pct'),
+                                  ),
+                                ))
+                            .clamp(0, 100);
                     final String reset = _readLabel(a['resetLabel'] ?? asMap(a['week'])?['resetLabel']);
                     final Color c = avail >= 40 ? pal.done : (avail >= 15 ? pal.waiting : pal.err);
                     return Container(
@@ -399,7 +439,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
           if (blocked.isNotEmpty) ...<Widget>[
             const SizedBox(height: 6),
             Text(
-              'Bloqueadas temporalmente: ${blocked.map((Map<String, Object?> b) => readString(b, 'label', readString(b, 'alias'))).join(', ')}',
+              'Bloqueadas temporalmente: ${blocked.map((Map<String, Object?> b) => readString(b, 'label', readString(b, 'alias', friendlyNames[readString(b, 'account')] ?? readString(b, 'account')))).join(', ')}',
               style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.waiting),
             ),
           ],
@@ -474,7 +514,8 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
   ) {
     final double maxTok = projects.fold<double>(
       1,
-      (double m, Map<String, Object?> p) => math.max(m, readDouble(p, 'tokens', readDouble(p, 'total'))),
+      (double m, Map<String, Object?> p) =>
+          math.max(m, readDouble(p, 'newTokens', readDouble(p, 'tokens', readDouble(p, 'total')))),
     );
 
     return Container(
@@ -536,8 +577,9 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
   ) {
     final String key = readString(p, 'id', readString(p, 'name', readString(p, 'project')));
     final String name = readString(p, 'name', readString(p, 'project', key));
-    final double tok = readDouble(p, 'tokens', readDouble(p, 'total'));
+    final double tok = readDouble(p, 'newTokens', readDouble(p, 'tokens', readDouble(p, 'total')));
     final int turns = readInt(p, 'turns', readInt(p, 'sessions'));
+    final double hrs = readDouble(p, 'hours');
     final String last = _readLabel(p['lastLabel']);
     final List<Map<String, Object?>> rows = readMapList(p, 'rows');
     final bool expanded = _expandedProjects.contains(key);
@@ -585,9 +627,13 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: pal.text),
                             ),
-                            if (last.isNotEmpty || turns > 0)
+                            if (last.isNotEmpty || turns > 0 || hrs > 0)
                               Text(
-                                <String>[if (turns > 0) '$turns turnos', if (last.isNotEmpty) last].join(' · '),
+                                <String>[
+                                  if (turns > 0) '$turns turnos',
+                                  if (hrs > 0) '${hrs.toStringAsFixed(1)} h',
+                                  if (last.isNotEmpty) last,
+                                ].join(' · '),
                                 style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                               ),
                           ],
@@ -647,7 +693,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                         Expanded(
                           flex: 4,
                           child: Text(
-                            readString(r, 'label', readString(r, 'session', readString(r, 'name'))),
+                            _rowLabel(r),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
@@ -656,7 +702,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                         Expanded(
                           flex: 2,
                           child: Text(
-                            _fmtTok(readDouble(r, 'tokens', readDouble(r, 'total'))),
+                            _fmtTok(readDouble(r, 'newTokens', readDouble(r, 'tokens', readDouble(r, 'total')))),
                             textAlign: TextAlign.right,
                             style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
                           ),
@@ -712,11 +758,18 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
   }
 
   Widget _buildAccountCurveCard(DesktopPalette pal, Map<String, Object?> acc) {
-    final String label = readString(acc, 'label', readString(acc, 'alias', readString(acc, 'id')));
+    final String cli = readString(acc, 'cli');
+    final String alias = readString(acc, 'alias', readString(acc, 'id'));
+    final String label = readString(acc, 'label', cli.isNotEmpty ? '$cli · $alias' : alias);
     final Color color = _accountColor(acc, pal);
     final Map<String, Object?> week = asMap(acc['week']) ?? const <String, Object?>{};
     final Map<String, Object?> h5 = asMap(acc['h5']) ?? const <String, Object?>{};
-    final int pct = readInt(week, 'pct', readInt(acc, 'pct')).clamp(0, 100);
+    final int pct = (week['percent'] is num
+            ? (week['percent']! as num).round()
+            : readInt(week, 'pct', readInt(acc, 'percent', readInt(acc, 'pct'))))
+        .clamp(0, 100);
+    final int h5Pct = (h5['percent'] is num ? (h5['percent']! as num).round() : readInt(h5, 'pct')).clamp(0, 100);
+    final double? atReset = week['atReset'] is num ? (week['atReset']! as num).toDouble() : null;
     final String reset = _readLabel(week['resetLabel']);
     final String outLabel = _readLabel(week['outLabel']);
     final bool stale = week['stale'] == true;
@@ -786,9 +839,11 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               if (reset.isNotEmpty)
                 Text('Reset: $reset', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
               if (outLabel.isNotEmpty)
-                Text('Proyección: $outLabel', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.waiting)),
-              if (h5.isNotEmpty && readInt(h5, 'pct') > 0)
-                Text('5h: ${readInt(h5, 'pct')}%', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+                Text('Proyección: $outLabel', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.waiting))
+              else if (atReset != null && atReset > 0)
+                Text('Al reinicio: ≈${atReset.round()}%', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+              if (h5.isNotEmpty && h5Pct > 0)
+                Text('5h: $h5Pct%', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
               if (estimated)
                 Text('estimado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.faint)),
               if (stale)
@@ -798,6 +853,49 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
         ],
       ),
     );
+  }
+
+  static String _rowLabel(Map<String, Object?> r) {
+    final String explicit = readString(r, 'label', readString(r, 'session', readString(r, 'name')));
+    if (explicit.isNotEmpty) return explicit;
+    final String model = readString(r, 'model');
+    final String account = readString(r, 'account');
+    final String last = _readLabel(r['lastLabel']);
+    final List<String> parts = <String>[
+      if (model.isNotEmpty) model,
+      if (account.isNotEmpty) account,
+      if (last.isNotEmpty) last,
+    ];
+    if (parts.isNotEmpty) return parts.join(' · ');
+    final String id = readString(r, 'id');
+    return id.length > 14 ? id.substring(0, 14) : id;
+  }
+
+  static List<double> _extractByHour(Map<String, Object?> board, List<Map<String, Object?>> projects) {
+    if (board['byHour'] is List) {
+      final List<double> direct = <double>[
+        for (final Object? v in board['byHour']! as List<Object?>)
+          if (v is num) v.toDouble() else 0,
+      ];
+      if (direct.isNotEmpty) return direct;
+    }
+    final List<double> sum = List<double>.filled(48, 0);
+    bool any = false;
+    for (final Map<String, Object?> p in projects) {
+      for (final Map<String, Object?> r in readMapList(p, 'rows')) {
+        final Object? raw = r['byHour'];
+        if (raw is List && raw.isNotEmpty) {
+          for (int i = 0; i < raw.length && i < 48; i++) {
+            final Object? v = raw[i];
+            if (v is num && v > 0) {
+              sum[i] += v.toDouble();
+              any = true;
+            }
+          }
+        }
+      }
+    }
+    return any ? sum : const <double>[];
   }
 
   static List<double> _parseSpark(Object? raw) {

@@ -131,19 +131,75 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
     if (api == null || widget.row.pane.isEmpty) return;
     setState(() => _loadingExt = true);
     try {
-      final Map<String, Object?> m = await api.getPaneExtensions(
-        session: widget.session,
-        pane: widget.row.pane,
-        harness: _harness,
-        account: widget.row.account,
-        summaryOnly: true,
-      );
+      Map<String, Object?> m;
+      try {
+        m = await api.getPaneExtensions(
+          session: widget.session,
+          pane: widget.row.pane,
+          harness: _harness,
+          account: widget.row.account,
+          summaryOnly: true,
+        );
+      } catch (_) {
+        // Fallback when `&summary=1` returns 409 (e.g. agy panes) -> fetch full inventory and derive summary.
+        final Map<String, Object?> full = await api.getPaneExtensions(
+          session: widget.session,
+          pane: widget.row.pane,
+          harness: _harness,
+          account: widget.row.account,
+          summaryOnly: false,
+        );
+        m = _deriveSummaryFromFull(full);
+      }
       if (mounted) setState(() => _summary = m);
     } catch (_) {
       // Non-fatal.
     } finally {
       if (mounted) setState(() => _loadingExt = false);
     }
+  }
+
+  static Map<String, Object?> _deriveSummaryFromFull(Map<String, Object?> full) {
+    if (full['mcps'] is Map && full['skills'] is Map) return full;
+    final Map<String, Object?> inv =
+        full['inventory'] is Map ? (full['inventory']! as Map).cast<String, Object?>() : const <String, Object?>{};
+    final Map<String, Object?> desired =
+        full['desired'] is Map ? (full['desired']! as Map).cast<String, Object?>() : const <String, Object?>{};
+    final Map<String, Object?> dMcps =
+        desired['mcps'] is Map ? (desired['mcps']! as Map).cast<String, Object?>() : const <String, Object?>{};
+    final Map<String, Object?> dSkills =
+        desired['skills'] is Map ? (desired['skills']! as Map).cast<String, Object?>() : const <String, Object?>{};
+    final List<String> mcpUp = <String>[];
+    final List<String> mcpDown = <String>[];
+    if (inv['mcps'] is List) {
+      for (final Object? x in inv['mcps']! as List<Object?>) {
+        if (x is! Map) continue;
+        final String id = '${x['id'] ?? x['name'] ?? ''}';
+        final String name = '${x['name'] ?? id}';
+        if (name.isEmpty) continue;
+        final bool on = dMcps.containsKey(id) ? dMcps[id] == true : x['enabled'] != false;
+        if (on) {
+          mcpUp.add(name);
+        } else {
+          mcpDown.add(name);
+        }
+      }
+    }
+    final List<String> skillOn = <String>[];
+    if (inv['skills'] is List) {
+      for (final Object? x in inv['skills']! as List<Object?>) {
+        if (x is! Map) continue;
+        final String id = '${x['id'] ?? x['name'] ?? ''}';
+        final String name = '${x['name'] ?? id}';
+        if (name.isEmpty) continue;
+        final bool on = dSkills.containsKey(id) ? dSkills[id] == true : x['enabled'] != false;
+        if (on) skillOn.add(name);
+      }
+    }
+    return <String, Object?>{
+      'mcps': <String, Object?>{'on': mcpUp.length, 'total': mcpUp.length + mcpDown.length, 'up': mcpUp, 'down': mcpDown},
+      'skills': <String, Object?>{'on': skillOn.length, 'list': skillOn},
+    };
   }
 
   void _setFeedback(String msg, {bool error = false}) {

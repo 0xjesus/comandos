@@ -156,7 +156,8 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
     try {
       final Map<String, Object?> ed = await api.getNewsEdition(id);
       if (!mounted) return;
-      final String resolvedId = readString(ed, 'id', id);
+      final Map<String, Object?> edMeta = asMap(ed['edition']) ?? ed;
+      final String resolvedId = readString(edMeta, 'id', readString(ed, 'id', id));
       setState(() {
         _edition = ed;
         _selectedEditionId = resolvedId;
@@ -203,7 +204,8 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
     final int id = readInt(story, 'id');
     if (api == null || id <= 0) return;
     final Map<String, Object?> meta = asMap(story['meta']) ?? <String, Object?>{};
-    final bool currentlySaved = story['saved'] == true || meta['saved'] == true;
+    final Map<String, Object?> counts = asMap(story['counts']) ?? <String, Object?>{};
+    final bool currentlySaved = story['saved'] == true || meta['saved'] == true || counts['saved'] == true;
     final bool next = !currentlySaved;
     try {
       await api.setNewsSaved(<String, Object?>{'storyId': id, 'saved': next});
@@ -212,6 +214,9 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
         story['saved'] = next;
         if (story['meta'] is Map) {
           (story['meta']! as Map)['saved'] = next;
+        }
+        if (story['counts'] is Map) {
+          (story['counts']! as Map)['saved'] = next;
         }
       });
       if (_view == _ReaderView.saved) unawaited(_loadSaved());
@@ -327,7 +332,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
       final Map<String, Object?> res = await api.saveNewsChatNote(<String, Object?>{'chatId': chatId});
       if (!mounted) return;
       setState(() {
-        msg['starred'] = res['saved'] == true || res['starred'] == true || msg['starred'] != true;
+        msg['starred'] = res['noted'] == true || res['saved'] == true || res['starred'] == true || msg['starred'] != true;
       });
       final int storyId = readInt(_openStory ?? const <String, Object?>{}, 'id');
       if (storyId > 0) unawaited(_loadStoryNotes(storyId));
@@ -631,11 +636,31 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
       return Center(child: Text(_error!, style: TextStyle(color: pal.dim, fontSize: 12.5)));
     }
     final Map<String, Object?> ed = _edition ?? const <String, Object?>{};
+    final Map<String, Object?> edMeta = asMap(ed['edition']) ?? ed;
     final List<Map<String, Object?>> stories = readMapList(ed, 'stories');
-    final Map<String, Object?> prov = asMap(ed['provenance']) ?? asMap(ed['meta']) ?? const <String, Object?>{};
-    final String models = readString(prov, 'models', readString(prov, 'model'));
-    final int sourcesCount = readInt(prov, 'sources', readInt(ed, 'sourcesCount'));
-    final String duration = readString(prov, 'duration', readString(prov, 'elapsed'));
+    final Map<String, Object?> prov =
+        asMap(ed['provenance']) ?? asMap(ed['meta']) ?? edMeta;
+    final Object? rawModels = prov['models'] ?? edMeta['models'];
+    final String models = rawModels is Map
+        ? rawModels.keys.map((Object? k) => '$k').join(', ')
+        : readString(prov, 'models', readString(prov, 'model', readString(edMeta, 'model')));
+    final int sourcesCount = readInt(
+      prov,
+      'sourceCount',
+      readInt(prov, 'sources', readInt(ed, 'sourcesCount', readInt(edMeta, 'sourceCount'))),
+    );
+    String duration = readString(prov, 'duration', readString(prov, 'elapsed'));
+    if (duration.isEmpty) {
+      final Map<String, Object?>? job = asMap(edMeta['job']);
+      final int sAt = job == null ? 0 : readInt(job, 'startedAt');
+      final int fAt = job == null ? 0 : readInt(job, 'finishedAt');
+      if (sAt > 0 && fAt > sAt) {
+        final int secs = ((fAt - sAt) / 1000).round();
+        duration = secs >= 60 ? '${secs ~/ 60}m ${secs % 60}s' : '${secs}s';
+      }
+    }
+    final List<Object?> edNotes =
+        edMeta['notes'] is List ? edMeta['notes']! as List<Object?> : const <Object?>[];
 
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -678,6 +703,11 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                   'Edición: ${_selectedEditionId ?? 'latest'} · Modelos: ${models.isEmpty ? 'automático' : models}',
                   style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.faint),
                 ),
+                for (final Object? note in edNotes.take(4))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text('• $note', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.waiting)),
+                  ),
               ],
             ],
           ),
@@ -700,7 +730,8 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
     final String summary = readString(story, 'summary', readString(story, 'lead'));
     final String topic = readString(story, 'topic', readString(story, 'category'));
     final Map<String, Object?> meta = asMap(story['meta']) ?? const <String, Object?>{};
-    final bool saved = story['saved'] == true || meta['saved'] == true;
+    final Map<String, Object?> counts = asMap(story['counts']) ?? const <String, Object?>{};
+    final bool saved = story['saved'] == true || meta['saved'] == true || counts['saved'] == true;
     final bool selected = _openStory != null && readInt(_openStory!, 'id') == id;
 
     return Container(
@@ -824,8 +855,11 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                if (readString(n, 'headline').isNotEmpty)
-                                  Text(readString(n, 'headline'), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.brand)),
+                                if (readString(n, 'storyTitle', readString(n, 'headline')).isNotEmpty)
+                                  Text(
+                                    readString(n, 'storyTitle', readString(n, 'headline')),
+                                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.brand),
+                                  ),
                                 Text(readString(n, 'text'), style: TextStyle(fontSize: _fontSize - 1, color: pal.text)),
                               ],
                             ),
@@ -909,6 +943,11 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
     final List<Object?> facts = story['facts'] is List
         ? story['facts']! as List<Object?>
         : (story['opportunities'] is List ? story['opportunities']! as List<Object?> : const <Object?>[]);
+    final String opportunity = story['opportunity'] is String
+        ? (story['opportunity']! as String).trim()
+        : (asMap(story['opportunity']) != null
+            ? readString(asMap(story['opportunity'])!, 'text', readString(asMap(story['opportunity'])!, 'summary'))
+            : '');
 
     return ListView(
       key: const ValueKey<String>('news-tab-summary'),
@@ -925,6 +964,12 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
         if (body.isNotEmpty) ...<Widget>[
           const SizedBox(height: 12),
           SelectableText(body, style: TextStyle(fontSize: _fontSize - 0.5, height: 1.6, color: pal.dim)),
+        ],
+        if (opportunity.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 14),
+          Text('Oportunidad', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.done)),
+          const SizedBox(height: 6),
+          SelectableText(opportunity, style: TextStyle(fontSize: _fontSize - 0.5, height: 1.5, color: pal.text)),
         ],
         if (facts.isNotEmpty) ...<Widget>[
           const SizedBox(height: 14),
@@ -957,10 +1002,17 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
         final String title = readString(full, 'title', readString(src, 'title', 'Fuente #$sid'));
         final String url = readString(full, 'url', readString(src, 'url'));
         final bool translatedView = _showTranslatedSource.contains(sid);
+        final Map<String, Object?> capture = asMap(full['capture']) ?? const <String, Object?>{};
         final Map<String, Object?> trans = asMap(full['translation']) ?? const <String, Object?>{};
-        final String translatedText = readString(trans, 'text', readString(full, 'translated'));
-        final List<Object?> blocks = full['blocks'] is List ? full['blocks']! as List<Object?> : const <Object?>[];
-        final String rawBody = readString(full, 'text', readString(full, 'content'));
+        final String translatedText = full['translation'] is String
+            ? full['translation']! as String
+            : readString(trans, 'text', readString(full, 'translated'));
+        final List<Object?> transBlocks =
+            trans['blocks'] is List ? trans['blocks']! as List<Object?> : const <Object?>[];
+        final List<Object?> blocks = capture['blocks'] is List
+            ? capture['blocks']! as List<Object?>
+            : (full['blocks'] is List ? full['blocks']! as List<Object?> : const <Object?>[]);
+        final String rawBody = readString(full, 'text', readString(full, 'content', readString(capture, 'text')));
 
         return Container(
           padding: const EdgeInsets.all(12),
@@ -999,7 +1051,7 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                     label: Text(_translatingSourceId == sid ? 'Traduciendo…' : 'Traducción IA (ES)', style: const TextStyle(fontSize: 11)),
                     selected: translatedView,
                     onSelected: (_) {
-                      if (translatedText.isEmpty) {
+                      if (translatedText.isEmpty && transBlocks.isEmpty) {
                         unawaited(_translateSource(sid));
                       } else {
                         setState(() => _showTranslatedSource.add(sid));
@@ -1009,20 +1061,43 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                 ],
               ),
               const SizedBox(height: 8),
-              if (translatedView)
-                SelectableText(
-                  translatedText.isNotEmpty ? translatedText : 'Traducción en curso…',
-                  style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.text),
-                )
+              if (translatedView) ...<Widget>[
+                if (transBlocks.isNotEmpty)
+                  for (final Object? b in transBlocks)
+                    if (b is Map ? readString(b.cast<String, Object?>(), 'text').isNotEmpty : '$b'.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: SelectableText(
+                          b is Map ? readString(b.cast<String, Object?>(), 'text') : '$b',
+                          style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.text),
+                        ),
+                      )
+                else
+                  SelectableText(
+                    translatedText.isNotEmpty ? translatedText : 'Traducción en curso…',
+                    style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.text),
+                  ),
+              ]
               else if (blocks.isNotEmpty)
                 for (final Object? b in blocks)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: SelectableText(
-                      b is Map ? readString(b.cast<String, Object?>(), 'text') : '$b',
-                      style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.dim),
-                    ),
-                  )
+                  if (b is Map
+                      ? readString(b.cast<String, Object?>(), 'text', readString(b.cast<String, Object?>(), 'alt')).isNotEmpty
+                      : '$b'.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: SelectableText(
+                        b is Map
+                            ? readString(
+                                b.cast<String, Object?>(),
+                                'text',
+                                readString(b.cast<String, Object?>(), 'alt').isNotEmpty
+                                    ? '[Imagen: ${readString(b.cast<String, Object?>(), 'alt')}]'
+                                    : '',
+                              )
+                            : '$b',
+                        style: TextStyle(fontSize: _fontSize - 1, height: 1.5, color: pal.dim),
+                      ),
+                    )
               else
                 SelectableText(
                   rawBody.isNotEmpty ? rawBody : 'Contenido offline capturado disponible.',

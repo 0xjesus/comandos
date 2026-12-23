@@ -74,7 +74,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     String currentEffort = '';
     try {
       final List<Object?> res = await Future.wait<Object?>(<Future<Object?>>[
-        api.getModelTiers().then<Object?>((Map<String, Object?> m) => m).catchError((Object _) => null),
+        api.getProviders().catchError((Object _) => null),
         if (widget.row.agent == 'opencode')
           api.getOpencodeModels().then<Object?>((Object? v) => v).catchError((Object _) => null)
         else
@@ -84,26 +84,38 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
             .then<Object?>((ModelStatusInfo s) => s)
             .catchError((Object _) => null),
       ]);
-      if (res[0] case final Map<String, Object?> tiers) {
-        for (final Object? v in tiers.values) {
-          if (v is List) {
-            for (final Object? item in v) {
+      // Live `/providers` exposes canonical models under `motors[agent].models[]`.
+      if (res[0] case final Map<dynamic, dynamic> provRaw) {
+        final Object? motorsRaw = provRaw['motors'];
+        if (motorsRaw is Map) {
+          final Object? motorObj = motorsRaw[widget.row.agent] ?? motorsRaw['claude'];
+          if (motorObj is Map && motorObj['models'] is List) {
+            for (final Object? item in motorObj['models']! as List<Object?>) {
               if (item is String && item.isNotEmpty) candidates.add(item);
-              if (item is Map && item['id'] is String) candidates.add(item['id']! as String);
-            }
-          } else if (v is Map) {
-            for (final Object? sub in v.values) {
-              if (sub is String && sub.isNotEmpty) candidates.add(sub);
+              if (item is Map && item['id'] is String && (item['id']! as String).isNotEmpty) {
+                candidates.add(item['id']! as String);
+              }
             }
           }
         }
       }
+      // Live `/opencode/models` returns `{providers: [{provider, models: [{id, name}]}]}`.
       if (res[1] case final List<Object?> ocList) {
         for (final Object? item in ocList) {
           if (item is String && item.isNotEmpty) candidates.add(item);
           if (item is Map && item['id'] is String) candidates.add(item['id']! as String);
         }
-      } else if (res[1] case final Map ocMap) {
+      } else if (res[1] case final Map<dynamic, dynamic> ocMap) {
+        if (ocMap['providers'] is List) {
+          for (final Object? p in ocMap['providers']! as List<Object?>) {
+            if (p is Map && p['models'] is List) {
+              for (final Object? item in p['models']! as List<Object?>) {
+                if (item is String && item.isNotEmpty) candidates.add(item);
+                if (item is Map && item['id'] is String) candidates.add(item['id']! as String);
+              }
+            }
+          }
+        }
         if (ocMap['models'] is List) {
           for (final Object? item in ocMap['models']! as List<Object?>) {
             if (item is String && item.isNotEmpty) candidates.add(item);

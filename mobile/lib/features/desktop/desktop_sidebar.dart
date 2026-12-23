@@ -656,7 +656,7 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                               ),
                             ),
                             const SizedBox(width: 5),
-                            GuardHealthPill(health: e.guardHealth, compact: true),
+                            GuardHealthPill(health: e.guardHealth, compact: true, shieldSvg: true),
                             const SizedBox(width: 6),
                             if (mark == FeedMark.working)
                               WorkClock(

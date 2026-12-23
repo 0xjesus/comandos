@@ -10,7 +10,7 @@ import '../../core/config/paired_server.dart';
 import '../../core/connection.dart';
 
 /// A key of the dock's key row (`data-key` in `chat_view.rs` `BARS`).
-enum TermKey { escape, ctrlc, backspace, tab, left, up, down, right, enter }
+enum TermKey { escape, ctrlc, backspace, tab, space, left, up, down, right, enter }
 
 /// Bytes the terminal page types for each key (`comandos-term-web` `parent.rs`
 /// `toolbar_key`).
@@ -19,6 +19,7 @@ const Map<TermKey, String> termKeyBytes = <TermKey, String>{
   TermKey.ctrlc: '\x03',
   TermKey.backspace: '\x7f',
   TermKey.tab: '\t',
+  TermKey.space: ' ',
   TermKey.up: '\x1b[A',
   TermKey.down: '\x1b[B',
   TermKey.right: '\x1b[C',

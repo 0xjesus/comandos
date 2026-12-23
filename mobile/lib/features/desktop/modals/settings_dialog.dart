@@ -94,6 +94,11 @@ class _SettingsDialogState extends State<SettingsDialog> {
     unawaited(_loadAllPrefs());
   }
 
+  String? get _tmuxSession =>
+      (widget.activeSession != null && widget.activeSession!.isNotEmpty)
+          ? widget.activeSession
+          : (widget.sessions.isNotEmpty ? widget.sessions.first.session : 'local');
+
   Future<void> _loadAllPrefs() async {
     final DesktopApi? api = _api;
     if (api == null) return;
@@ -102,7 +107,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
         api.getPrefs().catchError((Object _) => const <String, Object?>{}),
         api.getConf().catchError((Object _) => const <String, Object?>{}),
         api.getNoticesPrefs().catchError((Object _) => const <String, Object?>{}),
-        api.getTmuxMouse().catchError((Object _) => true),
+        api.getTmuxMouse(session: _tmuxSession).catchError((Object _) => true),
       ]);
       if (!mounted) return;
       final Map<String, Object?> prefs = (results[0] as Map<String, Object?>?) ?? const <String, Object?>{};
@@ -120,21 +125,32 @@ class _SettingsDialogState extends State<SettingsDialog> {
         return def;
       }
 
+      int intFrom(Map<String, Object?> m, String k, int fallback) {
+        final Object? v = m[k];
+        if (v is num) return v.round();
+        if (v is String) return int.tryParse(v.trim()) ?? fallback;
+        return fallback;
+      }
+
       setState(() {
         _tmuxMouse = tmuxMouse;
         _noticesMuted = notices['muted'] == true;
-        _volume = readInt(conf, 'SOUND_VOLUME', readInt(prefs, 'volume', 80)).clamp(0, 100);
+        _volume = intFrom(
+          conf,
+          'VOLUME',
+          intFrom(conf, 'SOUND_VOLUME', readInt(prefs, 'volume', 80)),
+        ).clamp(0, 100);
         _notifyDone = flag(conf, 'NOTIFY_ON_DONE', true);
         _notifyAttention = flag(conf, 'NOTIFY_ON_ATTENTION', true);
         _soundEnabled = flag(conf, 'SOUND_ENABLED', true);
         _desktopNotify = flag(conf, 'DESKTOP_NOTIFY', true);
         _speakDone = flag(conf, 'SPEAK_DONE', false);
         _speakAttention = flag(conf, 'SPEAK_ATTENTION', false);
-        _noticePos = readString(prefs, 'noticePos', readString(prefs, 'notice_pos', 'tr'));
-        _lang = readString(conf, 'UI_LANG', readString(prefs, 'lang', 'auto'));
+        _noticePos = readString(prefs, 'notif_pos', readString(prefs, 'noticePos', readString(prefs, 'notice_pos', 'tr')));
+        _lang = readString(conf, 'CC_LANG', readString(conf, 'UI_LANG', readString(prefs, 'lang', 'auto')));
         _autoWorktree = flag(conf, 'AUTO_WORKTREE', true);
-        _pollSeconds = readInt(conf, 'POLL_SECONDS', readInt(prefs, 'pollInterval', 3)).clamp(1, 10);
-        _tabsLayout = readString(prefs, 'tabsLayout', readString(prefs, 'tabs_layout', 'row'));
+        _pollSeconds = intFrom(conf, 'POLL_SECONDS', readInt(prefs, 'pollInterval', 3)).clamp(1, 10);
+        _tabsLayout = readString(prefs, 'tabs_layout', readString(prefs, 'tabsLayout', 'row'));
       });
     } catch (_) {
       // Best-effort initial sync.
@@ -168,7 +184,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
     final DesktopApi? api = _api;
     if (api == null) return;
     try {
-      await api.setTmuxMouse(on);
+      await api.setTmuxMouse(on, session: _tmuxSession);
       if (mounted) setState(() => _statusMsg = on ? 'Mouse en tmux activado.' : 'Mouse en tmux desactivado.');
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'No se pudo actualizar tmux-mouse: $e');
@@ -321,11 +337,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
 
   Widget _buildTerminalTab(DesktopPalette pal) {
     const List<String> fonts = <String>[
+      'Ubuntu Sans Mono',
       Orbita.mono,
       'JetBrains Mono',
       'Fira Code',
       'Cascadia Code',
       'Ubuntu Mono',
+      'Monospace',
       'monospace',
     ];
 
@@ -566,7 +584,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           onChanged: (double v) {
             final int next = v.round();
             setState(() => _volume = next);
-            unawaited(_saveConf(<String, Object?>{'SOUND_VOLUME': '$next'}));
+            unawaited(_saveConf(<String, Object?>{'VOLUME': '$next'}));
           },
         ),
         const SizedBox(height: 8),
@@ -678,7 +696,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 onSelected: (bool sel) {
                   if (!sel) return;
                   setState(() => _noticePos = id);
-                  unawaited(_savePref(<String, Object?>{'noticePos': id}, note: 'Posición: $lbl'));
+                  unawaited(_savePref(<String, Object?>{'notif_pos': id}, note: 'Posición: $lbl'));
                 },
               ),
           ],
@@ -712,8 +730,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 onSelected: (bool sel) {
                   if (!sel) return;
                   setState(() => _lang = id);
-                  unawaited(_saveConf(<String, Object?>{'UI_LANG': id}));
-                  unawaited(_savePref(<String, Object?>{'lang': id}, note: 'Idioma: $lbl'));
+                  unawaited(_saveConf(<String, Object?>{'CC_LANG': id}, note: 'Idioma: $lbl'));
                 },
               ),
           ],
@@ -767,7 +784,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                 onSelected: (bool sel) {
                   if (!sel) return;
                   setState(() => _tabsLayout = id);
-                  unawaited(_savePref(<String, Object?>{'tabsLayout': id}, note: 'Pestañas: $lbl'));
+                  unawaited(_savePref(<String, Object?>{'tabs_layout': id}, note: 'Pestañas: $lbl'));
                 },
               ),
           ],

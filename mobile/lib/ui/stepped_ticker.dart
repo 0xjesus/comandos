@@ -68,7 +68,14 @@ class SteppedPulseClock extends ChangeNotifier {
   }
 
   void _syncTimer() {
-    final bool want = hasListeners && _isVisible;
+    if (!hasListeners) {
+      _stopTimer();
+      _boundVis?.removeListener(_syncTimer);
+      _boundVis = null;
+      _visBound = false;
+      return;
+    }
+    final bool want = _isVisible;
     if (want && _timer == null) {
       _timer = Timer.periodic(stepInterval, (_) {
         if (!hasListeners || !_isVisible) {

@@ -114,28 +114,30 @@ class DesktopTerminalPrefs {
 
   factory DesktopTerminalPrefs.fromJson(Map<String, Object?> m) {
     double numOr(Object? v, double fallback) => v is num && v.isFinite ? v.toDouble() : fallback;
-    final double rawOpacity = numOr(m['termOpacity'] ?? m['opacity'], 100);
+    final Object? rawFont = m['font_family'] ?? m['termFont'] ?? m['fontFamily'];
+    final double rawOpacity = numOr(m['terminal_opacity'] ?? m['termOpacity'] ?? m['opacity'], 100);
+    final Object? rawBlink = m['cursor_blink'] ?? m['termBlink'] ?? m['cursorBlink'];
+    final Object? rawLig = m['ligatures'] ?? m['termLigatures'];
     return DesktopTerminalPrefs(
-      fontFamily: (m['termFont'] ?? m['fontFamily']) is String && ((m['termFont'] ?? m['fontFamily']) as String).trim().isNotEmpty
-          ? ((m['termFont'] ?? m['fontFamily']) as String).trim()
-          : Orbita.mono,
-      fontSize: numOr(m['termSize'] ?? m['fontSize'], 13.5).clamp(8.0, 28.0),
-      cursorStyle: DesktopCursorStyle.parse(m['termCursor'] ?? m['cursorStyle']),
-      cursorBlink: m['termBlink'] == true || m['cursorBlink'] == true,
-      ligatures: m['termLigatures'] != false && m['ligatures'] != false,
-      padding: numOr(m['termPadding'] ?? m['padding'], 8).clamp(0.0, 40.0),
+      fontFamily: rawFont is String && rawFont.trim().isNotEmpty ? rawFont.trim() : Orbita.mono,
+      fontSize: numOr(m['font_size'] ?? m['termSize'] ?? m['fontSize'], 13.5).clamp(8.0, 28.0),
+      cursorStyle: DesktopCursorStyle.parse(m['cursor_shape'] ?? m['termCursor'] ?? m['cursorStyle']),
+      cursorBlink: rawBlink == true,
+      ligatures: rawLig != false,
+      padding: numOr(m['terminal_padding'] ?? m['termPadding'] ?? m['padding'], 8).clamp(0.0, 40.0),
       opacity: (rawOpacity > 1.0 ? rawOpacity / 100.0 : rawOpacity).clamp(0.3, 1.0),
     );
   }
 
+  /// Serializes using exact live `cc-dash` `/prefs-set` snake_case keys.
   Map<String, Object?> toJson() => <String, Object?>{
-        'termFont': fontFamily,
-        'termSize': fontSize,
-        'termCursor': cursorStyle.id,
-        'termBlink': cursorBlink,
-        'termLigatures': ligatures,
-        'termPadding': padding,
-        'termOpacity': (opacity * 100).round(),
+        'font_family': fontFamily,
+        'font_size': fontSize.round().clamp(8, 28),
+        'cursor_shape': cursorStyle.id,
+        'cursor_blink': cursorBlink,
+        'ligatures': ligatures,
+        'terminal_padding': padding.round().clamp(0, 40),
+        'terminal_opacity': (opacity * 100).round().clamp(30, 100),
       };
 
   @override
@@ -562,41 +564,45 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     return noche;
   }
 
-  /// Builds a custom user theme (`u-*`) from server `/prefs` JSON.
+  /// Builds a custom user theme (`u-*`) from server `/prefs` JSON
+  /// (supports both canonical nested `colors: {...}` from `user_themes.rs` and flat keys).
   static DesktopPalette? fromUserJson(String id, Map<String, Object?> raw) {
-    final Color bg = tryParseHexColor(raw['bg']) ?? noche.bg;
-    final Color panel = tryParseHexColor(raw['panel']) ?? Color.lerp(bg, Colors.white, 0.06)!;
-    final Color panel2 = tryParseHexColor(raw['panel2']) ?? Color.lerp(panel, Colors.white, 0.05)!;
-    final Color line = tryParseHexColor(raw['line']) ?? Color.lerp(panel2, Colors.white, 0.12)!;
-    final Color line2 = tryParseHexColor(raw['line2']) ?? Color.lerp(line, Colors.white, 0.14)!;
+    final Map<String, Object?> c =
+        raw['colors'] is Map ? (raw['colors']! as Map).cast<String, Object?>() : raw;
+    final DesktopPalette basePal = byId(raw['base'] is String ? raw['base']! as String : null);
+    final Color bg = tryParseHexColor(c['bg']) ?? basePal.bg;
+    final Color panel = tryParseHexColor(c['panel']) ?? Color.lerp(bg, Colors.white, 0.06)!;
+    final Color panel2 = tryParseHexColor(c['panel2']) ?? Color.lerp(panel, Colors.white, 0.05)!;
+    final Color line = tryParseHexColor(c['line']) ?? Color.lerp(panel2, Colors.white, 0.12)!;
+    final Color line2 = tryParseHexColor(c['line2']) ?? Color.lerp(line, Colors.white, 0.14)!;
     final bool isLight = raw['scheme'] == 'light' || wcagRelativeLuminance(bg) > 0.45;
-    final Color text = tryParseHexColor(raw['text']) ?? (isLight ? dia.text : noche.text);
-    final Color dim = tryParseHexColor(raw['dim']) ?? Color.lerp(text, bg, 0.32)!;
-    final Color faint = tryParseHexColor(raw['faint']) ?? Color.lerp(text, bg, 0.55)!;
-    final Color brand = tryParseHexColor(raw['brand']) ?? noche.brand;
-    final Color onBrand = tryParseHexColor(raw['onBrand'] ?? raw['on_brand']) ??
+    final Color text = tryParseHexColor(c['text']) ?? (isLight ? dia.text : basePal.text);
+    final Color dim = tryParseHexColor(c['dim']) ?? Color.lerp(text, bg, 0.32)!;
+    final Color faint = tryParseHexColor(c['faint']) ?? Color.lerp(text, bg, 0.55)!;
+    final Color brand = tryParseHexColor(c['brand']) ?? basePal.brand;
+    final Color onBrand = tryParseHexColor(c['onBrand'] ?? c['on_brand'] ?? raw['onBrand']) ??
         (wcagRelativeLuminance(brand) > 0.4 ? const Color(0xFF080B11) : Colors.white);
-    final Color waiting = tryParseHexColor(raw['waiting']) ?? noche.waiting;
-    final Color done = tryParseHexColor(raw['done']) ?? noche.done;
-    final Color working = tryParseHexColor(raw['working']) ?? noche.working;
-    final Color err = tryParseHexColor(raw['err']) ?? noche.err;
-    final Color glow = tryParseHexColor(raw['glow']) ?? panel;
-    final Color code = tryParseHexColor(raw['code']) ?? working;
-    final Color? fg = tryParseHexColor(raw['fg']);
-    final Color? cursor = tryParseHexColor(raw['cursor']);
+    final Color waiting = tryParseHexColor(c['waiting'] ?? raw['waiting']) ?? basePal.waiting;
+    final Color done = tryParseHexColor(c['done'] ?? raw['done']) ?? basePal.done;
+    final Color working = tryParseHexColor(c['working'] ?? raw['working']) ?? basePal.working;
+    final Color err = tryParseHexColor(c['err'] ?? raw['err']) ?? basePal.err;
+    final Color glow = tryParseHexColor(c['glow'] ?? raw['glow']) ?? panel;
+    final Color code = tryParseHexColor(c['code'] ?? raw['code']) ?? working;
+    final Color? fg = tryParseHexColor(c['fg']);
+    final Color? cursor = tryParseHexColor(c['cursor']);
     List<Color>? ansi;
-    if (raw['pal'] is List && (raw['pal'] as List<Object?>).length >= 16) {
+    if (c['pal'] is List && (c['pal'] as List<Object?>).length >= 16) {
       final List<Color> parsed = <Color>[];
-      for (final Object? item in (raw['pal'] as List<Object?>).take(16)) {
-        final Color? c = tryParseHexColor(item);
-        if (c != null) parsed.add(c);
+      for (final Object? item in (c['pal'] as List<Object?>).take(16)) {
+        final Color? col = tryParseHexColor(item);
+        if (col != null) parsed.add(col);
       }
       if (parsed.length == 16) ansi = parsed;
-    } else if (raw.containsKey('pal0')) {
+    } else if (c.containsKey('pal0')) {
       final List<Color> parsed = <Color>[];
       for (int i = 0; i < 16; i++) {
-        final Color? c = tryParseHexColor(raw['pal$i']);
-        if (c != null) parsed.add(c);
+        final Color? col = tryParseHexColor(c['pal$i']);
+        if (col != null) parsed.add(col);
       }
       if (parsed.length == 16) ansi = parsed;
     }
@@ -609,7 +615,7 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
       brightness: isLight ? Brightness.light : Brightness.dark,
       treatment: PaletteTreatment.parse(raw['treatment']),
       bg: bg,
-      bar: tryParseHexColor(raw['bar']) ?? Color.lerp(bg, panel, 0.45)!,
+      bar: tryParseHexColor(c['bar']) ?? Color.lerp(bg, panel, 0.45)!,
       panel: panel,
       panel2: panel2,
       line: line,
@@ -633,13 +639,40 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
     );
   }
 
-  /// Serializes this palette in the server's `userThemes` JSON shape.
-  Map<String, Object?> toUserJson() => <String, Object?>{
-        'id': id,
-        'label': label,
-        'desc': desc,
-        'scheme': isLight ? 'light' : 'dark',
-        'treatment': treatment.id,
+  /// Serializes this palette in the canonical `crates/comandos-web-view/src/user_themes.rs`
+  /// `user_theme` schema accepted by `POST /prefs-set`.
+  Map<String, Object?> toUserJson({
+    DesktopButtonStyle buttonStyle = DesktopButtonStyle.sutil,
+    String base = 'noche',
+  }) {
+    final TerminalTheme tt = toTerminalTheme();
+    final List<Color> pal16 = (ansiPalette != null && ansiPalette!.length == 16)
+        ? ansiPalette!
+        : <Color>[
+            tt.black,
+            tt.red,
+            tt.green,
+            tt.yellow,
+            tt.blue,
+            tt.magenta,
+            tt.cyan,
+            tt.white,
+            tt.brightBlack,
+            tt.brightRed,
+            tt.brightGreen,
+            tt.brightYellow,
+            tt.brightBlue,
+            tt.brightMagenta,
+            tt.brightCyan,
+            tt.brightWhite,
+          ];
+    return <String, Object?>{
+      'id': id,
+      'label': label,
+      'base': base,
+      'treatment': treatment.id,
+      'button_style': buttonStyle.id,
+      'colors': <String, Object?>{
         'bg': colorToHex(bg),
         'bar': colorToHex(bar),
         'panel': colorToHex(panel),
@@ -650,18 +683,12 @@ class DesktopPalette extends ThemeExtension<DesktopPalette> {
         'dim': colorToHex(dim),
         'faint': colorToHex(faint),
         'brand': colorToHex(brand),
-        'onBrand': colorToHex(onBrand),
-        'waiting': colorToHex(waiting),
-        'done': colorToHex(done),
-        'working': colorToHex(working),
-        'err': colorToHex(err),
-        'glow': colorToHex(glow),
-        'code': colorToHex(code),
-        if (termFg != null) 'fg': colorToHex(termFg!),
-        if (termCursor != null) 'cursor': colorToHex(termCursor!),
-        if (ansiPalette != null && ansiPalette!.length == 16)
-          'pal': <String>[for (final Color c in ansiPalette!) colorToHex(c)],
-      };
+        'fg': colorToHex(termFg ?? text),
+        'cursor': colorToHex(termCursor ?? brand),
+        'pal': <String>[for (final Color c in pal16) colorToHex(c)],
+      },
+    };
+  }
 
   static DesktopPalette of(BuildContext context) =>
       Theme.of(context).extension<DesktopPalette>() ?? DesktopPaletteController.instance.value;
@@ -932,8 +959,20 @@ class DesktopPaletteController extends ValueNotifier<DesktopPalette> {
 
   /// Syncs theme & UI prefs fetched from `GET /prefs` on the backend.
   void applyServerPrefs(Map<String, Object?> prefs) {
-    final Object? rawUserThemes = prefs['userThemes'] ?? prefs['user_themes'];
-    if (rawUserThemes is Map) {
+    final Object? rawUserThemes = prefs['user_themes'] ?? prefs['userThemes'];
+    if (rawUserThemes is List) {
+      _customThemes.clear();
+      for (final Object? item in rawUserThemes) {
+        if (item is Map) {
+          final Map<String, Object?> m = item.cast<String, Object?>();
+          final Object? id = m['id'];
+          if (id is String && id.isNotEmpty) {
+            final DesktopPalette? parsed = DesktopPalette.fromUserJson(id, m);
+            if (parsed != null) _customThemes[parsed.id] = parsed;
+          }
+        }
+      }
+    } else if (rawUserThemes is Map) {
       _customThemes.clear();
       for (final MapEntry<Object?, Object?> e in rawUserThemes.entries) {
         if (e.key is String && e.value is Map) {

@@ -54,7 +54,7 @@ class _ExtRow {
   final String origin;
   final bool defaultEnabled;
   final int tokens;
-  final int calls;
+  final int? calls; // null = sin dato, 0 = explícitamente cero usos
 }
 
 class ExtensionsShelfDialog extends StatefulWidget {
@@ -163,11 +163,16 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
         final String id = readString(r, 'id', readString(r, 'name'));
         if (id.isEmpty) continue;
         final String name = readString(r, 'name', id);
-        final String origin = readString(r, 'origin', readString(r, 'scope', readString(r, 'source', 'global')));
+        final Map<String, Object?>? originMap = asMap(r['origin']);
+        final String origin = originMap != null
+            ? readString(originMap, 'label', readString(originMap, 'id', 'global'))
+            : readString(r, 'origin', readString(r, 'scope', readString(r, 'source', 'global')));
         final bool defOn = r['enabled'] != false;
         final bool sel = dMap.containsKey(id) ? dMap[id] == true : defOn;
         final int tokens = readInt(asMap(r['size']) ?? const <String, Object?>{}, 'tokens', readInt(r, 'tokens'));
-        final int calls = readInt(cMap, name, readInt(cMap, id));
+        final bool hasKey = cMap.containsKey(id) || cMap.containsKey(name);
+        final Object? rawCalls = cMap.containsKey(id) ? cMap[id] : cMap[name];
+        final int? calls = hasKey ? (rawCalls is num ? rawCalls.toInt() : null) : 0;
         parsed.add(_ExtRow(
           id: id,
           name: name,
@@ -241,9 +246,15 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
     if (api == null || _busy) return;
     setState(() => _busy = true);
     try {
-      await api.savePaneExtensions(_baseTargetPayload());
+      final Map<String, Object?> saved = await api.savePaneExtensions(_baseTargetPayload());
+      final Object? freshRev = saved['revision'] ?? _data['revision'];
+      final Object? freshConv = saved['conversationId'] ?? _data['conversationId'];
+      final String reqId = 'req-${DateTime.now().microsecondsSinceEpoch}';
       await api.applyPaneExtensions(<String, Object?>{
         ..._baseTargetPayload(),
+        'expectedRevision': ?freshRev,
+        'expectedConversationId': ?freshConv,
+        'requestId': reqId,
         'interrupt': interrupt,
       });
       if (mounted) setState(() => _status = 'Extensiones aplicadas al pane.');
@@ -687,8 +698,12 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                                       style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: pal.text),
                                     ),
                                     Text(
-                                      '${r.kind == 'mcps' ? 'MCP' : 'Skill'} · ${r.calls} usos${r.tokens > 0 ? ' · ~${r.tokens} tok' : ''}',
-                                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: r.calls == 0 ? pal.faint : pal.done),
+                                      '${r.kind == 'mcps' ? 'MCP' : 'Skill'} · ${r.calls == null ? 'sin dato' : (r.calls == 0 ? '0 usos' : '${r.calls} usos')}${r.tokens > 0 ? ' · ~${r.tokens} tok' : ''}',
+                                      style: TextStyle(
+                                        fontFamily: Orbita.mono,
+                                        fontSize: 10,
+                                        color: (r.calls ?? 0) == 0 ? pal.faint : pal.done,
+                                      ),
                                     ),
                                   ],
                                 ),

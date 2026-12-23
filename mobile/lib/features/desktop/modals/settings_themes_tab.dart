@@ -58,8 +58,8 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     ('line2', 'Línea 2'),
     ('text', 'Texto'),
     ('dim', 'Secundario'),
+    ('faint', 'Tenue'),
     ('brand', 'Marca'),
-    ('err', 'Error'),
   ];
 
   static const List<String> _ansiNames = <String>[
@@ -153,6 +153,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
       'line2' => p.line2,
       'text' => p.text,
       'dim' => p.dim,
+      'faint' => p.faint,
       'brand' => p.brand,
       'err' => p.err,
       'fg' => p.termFg ?? p.text,
@@ -171,6 +172,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
       'line2' => p.copyWith(line2: c),
       'text' => p.copyWith(text: c),
       'dim' => p.copyWith(dim: c),
+      'faint' => p.copyWith(faint: c),
       'brand' => p.copyWith(
           brand: c,
           onBrand: wcagRelativeLuminance(c) > 0.4 ? const Color(0xFF080B11) : Colors.white,
@@ -251,14 +253,10 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
       _status = null;
     });
     ctrl.upsertCustomTheme(next, activate: true);
-    final Map<String, Object?> allCustom = <String, Object?>{
-      for (final MapEntry<String, DesktopPalette> e in ctrl.customThemes.entries) e.key: e.value.toUserJson(),
-    };
     await _persistPrefs(<String, Object?>{
+      'user_theme': next.toUserJson(buttonStyle: ctrl.buttonStyle.value),
       'theme': next.id,
-      'treatment': next.treatment.id,
-      'buttonStyle': ctrl.buttonStyle.value.id,
-      'userThemes': allCustom,
+      'button_style': ctrl.buttonStyle.value.id,
     });
     if (mounted) {
       setState(() {
@@ -278,12 +276,9 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     final String id = _draft.id;
     final DesktopPaletteController ctrl = DesktopPaletteController.instance;
     ctrl.removeCustomTheme(id);
-    final Map<String, Object?> allCustom = <String, Object?>{
-      for (final MapEntry<String, DesktopPalette> e in ctrl.customThemes.entries) e.key: e.value.toUserJson(),
-    };
     await _persistPrefs(<String, Object?>{
+      'user_theme_delete': id,
       'theme': ctrl.value.id,
-      'userThemes': allCustom,
     });
     if (mounted) {
       setState(() {
@@ -652,7 +647,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                                       onSelected: (bool sel) {
                                         if (!sel) return;
                                         ctrl.setButtonStyle(s);
-                                        unawaited(_persistPrefs(<String, Object?>{'buttonStyle': s.id}));
+                                        unawaited(_persistPrefs(<String, Object?>{'button_style': s.id}));
                                       },
                                     ),
                                 ],
@@ -1009,7 +1004,10 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                   children: <Widget>[
                     for (final Map<String, Object?> c in _candidates)
                       ChoiceChip(
-                        label: Text(readString(c, 'rel', readString(c, 'path')), style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
+                        label: Text(
+                          readString(c, 'file', readString(c, 'rel', readString(c, 'path'))),
+                          style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5),
+                        ),
                         selected: _selectedCandidatePath == readString(c, 'path'),
                         onSelected: (bool sel) {
                           if (sel) setState(() => _selectedCandidatePath = readString(c, 'path'));

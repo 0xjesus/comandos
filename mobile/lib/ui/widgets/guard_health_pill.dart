@@ -1,7 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../core/models/session_feed.dart';
 import '../theme.dart';
+
+const String _kGuardShieldSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+    '</svg>';
 
 /// Shared vector visual mapping for [GuardHealth] across session cards and the
 /// unified 2B chat header chip. Strictly emoji-free.
@@ -67,10 +74,16 @@ class GuardVisual {
 /// Strictly emoji-free: uses Material vector icons + Orbita colors (green `#3FB950`,
 /// amber `Orbita.waiting`, red `Orbita.err`).
 class GuardHealthPill extends StatelessWidget {
-  const GuardHealthPill({super.key, required this.health, this.compact = false});
+  const GuardHealthPill({
+    super.key,
+    required this.health,
+    this.compact = false,
+    this.shieldSvg = false,
+  });
 
   final GuardHealth health;
   final bool compact;
+  final bool shieldSvg;
 
   static const Color okGreen = GuardVisual.okGreen;
 
@@ -90,7 +103,16 @@ class GuardHealthPill extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(v.icon, size: compact ? 11 : 12, color: v.color),
+            if (shieldSvg)
+              SvgPicture.string(
+                _kGuardShieldSvg,
+                width: compact ? 11 : 12,
+                height: compact ? 11 : 12,
+                colorFilter: ColorFilter.mode(v.color, BlendMode.srcIn),
+                excludeFromSemantics: true,
+              )
+            else
+              Icon(v.icon, size: compact ? 11 : 12, color: v.color),
             const SizedBox(width: 3),
             Text(
               v.label,

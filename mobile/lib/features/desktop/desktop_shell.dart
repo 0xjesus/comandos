@@ -391,6 +391,18 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     }
   }
 
+  Future<void> _closeSplitPane(String session, String pane) async {
+    final DesktopApi? api = _api;
+    if (api == null || session.isEmpty || pane.isEmpty) return;
+    try {
+      await api.closeSplitPane(session: session, pane: pane);
+      _feed.poke();
+      _tabs.poke();
+    } catch (e) {
+      _toast('No se pudo cerrar el split: $e');
+    }
+  }
+
   Future<void> _renameActiveTab() async {
     final DesktopApi? api = _api;
     final String? s = _shell.active;
@@ -790,7 +802,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                                         ),
                                       ),
                                     ),
-                                    GuardHealthPill(health: s.guardHealth, compact: true),
+                                    GuardHealthPill(health: s.guardHealth, compact: true, shieldSvg: true),
                                   ],
                                 ),
                                 const SizedBox(height: 6),
@@ -996,6 +1008,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                       canCloseSplit: panes.length > 1,
                       onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
                       onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
+                      onCloseSplit: () => unawaited(_closeSplitPane(session, panes[i].pane)),
                       onRenameTab: () => unawaited(_renameActiveTab()),
                       onStartAiHere: _startAiHere,
                       onOpenExtensions: _openExtensions,
@@ -1032,6 +1045,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         canCloseSplit: (e?.panes ?? 1) > 1,
         onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
         onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
+        onCloseSplit: activePane != null && (e?.panes ?? 1) > 1
+            ? () => unawaited(_closeSplitPane(session, activePane))
+            : null,
         onRenameTab: () => unawaited(_renameActiveTab()),
         onStartAiHere: _startAiHere,
         onOpenExtensions: _openExtensions,

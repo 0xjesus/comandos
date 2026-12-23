@@ -807,6 +807,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       DockKey.ctrlc => TermKey.ctrlc,
       DockKey.backspace => TermKey.backspace,
       DockKey.tab => TermKey.tab,
+      DockKey.space => TermKey.space,
+      DockKey.enter => TermKey.enter,
       DockKey.left => TermKey.left,
       DockKey.up => TermKey.up,
       DockKey.down => TermKey.down,

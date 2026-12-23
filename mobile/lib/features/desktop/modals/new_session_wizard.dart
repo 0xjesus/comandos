@@ -204,10 +204,13 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
     try {
       final Object? raw = await api.fsFind(t);
       final Map<String, Object?> rawMap = asMap(raw) ?? const <String, Object?>{};
+      final List<Map<String, Object?>> fromResults = readMapList(rawMap, 'results');
       final List<Map<String, Object?>> fromDirs = readMapList(rawMap, 'dirs');
       final List<Map<String, Object?>> found = raw is List
           ? <Map<String, Object?>>[for (final Object? x in raw) if (asMap(x) != null) asMap(x)!]
-          : (fromDirs.isNotEmpty ? fromDirs : readMapList(rawMap, 'items'));
+          : (fromResults.isNotEmpty
+              ? fromResults
+              : (fromDirs.isNotEmpty ? fromDirs : readMapList(rawMap, 'items')));
       if (mounted) setState(() => _findResults = found);
     } catch (_) {}
   }
@@ -266,9 +269,25 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
     if (api == null) return;
     try {
       final Object? raw = await api.getOpencodeModels();
-      final List<Object?> items = raw is List
-          ? raw
-          : (asMap(raw)?['models'] is List ? asMap(raw)!['models']! as List<Object?> : const <Object?>[]);
+      final List<Object?> items = <Object?>[];
+      if (raw is List) {
+        items.addAll(raw);
+      } else {
+        final Map<String, Object?>? m = asMap(raw);
+        if (m != null) {
+          if (m['providers'] is List) {
+            for (final Object? p in m['providers']! as List<Object?>) {
+              final Map<String, Object?>? pm = asMap(p);
+              if (pm != null && pm['models'] is List) {
+                items.addAll(pm['models']! as List<Object?>);
+              }
+            }
+          }
+          if (items.isEmpty && m['models'] is List) {
+            items.addAll(m['models']! as List<Object?>);
+          }
+        }
+      }
       final List<MotorModel> parsed = <MotorModel>[
         for (final Object? x in items)
           if (x is String && x.isNotEmpty)
@@ -507,8 +526,10 @@ class _DesktopNewSessionWizardState extends State<DesktopNewSessionWizard> {
                             children: <Widget>[
                               for (final Map<String, Object?> d in _findResults.take(8))
                                 ActionChip(
-                                  label: Text(readString(d, 'name', readString(d, 'rel', readString(d, 'path'))),
-                                      style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
+                                  label: Text(
+                                    readString(d, 'short', readString(d, 'name', readString(d, 'rel', readString(d, 'path')))),
+                                    style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11),
+                                  ),
                                   onPressed: () => unawaited(_browseDir(readString(d, 'path', readString(d, 'rel')))),
                                 ),
                             ],

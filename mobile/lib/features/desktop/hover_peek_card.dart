@@ -305,7 +305,7 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
                             ),
                           ),
                           const SizedBox(width: 6),
-                          GuardHealthPill(health: e.guardHealth, compact: true),
+                          GuardHealthPill(health: e.guardHealth, compact: true, shieldSvg: true),
                         ],
                       ),
                       const SizedBox(height: 2),

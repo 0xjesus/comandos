@@ -199,17 +199,41 @@ class DesktopApi {
   }
 
   Future<Map<String, Object?>> setConf(Map<String, Object?> patch) async {
-    final ApiResponse r = await _api.requestOk('POST', '/conf-set', body: patch);
-    return r.map;
+    if (patch.containsKey('key') && patch.containsKey('value')) {
+      final ApiResponse r = await _api.requestOk('POST', '/conf-set', body: patch);
+      return r.map;
+    }
+    Map<String, Object?> last = const <String, Object?>{};
+    for (final MapEntry<String, Object?> e in patch.entries) {
+      final ApiResponse r = await _api.requestOk(
+        'POST',
+        '/conf-set',
+        body: <String, Object?>{'key': e.key, 'value': '${e.value ?? ''}'},
+      );
+      last = r.map;
+    }
+    return last;
   }
 
-  Future<bool> getTmuxMouse() async {
-    final ApiResponse r = await _api.requestOk('GET', '/tmux-mouse');
-    return r.map['on'] == true || r.map['enabled'] == true || r.map['mouse'] == true;
+  Future<bool> getTmuxMouse({String? session}) async {
+    final ApiResponse r = await _api.requestOk(
+      'GET',
+      '/tmux-mouse',
+      query: session != null && session.isNotEmpty ? <String, String>{'session': session} : null,
+    );
+    final Object? m = r.map['mouse'];
+    return m == 'on' || m == true || r.map['on'] == true || r.map['enabled'] == true;
   }
 
-  Future<Map<String, Object?>> setTmuxMouse(bool on) async {
-    final ApiResponse r = await _api.requestOk('POST', '/tmux-mouse', body: <String, Object?>{'on': on});
+  Future<Map<String, Object?>> setTmuxMouse(bool enabled, {String? session}) async {
+    final ApiResponse r = await _api.requestOk(
+      'POST',
+      '/tmux-mouse',
+      body: <String, Object?>{
+        if (session != null && session.isNotEmpty) 'session': session,
+        'enabled': enabled,
+      },
+    );
     return r.map;
   }
 
@@ -285,8 +309,12 @@ class DesktopApi {
     final Map<String, Object?> m = r.map;
     final int fetchedAt = readInt(
       m,
-      'updatedAt',
-      readInt(m, 'updated_at', readInt(m, 'ts', DateTime.now().millisecondsSinceEpoch ~/ 1000)),
+      'limitsAt',
+      readInt(
+        m,
+        'updatedAt',
+        readInt(m, 'updated_at', readInt(m, 'ts', DateTime.now().millisecondsSinceEpoch ~/ 1000)),
+      ),
     );
     return AnalyticsWeekData(
       accounts: parseUsageAccounts(r.json) ?? const <UsageAccount>[],
@@ -388,7 +416,7 @@ class DesktopApi {
     final ApiResponse r = await _api.requestOk(
       'POST',
       '/account/add',
-      body: <String, Object?>{'harness': harness, 'alias': alias, ...extra},
+      body: <String, Object?>{'provider': harness, 'harness': harness, 'alias': alias, ...extra},
       timeout: ApiTimeouts.send,
     );
     return r.map;
@@ -403,11 +431,12 @@ class DesktopApi {
       'POST',
       '/account/rename',
       body: <String, Object?>{
+        'provider': harness,
         'harness': harness,
-        'oldAlias': oldAlias,
-        'newAlias': newAlias,
         'alias': oldAlias,
         'to': newAlias,
+        'oldAlias': oldAlias,
+        'newAlias': newAlias,
       },
       timeout: ApiTimeouts.send,
     );
@@ -421,7 +450,7 @@ class DesktopApi {
     final ApiResponse r = await _api.requestOk(
       'POST',
       '/account/remove',
-      body: <String, Object?>{'harness': harness, 'alias': alias},
+      body: <String, Object?>{'provider': harness, 'harness': harness, 'alias': alias},
       timeout: ApiTimeouts.send,
     );
     return r.map;
@@ -581,21 +610,24 @@ class DesktopApi {
       ))
           .map;
 
-  Future<ModelStatusInfo> getModelStatus({required String session, String? pane}) async {
+  Future<ModelStatusInfo> getModelStatus({
+    required String session,
+    String? pane,
+    String? operationKey,
+  }) async {
+    final String opKey = operationKey ?? (pane != null && pane.isNotEmpty ? '$session|$pane' : session);
     final ApiResponse r = await _api.request(
       'GET',
       '/model/status',
-      query: <String, String>{
-        'session': session,
-        if (pane != null && pane.isNotEmpty) 'pane': pane,
-      },
+      query: <String, String>{'operationKey': opKey},
     );
     final Map<String, Object?> m = r.map;
+    final Map<String, Object?> op = asMap(m['operation']) ?? m;
     return ModelStatusInfo(
-      busy: m['busy'] == true || m['switching'] == true || m['pending'] == true,
-      model: readString(m, 'model'),
-      effort: readString(m, 'effort'),
-      error: readString(m, 'error'),
+      busy: op['busy'] == true || op['switching'] == true || op['pending'] == true || op['active'] == true,
+      model: readString(op, 'model'),
+      effort: readString(op, 'effort'),
+      error: readString(op, 'error'),
       raw: m,
     );
   }
@@ -807,25 +839,66 @@ class DesktopApi {
     );
   }
 
+  Future<String?> _resolvePaneIdentity(String session, String? pane) async {
+    if (pane == null || pane.isEmpty) return null;
+    try {
+      final ApiResponse list = await _api.request(
+        'POST',
+        '/terminal-panes',
+        body: <String, Object?>{'session': session, 'action': 'list'},
+      );
+      if (!list.ok || list.map['panes'] is! List) return null;
+      for (final Object? item in list.map['panes']! as List<Object?>) {
+        if (item is Map && item['id'] == pane && item['identity'] is String) {
+          return item['identity']! as String;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<Map<String, Object?>> splitPane({
     required String session,
     String? pane,
     required bool horizontal,
-  }) async =>
-      (await _api.requestOk(
-        'POST',
-        '/pane-split',
-        body: <String, Object?>{
-          'session': session,
-          if (pane != null && pane.isNotEmpty) 'pane': pane,
-          'dir': horizontal ? 'h' : 'v',
-        },
-        timeout: ApiTimeouts.send,
-      ))
-          .map;
+  }) async {
+    final String? identity = await _resolvePaneIdentity(session, pane);
+    return (await _api.requestOk(
+      'POST',
+      '/terminal-panes',
+      body: <String, Object?>{
+        'session': session,
+        'action': 'split',
+        'direction': horizontal ? 'right' : 'down',
+        if (pane != null && pane.isNotEmpty) 'pane': pane,
+        if (identity != null && identity.isNotEmpty) 'identity': identity,
+      },
+      timeout: ApiTimeouts.send,
+    ))
+        .map;
+  }
+
+  Future<Map<String, Object?>> closeSplitPane({
+    required String session,
+    required String pane,
+  }) async {
+    final String? identity = await _resolvePaneIdentity(session, pane);
+    return (await _api.requestOk(
+      'POST',
+      '/terminal-panes',
+      body: <String, Object?>{
+        'session': session,
+        'action': 'close',
+        'pane': pane,
+        if (identity != null && identity.isNotEmpty) 'identity': identity,
+      },
+      timeout: ApiTimeouts.send,
+    ))
+        .map;
+  }
 
   Future<Map<String, Object?>> renameTab({required String session, required String label}) async =>
-      (await _api.requestOk('POST', '/tab-rename', body: <String, Object?>{'session': session, 'label': label})).map;
+      (await _api.requestOk('POST', '/tab-register', body: <String, Object?>{'session': session, 'label': label})).map;
 
   Future<String> stt({
     required Uint8List audio,
