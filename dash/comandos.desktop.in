@@ -1,10 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=ComandOS
-Comment=Comando central de tus sesiones Claude Code, terminales y servidores
+GenericName=Centro de Agentes IA
+Comment=Comando central de tus sesiones Claude Code, AGY, Codex, terminales y servidores
 Exec=env GDK_BACKEND=x11 __HOME__/.local/bin/cc-app
-Icon=centro-claude
+Icon=comandos
 Terminal=false
-Categories=Development;Utility;
-StartupWMClass=comandos
+Categories=Development;Utility;TerminalEmulator;
+Keywords=comandos;claude;agy;codex;ai;terminal;tmux;agents;
+StartupWMClass=app.comandos.desktop
 StartupNotify=true

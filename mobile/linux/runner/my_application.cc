@@ -53,6 +53,19 @@ static void my_application_activate(GApplication* application) {
   }
 
   gtk_window_set_default_size(window, 1440, 900);
+  gtk_window_set_default_icon_name("comandos");
+  gtk_window_set_icon_name(window, "comandos");
+  {
+    const gchar* home = g_get_home_dir();
+    if (home != nullptr) {
+      g_autofree gchar* icon_path = g_build_filename(
+          home, ".local", "share", "icons", "hicolor", "256x256", "apps",
+          "comandos.png", nullptr);
+      if (g_file_test(icon_path, G_FILE_TEST_EXISTS)) {
+        gtk_window_set_icon_from_file(window, icon_path, nullptr);
+      }
+    }
+  }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
