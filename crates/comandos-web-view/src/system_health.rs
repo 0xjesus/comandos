@@ -539,11 +539,32 @@ pub fn render(data: &Value, running: bool, en: bool) -> String {
                         div class="sh-sec-t" { (if en { "Pending skill candidates" } else { "Propuestas de nuevas skills" }) }
                         ul class="sh-events" {
                             @for c in sa_pending.iter().take(6) {
+                                @let cid = str_at(c, &["id"]);
                                 li {
-                                    span class="mono" { (str_at(c, &["id"])) }
+                                    span class="mono" { (cid) }
                                     " · " (str_at(c, &["summary"]))
+                                    " "
+                                    button type="button" class="test sh-btn" data-skill-forge=(cid) { (if en { "Forge" } else { "Forjar" }) }
+                                    " "
+                                    button type="button" class="sh-btn" data-skill-dismiss=(cid) { (if en { "Dismiss" } else { "Descartar" }) }
                                 }
                             }
+                        }
+                    }
+                    @let radar = sa.get("radar").unwrap_or(&Value::Null);
+                    @if !radar.is_null() {
+                        @let rstatus = str_at(radar, &["status"]);
+                        div class="sh-sec-t" {
+                            (if en { "Upstream Best-Practices Radar: " } else { "Radar de Best Practices: " })
+                            span class="mono" { (rstatus) }
+                            @let rchecked = short_ts(str_at(radar, &["checkedAt"]));
+                            @if !rchecked.is_empty() {
+                                " · " (rchecked)
+                            }
+                        }
+                        @let rprop = str_at(radar, &["proposal"]);
+                        @if !rprop.is_empty() {
+                            div class="sh-dim" { (rprop) }
                         }
                     }
                     @if !sa_collisions.is_empty() {

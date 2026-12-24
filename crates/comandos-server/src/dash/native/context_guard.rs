@@ -62,6 +62,8 @@ pub enum ContextGuardRoute {
     HubApprovalDecide,
     SystemHealth,
     RunDoctor,
+    SkillCandidateDismiss,
+    SkillCandidateForge,
     AiControl,
 }
 
@@ -130,6 +132,16 @@ pub const ROUTES: &[Entry] = &[
         verb: Verb::Post,
         key: Key::Path("/api/system-health/run-doctor"),
         route: NativeRoute::ContextGuard(ContextGuardRoute::RunDoctor),
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/system-health/skill-candidate/dismiss"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::SkillCandidateDismiss),
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/api/system-health/skill-candidate/forge"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::SkillCandidateForge),
     },
 ];
 
@@ -1761,6 +1773,12 @@ pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Re
         ContextGuardRoute::HubApprovalDecide => hub_approval_decide(native, request).await,
         ContextGuardRoute::SystemHealth => super::system_health::get_health().await,
         ContextGuardRoute::RunDoctor => super::system_health::run_doctor().await,
+        ContextGuardRoute::SkillCandidateDismiss => {
+            super::system_health::dismiss_skill_candidate(request).await
+        }
+        ContextGuardRoute::SkillCandidateForge => {
+            super::system_health::forge_skill_candidate(request).await
+        }
         ContextGuardRoute::AiControl => ai_control(native, request).await,
     }
 }

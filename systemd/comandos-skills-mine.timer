@@ -1,0 +1,11 @@
+[Unit]
+Description=ComandOS — run nightly skill candidate miner at 03:30
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=15min
+Unit=comandos-skills-mine.service
+
+[Install]
+WantedBy=timers.target

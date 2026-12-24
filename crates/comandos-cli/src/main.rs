@@ -64,6 +64,20 @@ fn main() {
                 2
             })
         }
+        Command::SkillsMine(args) => {
+            let home = comandos_extensions::home_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            comandos_extensions::skills_audit::cli_skills_mine(&home, &args).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                2
+            })
+        }
+        Command::SkillsRadar(args) => {
+            let home = comandos_extensions::home_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            comandos_extensions::skills_audit::cli_skills_radar(&home, &args).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                2
+            })
+        }
         Command::Version => {
             println!("comandos {}", env!("CARGO_PKG_VERSION"));
             0

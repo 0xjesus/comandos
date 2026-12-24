@@ -58,7 +58,24 @@ if [ "$ev" = "UserPromptSubmit" ]; then
   exit 0
 fi
 
+record_skill_session() {
+  local event_name="$1"
+  local tp="$2"
+  [ -n "$tp" ] && [ -r "$tp" ] || return 0
+  local sdir="${HOME}/.local/state/comandos/skill-candidates"
+  mkdir -p "$sdir" 2>/dev/null && chmod 700 "$sdir" 2>/dev/null || true
+  local cwd_val="${PWD:-}"
+  (umask 077 && jq -nc --arg ts "$(date -Iseconds)" --arg ev "$event_name" --arg cwd "$cwd_val" --arg tp "$tp" \
+    '{ts:$ts,event:$ev,cwd:$cwd,transcript:$tp}' >> "${sdir}/sessions.jsonl" 2>/dev/null) || true
+}
+
+if [ "$ev" = "SessionEnd" ] && [ -n "$transcript" ] && [ -r "$transcript" ]; then
+  record_skill_session "SessionEnd" "$transcript"
+  exit 0
+fi
+
 if [ "$ev" = "PreCompact" ] && [ -n "$transcript" ] && [ -r "$transcript" ]; then
+  record_skill_session "PreCompact" "$transcript"
   hdir="${CC_HANDOFF_DIR:-${HOME}/.claude/hooks/session-handoffs}"
   mkdir -p "$hdir" 2>/dev/null && chmod 700 "$hdir" 2>/dev/null || true
   hid="precompact-$(date +%s)-$$"

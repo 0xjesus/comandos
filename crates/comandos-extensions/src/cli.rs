@@ -120,6 +120,16 @@ pub fn run(args: Vec<String>) -> Result<i32> {
                 let home = home.map(Ok).unwrap_or_else(home_dir)?;
                 return crate::skills_audit::cli_skill_candidate(&home, &rest);
             }
+            Some("skills-mine") => {
+                let rest: Vec<String> = args.collect();
+                let home = home.map(Ok).unwrap_or_else(home_dir)?;
+                return crate::skills_audit::cli_skills_mine(&home, &rest);
+            }
+            Some("skills-radar") => {
+                let rest: Vec<String> = args.collect();
+                let home = home.map(Ok).unwrap_or_else(home_dir)?;
+                return crate::skills_audit::cli_skills_radar(&home, &rest);
+            }
             _ => {
                 return Err(
                     "Usage: comandos-extensions [--home PATH] [--catalog PATH] {import|sync|status|count|check [NAME...]|serve NAME|hub|broker|approve SERVER [TTL_SECS] [USES]|doctor [PROVIDER|--all]|skills-audit [--json] [--write]|skill-candidate {add|list|dismiss}}".into(),

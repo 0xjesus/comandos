@@ -475,6 +475,26 @@ class DesktopApi {
     return r.map;
   }
 
+  Future<Map<String, Object?>> dismissSkillCandidate(String id) async {
+    final ApiResponse r = await _api.requestOk(
+      'POST',
+      '/api/system-health/skill-candidate/dismiss',
+      body: <String, Object?>{'id': id},
+      timeout: ApiTimeouts.send,
+    );
+    return r.map;
+  }
+
+  Future<Map<String, Object?>> forgeSkillCandidate(String id) async {
+    final ApiResponse r = await _api.requestOk(
+      'POST',
+      '/api/system-health/skill-candidate/forge',
+      body: <String, Object?>{'id': id},
+      timeout: const Duration(seconds: 25),
+    );
+    return r.map;
+  }
+
   Future<String?> decideHubApproval({required String id, required bool approve}) =>
       _api.decideHubApproval(id: id, approve: approve);
 

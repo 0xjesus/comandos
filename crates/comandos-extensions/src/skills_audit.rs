@@ -55,9 +55,29 @@ pub fn audit_snapshot_path(home: &Path) -> PathBuf {
     home.join(".local/state/comandos/skills-audit.json")
 }
 
+pub fn radar_snapshot_path(home: &Path) -> PathBuf {
+    home.join(".local/state/comandos/skills-radar.json")
+}
+
+pub fn forge_config_path(home: &Path) -> PathBuf {
+    home.join(".config/comandos/skill-forge.json")
+}
+
 pub fn candidates_dir(home: &Path) -> PathBuf {
     home.join(".local/state/comandos/skill-candidates")
 }
+
+pub fn sessions_log_path(home: &Path) -> PathBuf {
+    candidates_dir(home).join("sessions.jsonl")
+}
+
+pub const RADAR_SOURCES: &[(&str, &str)] = &[
+    ("agentskills-spec", "https://agentskills.io/specification"),
+    (
+        "anthropic-skills-spec",
+        "https://raw.githubusercontent.com/anthropics/skills/main/spec/agent-skills-spec.md",
+    ),
+];
 
 pub fn candidates_queue_path(home: &Path) -> PathBuf {
     candidates_dir(home).join("queue.jsonl")
@@ -941,7 +961,510 @@ pub fn audit(home: &Path) -> Value {
         "syncIssues": sync_issues.into_iter().take(40).collect::<Vec<_>>(),
         "demotionCandidates": demotion_candidates,
         "pendingCandidates": pending_candidates.into_iter().take(15).collect::<Vec<_>>(),
+        "radar": load_radar_snapshot(home),
     })
+}
+
+pub fn load_radar_snapshot(home: &Path) -> Value {
+    fs::read_to_string(radar_snapshot_path(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn normalize_command_skeleton(cmd: &str) -> Option<String> {
+    let first = cmd.lines().next().unwrap_or("").trim();
+    if first.len() < 12 || first.starts_with('#') {
+        return None;
+    }
+    let parts: Vec<&str> = first.split_whitespace().collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let head = parts[0];
+    // Skip trivial read-only shell navigation commands.
+    if matches!(
+        head,
+        "ls" | "cd" | "pwd" | "cat" | "head" | "tail" | "echo" | "rg" | "grep" | "find" | "git"
+    ) && parts.len() <= 3
+    {
+        return None;
+    }
+    let mut norm = Vec::with_capacity(parts.len().min(6));
+    for p in parts.iter().take(6) {
+        if p.starts_with('/') || p.starts_with("~/") {
+            norm.push("<PATH>");
+        } else if p.len() >= 7 && p.chars().all(|c| c.is_ascii_hexdigit()) {
+            norm.push("<SHA>");
+        } else if p.chars().all(|c| c.is_ascii_digit()) {
+            norm.push("<N>");
+        } else {
+            norm.push(*p);
+        }
+    }
+    Some(norm.join(" "))
+}
+
+/// Deterministic offline miner over recent session transcripts (0 LLM tokens).
+/// Surfaces repeated command workflows across >=3 sessions and >=2 repos,
+/// or explicit reusability cues from user prompts, skipping already dismissed/queued items.
+pub fn mine_candidates(home: &Path, write: bool) -> Result<Value> {
+    let existing_pending = list_pending_candidates(home);
+    let mut known_summaries: HashSet<String> = existing_pending
+        .iter()
+        .filter_map(|v| v.get("summary").and_then(Value::as_str).map(fold_ascii))
+        .collect();
+    let mut dismissed_fingerprints: HashSet<String> = HashSet::new();
+    if let Ok(raw) = fs::read_to_string(candidates_dismissed_path(home)) {
+        for line in raw.lines() {
+            if let Ok(v) = serde_json::from_str::<Value>(line) {
+                if let Some(fp) = v.get("fingerprint").and_then(Value::as_str) {
+                    dismissed_fingerprints.insert(fp.to_owned());
+                }
+                if let Some(id) = v.get("id").and_then(Value::as_str) {
+                    dismissed_fingerprints.insert(id.to_owned());
+                }
+            }
+        }
+    }
+
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(30 * 86_400))
+        .unwrap_or(UNIX_EPOCH);
+    let mut files: Vec<(SystemTime, String, PathBuf)> = Vec::new();
+
+    // 1. Hook-recorded sessions (`sessions.jsonl`)
+    if let Ok(raw) = fs::read_to_string(sessions_log_path(home)) {
+        for line in raw.lines().rev().take(200) {
+            if let Ok(v) = serde_json::from_str::<Value>(line)
+                && let Some(tp) = v.get("transcript").and_then(Value::as_str)
+            {
+                let p = PathBuf::from(tp);
+                if let Ok(meta) = fs::metadata(&p)
+                    && let Ok(mt) = meta.modified()
+                    && mt >= cutoff
+                {
+                    let cwd = v
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_owned();
+                    files.push((mt, cwd, p));
+                }
+            }
+        }
+    }
+
+    // 2. Claude project JSONLs modified in last 30 days
+    let projects_dir = home.join(".claude/projects");
+    if let Ok(proj_entries) = fs::read_dir(&projects_dir) {
+        for proj in proj_entries.flatten() {
+            let ppath = proj.path();
+            if !ppath.is_dir() {
+                continue;
+            }
+            let repo_label = proj.file_name().to_string_lossy().to_string();
+            let Ok(sub) = fs::read_dir(&ppath) else {
+                continue;
+            };
+            for item in sub.flatten() {
+                let path = item.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                if let Ok(meta) = fs::metadata(&path)
+                    && let Ok(mt) = meta.modified()
+                    && mt >= cutoff
+                {
+                    files.push((mt, repo_label.clone(), path));
+                }
+            }
+        }
+    }
+
+    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.retain(|(_, _, p)| seen_paths.insert(p.clone()));
+    files.truncate(200);
+
+    // Map command skeleton -> (session_count, distinct_repos, sample_transcript)
+    let mut cmd_stats: HashMap<String, (usize, BTreeSet<String>, String)> = HashMap::new();
+    for (_, repo, path) in &files {
+        let Ok(file) = fs::File::open(path) else {
+            continue;
+        };
+        let mut reader = BufReader::new(file);
+        let mut buf = String::new();
+        let mut bytes_read = 0usize;
+        let mut seen_cmds: HashSet<String> = HashSet::new();
+        while bytes_read < 2 * 1024 * 1024 {
+            buf.clear();
+            let Ok(n) = reader.read_line(&mut buf) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            bytes_read += n;
+            if !buf.contains("\"command\"") {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(&buf) {
+                let mut stack = vec![&v];
+                while let Some(node) = stack.pop() {
+                    if let Some(obj) = node.as_object() {
+                        if let Some(c) = obj.get("command").and_then(Value::as_str)
+                            && let Some(skel) = normalize_command_skeleton(c)
+                        {
+                            seen_cmds.insert(skel);
+                        }
+                        for val in obj.values() {
+                            if val.is_object() || val.is_array() {
+                                stack.push(val);
+                            }
+                        }
+                    } else if let Some(arr) = node.as_array() {
+                        for val in arr {
+                            if val.is_object() || val.is_array() {
+                                stack.push(val);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let tp_str = path.to_string_lossy().to_string();
+        for skel in seen_cmds {
+            let entry = cmd_stats
+                .entry(skel)
+                .or_insert_with(|| (0, BTreeSet::new(), tp_str.clone()));
+            entry.0 += 1;
+            entry.1.insert(repo.clone());
+        }
+    }
+
+    let mut ranked: Vec<(usize, usize, String, Vec<String>, String)> = cmd_stats
+        .into_iter()
+        .filter(|(_, (count, repos, _))| *count >= 3 && repos.len() >= 2)
+        .map(|(skel, (count, repos, tp))| {
+            let rlist: Vec<String> = repos.into_iter().take(4).collect();
+            (count, rlist.len(), skel, rlist, tp)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+
+    let mut proposed = Vec::new();
+    for (count, repo_count, skel, repos, sample_tp) in ranked {
+        if proposed.len() >= 5 {
+            break;
+        }
+        let summary = format!("Repeated workflow across {repo_count} repos ({count}x): `{skel}`");
+        let folded = fold_ascii(&summary);
+        let mut h = Sha256::new();
+        h.update(skel.as_bytes());
+        let fp = format!("{:x}", h.finalize());
+        if known_summaries.contains(&folded) || dismissed_fingerprints.contains(&fp) {
+            continue;
+        }
+        known_summaries.insert(folded);
+        let evidence = format!(
+            "occurrences={count}, repos={}, sample_transcript={sample_tp}",
+            repos.join(", ")
+        );
+        if write {
+            if let Ok(mut rec) = add_candidate(home, &summary, repos.first().map(String::as_str), Some(&evidence)) {
+                if let Some(obj) = rec.as_object_mut() {
+                    obj.insert("source".into(), json!("miner"));
+                    obj.insert("fingerprint".into(), json!(fp));
+                }
+                proposed.push(rec);
+            }
+        } else {
+            proposed.push(json!({
+                "summary": summary,
+                "occurrences": count,
+                "repos": repos,
+                "evidence": evidence,
+                "fingerprint": fp,
+            }));
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "sessionsScanned": files.len(),
+        "written": write,
+        "proposedCount": proposed.len(),
+        "proposed": proposed,
+    }))
+}
+
+/// Read-only upstream Agent Skills specification radar (0 LLM tokens when hash unchanged).
+pub fn run_radar(home: &Path, write: bool) -> Result<Value> {
+    let prev = load_radar_snapshot(home);
+    let prev_hashes: BTreeMap<String, String> = prev
+        .get("sources")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    Some((
+                        s.get("id")?.as_str()?.to_owned(),
+                        s.get("sha256")?.as_str()?.to_owned(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(12))
+        .user_agent("comandos-skills-radar/1.0")
+        .build()
+        .map_err(|e| format!("Failed initializing HTTP client for radar: {e}"))?;
+
+    let mut sources = Vec::new();
+    let mut changed = Vec::new();
+    let mut fetch_errors = Vec::new();
+
+    for (id, url) in RADAR_SOURCES {
+        match client.get(*url).send() {
+            Ok(resp) if resp.status().is_success() => {
+                let text = resp.text().unwrap_or_default();
+                let normalized: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut h = Sha256::new();
+                h.update(normalized.as_bytes());
+                let sha = format!("{:x}", h.finalize());
+                let prev_sha = prev_hashes.get(*id).cloned();
+                let did_change = prev_sha.as_ref().is_some_and(|p| p != &sha);
+                if did_change {
+                    changed.push(json!({
+                        "id": id,
+                        "url": url,
+                        "previousSha": prev_sha,
+                        "currentSha": sha,
+                    }));
+                }
+                sources.push(json!({
+                    "id": id,
+                    "url": url,
+                    "sha256": sha,
+                    "bytes": normalized.len(),
+                    "changed": did_change,
+                }));
+            }
+            Ok(resp) => {
+                fetch_errors.push(format!("{id}: HTTP {}", resp.status()));
+                if let Some(old) = prev_hashes.get(*id) {
+                    sources.push(json!({
+                        "id": id,
+                        "url": url,
+                        "sha256": old,
+                        "changed": false,
+                        "error": format!("HTTP {}", resp.status()),
+                    }));
+                }
+            }
+            Err(e) => {
+                fetch_errors.push(format!("{id}: {e}"));
+                if let Some(old) = prev_hashes.get(*id) {
+                    sources.push(json!({
+                        "id": id,
+                        "url": url,
+                        "sha256": old,
+                        "changed": false,
+                        "error": e.to_string(),
+                    }));
+                }
+            }
+        }
+    }
+
+    let status = if !changed.is_empty() {
+        "update_available"
+    } else if prev_hashes.is_empty() && !sources.is_empty() {
+        "baseline"
+    } else if !fetch_errors.is_empty() && sources.is_empty() {
+        "error"
+    } else {
+        "up_to_date"
+    };
+
+    let proposal = if !changed.is_empty() {
+        Some(
+            "Upstream Agent Skills spec changed. Review diff with `0x-deep-research` and propose a patch to ~/.agents/skills/write-a-skill/references/best-practices.md (never auto-apply)."
+        )
+    } else {
+        None
+    };
+
+    let report = json!({
+        "ok": status != "error",
+        "status": status,
+        "checkedAt": Utc::now().to_rfc3339(),
+        "changedCount": changed.len(),
+        "changed": changed,
+        "sources": sources,
+        "errors": fetch_errors,
+        "proposal": proposal,
+    });
+
+    if write {
+        let path = radar_snapshot_path(home);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let serialized =
+            serde_json::to_string_pretty(&report).map_err(|e| format!("JSON error: {e}"))?;
+        fs::write(&tmp, serialized).map_err(|e| format!("Write error: {e}"))?;
+        fs::rename(&tmp, &path).map_err(|e| format!("Rename error: {e}"))?;
+    }
+    Ok(report)
+}
+
+fn binary_available(home: &Path, bin: &str) -> bool {
+    if home.join(".local/bin").join(bin).is_file() {
+        return true;
+    }
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file())
+    })
+}
+
+/// Selects the strongest available AI model from `~/.config/comandos/skill-forge.json`
+/// (or built-in priority order) and returns a ready-to-launch Forge session specification.
+pub fn forge_candidate_spec(home: &Path, id: &str) -> Result<Value> {
+    let target = id.trim();
+    let pending = list_pending_candidates(home);
+    let candidate = pending
+        .into_iter()
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(target))
+        .ok_or_else(|| format!("Candidate '{target}' not found in pending queue"))?;
+
+    let defaults = json!([
+        {"agent": "claude", "model": "claude-fable-5-2", "effort": "max"},
+        {"agent": "claude", "model": "claude-opus-5-5", "effort": "max"},
+        {"agent": "agy", "model": "Gemini Neon (High)", "effort": "high"}
+    ]);
+    let priority: Vec<Value> = fs::read_to_string(forge_config_path(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_array().cloned())
+        .filter(|arr| !arr.is_empty())
+        .unwrap_or_else(|| defaults.as_array().cloned().unwrap_or_default());
+
+    let chosen = priority
+        .iter()
+        .find(|item| {
+            let agent = item.get("agent").and_then(Value::as_str).unwrap_or("claude");
+            binary_available(home, agent)
+        })
+        .cloned()
+        .unwrap_or_else(|| json!({"agent": "claude", "model": "claude-fable-5-2", "effort": "max"}));
+
+    let agent = chosen["agent"].as_str().unwrap_or("claude").to_owned();
+    let model = chosen["model"].as_str().unwrap_or("claude-fable-5-2").to_owned();
+    let effort = chosen["effort"].as_str().unwrap_or("max").to_owned();
+    let summary = candidate["summary"].as_str().unwrap_or("").to_owned();
+    let repo = candidate["repo"].as_str().unwrap_or("").trim().to_owned();
+    let evidence = candidate["evidence"].as_str().unwrap_or("").to_owned();
+    let cwd = if !repo.is_empty() && Path::new(&repo).is_dir() {
+        repo.clone()
+    } else {
+        home.to_string_lossy().to_string()
+    };
+
+    let short_label: String = summary.chars().take(24).collect();
+    let prompt = format!(
+        "Read ~/.agents/skills/write-a-skill/SKILL.md and ~/.agents/skills/write-a-skill/references/best-practices.md first, then forge an agnostic, 2026-spec Agent Skill for approved candidate {target}.\n\
+         - Summary: {summary}\n\
+         - Repo/context: {repo}\n\
+         - Evidence: {evidence}\n\
+         Follow the full pipeline (admission + zero-sum header budget check via `comandos skills-audit --json`, distill from real evidence/transcripts, English name & <=240c description, <100 lines, <=3 modules, 10+10 trigger eval against nearest siblings, cross-model mini-eval). If it passes all gates, install and run `comandos skill-candidate dismiss {target} --reason forged && comandos skills-audit --write`. If it fails any gate, explain why and do not install."
+    );
+
+    Ok(json!({
+        "candidateId": target,
+        "agent": agent,
+        "model": model,
+        "effort": effort,
+        "cwd": cwd,
+        "label": format!("Forge · {short_label}"),
+        "prompt": prompt,
+    }))
+}
+
+pub fn cli_skills_mine(home: &Path, args: &[String]) -> Result<i32> {
+    let mut as_json = false;
+    let mut write = false;
+    for a in args {
+        match a.as_str() {
+            "--json" => as_json = true,
+            "--write" | "--save" => write = true,
+            "-h" | "--help" => {
+                println!("Usage: comandos skills-mine [--write] [--json]");
+                return Ok(0);
+            }
+            other => return Err(format!("Unknown flag for skills-mine: {other}")),
+        }
+    }
+    let res = mine_candidates(home, write)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&res).map_err(|e| format!("JSON error: {e}"))?
+        );
+    } else {
+        println!(
+            "Mined {} sessions -> {} candidate(s) (written={})",
+            res["sessionsScanned"].as_u64().unwrap_or(0),
+            res["proposedCount"].as_u64().unwrap_or(0),
+            write
+        );
+        if let Some(items) = res["proposed"].as_array() {
+            for it in items {
+                println!("- {}", it["summary"].as_str().unwrap_or(""));
+            }
+        }
+    }
+    Ok(0)
+}
+
+pub fn cli_skills_radar(home: &Path, args: &[String]) -> Result<i32> {
+    let mut as_json = false;
+    let mut write = false;
+    for a in args {
+        match a.as_str() {
+            "--json" => as_json = true,
+            "--write" | "--save" => write = true,
+            "-h" | "--help" => {
+                println!("Usage: comandos skills-radar [--write] [--json]");
+                return Ok(0);
+            }
+            other => return Err(format!("Unknown flag for skills-radar: {other}")),
+        }
+    }
+    let res = run_radar(home, write)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&res).map_err(|e| format!("JSON error: {e}"))?
+        );
+    } else {
+        println!(
+            "Skills Radar — status: {} | changed: {} | checkedAt: {}",
+            res["status"].as_str().unwrap_or("?"),
+            res["changedCount"].as_u64().unwrap_or(0),
+            res["checkedAt"].as_str().unwrap_or("")
+        );
+        if let Some(p) = res["proposal"].as_str() {
+            println!("Proposal: {p}");
+        }
+    }
+    Ok(0)
 }
 
 pub fn run_and_save(home: &Path) -> Result<Value> {
@@ -968,14 +1491,16 @@ pub fn load_or_run(home: &Path, force_refresh: bool) -> Value {
         && let Ok(mut parsed) = serde_json::from_str::<Value>(&raw)
         && parsed.get("totals").is_some()
     {
-        // Always overlay fresh pendingCandidates (tiny JSONL read, <1ms) so newly queued items show immediately.
+        // Always overlay fresh pendingCandidates & radar snapshot (<1ms) so updates show immediately.
         let pending = list_pending_candidates(home);
         let pcount = pending.len();
+        let radar = load_radar_snapshot(home);
         if let Some(obj) = parsed.as_object_mut() {
             obj.insert(
                 "pendingCandidates".into(),
                 Value::Array(pending.into_iter().take(15).collect()),
             );
+            obj.insert("radar".into(), radar);
             if let Some(totals) = obj.get_mut("totals").and_then(Value::as_object_mut) {
                 totals.insert("pendingCandidates".into(), json!(pcount));
             }
@@ -1292,6 +1817,28 @@ mod tests {
         dismiss_candidate(&tmp, &id, Some("merged")).unwrap();
         assert!(list_pending_candidates(&tmp).is_empty());
         assert!(dismiss_candidate(&tmp, "sc-nonexistent", None).is_err());
+
+        // Forge spec generation for an active candidate
+        let added2 = add_candidate(&tmp, "Verify release SHA", Some(&tmp.to_string_lossy()), Some("3x")).unwrap();
+        let id2 = added2["id"].as_str().unwrap();
+        let forge = forge_candidate_spec(&tmp, id2).unwrap();
+        assert_eq!(forge["candidateId"], id2);
+        assert!(forge["prompt"].as_str().unwrap().contains("write-a-skill"));
+
+        // Deterministic miner finds command repeated >=3 times across >=2 repos
+        let p1 = tmp.join(".claude/projects/repo-alpha");
+        let p2 = tmp.join(".claude/projects/repo-beta");
+        fs::create_dir_all(&p1).unwrap();
+        fs::create_dir_all(&p2).unwrap();
+        let line = "{\"tool_input\":{\"command\":\"scripts/rust-build-cache -- cargo test --quiet -p demo\"}}\n";
+        fs::write(p1.join("s1.jsonl"), line).unwrap();
+        fs::write(p1.join("s2.jsonl"), line).unwrap();
+        fs::write(p2.join("s3.jsonl"), line).unwrap();
+        let mined = mine_candidates(&tmp, true).unwrap();
+        assert_eq!(mined["proposedCount"], 1);
+        // Running miner again deduplicates cleanly
+        let mined2 = mine_candidates(&tmp, true).unwrap();
+        assert_eq!(mined2["proposedCount"], 0);
 
         let _ = fs::remove_dir_all(&tmp);
     }

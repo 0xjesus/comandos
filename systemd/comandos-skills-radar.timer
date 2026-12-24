@@ -1,0 +1,11 @@
+[Unit]
+Description=ComandOS — check upstream Agent Skills specs twice a month
+
+[Timer]
+OnCalendar=*-*-01,15 09:30:00
+Persistent=true
+RandomizedDelaySec=20min
+Unit=comandos-skills-radar.timer
+
+[Install]
+WantedBy=timers.target

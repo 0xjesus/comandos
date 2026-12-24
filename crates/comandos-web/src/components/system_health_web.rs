@@ -119,6 +119,25 @@ mod web {
         })
     }
 
+    fn post_skill_candidate_action(path: &'static str, id_val: String) -> JsValue {
+        let opts = object();
+        let _ = set(&opts, "method", &"POST".into());
+        let body = serde_json::json!({"id": id_val}).to_string();
+        let _ = set(&opts, "body", &body.into());
+        let fetched = invoke(&global("api"), &[path.into(), opts]);
+        promise(async move {
+            let result = wait(fetched).await;
+            let payload = result.as_ref().map(to_json).unwrap_or_default();
+            if payload.get("skillsAudit").is_some() {
+                DATA.with(|d| *d.borrow_mut() = payload);
+                render()?;
+            } else {
+                let _ = load();
+            }
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+
     fn watch() {
         let stale = js_sys::Date::now() - LOADED.with(Cell::get) > REFRESH_MS;
         if stale && visible() {
@@ -147,6 +166,32 @@ mod web {
                 let btn = call(&target, "closest", &["#sh-run-doctor".into()])?;
                 if truthy(&btn) {
                     let _ = run_doctor();
+                    return Ok(JsValue::UNDEFINED);
+                }
+                let forge_btn = call(&target, "closest", &["[data-skill-forge]".into()])?;
+                if truthy(&forge_btn) {
+                    let cid = call(&forge_btn, "getAttribute", &["data-skill-forge".into()])?
+                        .as_string()
+                        .unwrap_or_default();
+                    if !cid.is_empty() {
+                        let _ = post_skill_candidate_action(
+                            "/api/system-health/skill-candidate/forge",
+                            cid,
+                        );
+                    }
+                    return Ok(JsValue::UNDEFINED);
+                }
+                let dismiss_btn = call(&target, "closest", &["[data-skill-dismiss]".into()])?;
+                if truthy(&dismiss_btn) {
+                    let cid = call(&dismiss_btn, "getAttribute", &["data-skill-dismiss".into()])?
+                        .as_string()
+                        .unwrap_or_default();
+                    if !cid.is_empty() {
+                        let _ = post_skill_candidate_action(
+                            "/api/system-health/skill-candidate/dismiss",
+                            cid,
+                        );
+                    }
                 }
                 Ok(JsValue::UNDEFINED)
             }),

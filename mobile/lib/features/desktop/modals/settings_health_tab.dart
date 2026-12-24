@@ -43,6 +43,8 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
 
   /// Resultado de aprobar/rechazar una solicitud MCP, junto a la lista.
   ({String text, bool ok})? _approvalNotice;
+  String? _skillActionBusyId;
+  String? _skillActionNotice;
 
   /// Generación de la lectura vigente: una respuesta anterior se descarta.
   int _loadGen = 0;
@@ -820,6 +822,61 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     );
   }
 
+  Future<void> _forgeCandidate(String id) async {
+    final DesktopApi? api = widget.api;
+    if (api == null || _skillActionBusyId != null) return;
+    setState(() {
+      _skillActionBusyId = id;
+      _skillActionNotice = null;
+    });
+    try {
+      final Map<String, Object?> res = await api.forgeSkillCandidate(id);
+      if (!mounted) return;
+      final String sess = readString(res, 'session');
+      final String model = readString(res, 'model', readString(res, 'agent'));
+      setState(() {
+        _skillActionBusyId = null;
+        _skillActionNotice = 'Forja lanzada ($model) en sesión $sess.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _skillActionBusyId = null;
+        _skillActionNotice = 'Error lanzando Forja: ${asyncErrorText(e)}';
+      });
+    }
+  }
+
+  Future<void> _dismissCandidate(String id) async {
+    final DesktopApi? api = widget.api;
+    if (api == null || _skillActionBusyId != null) return;
+    setState(() {
+      _skillActionBusyId = id;
+      _skillActionNotice = null;
+    });
+    try {
+      final Map<String, Object?> res = await api.dismissSkillCandidate(id);
+      if (!mounted) return;
+      if (res.containsKey('skillsAudit')) {
+        _loadGen++;
+        setState(() {
+          _data = res;
+          _skillActionBusyId = null;
+          _skillActionNotice = 'Candidata $id descartada.';
+        });
+      } else {
+        setState(() => _skillActionBusyId = null);
+        await _load();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _skillActionBusyId = null;
+        _skillActionNotice = 'Error descartando: ${asyncErrorText(e)}';
+      });
+    }
+  }
+
   Widget _buildCard6SkillsAudit(DesktopPalette pal, Map<String, Object?> sa) {
     final Map<String, Object?> totals = asMap(sa['totals']) ?? const <String, Object?>{};
     final String verdict = readString(sa, 'verdict', 'N/A');
@@ -868,18 +925,84 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
               _kpiBox(pal, 'Propuestas', '${readInt(totals, 'pendingCandidates')}'),
             ],
           ),
+          if (_skillActionNotice != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(_skillActionNotice!, style: TextStyle(fontSize: 11, color: pal.done)),
+          ],
           if (pending.isNotEmpty) ...<Widget>[
             const SizedBox(height: 10),
             Text('Propuestas de nuevas skills', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
             const SizedBox(height: 4),
             for (final Map<String, Object?> c in pending.take(6))
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Text(
-                  '• ${readString(c, 'id')} — ${readString(c, 'summary')}',
-                  style: TextStyle(fontSize: 11, color: pal.text),
-                ),
-              ),
+              Builder(builder: (BuildContext _) {
+                final String cid = readString(c, 'id');
+                final bool busy = _skillActionBusyId != null;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          '• $cid — ${readString(c, 'summary')}',
+                          style: TextStyle(fontSize: 11, color: pal.text),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      BusyButton(
+                        key: ValueKey<String>('health-skill-forge-$cid'),
+                        dense: true,
+                        enabled: !busy && cid.isNotEmpty,
+                        onPressed: () => _forgeCandidate(cid),
+                        icon: Icons.auto_awesome_rounded,
+                        label: 'Forjar',
+                      ),
+                      const SizedBox(width: 6),
+                      BusyButton(
+                        key: ValueKey<String>('health-skill-dismiss-$cid'),
+                        dense: true,
+                        variant: BusyButtonVariant.danger,
+                        enabled: !busy && cid.isNotEmpty,
+                        onPressed: () => _dismissCandidate(cid),
+                        icon: Icons.close_rounded,
+                        label: 'Descartar',
+                      ),
+                    ],
+                  ),
+                );
+              }),
+          ],
+          if (asMap(sa['radar']) != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Builder(builder: (BuildContext _) {
+              final Map<String, Object?> radar = asMap(sa['radar'])!;
+              final String rStatus = readString(radar, 'status', 'unknown');
+              final String rChecked = _shortTs(readString(radar, 'checkedAt'));
+              final String rProp = readString(radar, 'proposal');
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Text(
+                        'Radar Best Practices ($rChecked)',
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                      ),
+                      const SizedBox(width: 8),
+                      _badge(
+                        pal,
+                        rStatus,
+                        ok: rStatus == 'up_to_date' || rStatus == 'baseline',
+                        warn: rStatus == 'update_available',
+                      ),
+                    ],
+                  ),
+                  if (rProp.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(rProp, style: TextStyle(fontSize: 11, color: pal.text)),
+                  ],
+                ],
+              );
+            }),
           ],
           if (collisions.isNotEmpty) ...<Widget>[
             const SizedBox(height: 10),

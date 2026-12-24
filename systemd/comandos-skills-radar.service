@@ -1,0 +1,10 @@
+[Unit]
+Description=ComandOS — biweekly read-only upstream Agent Skills best-practices radar (0 LLM tokens on hash match)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/comandos skills-radar --write
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=2min

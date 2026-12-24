@@ -269,3 +269,162 @@ pub async fn run_doctor() -> Answer {
         .unwrap_or_else(|_| json!({"ok": false, "error": "run-doctor task failed"}));
     reply(StatusCode::OK, &payload)
 }
+
+pub async fn dismiss_skill_candidate(request: &crate::Request) -> Answer {
+    let data: serde_json::Map<String, Value> =
+        serde_json::from_slice(&request.body).unwrap_or_default();
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let reason = data
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if id.is_empty() {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "Missing candidate id"}),
+        );
+    }
+    let outcome = tokio::task::spawn_blocking(move || {
+        let home = home_dir();
+        comandos_extensions::skills_audit::dismiss_candidate(&home, &id, reason.as_deref())?;
+        Ok::<Value, String>(build_payload(false))
+    })
+    .await;
+    match outcome {
+        Ok(Ok(payload)) => reply(StatusCode::OK, &payload),
+        Ok(Err(msg)) => reply(StatusCode::NOT_FOUND, &json!({"ok": false, "error": msg})),
+        Err(_) => reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"ok": false, "error": "dismiss task failed"}),
+        ),
+    }
+}
+
+pub async fn forge_skill_candidate(request: &crate::Request) -> Answer {
+    let data: serde_json::Map<String, Value> =
+        serde_json::from_slice(&request.body).unwrap_or_default();
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if id.is_empty() {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "Missing candidate id"}),
+        );
+    }
+    let home = home_dir();
+    let spec_res = tokio::task::spawn_blocking({
+        let home = home.clone();
+        let id = id.clone();
+        move || comandos_extensions::skills_audit::forge_candidate_spec(&home, &id)
+    })
+    .await;
+    let spec = match spec_res {
+        Ok(Ok(s)) => s,
+        Ok(Err(msg)) => return reply(StatusCode::NOT_FOUND, &json!({"ok": false, "error": msg})),
+        Err(_) => {
+            return reply(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"ok": false, "error": "forge spec task failed"}),
+            );
+        }
+    };
+
+    let dash_base = std::env::var("COMANDOS_DASH_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:4777".to_owned());
+    let dash_base = dash_base.trim_end_matches('/').to_owned();
+    let token = fs::read_to_string(home.join(".claude/hooks/dash-token"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(20))
+        .build()
+    else {
+        return reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"ok": false, "error": "HTTP client init failed"}),
+        );
+    };
+
+    let body = json!({
+        "cwd": spec["cwd"],
+        "agent": spec["agent"],
+        "model": spec["model"],
+        "effort": spec["effort"],
+        "label": spec["label"],
+        "launchedBy": "skill-forge",
+        "launchedByAi": true,
+    });
+    let mut req = client
+        .post(format!("{dash_base}/session-new"))
+        .json(&body);
+    if let Some(ref tok) = token {
+        req = req.header("X-Comandos-Token", tok);
+    }
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return reply(
+                StatusCode::BAD_GATEWAY,
+                &json!({"ok": false, "error": format!("Failed launching Forge session: {e}")}),
+            );
+        }
+    };
+    let status = resp.status();
+    let payload: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        return reply(
+            status,
+            &json!({"ok": false, "error": payload.get("error").and_then(Value::as_str).unwrap_or("Failed creating Forge session")}),
+        );
+    }
+    let session = payload
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let prompt = spec["prompt"].as_str().unwrap_or("").to_owned();
+
+    if !session.is_empty() && !prompt.is_empty() {
+        let send_client = client.clone();
+        let send_base = dash_base.clone();
+        let send_token = token.clone();
+        let send_session = session.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(3200)).await;
+            let mut sreq = send_client
+                .post(format!("{send_base}/send"))
+                .json(&json!({"session": send_session, "text": prompt, "aiController": "skill-forge"}));
+            if let Some(ref tok) = send_token {
+                sreq = sreq.header("X-Comandos-Token", tok);
+            }
+            let _ = sreq.send().await;
+        });
+    }
+
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "candidateId": id,
+            "session": session,
+            "agent": spec["agent"],
+            "model": spec["model"],
+            "effort": spec["effort"],
+        }),
+    )
+}
