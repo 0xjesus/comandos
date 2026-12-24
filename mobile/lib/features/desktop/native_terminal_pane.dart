@@ -1251,24 +1251,6 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         _resetFont();
         return KeyEventResult.handled;
       }
-      // Let explicit DesktopShell navigation/chrome shortcuts bubble past xterm
-      // without interfering with normal terminal/tmux/readline Ctrl+letters.
-      final LogicalKeyboardKey k = event.logicalKey;
-      final bool isTabDigit =
-          k.keyId >= LogicalKeyboardKey.digit1.keyId && k.keyId <= LogicalKeyboardKey.digit9.keyId;
-      final bool isShellShiftChord = shift &&
-          (k == LogicalKeyboardKey.keyT ||
-              k == LogicalKeyboardKey.keyK ||
-              k == LogicalKeyboardKey.keyA ||
-              k == LogicalKeyboardKey.keyW ||
-              k == LogicalKeyboardKey.keyM ||
-              k == LogicalKeyboardKey.keyN ||
-              k == LogicalKeyboardKey.keyP ||
-              k == LogicalKeyboardKey.keyB ||
-              k == LogicalKeyboardKey.keyG);
-      if (isShellShiftChord || k == LogicalKeyboardKey.tab || k == LogicalKeyboardKey.comma || isTabDigit) {
-        return KeyEventResult.skipRemainingHandlers;
-      }
     }
     return KeyEventResult.ignored;
   }

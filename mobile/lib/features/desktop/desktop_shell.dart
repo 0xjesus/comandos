@@ -159,6 +159,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _feed.addListener(_onFeed);
     _tabs.addListener(_onTabs);
     panePicks.addListener(_onPanePicks);
+    HardwareKeyboard.instance.addHandler(_onGlobalKey);
     _syncVisible();
     unawaited(_restoreAndApplyStartMode());
     unawaited(_syncServerPrefs());
@@ -216,6 +217,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onGlobalKey);
     _chatAskingRev.dispose();
     AppNavigator.routes.unsubscribe(this);
     _appVisible.removeListener(_syncVisible);
@@ -766,61 +768,140 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     return '$agent:$acc';
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final DesktopPalette pal = DesktopPalette.of(context);
-    final Map<ShortcutActivator, VoidCallback> shortcuts = <ShortcutActivator, VoidCallback>{
-      const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
-          setState(() => _sidebarOpen = !_sidebarOpen),
-      const SingleActivator(LogicalKeyboardKey.keyK, control: true): _openQuickSwitcher,
-      const SingleActivator(LogicalKeyboardKey.keyK, control: true, shift: true): _openSnippets,
-      const SingleActivator(LogicalKeyboardKey.keyT, control: true): () => unawaited(_newSession()),
-      // Ctrl+letter belongs to tmux/readline while the terminal has focus, so
-      // each of those has a Ctrl+Shift twin that works everywhere.
-      const SingleActivator(LogicalKeyboardKey.keyB, control: true, shift: true): () =>
-          setState(() => _sidebarOpen = !_sidebarOpen),
-      const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): _openQuickSwitcher,
-      const SingleActivator(LogicalKeyboardKey.keyN, control: true, shift: true): () => unawaited(_newSession()),
-      const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true): _startAiHere,
-      const SingleActivator(LogicalKeyboardKey.keyW, control: true, shift: true): () {
+  /// Window-wide desktop shortcuts via [HardwareKeyboard] so chords like
+  /// `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+1..9` / `Ctrl+Shift+*` never break
+  /// when a terminal has focus, when `ExcludeFocus` unfocuses a hidden tab and
+  /// drops `primaryFocus` to `rootScope`, or during `KeyRepeatEvent`.
+  bool _onGlobalKey(KeyEvent event) {
+    if (!mounted || _covered) return false;
+    final ModalRoute<Object?>? route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+
+    final HardwareKeyboard kb = HardwareKeyboard.instance;
+    final bool ctrl = kb.isControlPressed;
+    final bool shift = kb.isShiftPressed;
+    final bool alt = kb.isAltPressed;
+    final bool meta = kb.isMetaPressed;
+    if (!ctrl || alt || meta) return false;
+
+    final LogicalKeyboardKey k = event.logicalKey;
+    final bool isTab =
+        k == LogicalKeyboardKey.tab || event.physicalKey == PhysicalKeyboardKey.tab;
+
+    // Ctrl+Tab / Ctrl+Shift+Tab: always step tabs (including key repeats).
+    if (isTab) {
+      _stepTab(shift ? -1 : 1);
+      return true;
+    }
+
+    // Zoom keys allow repeat; other chrome shortcuts only fire on KeyDown.
+    if (k == LogicalKeyboardKey.equal ||
+        k == LogicalKeyboardKey.add ||
+        k == LogicalKeyboardKey.numpadAdd) {
+      _adjustTerminalZoom(1.0);
+      return true;
+    }
+    if (!shift &&
+        (k == LogicalKeyboardKey.minus || k == LogicalKeyboardKey.numpadSubtract)) {
+      _adjustTerminalZoom(-1.0);
+      return true;
+    }
+    if (event is KeyRepeatEvent) return false;
+
+    if (!shift &&
+        (k == LogicalKeyboardKey.digit0 || k == LogicalKeyboardKey.numpad0)) {
+      _adjustTerminalZoom(0.0);
+      return true;
+    }
+
+    // Ctrl+1..9: jump straight to tab 1..9.
+    if (!shift &&
+        k.keyId >= LogicalKeyboardKey.digit1.keyId &&
+        k.keyId <= LogicalKeyboardKey.digit9.keyId) {
+      final int idx = k.keyId - LogicalKeyboardKey.digit1.keyId;
+      if (idx < _tabs.tabs.length) {
+        _openSession(_tabs.tabs[idx].session);
+      }
+      return true;
+    }
+
+    // Ctrl+,: open Settings.
+    if (!shift && k == LogicalKeyboardKey.comma) {
+      _openSettings();
+      return true;
+    }
+
+    // Ctrl+Shift+<letter> twins work everywhere, even while terminal has focus.
+    if (shift) {
+      if (k == LogicalKeyboardKey.keyB) {
+        setState(() => _sidebarOpen = !_sidebarOpen);
+        return true;
+      }
+      if (k == LogicalKeyboardKey.keyP) {
+        _openQuickSwitcher();
+        return true;
+      }
+      if (k == LogicalKeyboardKey.keyK) {
+        _openSnippets();
+        return true;
+      }
+      if (k == LogicalKeyboardKey.keyN) {
+        unawaited(_newSession());
+        return true;
+      }
+      if (k == LogicalKeyboardKey.keyA) {
+        _startAiHere();
+        return true;
+      }
+      if (k == LogicalKeyboardKey.keyW) {
         final String? s = _shell.active;
         final TabEntry? t = s == null ? null : _tabs.find(s);
         if (t != null && t.closable) unawaited(_closeTab(t));
-      },
-      const SingleActivator(LogicalKeyboardKey.tab, control: true): () => _stepTab(1),
-      const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => _stepTab(-1),
-      const SingleActivator(LogicalKeyboardKey.keyT, control: true, shift: true): () =>
-          _setMode(chat: !_shell.chatMode),
-      const SingleActivator(LogicalKeyboardKey.keyM, control: true, shift: true): () =>
-          setState(() => _focusShelfOpen = !_focusShelfOpen),
-      const SingleActivator(LogicalKeyboardKey.equal, control: true): () => _adjustTerminalZoom(1.0),
-      const SingleActivator(LogicalKeyboardKey.equal, control: true, shift: true): () => _adjustTerminalZoom(1.0),
-      const SingleActivator(LogicalKeyboardKey.add, control: true): () => _adjustTerminalZoom(1.0),
-      const SingleActivator(LogicalKeyboardKey.numpadAdd, control: true): () => _adjustTerminalZoom(1.0),
-      const SingleActivator(LogicalKeyboardKey.minus, control: true): () => _adjustTerminalZoom(-1.0),
-      const SingleActivator(LogicalKeyboardKey.numpadSubtract, control: true): () => _adjustTerminalZoom(-1.0),
-      const SingleActivator(LogicalKeyboardKey.digit0, control: true): () => _adjustTerminalZoom(0.0),
-      const SingleActivator(LogicalKeyboardKey.numpad0, control: true): () => _adjustTerminalZoom(0.0),
-      const SingleActivator(LogicalKeyboardKey.comma, control: true): _openSettings,
-      for (int i = 0; i < 9; i++)
-        SingleActivator(
-          LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i),
-          control: true,
-        ): () {
-          if (i < _tabs.tabs.length) {
-            _openSession(_tabs.tabs[i].session);
-          }
-        },
-    };
+        return true;
+      }
+      if (k == LogicalKeyboardKey.keyT) {
+        _setMode(chat: !_shell.chatMode);
+        return true;
+      }
+      if (k == LogicalKeyboardKey.keyM) {
+        setState(() => _focusShelfOpen = !_focusShelfOpen);
+        return true;
+      }
+      return false;
+    }
+
+    // Plain Ctrl+B / Ctrl+K / Ctrl+T belong to tmux/readline when a native
+    // terminal holds focus; outside the terminal they trigger shell actions.
+    final bool terminalFocused =
+        FocusManager.instance.primaryFocus?.debugLabel == 'desktop-native-term';
+    if (terminalFocused) return false;
+
+    if (k == LogicalKeyboardKey.keyB) {
+      setState(() => _sidebarOpen = !_sidebarOpen);
+      return true;
+    }
+    if (k == LogicalKeyboardKey.keyK) {
+      _openQuickSwitcher();
+      return true;
+    }
+    if (k == LogicalKeyboardKey.keyT) {
+      unawaited(_newSession());
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
 
     // Exact 2-column root split below OS titlebar:
-    // Left = full-height resizable Sidebar (hidden in Mosaic mode);
+    // Left = full-height resizable Sidebar;
     // Right = Main Workspace column (Tab Strip on top -> Pane Sub-Tabs -> Header -> Surface).
-    return CallbackShortcuts(
-      bindings: shortcuts,
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
+    return Focus(
+      autofocus: true,
+      child: Scaffold(
           backgroundColor: pal.bg,
         body: _PaletteCanvas(
           palette: pal,
@@ -922,7 +1003,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
               ),
             ],
           ),
-        ),
         ),
       ),
     );

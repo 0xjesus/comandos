@@ -19,6 +19,7 @@ import 'package:comandos_mobile/ui/palettes.dart';
 import 'package:comandos_mobile/ui/stepped_ticker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -840,6 +841,58 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('desktop-tab-prev')));
     await _settle(tester);
     _expectWhole(tester, 's23');
+    expect(tester.takeException(), isNull);
+    await _unmount(tester);
+  });
+
+  testWidgets('Ctrl+Tab and Ctrl+Shift+Tab keep stepping even after focus drops to rootScope and on repeats',
+      (WidgetTester tester) async {
+    await _pumpShell(tester, count: 4, size: const Size(1400, 900));
+
+    bool isActive(String session) => tester
+        .widget<ProjectAvatar>(find.descendant(of: _tab(session), matching: find.byType(ProjectAvatar)))
+        .active;
+
+    expect(isActive('local'), isTrue);
+
+    // Explicitly unfocus (simulating ExcludeFocus / tab switch dropping primaryFocus to rootScope).
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.tab);
+    await _settle(tester);
+    expect(isActive('s1'), isTrue, reason: 'Ctrl+Tab steps forward even with rootScope focus');
+
+    // Second consecutive Ctrl+Tab + KeyRepeatEvent while Control stays held.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);
+    await _settle(tester);
+    expect(isActive('s2'), isTrue);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.tab);
+    await _settle(tester);
+    expect(isActive('s3'), isTrue, reason: 'Ctrl+Tab repeat steps forward');
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.tab);
+
+    // Ctrl+Shift+Tab steps backward.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _settle(tester);
+    expect(isActive('s2'), isTrue, reason: 'Ctrl+Shift+Tab steps backward');
+
+    // Ctrl+1 jumps directly to local even when unfocused.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.digit1);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.digit1);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _settle(tester);
+    expect(isActive('local'), isTrue, reason: 'Ctrl+1 jumps to first tab');
+
     expect(tester.takeException(), isNull);
     await _unmount(tester);
   });
