@@ -1,0 +1,67 @@
+version: 1
+allow_dirty: false
+components:
+  - name: comandos-cli
+    target: binary
+    build: scripts/rust-build-cache -- cargo build --release --locked -p comandos-cli
+    deploy: '.build/target-integration-acp/release/comandos install --stage --web "$(readlink -f "$HOME/.local/share/comandos/releases/current/web")" && ln -sfn "$HOME/.local/share/comandos/bin/comandos" "$HOME/.local/bin/comandos"'
+    version_expected: 'readlink -f "$HOME/.local/share/comandos/bin/comandos"'
+    version_live: 'readlink -f "$HOME/.local/bin/comandos"'
+    match: exact
+    smoke:
+      - name: schema-json
+        cmd: '"$HOME/.local/bin/comandos" schema --json'
+        expect: '"open_session"'
+    rollback: '"$HOME/.local/bin/comandos" install --rollback-release'
+    rollback_tested: ""
+
+  - name: cc-dash
+    target: systemd
+    build: scripts/rust-build-cache -- cargo build --release --locked -p comandos-cli
+    deploy: 'systemctl --user restart cc-dash.service'
+    version_expected: 'readlink -f "$HOME/.local/share/comandos/bin/comandos"'
+    version_live: 'pid=$(systemctl --user show -p MainPID --value cc-dash.service); [ -n "$pid" ] && [ "$pid" != "0" ] && readlink "/proc/$pid/exe"'
+    match: exact
+    smoke:
+      - name: api-schema
+        cmd: 'curl -fsS "http://127.0.0.1:4777/api/schema?action=abrir_sesion"'
+        expect: '"open_session"'
+    rollback: '"$HOME/.local/bin/comandos" install --rollback-release && systemctl --user restart cc-dash.service'
+    rollback_tested: ""
+
+  - name: cc-extensions
+    target: binary
+    build: scripts/rust-build-cache -- cargo build --release --locked -p comandos-extensions
+    deploy: '"$HOME/.local/bin/comandos" install --extensions-bin "$(pwd)/.build/target-integration-acp/release/comandos-extensions"'
+    version_expected: 'echo "components/comandos-extensions/"'
+    version_live: 'readlink -f "$HOME/.local/bin/cc-extensions"'
+    match: contains
+    smoke:
+      - name: mcp-initialize-schema
+        cmd: 'python3 -c "import json,os,subprocess; p=subprocess.Popen([os.path.expanduser(\"~/.local/bin/cc-extensions\"),\"hub\"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True); p.stdin.write(json.dumps({\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"verify\",\"version\":\"1\"}}})+\"\n\"); p.stdin.flush(); print(p.stdout.readline()); p.stdin.close(); p.wait(timeout=5)"'
+        expect: 'comandos://schema'
+    rollback: ""
+    rollback_tested: ""
+
+  - name: comandos-broker-v2
+    target: systemd
+    optional: false
+    deploy: 'systemctl --user restart comandos-broker-v2.service'
+    version_expected: 'readlink -f "$HOME/.local/share/comandos/bin/comandos"'
+    version_live: 'pid=$(systemctl --user show -p MainPID --value comandos-broker-v2.service); [ -n "$pid" ] && [ "$pid" != "0" ] && readlink "/proc/$pid/exe"'
+    match: exact
+    smoke:
+      - name: unit-active
+        cmd: 'systemctl --user is-active comandos-broker-v2.service'
+        expect: 'active'
+    rollback: 'systemctl --user restart comandos-broker-v2.service'
+    rollback_tested: ""
+
+  - name: cc-app
+    target: binary
+    optional: true
+    version_expected: 'readlink -f "$HOME/.local/bin/cc-app"'
+    version_live: 'pid=$(pgrep -o -x cc-app || true); [ -n "$pid" ] && readlink "/proc/$pid/exe"'
+    match: exact
+    rollback: ""
+    rollback_tested: ""
