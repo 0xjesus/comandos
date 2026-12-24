@@ -768,30 +768,56 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     return '$agent:$acc';
   }
 
+  /// True while the user is holding `Ctrl` after pressing `Ctrl+Tab`, allowing
+  /// `←` / `→` arrow keys to step tabs left/right without interfering with
+  /// normal `Ctrl+←` / `Ctrl+→` word navigation in terminals and text fields.
+  bool _ctrlTabCycling = false;
+
   /// Window-wide desktop shortcuts via [HardwareKeyboard] so chords like
   /// `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+1..9` / `Ctrl+Shift+*` never break
   /// when a terminal has focus, when `ExcludeFocus` unfocuses a hidden tab and
   /// drops `primaryFocus` to `rootScope`, or during `KeyRepeatEvent`.
   bool _onGlobalKey(KeyEvent event) {
-    if (!mounted || _covered) return false;
+    final HardwareKeyboard kb = HardwareKeyboard.instance;
+    if (!kb.isControlPressed) {
+      _ctrlTabCycling = false;
+    }
+    if (!mounted || _covered) {
+      _ctrlTabCycling = false;
+      return false;
+    }
     final ModalRoute<Object?>? route = ModalRoute.of(context);
-    if (route != null && !route.isCurrent) return false;
+    if (route != null && !route.isCurrent) {
+      _ctrlTabCycling = false;
+      return false;
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
 
-    final HardwareKeyboard kb = HardwareKeyboard.instance;
     final bool ctrl = kb.isControlPressed;
     final bool shift = kb.isShiftPressed;
     final bool alt = kb.isAltPressed;
     final bool meta = kb.isMetaPressed;
-    if (!ctrl || alt || meta) return false;
+    if (!ctrl || alt || meta) {
+      _ctrlTabCycling = false;
+      return false;
+    }
 
     final LogicalKeyboardKey k = event.logicalKey;
     final bool isTab =
         k == LogicalKeyboardKey.tab || event.physicalKey == PhysicalKeyboardKey.tab;
 
-    // Ctrl+Tab / Ctrl+Shift+Tab: always step tabs (including key repeats).
+    // Ctrl+Tab / Ctrl+Shift+Tab: always step tabs (including key repeats) and
+    // arm arrow-key cycling while Ctrl stays held.
     if (isTab) {
+      _ctrlTabCycling = true;
       _stepTab(shift ? -1 : 1);
+      return true;
+    }
+
+    // While Ctrl stays held after Ctrl+Tab, Left/Right arrows step tabs directly.
+    if (_ctrlTabCycling &&
+        (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight)) {
+      _stepTab(k == LogicalKeyboardKey.arrowLeft ? -1 : 1);
       return true;
     }
 

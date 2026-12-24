@@ -879,9 +879,29 @@ void main() {
     await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await _settle(tester);
     expect(isActive('s2'), isTrue, reason: 'Ctrl+Shift+Tab steps backward');
+
+    // While Ctrl stays held after Ctrl+Tab, ArrowLeft / ArrowRight step tabs too.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+    await _settle(tester);
+    expect(isActive('s1'), isTrue, reason: 'ArrowLeft steps left while Ctrl is held after Ctrl+Tab');
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _settle(tester);
+    expect(isActive('s3'), isTrue, reason: 'ArrowRight + repeat steps right while Ctrl is held after Ctrl+Tab');
+
+    // After releasing Ctrl, plain Ctrl+ArrowLeft does NOT step tabs (stays free for terminal word-jump).
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _settle(tester);
+    expect(isActive('s3'), isTrue, reason: 'Plain Ctrl+ArrowLeft without prior Ctrl+Tab must not switch tabs');
 
     // Ctrl+1 jumps directly to local even when unfocused.
     FocusManager.instance.primaryFocus?.unfocus();
