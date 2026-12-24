@@ -265,6 +265,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// The first message of the lower sliver: where the feed's offset 0 is.
   ChatMessage? _anchor;
   _FeedShape? _shape;
+
+  /// Desktop, folded: the first message shown. What the reader already sees
+  /// is not folded away again when the next answer starts ([_stableFold]).
+  ChatMessage? _foldFloor;
+
+  /// One end-of-frame move to the bottom is waiting ([_jumpToBottomSoon]).
+  bool _bottomQueued = false;
   List<ChatMessage>? _indexed;
   Map<ChatMessage, int> _index = Map<ChatMessage, int>.identity();
   int _olderAskedMs = 0;
@@ -333,7 +340,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     panePicks.addListener(_onPanePick);
     _outboxCount = _outboxHere();
     _scroll.addListener(_onScroll);
-    _claimLinkTaps();
     _syncVisible();
     unawaited(StylePrefs.instance.load());
   }
@@ -341,12 +347,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   Future<void> _showRenderedLinkMenu({
     required String target,
     required bool isFile,
+    Offset? at,
   }) async {
     if (!mounted) return;
     final DesktopPalette pal = DesktopPalette.of(context);
     final RenderBox? overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
     final Size screen = overlay?.size ?? MediaQuery.sizeOf(context);
-    final Offset anchor = markdownLastTapPosition ?? Offset(screen.width / 2, screen.height / 2);
+    final Offset anchor = at ?? Offset(screen.width / 2, screen.height / 2);
     final double dx = anchor.dx.clamp(12.0, (screen.width - 12.0).clamp(12.0, double.infinity));
     final double dy = anchor.dy.clamp(12.0, (screen.height - 12.0).clamp(12.0, double.infinity));
 
@@ -414,7 +421,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               Icon(Icons.content_copy_rounded, size: 15, color: pal.dim),
               const SizedBox(width: 8),
               Text(
-                'Copiar ruta',
+                isFile ? 'Copiar ruta' : 'Copiar enlace',
                 style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
               ),
             ],
@@ -428,7 +435,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         final bool ok = await DesktopAudio.openExternal(target);
         if (!ok && mounted) {
           unawaited(Clipboard.setData(ClipboardData(text: target)));
-          _say('No se pudo abrir · ruta copiada: $target');
+          _say(isFile ? 'No se pudo abrir · ruta copiada: $target' : 'No se pudo abrir · enlace copiado: $target');
         }
       case 'folder':
         final bool ok = await DesktopAudio.openParentFolder(target);
@@ -452,7 +459,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final bool inView = TickerMode.of(context);
     if (inView != _inView) {
       _inView = inView;
-      if (inView) _claimLinkTaps();
       _syncVisible();
       if (inView && w.desktopPalette != null) {
         // Back on screen on desktop: typing goes to the composer again.
@@ -518,33 +524,35 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     unawaited(StylePrefs.instance.load());
   }
 
-  /// Links and file paths in rendered messages report to two app-wide hooks.
-  /// With several chats mounted (the desktop keeps recent ones alive) they
-  /// must belong to the one on screen, so each chat takes them when it is
-  /// created and again whenever it comes back into view.
-  void _claimLinkTaps() {
-    markdownLinkTap = (String url) {
-      if (isDesktopPlatform && mounted) {
-        unawaited(_showRenderedLinkMenu(target: url, isFile: false));
-        return;
-      }
-      unawaited(
-        NativeChannel.instance.openUrl(url).then((bool opened) {
-          if (!opened) {
-            unawaited(Clipboard.setData(ClipboardData(text: url)));
-            if (mounted) _say('Enlace copiado: $url');
-          }
-        }),
-      );
-    };
-    markdownFileTap = (String pathTarget) {
-      if (isDesktopPlatform && mounted) {
-        unawaited(_showRenderedLinkMenu(target: pathTarget, isFile: true));
-        return;
-      }
-      unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
-      if (mounted) _say('Ruta copiada: $pathTarget');
-    };
+  /// Links and file paths of the messages of this chat ([MarkdownLinkScope]
+  /// around its feed): the desktop opens a menu where the link was pressed,
+  /// the phone opens the address or copies the path.
+  late final MarkdownLinkHandler _links = MarkdownLinkHandler(web: _onWebLink, file: _onFileLink);
+
+  void _onWebLink(String url, Offset? at) {
+    if (!mounted) return;
+    if (isDesktopPlatform) {
+      unawaited(_showRenderedLinkMenu(target: url, isFile: false, at: at));
+      return;
+    }
+    unawaited(
+      NativeChannel.instance.openUrl(url).then((bool opened) {
+        if (!opened) {
+          unawaited(Clipboard.setData(ClipboardData(text: url)));
+          if (mounted) _say('Enlace copiado: $url');
+        }
+      }),
+    );
+  }
+
+  void _onFileLink(String pathTarget, Offset? at) {
+    if (!mounted) return;
+    if (isDesktopPlatform) {
+      unawaited(_showRenderedLinkMenu(target: pathTarget, isFile: true, at: at));
+      return;
+    }
+    unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
+    _say('Ruta copiada: $pathTarget');
   }
 
   /// Polls only while shown: the transcript in chat mode, the pane rows in both.
@@ -748,6 +756,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _expanded = false;
     _anchor = null;
     _shape = null;
+    _foldFloor = null;
     _stick = true;
     if (_edits.editing case final ChatMessage m) _edits.restore(m);
     _chat.setPane(p);
@@ -877,6 +886,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _edits.finishOpen();
     _anchor = null;
     _shape = null;
+    _foldFloor = null;
     _stick = true;
     _chat.backToLatest();
     _jumpToBottomSoon();
@@ -904,6 +914,31 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (i != null) return i;
     // The same message with new content (a tool group that grew) is another object.
     return m.id.isEmpty ? -1 : msgs.indexWhere((ChatMessage x) => x.id == m.id);
+  }
+
+  /// Where the folded desktop feed starts. A fresh feed starts at [folded]
+  /// (the last answer). From then on its first message stays the first one:
+  /// when the next answer begins, the prompt just sent and the answer before
+  /// it stay on screen and the conversation grows downwards, instead of
+  /// everything above the new answer folding away under the reader's eyes.
+  int _stableFold(List<ChatMessage> msgs, int folded) {
+    if (msgs.isEmpty) return folded;
+    int from = folded;
+    final ChatMessage? floor = _foldFloor;
+    if (floor != null) {
+      final int at = _indexIn(msgs, floor);
+      if (at >= 0) {
+        if (at < folded) from = at;
+      } else {
+        // The floor left the top of what is kept in memory while the same
+        // conversation went on: start at the first message kept. Another
+        // list altogether (a cleared conversation) folds as a fresh one.
+        final _FeedShape? s = _shape;
+        if (s != null && s.msgs.isNotEmpty && _indexIn(msgs, s.msgs.last) >= 0) from = 0;
+      }
+    }
+    _foldFloor = msgs[from];
+    return from;
   }
 
   /// Length of the feed from its centre to its end ([PinnedScrollController.trailingExtent]).
@@ -1029,13 +1064,19 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// Layout already keeps a reader who is at the end there
   /// ([PinnedScrollController]); this brings back one who is not (their own
   /// message just went out, the keyboard came up).
+  ///
+  /// Several things ask for it in the same frame (the outbox, the list, the
+  /// typing dots, the send itself): they share one move.
   void _jumpToBottomSoon() {
+    if (_bottomQueued) return;
+    _bottomQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _bottomQueued = false;
       if (!mounted || !_scroll.hasClients || !_stick) return;
       final ScrollPosition p = _scroll.position;
       if (p.isScrollingNotifier.value) return;
       final double end = _scroll.bottom;
-      if (p.pixels != end) _scroll.jumpTo(end);
+      if ((p.pixels - end).abs() > 0.5) _scroll.jumpTo(end);
     });
   }
 
@@ -1335,13 +1376,21 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (!_expanded) {
       // Older messages open above the last answer, which becomes the centre
       // (the pill and the padding above it leave): it stays where it is.
-      final int folded = foldIndex(msgs);
+      // On desktop the folded feed may start before the last answer
+      // ([_stableFold]): its first message is the one that stays put, or one
+      // next to the reader when that one is far above the screen.
+      final _FeedShape? s = _shape;
+      final int folded =
+          s != null && identical(s.msgs, msgs) && s.from < msgs.length ? s.from : foldIndex(msgs);
       if (msgs.isNotEmpty) {
-        _recentreOn(msgs[folded]);
-        _anchor = msgs[folded];
+        final ChatMessage top = msgs[folded];
+        if (!_recentreOn(top)) {
+          final ChatMessage? near = s == null ? null : _nearReader(s);
+          if (near == null || _indexIn(msgs, near) < 0 || !_recentreOn(near)) _anchor = top;
+        }
       }
       setState(() => _expanded = true);
-      // Nothing kept above the last answer: the first page comes now.
+      // Nothing kept above the first message shown: the first page comes now.
       if (folded == 0 && _chat.hasOlder) _loadOlder();
       return;
     }
@@ -1353,6 +1402,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     setState(() {
       _expanded = false;
       _anchor = null;
+      _foldFloor = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _stick = _atBottom;
@@ -1410,9 +1460,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (!w.terminal && isDesktop)
-            _DesktopStyleBar(palette: pal)
-          else if (!w.terminal)
+          // Desktop: the pane header above carries the title and the style pill.
+          if (!w.terminal && !isDesktop)
             _Head(
               title: w.title,
               subtitle: w.subtitle,
@@ -1438,7 +1487,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                       fit: StackFit.expand,
                       children: <Widget>[
                         ChatAutoReader(chat: _chat, session: session),
-                        _feed(),
+                        MarkdownLinkScope(handler: _links, child: _feed()),
                       ],
                     ),
                   ),
@@ -1496,10 +1545,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final AskPrompt? ask = _chat.ask;
     final HubApproval? hubApproval = _chat.hubApproval;
     final bool working = _chat.working && ask == null && hubApproval == null;
+    final bool isDesktop = w.desktopPalette != null;
     final int folded = foldIndex(msgs);
-    final int from = _expanded ? 0 : folded;
+    final int from = _expanded ? 0 : (isDesktop ? _stableFold(msgs, folded) : folded);
     final bool hasOlder = _chat.hasOlder;
-    final bool more = folded > 0 || hasOlder;
+    final bool more = (_expanded ? folded : from) > 0 || hasOlder;
     String? empty;
     if (_chat.noAgent) {
       empty = _split
@@ -1521,7 +1571,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     // what follows grow down, what is before it grows up, so older messages
     // come in above without moving what is on screen. Folded, everything is
     // in the lower sliver, as one plain list.
-    final bool isDesktop = w.desktopPalette != null;
     final double turnGap = isDesktop ? 26 : 12;
     final int n = msgs.length;
     final int? gapAt = _expanded ? _chat.gapIndex : null;
@@ -1641,7 +1690,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       int j = slot - lead;
       if (j < 0) {
         return item(
-          _MorePill(label: moreLabel(folded, expanded: false, more: hasOlder), onTap: _toggleMore),
+          _MorePill(label: moreLabel(from, expanded: false, more: hasOlder), onTap: _toggleMore),
           key: moreKey,
           gap: 0,
         );
@@ -1761,9 +1810,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         replaces: editing?.id,
       );
       if (!mounted) return;
+      // The new bubble, the emptied box and the pin to the bottom land in the
+      // same frame; the draft goes to disk after, not between them.
       final String now = _text.text;
-      _text.text = now.startsWith(text) ? now.substring(text.length).trimLeft() : now;
-      await _drafts.setNow(session, _text.text);
+      final String rest = now.startsWith(text) ? now.substring(text.length).trimLeft() : now;
+      _text.text = rest;
       setState(() {
         _stick = true;
         _promptEpoch++;
@@ -1771,6 +1822,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       _jumpToBottomSoon();
       _chat.poke();
       if (_inView) w.onDone?.call();
+      try {
+        await _drafts.setNow(session, rest);
+      } catch (_) {
+        // The message is already queued; the draft is written again on the next change.
+      }
     } on OutboxRejection catch (e) {
       _say(e.message);
     } catch (_) {
@@ -2585,90 +2641,6 @@ class _DirectKeyboardState extends State<_DirectKeyboard> {
 
 /// Top `#stylebar` (`padding: 5px 24px`, `border-bottom: 1px line`), centered `maxWidth: 730`:
 /// Left `ESTILO`, Right 5 pills (`Lectura | Documento | Terminal | Tarjetas | Denso`).
-class _DesktopStyleBar extends StatelessWidget {
-  const _DesktopStyleBar({required this.palette});
-
-  final DesktopPalette palette;
-
-  @override
-  Widget build(BuildContext context) {
-    final DesktopPalette pal = palette;
-    return ValueListenableBuilder<ChatMarkdownStyle>(
-      valueListenable: StylePrefs.instance.chatStyle,
-      builder: (BuildContext _, ChatMarkdownStyle current, Widget? _) => Container(
-        key: const ValueKey<String>('desktop-chat-stylebar'),
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
-        decoration: BoxDecoration(
-          color: desktopChatSurface(pal),
-          border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-        ),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 730),
-            child: Row(
-              children: <Widget>[
-                Text(
-                  'ESTILO',
-                  style: TextStyle(
-                    fontFamily: Orbita.mono,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.0,
-                    color: pal.faint,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          for (final ChatMarkdownStyle s in ChatMarkdownStyle.values) ...<Widget>[
-                            const SizedBox(width: 4),
-                            InkWell(
-                              key: ValueKey<String>('desktop-chat-style-${s.id}'),
-                              onTap: () => StylePrefs.instance.setChatStyle(s),
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                height: 22,
-                                padding: const EdgeInsets.symmetric(horizontal: 9),
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: s == current ? pal.brand.withValues(alpha: 0.14) : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: s == current ? pal.brand.withValues(alpha: 0.65) : Colors.transparent,
-                                  ),
-                                ),
-                                child: Text(
-                                  s.label,
-                                  style: TextStyle(
-                                    fontFamily: Orbita.sans,
-                                    fontSize: 11.5,
-                                    fontWeight: s == current ? FontWeight.w600 : FontWeight.w500,
-                                    color: s == current ? pal.text : pal.dim,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _DesktopChatToolsRow extends StatelessWidget {
   const _DesktopChatToolsRow({
     required this.working,

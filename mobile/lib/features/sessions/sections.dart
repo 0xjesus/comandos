@@ -109,17 +109,146 @@ String? feedGlyph(String agent) => switch (agent) {
       _ => null,
     };
 
-/// The quoted block: the menu's question while it waits on one, else the reply.
-String feedQuote(SessionSummary e) {
+/// The quoted block: the menu's question while it waits on one, else the
+/// reply. The reply is readable text, not markdown source ([feedPlain]). The
+/// question is what the person is about to approve or answer, so it stays as
+/// it was asked, on one line: cleaning it would turn `rm *tmp*` into
+/// `rm tmp` and a url into its host. Worked out once per summary, so a row's
+/// `build` only looks it up.
+String feedQuote(SessionSummary e) => _quotes[e] ??= _quoteOf(e);
+
+String _quoteOf(SessionSummary e) {
   final String q = e.ask?.question ?? '';
   if (e.state == SessionState.ask && q.trim().isNotEmpty) return _oneLine(q);
-  return e.reply.trim();
+  return feedPlain(e.reply).trim();
 }
 
-String _oneLine(String s) => s.split(RegExp(r'\s+')).where((String w) => w.isNotEmpty).join(' ');
+final RegExp _spaces = RegExp(r'\s+');
 
-/// «Tú: …» text (one line).
-String feedPrompt(SessionSummary e) => _oneLine(e.prompt);
+String _oneLine(String s) => s.split(_spaces).where((String w) => w.isNotEmpty).join(' ');
+
+/// «Tú: …» text (one line), cleaned and kept like [feedQuote].
+String feedPrompt(SessionSummary e) => _prompts[e] ??= _oneLine(feedPlain(e.prompt));
+
+// Keyed by the summary object: an entry goes when the feed drops its summary.
+final Expando<String> _quotes = Expando<String>('feedQuote');
+final Expando<String> _prompts = Expando<String>('feedPrompt');
+
+/// Anything [feedPlain] could change. Most previews have none of it.
+final RegExp _mdHint = RegExp(r'[\[*_~>]|://|^[ \t]*[-+][ \t]', multiLine: true);
+
+/// `[text](url)` and `![alt](url)`. The label may wrap onto the next line
+/// (not across a blank one); the url may hold one level of parentheses.
+/// Never right after a letter, a digit or a `]`: `arr[0](x)` and
+/// `m[i][j](x)` are code that indexes and calls, not links.
+final RegExp _mdLink = RegExp(
+  r'!?(?<![\p{L}\p{N}\]])\[((?:[^\[\]\n]|\n(?![ \t]*\n))*)\]\(((?:[^()\n]|\([^()\n]*\))*)\)',
+  unicode: true,
+);
+
+/// A link the server's length cut left without its `)`, at the very end.
+final RegExp _mdLinkCut = RegExp(r'!?(?<![\p{L}\p{N}\]])\[([^\[\]\n]*)\]\([^)\s]*\s*$', unicode: true);
+
+/// A link label the cut left without its `]`, at the very end. Only after a
+/// space or at the start: `arr[0` is not one.
+final RegExp _mdLabelCut = RegExp(r'(^|\s)!?\[([^\[\]\n]*)$');
+final RegExp _mdAutolink = RegExp(r'<((?:https?|file)://[^\s<>]+)>');
+final RegExp _mdBareUrl = RegExp(r'''(?:https?|file)://[^\s<>"']+''');
+final RegExp _mdBullet = RegExp(r'^[ \t]*[-*+][ \t]+', multiLine: true);
+final RegExp _mdQuoteMark = RegExp(r'^[ \t]*(?:>[ \t]?)+', multiLine: true);
+final RegExp _mdStrike = RegExp(r'~~(?=\S)([^~\n]+?)(?<=\S)~~');
+
+// Emphasis opens after a non-word character and closes before one, so
+// `snake_case`, `2*3*4`, `2**3` and `__init__` stay as they are.
+final RegExp _mdBold = RegExp(
+  r'(?<![\p{L}\p{N}_*])\*\*(?=[^\s.,;:/\\)\]*])([^\n]+?)(?<=[^\s*])\*\*(?![\p{L}\p{N}_*])',
+  unicode: true,
+);
+final RegExp _mdStar = RegExp(
+  r'(?<![\p{L}\p{N}_*])\*(?=[^\s.,;:/\\)\]*])([^*\n]+?)(?<=\S)\*(?![\p{L}\p{N}_*])',
+  unicode: true,
+);
+final RegExp _mdUnder = RegExp(
+  r'(?<![\p{L}\p{N}_])_(?=[^\s_])([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])',
+  unicode: true,
+);
+
+const String _urlTail = '.,;:!?)]}\'"…';
+final RegExp _urlQuery = RegExp('[?#]');
+final RegExp _urlPath = RegExp('[/?#]');
+
+/// Markdown source as the text a person reads in a preview: link labels
+/// without their urls, bare urls as their host, `file://` paths as the file
+/// name, no emphasis marks, `·` for list bullets, no `>` quote marks.
+/// Numbered items (`1. `) and line breaks stay. Pure.
+String feedPlain(String s) {
+  if (s.isEmpty || !_mdHint.hasMatch(s)) return s;
+  String out = s;
+  // Twice: an image inside a link (`[![alt](img)](url)`) needs the second pass.
+  for (int i = 0; i < 2 && _mdLink.hasMatch(out); i++) {
+    out = out.replaceAllMapped(_mdLink, (Match m) {
+      final String label = m[1]!.trim();
+      return label.isNotEmpty ? label : _urlShort(m[2]!.trim());
+    });
+  }
+  out = out.replaceFirstMapped(_mdLinkCut, (Match m) => m[1]!);
+  out = out.replaceFirstMapped(_mdLabelCut, (Match m) => '${m[1]}${m[2]}');
+  out = out.replaceAllMapped(_mdAutolink, (Match m) => _urlShort(m[1]!));
+  out = out.replaceAllMapped(_mdBareUrl, (Match m) {
+    final String url = m[0]!;
+    final int end = _urlEnd(url);
+    return _urlShort(url.substring(0, end)) + url.substring(end);
+  });
+  out = out.replaceAll(_mdQuoteMark, '');
+  out = out.replaceAll(_mdBullet, '· ');
+  out = out.replaceAllMapped(_mdStrike, (Match m) => m[1]!);
+  out = out.replaceAllMapped(_mdBold, (Match m) => m[1]!);
+  out = out.replaceAllMapped(_mdStar, (Match m) => m[1]!);
+  out = out.replaceAllMapped(_mdUnder, (Match m) => m[1]!);
+  return out;
+}
+
+/// Where a url found in running text ends: before the sentence's own
+/// punctuation, keeping a `)` that closes a `(` of the url.
+int _urlEnd(String url) {
+  int end = url.length;
+  while (end > 0) {
+    final String c = url[end - 1];
+    if (!_urlTail.contains(c)) break;
+    if (c == ')') {
+      final String head = url.substring(0, end);
+      if ('('.allMatches(head).length >= ')'.allMatches(head).length) break;
+    }
+    end--;
+  }
+  return end;
+}
+
+/// `host[:port]` of a web url (never its user or password), the file name of
+/// a `file://` one.
+String _urlShort(String url) {
+  final int scheme = url.indexOf('://');
+  if (scheme < 0) return url;
+  String rest = url.substring(scheme + 3);
+  if (url.startsWith('file:')) {
+    final int cut = rest.indexOf(_urlQuery);
+    if (cut >= 0) rest = rest.substring(0, cut);
+    final List<String> parts = rest.split('/').where((String p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return url;
+    try {
+      return Uri.decodeComponent(parts.last);
+    } on ArgumentError {
+      return parts.last;
+    } on FormatException {
+      return parts.last;
+    }
+  }
+  final int end = rest.indexOf(_urlPath);
+  if (end >= 0) rest = rest.substring(0, end);
+  final int at = rest.lastIndexOf('@');
+  if (at >= 0) rest = rest.substring(at + 1);
+  return rest.isEmpty ? url : rest;
+}
 
 /// Filter chips «Todas / Sin leer / Permisos / Trabajando».
 enum FeedChip {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/outbox/outbox_item.dart';
 import '../../ui/palettes.dart';
+import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import 'message_view.dart';
@@ -12,6 +13,9 @@ import 'message_view.dart';
 /// Sí llegó / Reenviar (uncertain), Reintentar (failed), Editar, Descartar.
 /// A message stuck waiting its turn (no signal, a prompt open, behind
 /// another one) can be discarded too, so it does not go out later.
+///
+/// In the `Lectura` style it is the same «TÚ» surface the delivered message
+/// has ([MeSurface]), so it stays where it is when it arrives.
 class OutboxBubble extends StatefulWidget {
   const OutboxBubble({
     super.key,
@@ -45,7 +49,13 @@ class _OutboxBubbleState extends State<OutboxBubble> {
   bool _confirm = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<ChatMarkdownStyle>(
+        valueListenable: StylePrefs.instance.chatStyle,
+        builder: (BuildContext context, ChatMarkdownStyle style, Widget? _) =>
+            _body(reading: style == ChatMarkdownStyle.lectura),
+      );
+
+  Widget _body({required bool reading}) {
     final OutboxItem item = widget.item;
     final bool promptOpen = item.waitCode == WaitCode.promptOpen;
     // The status line sits straight on the feed background, so on desktop
@@ -72,6 +82,62 @@ class _OutboxBubbleState extends State<OutboxBubble> {
     // Only a message still on its way is faded; a delivered one is a sent
     // message like any other (the agent may not show it until its turn ends).
     final bool faded = item.isPending;
+    final Widget statusLine = Text(
+      status,
+      textAlign: reading ? TextAlign.start : TextAlign.end,
+      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: color),
+    );
+    final Widget? actions = needsHuman || stuck
+        ? Wrap(
+            alignment: reading ? WrapAlignment.start : WrapAlignment.end,
+            spacing: 6,
+            runSpacing: 6,
+            children: _confirm
+                ? <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(
+                        item.state == OutboxState.uncertain || item.ambiguous
+                            ? '¿Descartar? Puede que ya haya llegado.'
+                            : '¿Descartar? No se enviará.',
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: cDim),
+                      ),
+                    ),
+                    CvAct(label: 'No', onTap: () => setState(() => _confirm = false)),
+                    _danger('Descartar', () {
+                      setState(() => _confirm = false);
+                      widget.onDiscard();
+                    }),
+                  ]
+                : stuck
+                    ? <Widget>[_danger('Descartar', () => setState(() => _confirm = true))]
+                    : <Widget>[
+                        if (item.state == OutboxState.uncertain) CvAct(label: 'Sí llegó', onTap: widget.onArrived),
+                        CvAct(
+                          label: item.state == OutboxState.uncertain ? 'Reenviar' : 'Reintentar',
+                          onTap: widget.onRetry,
+                        ),
+                        CvAct(label: 'Editar', onTap: widget.onEdit),
+                        _danger('Descartar', () => setState(() => _confirm = true)),
+                      ],
+          )
+        : null;
+    if (reading) {
+      return MeSurface(
+        desktop: pal != null,
+        palette: pal,
+        edge: needsHuman ? color : null,
+        faded: faded,
+        footer: actions == null
+            ? statusLine
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[statusLine, const SizedBox(height: 6), actions],
+              ),
+        child: Text(item.text, style: MeSurface.textStyle(pal, faded: faded)),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisSize: MainAxisSize.min,
@@ -109,47 +175,8 @@ class _OutboxBubbleState extends State<OutboxBubble> {
           ),
         ),
         const SizedBox(height: 4),
-        Padding(
-          padding: const EdgeInsets.only(right: 4),
-          child: Text(
-            status,
-            textAlign: TextAlign.end,
-            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: color),
-          ),
-        ),
-        if (needsHuman || stuck) ...<Widget>[
-          const SizedBox(height: 6),
-          Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 6,
-            runSpacing: 6,
-            children: _confirm
-                ? <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        item.state == OutboxState.uncertain || item.ambiguous
-                            ? '¿Descartar? Puede que ya haya llegado.'
-                            : '¿Descartar? No se enviará.',
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: cDim),
-                      ),
-                    ),
-                    CvAct(label: 'No', onTap: () => setState(() => _confirm = false)),
-                    _danger('Descartar', () {
-                      setState(() => _confirm = false);
-                      widget.onDiscard();
-                    }),
-                  ]
-                : stuck
-                    ? <Widget>[_danger('Descartar', () => setState(() => _confirm = true))]
-                    : <Widget>[
-                    if (item.state == OutboxState.uncertain) CvAct(label: 'Sí llegó', onTap: widget.onArrived),
-                    CvAct(label: item.state == OutboxState.uncertain ? 'Reenviar' : 'Reintentar', onTap: widget.onRetry),
-                    CvAct(label: 'Editar', onTap: widget.onEdit),
-                    _danger('Descartar', () => setState(() => _confirm = true)),
-                  ],
-          ),
-        ],
+        Padding(padding: const EdgeInsets.only(right: 4), child: statusLine),
+        if (actions != null) ...<Widget>[const SizedBox(height: 6), actions],
       ],
     );
   }

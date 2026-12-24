@@ -98,7 +98,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
   String _lang = 'auto';
   bool _autoWorktree = true;
   int _pollSeconds = 3;
-  String _tabsLayout = 'row';
   List<String> _serverFonts = const <String>[];
 
   /// Fuentes que ya respondieron bien.
@@ -239,7 +238,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
             item.trim(),
     ];
     _noticePos = readString(prefs, 'notif_pos', readString(prefs, 'noticePos', readString(prefs, 'notice_pos', 'tr')));
-    _tabsLayout = readString(prefs, 'tabs_layout', readString(prefs, 'tabsLayout', 'row'));
     if (parsedFonts.isNotEmpty) _serverFonts = parsedFonts;
   }
 
@@ -1200,35 +1198,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
               revert: () => _pollSeconds = prev,
             ));
           },
-        ),
-        const SizedBox(height: 14),
-        Text('Diseño de pestañas superiores', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 6,
-          children: <Widget>[
-            for (final (String id, String lbl) in const <(String, String)>[
-              ('row', 'Una sola fila (scroll)'),
-              ('rows', 'Múltiples filas (wrap)'),
-            ])
-              ChoiceChip(
-                key: ValueKey<String>('general-tabs-$id'),
-                label: Text(lbl),
-                selected: _tabsLayout == id,
-                onSelected: (bool sel) {
-                  if (!sel || _tabsLayout == id) return;
-                  final String prev = _tabsLayout;
-                  _change(
-                    id: 'tabs_layout',
-                    apply: () => _tabsLayout = id,
-                    revert: () => _tabsLayout = prev,
-                    send: (DesktopApi api) => _sendPrefs(api, <String, Object?>{'tabs_layout': id}),
-                    what: 'el diseño de pestañas',
-                    ok: 'Pestañas: $lbl.',
-                  );
-                },
-              ),
-          ],
         ),
       ],
     );

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_pty/flutter_pty.dart';
@@ -20,6 +21,7 @@ import '../notifications/pane_guard.dart';
 import 'context_guard_banner.dart';
 import 'desktop_audio.dart';
 import 'pane_header_bar.dart';
+import 'terminal_links.dart';
 
 /// Minimal interface over a PTY handle so unit tests can drive
 /// [NativeTerminalPane] without spawning `tmux`.
@@ -160,6 +162,7 @@ class NativeTerminalPane extends StatefulWidget {
     this.onStartAiHere,
     this.onOpenExtensions,
     this.onActionDone,
+    this.openTarget,
   });
 
   final String session;
@@ -168,6 +171,10 @@ class NativeTerminalPane extends StatefulWidget {
 
   /// Optional test hook to avoid spawning real tmux processes in unit tests.
   final DesktopPtyStarter? ptyStarter;
+
+  /// Optional test hook: what opens a link or a path, instead of handing it
+  /// to the desktop (`xdg-open`).
+  final Future<bool> Function(String target)? openTarget;
 
   /// Optional test hook overriding `POST /terminal-panes` geometry lookup.
   final TmuxPaneGeometryLoader? paneGeometryLoader;
@@ -248,7 +255,48 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   Timer? _resizeGeomDebounce;
   bool _loadingPanes = false;
 
-  static final RegExp _urlRe = RegExp(r'https?://[^\s<>"\x27\)\]]+');
+  /// The view's state: where a pointer position falls on the cell grid.
+  final GlobalKey<TerminalViewState> _viewKey = GlobalKey<TerminalViewState>(debugLabel: 'desktop-native-term-view');
+
+  /// A web link is under the pointer and Ctrl is down: the click opens it.
+  /// Drives the hand cursor; only its flips rebuild the view, never the pane.
+  final ValueNotifier<bool> _linkHot = ValueNotifier<bool>(false);
+
+  /// The link the pointer has rested on, for the «Ctrl+clic» note; [top]
+  /// when the pointer is in the lower half and the note must not cover it.
+  final ValueNotifier<({String url, bool top})?> _linkHint = ValueNotifier<({String url, bool top})?>(null);
+
+  /// The pointer is over the terminal: the Ctrl key and the screen contents
+  /// are watched only meanwhile.
+  bool _pointerIn = false;
+  Offset? _hoverAt;
+  CellOffset? _hoverCell;
+  bool _hoverLow = false;
+  bool _linkCheckQueued = false;
+
+  /// The link under the pointer: its tint and the two anchors that hold it.
+  String? _hoverUrl;
+  TerminalHighlight? _hoverMark;
+  CellAnchor? _hoverA;
+  CellAnchor? _hoverB;
+  Timer? _linkHintTimer;
+
+  /// Where the primary button went down, to tell a click from a drag.
+  Offset? _clickFrom;
+  String? _openedTarget;
+  DateTime? _openedAt;
+
+  /// Movement a click may have; beyond it the mouse is dragging a selection.
+  static const double _clickSlop = 2.0;
+  static const Duration _reopenAfter = Duration(milliseconds: 500);
+
+  /// The pointer rests this long on a link before the note shows.
+  static const Duration _linkHintDelay = Duration(milliseconds: 500);
+
+  /// Rows read on each side of the pointer's when a line is soft-wrapped: a
+  /// link of up to eight rows is always read whole.
+  static const int _wrapReach = 7;
+
   static final RegExp _pathRe = RegExp(r'(?:file://)?(/[A-Za-z0-9._/@+\-]+(?::\d+(?::\d+)?)?)');
 
   /// False while the shell keeps this pane mounted but hidden (another tab or
@@ -716,9 +764,14 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     if (old.session != widget.session) {
       _tmuxPanes = const <TmuxPaneGeometry>[];
       _disconnect();
+      // The tint and its anchors belong to the controller and the buffer
+      // that go away here.
+      _forgetLinkHover();
+      if (_pointerIn) _terminal.removeListener(_queueLinkCheck);
       _controller.dispose();
       _retireTerminal();
       _initTerminal();
+      if (_pointerIn) _terminal.addListener(_queueLinkCheck);
       // The new terminal is laid out in the build that follows; the attach
       // starts once its size is known.
       _connect(silent: true);
@@ -740,8 +793,12 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     _panePollTimer?.cancel();
     _resizeGeomDebounce?.cancel();
     _disconnect();
+    // No exit event reaches a pane unmounted under the pointer.
+    _leaveLinks();
     _retireTerminal();
     _controller.dispose();
+    _linkHot.dispose();
+    _linkHint.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -785,39 +842,311 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     DesktopPaletteController.instance.setTerminalPrefs(cur.copyWith(fontSize: 13.5));
   }
 
-  ({String? url, String? path}) _detectTargetAtCell(CellOffset? cell) {
-    if (cell == null) return (url: null, path: null);
-    if (cell.y < 0 || cell.y >= _terminal.buffer.lines.length) return (url: null, path: null);
-    final String line = _terminal.buffer.lines[cell.y].getText();
-    if (line.isEmpty) return (url: null, path: null);
-    final int col = cell.x.clamp(0, line.length);
-    for (final RegExpMatch m in _urlRe.allMatches(line)) {
-      if (col >= m.start && col <= m.end) {
-        return (url: m.group(0), path: null);
+  static const ({String? url, String? path}) _noTarget = (url: null, path: null);
+
+  TerminalRowText _rowText(BufferLine line) => TerminalRowText.fromCells(line.length, line.getCodePoint, line.getWidth);
+
+  // How a row carries on the line of the one above it.
+  static const int _wrapNone = 0;
+
+  /// The terminal wrapped it: certain.
+  static const int _wrapFlag = 1;
+
+  /// No wrap flag, but the row above is written up to the last column and
+  /// this one starts at the first with something a link can hold.
+  static const int _wrapGuess = 2;
+
+  /// How [lower] carries on the line of [upper].
+  ///
+  /// tmux places every row with cursor moves, so a line it wrapped carries
+  /// no wrap flag and can only be guessed from the edge. The guess is made
+  /// only while the window is a single pane as wide as the view: with panes
+  /// side by side the last column belongs to the right one and the first to
+  /// the left one, so a link of the right pane would get text of the left
+  /// one glued to it, and opening another address is worse than not joining
+  /// (there only the wrap flag counts). The pane count is the shell's
+  /// ([NativeTerminalPane.splitPaneCount]) and the rectangles are tmux's
+  /// ([_tmuxPanes]): a split made from the keyboard is known a moment later,
+  /// and a zoomed pane still counts as several.
+  ///
+  /// [terminalLinkRun] then keeps a guess only where a link is cut by the
+  /// edge. What is left: one pane, a link that ends exactly on the last
+  /// column and text right under it at the first column read as one link
+  /// (`https://x.dev/abc` over `Done.`). The tint shows, before the click,
+  /// exactly the cells of what will open.
+  int _carries(BufferLine upper, BufferLine lower) {
+    if (lower.isWrapped) return _wrapFlag;
+    if (widget.splitPaneCount > 1 || _tmuxPanes.length > 1) return _wrapNone;
+    final int last = _terminal.viewWidth - 1;
+    if (last < 1 || upper.length <= last || lower.length == 0) return _wrapNone;
+    return terminalLinkInk(upper.getCodePoint(last)) && terminalLinkGoesOn(lower.getCodePoint(0))
+        ? _wrapGuess
+        : _wrapNone;
+  }
+
+  /// What is written at [cell]: the rows of its soft-wrapped line (from
+  /// buffer row [first]), the position of the cell in them, and the web link
+  /// there if any.
+  ({List<TerminalRowText> rows, int first, int row, int col, TerminalLink? link})? _scanCell(CellOffset cell) {
+    final lines = _terminal.buffer.lines;
+    final int y = cell.y;
+    if (y < 0 || y >= lines.length) return null;
+    bool guess = false;
+    int first = y;
+    while (first > 0 && y - first < _wrapReach) {
+      final int how = _carries(lines[first - 1], lines[first]);
+      if (how == _wrapNone) break;
+      guess = guess || how == _wrapGuess;
+      first--;
+    }
+    int last = y;
+    while (last + 1 < lines.length && last - y < _wrapReach) {
+      final int how = _carries(lines[last], lines[last + 1]);
+      if (how == _wrapNone) break;
+      guess = guess || how == _wrapGuess;
+      last++;
+    }
+    List<TerminalRowText> rows = <TerminalRowText>[for (int i = first; i <= last; i++) _rowText(lines[i])];
+    List<String> texts = <String>[for (final TerminalRowText r in rows) r.text];
+    // More of the line lies below what was read: a link that runs to the
+    // end of it is cut, and half a link is not opened.
+    bool moreBelow = last + 1 < lines.length && _carries(lines[last], lines[last + 1]) != _wrapNone;
+    if (guess) {
+      // Rows joined by a guess stay joined only where a link crosses them.
+      final ({int first, int last}) run = terminalLinkRun(
+        texts,
+        <bool>[for (int i = first; i < last; i++) !lines[i + 1].isWrapped],
+        y - first,
+      );
+      if (run.last < rows.length - 1) moreBelow = false;
+      if (run.first > 0 || run.last < rows.length - 1) {
+        rows = rows.sublist(run.first, run.last + 1);
+        texts = texts.sublist(run.first, run.last + 1);
+        first += run.first;
       }
     }
+    final int row = y - first;
+    final int col = rows[row].indexOfCell(cell.x);
+    final TerminalLink? link = terminalLinkAt(texts, row, col, moreBelow: moreBelow);
+    return (rows: rows, first: first, row: row, col: col, link: link);
+  }
+
+  ({String? url, String? path}) _detectTargetAtCell(CellOffset? cell) {
+    if (cell == null) return _noTarget;
+    final ({List<TerminalRowText> rows, int first, int row, int col, TerminalLink? link})? scan = _scanCell(cell);
+    if (scan == null) return _noTarget;
+    final TerminalLink? link = scan.link;
+    if (link != null) return (url: link.url, path: null);
+    final List<String> texts = <String>[for (final TerminalRowText r in scan.rows) r.text];
+    // On the punctuation after a link, or on a link too long to read whole:
+    // its `//host/path` must not pass for a file path.
+    if (terminalUrlCovers(texts, scan.row, scan.col)) return _noTarget;
+    final String line = texts[scan.row];
     for (final RegExpMatch m in _pathRe.allMatches(line)) {
-      if (col >= m.start && col <= m.end) {
+      if (scan.col >= m.start && scan.col <= m.end) {
         return (url: null, path: m.group(1));
       }
     }
-    return (url: null, path: null);
+    return _noTarget;
   }
 
-  void _handleTapUp(TapUpDetails details, CellOffset cellOffset) {
-    if (!HardwareKeyboard.instance.isControlPressed) return;
-    final ({String? url, String? path}) hit = _detectTargetAtCell(cellOffset);
-    final String? target = hit.url ?? hit.path;
-    if (target != null && target.isNotEmpty) {
-      unawaited(DesktopAudio.openExternal(target));
+  Future<bool> _open(String target) => (widget.openTarget ?? DesktopAudio.openExternal)(target);
+
+  /// Opens [target]. When the desktop cannot, a click that does nothing
+  /// would leave the person with no link: it is copied and they are told,
+  /// with the whole of it, as the chat does.
+  Future<void> _openOrCopy(String target, {required bool isFile}) async {
+    bool ok;
+    try {
+      ok = await _open(target);
+    } catch (_) {
+      ok = false;
     }
+    if (ok || !mounted) return;
+    bool copied = true;
+    try {
+      await Clipboard.setData(ClipboardData(text: target));
+    } catch (_) {
+      copied = false;
+    }
+    if (!mounted) return;
+    final String what = isFile ? 'ruta copiada' : 'enlace copiado';
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(copied ? 'No se pudo abrir · $what: $target' : 'No se pudo abrir: $target')));
+  }
+
+  // Ctrl+click is read from the raw pointer, not from the view's tap
+  // callback: the vendored xterm never calls `TerminalView.onTapUp`, and a
+  // program that takes the mouse (tmux with `mouse on`) would get the tap
+  // first anyway.
+  void _onLinkPointerDown(PointerDownEvent event) {
+    _clickFrom = event.buttons == kPrimaryButton ? event.position : null;
+  }
+
+  void _onLinkPointerUp(PointerUpEvent event) {
+    final Offset? from = _clickFrom;
+    _clickFrom = null;
+    // A press that travelled is a selection drag, not a click.
+    if (from == null || (event.position - from).distance > _clickSlop) return;
+    if (!HardwareKeyboard.instance.isControlPressed) return;
+    final ({String? url, String? path}) hit = _detectTargetAtCell(_cellAt(event.position));
+    final String? target = hit.url ?? hit.path;
+    if (target == null || target.isEmpty) return;
+    // The second click of a double click does not open it twice.
+    final DateTime now = DateTime.now();
+    final DateTime? last = _openedAt;
+    if (target == _openedTarget && last != null && now.difference(last) < _reopenAfter) return;
+    _openedTarget = target;
+    _openedAt = now;
+    unawaited(_openOrCopy(target, isFile: hit.url == null));
+  }
+
+  CellOffset? _cellAt(Offset global) {
+    final TerminalViewState? view = _viewKey.currentState;
+    if (view == null || !view.mounted) return null;
+    return view.renderTerminal.getCellOffset(view.renderTerminal.globalToLocal(global));
+  }
+
+  void _onLinkEnter(PointerEnterEvent event) {
+    if (_pointerIn) return;
+    _pointerIn = true;
+    // Ctrl pressed or released without moving the mouse flips the cursor;
+    // the screen changing under a still pointer moves or drops the tint.
+    HardwareKeyboard.instance.addHandler(_onLinkKey);
+    _terminal.addListener(_queueLinkCheck);
+  }
+
+  void _onLinkHover(PointerHoverEvent event) {
+    _hoverAt = event.position;
+    final TerminalViewState? view = _viewKey.currentState;
+    if (view == null || !view.mounted) return;
+    final Offset local = view.renderTerminal.globalToLocal(event.position);
+    final CellOffset cell = view.renderTerminal.getCellOffset(local);
+    if (cell != _hoverCell) {
+      _hoverCell = cell;
+      _hoverLow = local.dy > view.renderTerminal.size.height / 2;
+      _syncLinkMark();
+    }
+    _syncLinkHot();
+  }
+
+  void _onLinkExit(PointerExitEvent event) => _leaveLinks();
+
+  bool _onLinkKey(KeyEvent event) {
+    _syncLinkHot();
+    return false;
+  }
+
+  /// The pointer left (or the pane is going away): nothing stays tinted and
+  /// nothing stays listening.
+  void _leaveLinks() {
+    if (_pointerIn) {
+      _pointerIn = false;
+      HardwareKeyboard.instance.removeHandler(_onLinkKey);
+      _terminal.removeListener(_queueLinkCheck);
+    }
+    _hoverAt = null;
+    _forgetLinkHover();
+  }
+
+  void _forgetLinkHover() {
+    _hoverCell = null;
+    _dropLinkMark();
+    _syncLinkHot();
+  }
+
+  /// The screen scrolled or was redrawn under a pointer that did not move:
+  /// what it rests on is read again, once, after the frame that shows it.
+  void _queueLinkCheck() {
+    if (_linkCheckQueued) return;
+    _linkCheckQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _linkCheckQueued = false;
+      final Offset? at = _hoverAt;
+      if (!mounted || !_pointerIn || at == null) return;
+      _hoverCell = _cellAt(at);
+      _syncLinkMark();
+      _syncLinkHot();
+    });
+  }
+
+  /// Tints the link under [_hoverCell]; the tint is rebuilt only when the
+  /// link or its place changes, not while the pointer moves along it.
+  void _syncLinkMark() {
+    final CellOffset? cell = _hoverCell;
+    final ({List<TerminalRowText> rows, int first, int row, int col, TerminalLink? link})? scan =
+        cell == null ? null : _scanCell(cell);
+    final TerminalLink? link = scan?.link;
+    if (scan == null || link == null) {
+      _dropLinkMark();
+      return;
+    }
+    final lines = _terminal.buffer.lines;
+    final BufferLine from = lines[scan.first + link.startRow];
+    final BufferLine to = lines[scan.first + link.endRow];
+    final int fromX = scan.rows[link.startRow].cellOfIndex(link.startCol);
+    final int toX = scan.rows[link.endRow].cellOfIndex(link.endCol);
+    final CellAnchor? a = _hoverA;
+    final CellAnchor? b = _hoverB;
+    if (_hoverMark != null &&
+        _hoverUrl == link.url &&
+        a != null &&
+        b != null &&
+        identical(a.line, from) &&
+        a.x == fromX &&
+        identical(b.line, to) &&
+        b.x == toX) {
+      return;
+    }
+    _dropLinkMark();
+    final CellAnchor p1 = from.createAnchor(fromX);
+    final CellAnchor p2 = to.createAnchor(toX);
+    _hoverUrl = link.url;
+    _hoverA = p1;
+    _hoverB = p2;
+    _hoverMark = _controller.highlight(
+      p1: p1,
+      p2: p2,
+      color: DesktopPalette.of(context).brand.withValues(alpha: 0.22),
+    );
+    _linkHintTimer = Timer(_linkHintDelay, () {
+      _linkHintTimer = null;
+      final String? url = _hoverUrl;
+      if (mounted && url != null) _linkHint.value = (url: url, top: _hoverLow);
+    });
+  }
+
+  void _dropLinkMark() {
+    _linkHintTimer?.cancel();
+    _linkHintTimer = null;
+    _linkHint.value = null;
+    final TerminalHighlight? mark = _hoverMark;
+    if (mark == null) return;
+    _hoverMark = null;
+    _hoverUrl = null;
+    mark.dispose();
+    _hoverA?.dispose();
+    _hoverB?.dispose();
+    _hoverA = null;
+    _hoverB = null;
+  }
+
+  /// Hand cursor only with a link under the pointer and Ctrl down. Meanwhile
+  /// the click is kept from the program in the terminal: under tmux with the
+  /// mouse on it would take it and the link would never open.
+  void _syncLinkHot() {
+    final bool hot = _hoverMark != null && HardwareKeyboard.instance.isControlPressed;
+    if (hot == _linkHot.value) return;
+    _linkHot.value = hot;
+    _controller.setSuspendPointerInput(hot);
   }
 
   Future<void> _showContextMenu(TapDownDetails details, [CellOffset? cellOffset]) async {
     final DesktopPalette pal = DesktopPalette.of(context);
     final String sel = _selectedText().trim();
     final ({String? url, String? path}) atCell = sel.isEmpty ? _detectTargetAtCell(cellOffset) : (url: null, path: null);
-    final String? detectedUrl = _urlRe.firstMatch(sel)?.group(0) ?? atCell.url;
+    final String? detectedUrl = firstTerminalUrl(sel) ?? atCell.url;
     final String? detectedPath = detectedUrl == null ? (_pathRe.firstMatch(sel)?.group(1) ?? atCell.path) : null;
     final Offset pos = details.globalPosition;
 
@@ -857,11 +1186,11 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       case 'paste':
         await _pasteClipboard();
       case 'open_url':
-        if (detectedUrl != null) await DesktopAudio.openExternal(detectedUrl);
+        if (detectedUrl != null) await _openOrCopy(detectedUrl, isFile: false);
       case 'copy_link':
         if (detectedUrl != null) await Clipboard.setData(ClipboardData(text: detectedUrl));
       case 'open_path':
-        if (detectedPath != null) await DesktopAudio.openExternal(detectedPath);
+        if (detectedPath != null) await _openOrCopy(detectedPath, isFile: true);
       case 'copy_path':
         if (detectedPath != null) await Clipboard.setData(ClipboardData(text: detectedPath));
       case 'split_h':
@@ -947,7 +1276,9 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
 
         Widget buildTerminalView(TerminalTheme activeTheme) => TerminalView(
               _terminal,
+              key: _viewKey,
               controller: _controller,
+              mouseCursor: _linkHot.value ? SystemMouseCursors.click : SystemMouseCursors.text,
               focusNode: _focusNode,
               autofocus: true,
               theme: activeTheme,
@@ -968,7 +1299,6 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                 ],
               ),
               onKeyEvent: _handleKeyEvent,
-              onTapUp: _handleTapUp,
               onSecondaryTapDown: (TapDownDetails d, CellOffset cell) => unawaited(_showContextMenu(d, cell)),
             );
 
@@ -976,13 +1306,27 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         // hidden must not remount the view). Hidden, still or with blink off
         // it listens to nothing, so the shared clock can stop.
         final bool blinking = prefs.cursorBlink && !still && _shown;
-        final Widget view = ListenableBuilder(
-          listenable: blinking ? SteppedPulseClock.instance : const AlwaysStoppedAnimation<double>(0),
-          builder: (BuildContext _, Widget? _) {
-            if (!blinking) return buildTerminalView(baseTermTheme);
-            final bool dimCursor = ((SteppedPulseClock.instance.tick ~/ 2) % 2) == 1;
-            return buildTerminalView(_terminalTheme(pal, dimCursor: dimCursor));
-          },
+        // [_linkHot] flips the mouse cursor, a property of the view itself.
+        final Widget view = MouseRegion(
+          onEnter: _onLinkEnter,
+          onHover: _onLinkHover,
+          onExit: _onLinkExit,
+          child: Listener(
+            onPointerDown: _onLinkPointerDown,
+            onPointerUp: _onLinkPointerUp,
+            onPointerCancel: (_) => _clickFrom = null,
+            // The wheel moves the text under a pointer that stays put.
+            onPointerSignal: (_) => _queueLinkCheck(),
+            child: ListenableBuilder(
+              listenable:
+                  blinking ? Listenable.merge(<Listenable>[SteppedPulseClock.instance, _linkHot]) : _linkHot,
+              builder: (BuildContext _, Widget? _) {
+                if (!blinking) return buildTerminalView(baseTermTheme);
+                final bool dimCursor = ((SteppedPulseClock.instance.tick ~/ 2) % 2) == 1;
+                return buildTerminalView(_terminalTheme(pal, dimCursor: dimCursor));
+              },
+            ),
+          ),
         );
 
         final bool perSplitOverlayMode = widget.splitPaneCount > 1;
@@ -1033,6 +1377,22 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                     children: <Widget>[
                       Padding(padding: EdgeInsets.only(top: reserve), child: view),
                       ...bars,
+                      // How a link under the pointer opens. Never takes the
+                      // pointer and never resizes the terminal. After the
+                      // per-split bars: one of them must not cover it.
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: ValueListenableBuilder<({String url, bool top})?>(
+                            valueListenable: _linkHint,
+                            builder: (BuildContext _, ({String url, bool top})? hint, Widget? _) => hint == null
+                                ? const SizedBox.shrink()
+                                : Align(
+                                    alignment: hint.top ? Alignment.topLeft : Alignment.bottomLeft,
+                                    child: _TerminalLinkHint(url: hint.url, palette: pal),
+                                  ),
+                          ),
+                        ),
+                      ),
                       // Painted over the terminal: connecting, stalling or
                       // losing the client never moves or resizes it.
                       if (status != null) Positioned.fill(child: status),
@@ -1186,6 +1546,54 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           ),
         );
       },
+    );
+  }
+}
+
+/// «Ctrl+clic para abrir · enlace», shown after the pointer rests on a link.
+class _TerminalLinkHint extends StatelessWidget {
+  const _TerminalLinkHint({required this.url, required this.palette});
+
+  final String url;
+  final DesktopPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = palette;
+    return Padding(
+      padding: const EdgeInsets.all(6),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: DecoratedBox(
+          key: const ValueKey<String>('desktop-term-link-hint'),
+          decoration: BoxDecoration(
+            color: pal.panel2,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: pal.line2, width: pal.isContrast ? 1.5 : 1),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  'Ctrl+clic para abrir',
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: pal.text),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    url,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

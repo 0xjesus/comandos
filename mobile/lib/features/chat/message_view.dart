@@ -222,6 +222,116 @@ class _CopyActState extends State<CopyAct> {
       );
 }
 
+/// The person's own message in `Lectura`: a quiet surface tinted with the
+/// brand and marked «TÚ», in upright text. (A rule on the left with italics
+/// is how a markdown quote looks; a prompt must not read as one.) The
+/// delivered message and the one still in the outbox share it, so a message
+/// keeps its place and shape when it arrives.
+class MeSurface extends StatelessWidget {
+  const MeSurface({
+    super.key,
+    required this.child,
+    this.footer,
+    this.desktop = false,
+    this.palette,
+    this.edge,
+    this.faded = false,
+  });
+
+  final Widget child;
+
+  /// Under the surface: the copy pills, or the state of a message on its way.
+  final Widget? footer;
+  final bool desktop;
+
+  /// Desktop theme; null keeps the fixed Noche colours of the mobile chat.
+  final DesktopPalette? palette;
+
+  /// A message that needs the person: its border in that colour, thicker.
+  final Color? edge;
+
+  /// Still on its way: a fainter surface with its text in the dim ink (the
+  /// caller passes [textStyle] with `faded`). No `Opacity`: it would take the
+  /// text under 4.5:1 on the light themes and cost an offscreen layer.
+  final bool faded;
+
+  /// Height the footer keeps on desktop (a copy pill), so a state line
+  /// turning into the pills moves nothing.
+  static const double desktopFooter = 26;
+
+  /// The text of the message on the surface.
+  static TextStyle textStyle(DesktopPalette? pal, {bool faded = false}) => TextStyle(
+        fontFamily: Orbita.sans,
+        fontSize: 15,
+        height: 1.55,
+        color: faded ? (pal?.dim ?? Orbita.dim) : (pal?.text ?? Orbita.text),
+      );
+
+  /// The fill and the hairline of the surface for a theme.
+  static Color fill(DesktopPalette? pal, {bool faded = false}) =>
+      webMix(pal?.brand ?? Orbita.brand, faded ? .03 : .07, pal?.panel ?? Orbita.panel);
+  static Color hairline(DesktopPalette? pal, {bool faded = false}) =>
+      webMix(pal?.brand ?? Orbita.brand, faded ? .10 : .22, pal?.line ?? Orbita.line);
+
+  /// «TÚ»: the brand, pulled towards the text until it reads on the fill.
+  static Color labelInk(DesktopPalette? pal) => webMix(pal?.brand ?? Orbita.brand, .62, pal?.text ?? Orbita.text);
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = palette;
+    final Color? attention = edge;
+    final Widget surface = Container(
+      key: const ValueKey<String>('cv-me-surface'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      decoration: BoxDecoration(
+        color: fill(pal, faded: faded),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: attention ?? hairline(pal, faded: faded),
+          width: attention != null ? 2 : ((pal?.isContrast ?? false) ? 1.5 : 1),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SelectionContainer.disabled(
+            child: Text(
+              'TÚ',
+              style: TextStyle(
+                fontFamily: Orbita.mono,
+                fontSize: 10,
+                height: 1.3,
+                fontWeight: FontWeight.w700,
+                letterSpacing: .6,
+                color: faded ? (pal?.dim ?? Orbita.dim) : labelInk(pal),
+              ),
+            ),
+          ),
+          const SizedBox(height: 3),
+          child,
+        ],
+      ),
+    );
+    final Widget? foot = footer;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        surface,
+        if (foot != null) ...<Widget>[
+          const SizedBox(height: 6),
+          ConstrainedBox(
+            constraints: BoxConstraints(minHeight: desktop ? desktopFooter : 0),
+            child: Align(alignment: Alignment.centerLeft, heightFactor: 1, child: foot),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class _MeBubble extends StatelessWidget {
   const _MeBubble(this.message, {this.desktop = false});
   final ChatMessage message;
@@ -241,42 +351,24 @@ class _MeBubble extends StatelessWidget {
         final List<MdBlock> blocks = _render(message).blocks;
 
         if (style == ChatMarkdownStyle.lectura) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Container(
-                padding: EdgeInsets.fromLTRB(desktop ? 14 : 12, 2, 8, 2),
-                decoration: BoxDecoration(
-                  border: Border(left: BorderSide(color: brand, width: desktop ? 2.0 : 2.5)),
-                ),
-                child: desktop
-                    ? Text(
-                        plainOf(message),
-                        style: TextStyle(
-                          fontFamily: Orbita.sans,
-                          fontSize: 15,
-                          height: 1.55,
-                          fontStyle: FontStyle.italic,
-                          color: dim,
-                        ),
-                      )
-                    : MarkdownView(blocks, fontSize: 15, lineHeight: 1.55, me: true, style: style),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                children: <Widget>[
-                  if (desktop) ...<Widget>[
-                    _DesktopActPill(text: () => plainOf(message), label: 'Copiar'),
-                    _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado'),
-                  ] else ...<Widget>[
-                    CopyAct(text: () => plainOf(message), label: 'Copiar'),
-                    CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
-                  ],
+          return MeSurface(
+            desktop: desktop,
+            palette: dpal,
+            footer: Wrap(
+              spacing: 6,
+              children: <Widget>[
+                if (desktop) ...<Widget>[
+                  _DesktopActPill(text: () => plainOf(message), label: 'Copiar'),
+                  _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado'),
+                ] else ...<Widget>[
+                  CopyAct(text: () => plainOf(message), label: 'Copiar'),
+                  CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
                 ],
-              ),
-            ],
+              ],
+            ),
+            child: desktop
+                ? Text(plainOf(message), style: MeSurface.textStyle(dpal))
+                : MarkdownView(blocks, fontSize: 15, lineHeight: 1.55, me: true, style: style),
           );
         }
 

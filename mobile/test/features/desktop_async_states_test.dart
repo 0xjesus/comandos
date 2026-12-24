@@ -845,7 +845,7 @@ void main() {
       expect(find.textContaining('Leyendo los ajustes generales'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('general-worktree-switch')), findsNothing);
       expect(find.byKey(const ValueKey<String>('general-poll-slider')), findsNothing);
-      expect(find.byKey(const ValueKey<String>('general-tabs-rows')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('general-lang-en')), findsNothing);
       expect(find.byType(Switch), findsNothing);
 
       // Avisos depende de las mismas lecturas: tampoco enseña defaults.
@@ -936,29 +936,43 @@ void main() {
         if (req.url.path == '/prefs-set' && failSet) return _fail(500, 'prefs de solo lectura');
         return baseRoute(req);
       });
-      await tester.pumpWidget(_host(const SettingsDialog(initialTab: 5)));
+      // Avisos: la posición de notificaciones es un chip que guarda en /prefs.
+      await tester.pumpWidget(_host(const SettingsDialog(initialTab: 3)));
       await tester.pumpAndSettle();
       bool selected(String id) =>
-          tester.widget<ChoiceChip>(find.byKey(ValueKey<String>('general-tabs-$id'))).selected;
-      expect(selected('row'), isTrue);
+          tester.widget<ChoiceChip>(find.byKey(ValueKey<String>('notices-pos-$id'))).selected;
+      expect(selected('tr'), isTrue);
 
-      await tester.tap(find.byKey(const ValueKey<String>('general-tabs-rows')));
+      await tester.ensureVisible(find.byKey(const ValueKey<String>('notices-pos-tc')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('notices-pos-tc')));
       await tester.pumpAndSettle();
       expect(env.count('POST /prefs-set'), 1);
-      expect(selected('row'), isTrue, reason: 'el cambio no guardado se deshace');
-      expect(selected('rows'), isFalse);
+      expect(selected('tr'), isTrue, reason: 'el cambio no guardado se deshace');
+      expect(selected('tc'), isFalse);
       expect(
-        find.text('No se guardó el diseño de pestañas: Tu equipo tuvo un error (500). Reintento en un momento.'),
+        find.text('No se guardó la posición de notificaciones: Tu equipo tuvo un error (500). Reintento en un momento.'),
         findsOneWidget,
       );
-      expect(find.textContaining('Pestañas: Múltiples filas'), findsNothing);
+      expect(find.textContaining('Posición de notificaciones: Arriba centro.'), findsNothing);
 
       failSet = false;
-      await tester.tap(find.byKey(const ValueKey<String>('general-tabs-rows')));
+      await tester.tap(find.byKey(const ValueKey<String>('notices-pos-tc')));
       await tester.pumpAndSettle();
-      expect(selected('rows'), isTrue);
-      expect(find.text('Pestañas: Múltiples filas (wrap).'), findsOneWidget);
+      expect(selected('tc'), isTrue);
+      expect(find.text('Posición de notificaciones: Arriba centro.'), findsOneWidget);
       expect(find.textContaining('No se guardó'), findsNothing);
+    });
+
+    testWidgets('General ya no ofrece el diseño de pestañas: la barra es siempre una fila',
+        (WidgetTester tester) async {
+      await _setupEnv(tester, route: (http.Request req, Map<String, Object?> body) => baseRoute(req));
+      await tester.pumpWidget(_host(const SettingsDialog(initialTab: 5)));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('general-poll-slider')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('general-tabs-row')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('general-tabs-rows')), findsNothing);
+      expect(find.text('Diseño de pestañas superiores'), findsNothing);
     });
 
     testWidgets('Temas no dice «guardado» si la petición falla; conserva lo editado y permite reintentar',

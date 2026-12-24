@@ -337,7 +337,13 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
 }
 
 /// Row 2 — `.sb-tabs` (`padding: 6px 8px 4px`, `gap: 4px`, `border-bottom: 1px line`):
-/// 3 equal-width tabs (`height: 30px`, `radius: 8px`): `Sesiones (N)` | `Consumos` | `Servidores`.
+/// 3 equal-width tabs (`height: 30px`, `radius: 8px`): `Sesiones` | `Consumos` | `Servidores`.
+///
+/// `Sesiones` carries two separate numbers: the total (the same one as the
+/// `Todas` chip, in grey) and, only when something needs the person, a pill:
+/// how many wait for them, else how many are unread. The pill speaks the
+/// colours of the chips and rows below: filled `brand` is «espera», an
+/// outline of it is «sin leer».
 class _SidebarTabBar extends StatelessWidget {
   const _SidebarTabBar({
     required this.tab,
@@ -349,11 +355,120 @@ class _SidebarTabBar extends StatelessWidget {
   final SessionsController feed;
   final ValueChanged<DesktopSidebarTab> onChanged;
 
+  static String _count(int n) => n > 99 ? '99+' : '$n';
+
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    Widget btn(DesktopSidebarTab t, String label) {
+    // [total] null: not known yet, no number. [alert] 0: no pill.
+    Widget btn(
+      DesktopSidebarTab t,
+      String label, {
+      int? total,
+      int alert = 0,
+      bool alertWaits = false,
+      String alertTip = '',
+    }) {
       final bool on = tab == t;
+      final Widget name = Text(
+        label,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontFamily: Orbita.sans,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: on ? pal.brand : pal.dim,
+        ),
+      );
+      Widget content = name;
+      if (total != null || alert > 0) {
+        final String totalText = total == null ? '' : _count(total);
+        final String alertText = _count(alert);
+        // Three characters («99+», «100») take 1 px less on each side, so the
+        // name keeps its letters in the 300 px sidebar. The outline is part
+        // of that room: both pills are the same size.
+        final double pillPad = alertText.length > 2 ? 4 : 5;
+        content = LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints c) {
+            // Estimated widths (no text measuring per build): when the three
+            // parts do not fit, the total goes first and the name keeps its
+            // letters; the pill is what the person must not miss.
+            final double scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+            final double nameW = label.length * 6.9 * scale;
+            final double pillW = alert > 0 ? 4 + 2 * pillPad + alertText.length * 6.2 * scale : 0;
+            final double totalW = total == null ? 0 : 4 + totalText.length * 6.6 * scale;
+            final bool showTotal = total != null && nameW + totalW + pillW <= c.maxWidth;
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                // The name and its total sit on one baseline (two sizes, two
+                // families); the pill is centred on the row.
+                Flexible(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: <Widget>[
+                      Flexible(child: name),
+                      if (showTotal) ...<Widget>[
+                        const SizedBox(width: 4),
+                        Text(
+                          totalText,
+                          key: ValueKey<String>('desktop-sb-${t.name}-total'),
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(
+                            fontFamily: Orbita.mono,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                            color: on ? pal.text : pal.faint,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (alert > 0) ...<Widget>[
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: alertTip,
+                    waitDuration: const Duration(milliseconds: 400),
+                    child: Container(
+                      key: ValueKey<String>('desktop-sb-${t.name}-alert'),
+                      height: 16,
+                      constraints: const BoxConstraints(minWidth: 16),
+                      // A Container adds its border to the padding.
+                      padding: EdgeInsets.symmetric(horizontal: alertWaits ? pillPad : pillPad - 1),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: alertWaits ? pal.brand : pal.panel2,
+                        borderRadius: BorderRadius.circular(8),
+                        border: alertWaits ? null : Border.all(color: pal.brand),
+                      ),
+                      child: Text(
+                        alertText,
+                        maxLines: 1,
+                        softWrap: false,
+                        semanticsLabel: alertTip,
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 10,
+                          height: 1,
+                          fontWeight: FontWeight.w700,
+                          color: alertWaits ? pal.onBrand : pal.text,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            );
+          },
+        );
+      }
       return Expanded(
         child: InkWell(
           key: ValueKey<String>('desktop-sb-${t.name}'),
@@ -361,7 +476,7 @@ class _SidebarTabBar extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           child: Container(
             height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: on ? pal.brand.withValues(alpha: 0.11) : Colors.transparent,
@@ -371,17 +486,7 @@ class _SidebarTabBar extends StatelessWidget {
                 width: pal.isContrast ? 1.4 : 1,
               ),
             ),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: Orbita.sans,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: on ? pal.brand : pal.dim,
-              ),
-            ),
+            child: content,
           ),
         ),
       );
@@ -397,13 +502,25 @@ class _SidebarTabBar extends StatelessWidget {
         builder: (BuildContext context, Widget? _) {
           final SessionFeed? f = feed.feed;
           final FeedCounts? counts = f == null ? null : feedCounts(f.sessions);
-          final int n = counts == null
-              ? 0
-              : (counts.waiting > 0 ? counts.waiting : (counts.unread > 0 ? counts.unread : counts.work));
-          final String sesLabel = n > 0 ? 'Sesiones ($n)' : 'Sesiones';
+          // Waiting on the person is more urgent than unread; «working» is
+          // not something to attend to, so it never shows here.
+          final int waiting = counts?.waiting ?? 0;
+          final int unread = counts?.unread ?? 0;
+          final bool urgent = waiting > 0;
+          final int alert = urgent ? waiting : unread;
+          final String tip = urgent
+              ? (waiting == 1 ? '1 sesión te espera' : '$waiting sesiones te esperan')
+              : '$unread sin leer';
           return Row(
             children: <Widget>[
-              btn(DesktopSidebarTab.sesiones, sesLabel),
+              btn(
+                DesktopSidebarTab.sesiones,
+                'Sesiones',
+                total: counts?.all,
+                alert: alert,
+                alertWaits: urgent,
+                alertTip: tip,
+              ),
               const SizedBox(width: 4),
               btn(DesktopSidebarTab.consumos, 'Consumos'),
               const SizedBox(width: 4),

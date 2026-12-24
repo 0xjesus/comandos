@@ -775,20 +775,64 @@ Widget _withMedia(MdBlock b, String text, Widget child) {
   );
 }
 
-/// Last global pointer position recorded when tapping a rendered markdown link
-/// so desktop menus (`Ir directo` / `Copiar ruta`) open anchored at the click.
-Offset? markdownLastTapPosition;
+/// What a tap on a link of rendered markdown does, for the chat it is in.
+/// [at] is where the pointer went down, so a menu can open at the link.
+@immutable
+class MarkdownLinkHandler {
+  const MarkdownLinkHandler({required this.web, required this.file});
 
-/// Called when the user taps an `http(s)://` or `mailto:` link.
-/// Wired by `session_view.dart` to show the desktop submenu or open on mobile.
-void Function(String url) markdownLinkTap = (String url) {
-  unawaited(Clipboard.setData(ClipboardData(text: url)));
-};
+  /// An `http(s)://` or `mailto:` link.
+  final void Function(String url, Offset? at) web;
 
-/// Called when the user taps a local file link (`file://`, `/path:line`, `~/...`).
-void Function(String pathTarget) markdownFileTap = (String pathTarget) {
-  unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
-};
+  /// A local file (`file://`, `/path:line`, `~/...`).
+  final void Function(String path, Offset? at) file;
+
+  static void _copy(String target, Offset? _) => unawaited(Clipboard.setData(ClipboardData(text: target)));
+
+  /// Markdown shown outside any chat: a tap copies the target.
+  static const MarkdownLinkHandler clipboard = MarkdownLinkHandler(web: _copy, file: _copy);
+}
+
+/// Gives the markdown below it its [MarkdownLinkHandler]. Each chat wraps its
+/// own feed: with several chats mounted (a split, the ones the desktop keeps
+/// alive) a link reports to the chat it is drawn in, not to whichever chat
+/// came into view last.
+///
+/// The handler is looked up when a link is tapped, never while building, so
+/// no message depends on the scope and a new handler rebuilds nothing.
+class MarkdownLinkScope extends InheritedWidget {
+  const MarkdownLinkScope({super.key, required this.handler, required super.child});
+
+  final MarkdownLinkHandler handler;
+
+  static MarkdownLinkHandler of(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<MarkdownLinkScope>()?.handler ?? MarkdownLinkHandler.clipboard;
+
+  @override
+  bool updateShouldNotify(MarkdownLinkScope old) => false;
+}
+
+/// A backtick span that is nothing but a web or mail address (`http://x.localhost`):
+/// the address to open, else null. A template (`http://<nombre>.localhost`,
+/// `https://api/{id}`), a command (`curl http://x`) or a cut one (`http://x…`)
+/// stays plain code.
+String? codeSpanUrl(String code) {
+  if (code.length < 8 || code.length > 2048) return null;
+  // The brackets of an IPv6 host (`http://[::1]:8080`) are the only ones an address has.
+  if (_codeUrlNot.hasMatch(code.replaceFirstMapped(_codeUrlV6, (Match m) => '${m[1]}v6'))) return null;
+  final String? href = safeHref(code);
+  if (href == null || href != code) return null;
+  final Uri? uri = Uri.tryParse(href);
+  if (uri == null) return null;
+  if (uri.scheme.toLowerCase() == 'mailto') {
+    final int at = uri.path.indexOf('@');
+    return at > 0 && at < uri.path.length - 1 ? href : null;
+  }
+  return uri.host.isEmpty ? null : href;
+}
+
+final RegExp _codeUrlV6 = RegExp(r'^(https?://)\[[0-9a-fA-F:.]+\]');
+final RegExp _codeUrlNot = RegExp(r'[\s<>{}\[\]*…"`|\\^$]');
 
 (String, String) _trimUrl(String raw) {
   int end = raw.length;
@@ -875,16 +919,19 @@ List<InlineSpan> inlineSpans(
   TextStyle base,
   MdInk ink, {
   List<GestureRecognizer>? disposables,
+  MarkdownLinkHandler Function()? links,
 }) {
   final List<InlineSpan> spans = <InlineSpan>[];
   int at = 0;
+  MarkdownLinkHandler handler() => links?.call() ?? MarkdownLinkHandler.clipboard;
 
   void addWebLink(String label, String url) {
+    Offset? down;
     final TapGestureRecognizer rec = TapGestureRecognizer()
       ..onTapDown = (TapDownDetails d) {
-        markdownLastTapPosition = d.globalPosition;
+        down = d.globalPosition;
       }
-      ..onTap = () => markdownLinkTap(url);
+      ..onTap = () => handler().web(url, down);
     disposables?.add(rec);
     spans.add(TextSpan(
       text: label,
@@ -895,11 +942,12 @@ List<InlineSpan> inlineSpans(
   }
 
   void addFileLink(String label, String pathTarget) {
+    Offset? down;
     final TapGestureRecognizer rec = TapGestureRecognizer()
       ..onTapDown = (TapDownDetails d) {
-        markdownLastTapPosition = d.globalPosition;
+        down = d.globalPosition;
       }
-      ..onTap = () => markdownFileTap(pathTarget);
+      ..onTap = () => handler().file(pathTarget, down);
     disposables?.add(rec);
     spans.add(TextSpan(
       text: label,
@@ -922,18 +970,29 @@ List<InlineSpan> inlineSpans(
       final FileRef? codeFile = (code.startsWith('/') || code.startsWith('~/') || code.startsWith('file://'))
           ? parseFileRef(code)
           : null;
-      spans.add(_codeChip(code, base, ink, fileTarget: codeFile?.copyTarget));
+      final String? file = codeFile?.copyTarget;
+      // A whole backtick span that is an address opens like any link.
+      final String? web = file == null ? codeSpanUrl(code) : null;
+      spans.add(_codeChip(
+        code,
+        base,
+        ink,
+        linkInk: file != null ? ink.fileLink : (web != null ? ink.link : null),
+        onTap: file != null
+            ? (Offset? at) => handler().file(file, at)
+            : (web != null ? (Offset? at) => handler().web(web, at) : null),
+      ));
     } else if (m.group(3) != null) {
       spans.add(_mathChip(formatMathText(m.group(3)!), base, ink));
     } else if (m.group(4) != null || m.group(5) != null) {
       final TextStyle bold = base.copyWith(fontWeight: FontWeight.w700);
-      spans.add(TextSpan(style: bold, children: inlineSpans((m.group(4) ?? m.group(5))!, bold, ink, disposables: disposables)));
+      spans.add(TextSpan(style: bold, children: inlineSpans((m.group(4) ?? m.group(5))!, bold, ink, disposables: disposables, links: links)));
     } else if (m.group(6) != null) {
       final TextStyle del = base.copyWith(decoration: TextDecoration.lineThrough);
-      spans.add(TextSpan(style: del, children: inlineSpans(m.group(6)!, del, ink, disposables: disposables)));
+      spans.add(TextSpan(style: del, children: inlineSpans(m.group(6)!, del, ink, disposables: disposables, links: links)));
     } else if (m.group(7) != null || m.group(8) != null) {
       final TextStyle it = base.copyWith(fontStyle: FontStyle.italic);
-      spans.add(TextSpan(style: it, children: inlineSpans((m.group(7) ?? m.group(8))!, it, ink, disposables: disposables)));
+      spans.add(TextSpan(style: it, children: inlineSpans((m.group(7) ?? m.group(8))!, it, ink, disposables: disposables, links: links)));
     } else if (m.group(10) != null) {
       final bool img = m.group(9) == '!';
       final String label = m.group(10)!.isEmpty ? m.group(11)! : m.group(10)!;
@@ -986,13 +1045,15 @@ List<InlineSpan> inlineSpans(
   return spans;
 }
 
-WidgetSpan _codeChip(String text, TextStyle base, MdInk ink, {String? fileTarget}) {
+/// A backtick span. With [onTap] it is a link (a file or an address) in
+/// [linkInk]: underlined, with the hand cursor, reporting where it was pressed.
+WidgetSpan _codeChip(String text, TextStyle base, MdInk ink, {Color? linkInk, void Function(Offset? at)? onTap}) {
   final Widget chip = Container(
     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
     decoration: BoxDecoration(
       color: ink.codeBg,
       borderRadius: BorderRadius.circular(5),
-      border: fileTarget != null ? Border.all(color: ink.fileLink.withValues(alpha: 0.35), width: 0.8) : null,
+      border: linkInk != null ? Border.all(color: linkInk.withValues(alpha: 0.35), width: 0.8) : null,
     ),
     child: Text(
       text,
@@ -1000,25 +1061,26 @@ WidgetSpan _codeChip(String text, TextStyle base, MdInk ink, {String? fileTarget
         fontFamily: Orbita.mono,
         fontSize: (base.fontSize ?? 14) * .88,
         height: 1.25,
-        color: fileTarget != null ? ink.fileLink : ink.codeFg,
-        decoration: fileTarget != null ? TextDecoration.underline : null,
-        decorationColor: fileTarget != null ? ink.fileLink.withValues(alpha: 0.65) : null,
+        color: linkInk ?? ink.codeFg,
+        decoration: linkInk != null ? TextDecoration.underline : null,
+        decorationColor: linkInk?.withValues(alpha: 0.65),
       ),
     ),
   );
+  Offset? down;
   return WidgetSpan(
     alignment: PlaceholderAlignment.baseline,
     baseline: TextBaseline.alphabetic,
-    child: fileTarget == null
+    child: onTap == null
         ? chip
         : MouseRegion(
             cursor: SystemMouseCursors.click,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTapDown: (TapDownDetails d) {
-                markdownLastTapPosition = d.globalPosition;
+                down = d.globalPosition;
               },
-              onTap: () => markdownFileTap(fileTarget),
+              onTap: () => onTap(down),
               child: chip,
             ),
           ),
@@ -1066,12 +1128,15 @@ class _RichMdTextState extends State<_RichMdText> {
   final List<GestureRecognizer> _recs = <GestureRecognizer>[];
   late List<InlineSpan> _spans;
 
+  /// Asked when a link is tapped: the spans are built once and kept.
+  MarkdownLinkHandler _links() => mounted ? MarkdownLinkScope.of(context) : MarkdownLinkHandler.clipboard;
+
   void _rebuild() {
     for (final GestureRecognizer r in _recs) {
       r.dispose();
     }
     _recs.clear();
-    _spans = inlineSpans(widget.text, widget.style, widget.ink, disposables: _recs);
+    _spans = inlineSpans(widget.text, widget.style, widget.ink, disposables: _recs, links: _links);
   }
 
   @override
@@ -1127,7 +1192,6 @@ class MarkdownView extends StatelessWidget {
     final DesktopPalette? pal = _mdPal(context);
     final ChatMarkdownStyle s = style ?? StylePrefs.instance.chatStyle.value;
     final Color textCol = pal?.text ?? Orbita.text;
-    final Color dimCol = pal?.dim ?? Orbita.dim;
     final Color onBrand = pal?.onBrand ?? Colors.white;
     final bool onBrandSurface = me && (s == ChatMarkdownStyle.tarjetas || s == ChatMarkdownStyle.documento);
     final TextStyle base = TextStyle(
@@ -1135,9 +1199,9 @@ class MarkdownView extends StatelessWidget {
       fontFamilyFallback: me ? null : s.fontFamilyFallback,
       fontSize: fontSize ?? s.fontSize,
       height: lineHeight ?? s.lineHeight,
-      color: onBrandSurface
-          ? onBrand
-          : (me && s == ChatMarkdownStyle.lectura ? dimCol : textCol),
+      // In `Lectura` the prompt sits on its «TÚ» surface in the text colour,
+      // the same on its way and delivered.
+      color: onBrandSurface ? onBrand : textCol,
     );
     final MdInk ink = onBrandSurface ? MdInk.meFor(pal) : MdInk.aiFor(pal);
     return _blockColumn(context, blocks, base, ink, gap: me ? 8 : s.blockGap, me: me, style: s);

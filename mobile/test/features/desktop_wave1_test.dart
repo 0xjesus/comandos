@@ -725,20 +725,18 @@ void main() {
       (WidgetTester tester) async {
     final List<String> fileTaps = <String>[];
     final List<String> webTaps = <String>[];
-    final void Function(String) prevFile = markdownFileTap;
-    final void Function(String) prevWeb = markdownLinkTap;
-    markdownFileTap = fileTaps.add;
-    markdownLinkTap = webTaps.add;
-    addTearDown(() {
-      markdownFileTap = prevFile;
-      markdownLinkTap = prevWeb;
-    });
+    final MarkdownLinkHandler links = MarkdownLinkHandler(
+      web: (String url, Offset? _) => webTaps.add(url),
+      file: (String path, Offset? _) => fileTaps.add(path),
+    );
 
     await tester.pumpWidget(
       MaterialApp(
         theme: DesktopPalette.noche.toThemeData(),
         home: Scaffold(
-          body: Padding(
+          body: MarkdownLinkScope(
+            handler: links,
+            child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -751,6 +749,7 @@ void main() {
                 const SizedBox(height: 8),
                 MarkdownView(parseMarkdown('Sitio https://example.com/docs')),
               ],
+            ),
             ),
           ),
         ),

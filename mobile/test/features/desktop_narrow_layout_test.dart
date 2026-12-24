@@ -8,6 +8,7 @@ import 'package:comandos_mobile/features/desktop/project_avatar.dart';
 import 'package:comandos_mobile/features/sessions/sections.dart';
 import 'package:comandos_mobile/features/notifications/pane_guard.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
+import 'package:comandos_mobile/ui/style_prefs.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -218,6 +219,123 @@ void main() {
 
     await tester.pumpWidget(app(300));
     expect(find.byKey(const ValueKey<String>('pane-split-h-%1')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('The split pair is one 26 px control with a half per split, readable in every theme',
+      (WidgetTester tester) async {
+    const PaneRow row = PaneRow(pane: '%1', agent: 'claude', model: 'claude-fable-5-2');
+    Widget app(double width, {bool both = true, DesktopPalette palette = DesktopPalette.noche}) => MaterialApp(
+          theme: palette.toThemeData(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: PaneHeaderBar(
+                  session: 'local',
+                  row: row,
+                  guardHealth: const GuardHealth(),
+                  extSummary: const <String, Object?>{},
+                  canCloseSplit: true,
+                  onCloseSplit: () {},
+                  onSplitHorizontal: () {},
+                  onSplitVertical: both ? () {} : null,
+                ),
+              ),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(app(760));
+    final Rect h = tester.getRect(find.byKey(const ValueKey<String>('pane-split-h-%1')));
+    final Rect v = tester.getRect(find.byKey(const ValueKey<String>('pane-split-v-%1')));
+    for (final Rect half in <Rect>[h, v]) {
+      expect(half.width, greaterThanOrEqualTo(26));
+      expect(half.height, greaterThanOrEqualTo(26));
+    }
+    expect(v.left - h.right, 1, reason: 'one control: only the divider between the halves');
+    expect(h.top, v.top);
+    // The header is no taller with the control in it than without (a narrow pane drops it).
+    final double withPair = tester.getSize(find.byKey(const ValueKey<String>('pane-header-local-%1'))).height;
+    // «Cerrar split» stays apart from the pair.
+    expect(tester.getRect(find.byTooltip('Cerrar split')).left - v.right, greaterThanOrEqualTo(6));
+
+    await tester.pumpWidget(app(300));
+    expect(find.byKey(const ValueKey<String>('pane-split-h-%1')), findsNothing);
+    expect(tester.getSize(find.byKey(const ValueKey<String>('pane-header-local-%1'))).height, withPair);
+    expect(withPair, 35, reason: '34 px of header and its hairline');
+
+    // Only one way to split offered: one half, still the same box.
+    await tester.pumpWidget(app(760, both: false));
+    expect(find.byKey(const ValueKey<String>('pane-split-h-%1')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('pane-split-v-%1')), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    for (final DesktopPalette p in DesktopPalette.all) {
+      expect(contrast(splitGlyphInk(p), p.panel2), greaterThanOrEqualTo(4.5), reason: p.id);
+    }
+  });
+
+  testWidgets('The chat style lives in the pane header at every width: named when wide, «Aa» in a split',
+      (WidgetTester tester) async {
+    const PaneRow row = PaneRow(pane: '%1', agent: 'claude', model: 'claude-fable-5-2');
+    addTearDown(() => StylePrefs.instance.chatStyle.value = ChatMarkdownStyle.lectura);
+    StylePrefs.instance.chatStyle.value = ChatMarkdownStyle.lectura;
+    Widget app(double width, {bool chat = true}) => MaterialApp(
+          theme: DesktopPalette.noche.toThemeData(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: PaneHeaderBar(
+                  session: 'local',
+                  sessionTitle: 'Un proyecto con nombre bastante largo',
+                  row: row,
+                  guardHealth: const GuardHealth(tokens: 145000),
+                  extSummary: const <String, Object?>{},
+                  showChatStyle: chat,
+                  canCloseSplit: true,
+                  onCloseSplit: () {},
+                  onSplitHorizontal: () {},
+                  onSplitVertical: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+    const Key pill = ValueKey<String>('pane-chat-style-%1');
+
+    for (final double width in <double>[220, 300, 360, 420, 480, 500, 520, 640, 700, 760, 1200]) {
+      await tester.pumpWidget(app(width));
+      expect(tester.takeException(), isNull, reason: 'no overflow at $width');
+      // The one place on the desktop where the style is chosen: never dropped.
+      expect(find.byKey(pill), findsOneWidget, reason: '$width');
+      expect(find.descendant(of: find.byKey(pill), matching: find.text('Aa')), findsOneWidget);
+      expect(
+        find.descendant(of: find.byKey(pill), matching: find.text('Lectura')),
+        width >= 700 ? findsOneWidget : findsNothing,
+        reason: '$width',
+      );
+    }
+
+    // The terminal header has no use for it.
+    await tester.pumpWidget(app(1200, chat: false));
+    expect(find.byKey(pill), findsNothing);
+
+    // Picking a style in its menu changes the one setting every chat reads.
+    await tester.pumpWidget(app(1200));
+    await tester.tap(find.byKey(pill));
+    await tester.pumpAndSettle();
+    for (final ChatMarkdownStyle s in ChatMarkdownStyle.values) {
+      expect(find.byKey(ValueKey<String>('desktop-chat-style-${s.id}')), findsOneWidget, reason: s.id);
+    }
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-chat-style-denso')));
+    await tester.pumpAndSettle();
+    expect(StylePrefs.instance.chatStyle.value, ChatMarkdownStyle.denso);
+    expect(find.descendant(of: find.byKey(pill), matching: find.text('Denso')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('desktop-chat-stylebar')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

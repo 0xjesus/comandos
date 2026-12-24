@@ -574,9 +574,12 @@ void main() {
     // Tab 6 — General
     await tester.tap(find.byKey(const ValueKey<String>('settings-nav-general')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey<String>('general-tabs-rows')));
+    // The tab strip is always one row: General no longer offers its layout.
+    expect(find.byKey(const ValueKey<String>('general-tabs-rows')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('general-poll-slider')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('general-lang-en')));
     await tester.pumpAndSettle();
-    expect(env.calls, contains('POST /prefs-set'));
+    expect(env.calls, contains('POST /conf-set'));
   });
 
   testWidgets('M3 Resúmenes / News Reader supports split divider + Ver terminal + 4 story tabs',

@@ -8,6 +8,7 @@ import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/palettes.dart';
+import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets/guard_health_pill.dart';
 import '../chat/pane_extensions.dart';
@@ -51,7 +52,9 @@ String motorLetters(String agent) => switch (agent) {
 /// Zone C — Single Clean Workspace Context Header (`minHeight: 34`, `padding: 5px 14px`, `bg: panel`):
 /// - Left: Session title (`13px/700`) + `|` + `[14×14` colored motor badge `AG`/`A`/`O`/`G]`
 ///   + clickable `model effort ✓` (`11px mono bold`) (or `Iniciar IA aquí` pill on bare shell).
-/// - Right: Unified 2B Chip (`[🛡 145k | ✨ · 1/1 MCP · 77 sk]`, `radius: 999px`) + split close `×` (only if `panes > 1`).
+/// - Right: chat style pill (`Aa Lectura ▾`, chat mode only) + Unified 2B Chip
+///   (`[🛡 145k | ✨ · 1/1 MCP · 77 sk]`, `radius: 999px`) + the split pair
+///   (one segmented control: right | down) + split close `×` (only if `panes > 1`).
 class PaneHeaderBar extends StatefulWidget {
   const PaneHeaderBar({
     super.key,
@@ -61,6 +64,7 @@ class PaneHeaderBar extends StatefulWidget {
     required this.guardHealth,
     this.extSummary,
     this.canCloseSplit = false,
+    this.showChatStyle = false,
     this.onSplitHorizontal,
     this.onSplitVertical,
     this.onCloseSplit,
@@ -75,6 +79,10 @@ class PaneHeaderBar extends StatefulWidget {
   final GuardHealth guardHealth;
   final Map<String, Object?>? extSummary;
   final bool canCloseSplit;
+
+  /// Chat mode: the reading style is chosen here (it had a bar of its own
+  /// above the feed). The terminal has no use for it.
+  final bool showChatStyle;
   final VoidCallback? onSplitHorizontal;
   final VoidCallback? onSplitVertical;
   final VoidCallback? onCloseSplit;
@@ -300,12 +308,16 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
         // and the side padding tightens under 300 px, so the row never
         // overflows however many splits share the window.
         final double paneW = box.maxWidth.isFinite ? box.maxWidth : 1200;
-        final bool compactChip = paneW < 420;
+        // In chat the style pill takes room too: the chip goes compact sooner.
+        final bool compactChip = paneW < (widget.showChatStyle ? 500 : 420);
         final bool tight = paneW < 300;
+        final bool splits = paneW >= 360 && (widget.onSplitHorizontal != null || widget.onSplitVertical != null);
         return Container(
           key: ValueKey<String>('pane-header-${widget.session}-${r.pane}'),
-          constraints: const BoxConstraints(minHeight: 34),
-          padding: EdgeInsets.symmetric(horizontal: tight ? 8 : 14, vertical: 5),
+          // 35 px in every pane (34 + the hairline), with the 26 px split
+          // pair or without it: side by side splits keep one header line.
+          constraints: BoxConstraints(minHeight: pal.isContrast ? 35.5 : 35),
+          padding: EdgeInsets.symmetric(horizontal: tight ? 8 : 14, vertical: 4),
           decoration: BoxDecoration(
             color: pal.panel,
             border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
@@ -323,6 +335,13 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                 ),
               ),
               const SizedBox(width: 8),
+              // The style of the chat: named when the pane is wide, «Aa ▾»
+              // in a split. Always there in chat: it is the one place on the
+              // desktop where the style is chosen.
+              if (widget.showChatStyle) ...<Widget>[
+                _ChatStylePill(pane: r.pane, labelled: paneW >= 700),
+                const SizedBox(width: 6),
+              ],
               // Unified 2B Chip: [🛡 145k | ✨ · 1/1 MCP · 77 sk]
               Tooltip(
                 message: compactChip
@@ -382,7 +401,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                           Icon(Icons.auto_awesome_rounded, size: 10.5, color: pal.dim),
                           const SizedBox(width: 4),
                           ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 200),
+                            constraints: BoxConstraints(maxWidth: paneW < 500 ? 160 : 200),
                             child: Text(
                               isShell
                                   ? (r.account.isNotEmpty ? r.account : 'Guard')
@@ -404,26 +423,12 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
               ),
               // Splitting was only reachable from the terminal's context
               // menu; panes too narrow to split again keep just the chip.
-              if (paneW >= 360 && widget.onSplitHorizontal != null) ...<Widget>[
-                const SizedBox(width: 4),
-                _PaneBtn(
-                  key: ValueKey<String>('pane-split-h-${r.pane}'),
-                  tooltip: 'Dividir a la derecha',
-                  icon: Icons.vertical_split_outlined,
-                  color: pal.dim,
-                  onTap: widget.onSplitHorizontal!,
-                ),
+              if (splits) ...<Widget>[
+                const SizedBox(width: 6),
+                _SplitPair(pane: r.pane, onRight: widget.onSplitHorizontal, onDown: widget.onSplitVertical),
               ],
-              if (paneW >= 360 && widget.onSplitVertical != null)
-                _PaneBtn(
-                  key: ValueKey<String>('pane-split-v-${r.pane}'),
-                  tooltip: 'Dividir abajo',
-                  icon: Icons.horizontal_split_outlined,
-                  color: pal.dim,
-                  onTap: widget.onSplitVertical!,
-                ),
               if (widget.canCloseSplit && widget.onCloseSplit != null) ...<Widget>[
-                const SizedBox(width: 4),
+                const SizedBox(width: 6),
                 _PaneBtn(
                   tooltip: 'Cerrar split',
                   icon: Icons.close_rounded,
@@ -607,7 +612,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
 }
 
 class _PaneBtn extends StatelessWidget {
-  const _PaneBtn({super.key, required this.tooltip, required this.icon, required this.onTap, this.color});
+  const _PaneBtn({required this.tooltip, required this.icon, required this.onTap, this.color});
 
   final String tooltip;
   final IconData icon;
@@ -722,6 +727,243 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancelar')),
       ],
+    );
+  }
+}
+
+/// The two ways to split a pane as one segmented control: a raised 26 px
+/// box, a half each. They were two bare 14 px icons in the dimmest ink, easy
+/// to miss at the far end of the header.
+class _SplitPair extends StatelessWidget {
+  const _SplitPair({required this.pane, required this.onRight, required this.onDown});
+
+  final String pane;
+  final VoidCallback? onRight;
+  final VoidCallback? onDown;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final BorderRadius radius = BorderRadius.circular(7);
+    final VoidCallback? right = onRight;
+    final VoidCallback? down = onDown;
+    // A Material of its own, so hover and focus ink show over the fill; the
+    // border is painted over it and takes no room from the halves.
+    return Container(
+      height: 26,
+      foregroundDecoration: BoxDecoration(
+        borderRadius: radius,
+        border: Border.all(color: pal.line2, width: pal.isContrast ? 1.5 : 1),
+      ),
+      child: Material(
+        color: pal.panel2,
+        borderRadius: radius,
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (right != null)
+            _SplitHalf(
+              key: ValueKey<String>('pane-split-h-$pane'),
+              tooltip: 'Dividir a la derecha',
+              axis: Axis.horizontal,
+              onTap: right,
+            ),
+          if (right != null && down != null) Container(width: 1, height: 26, color: pal.line2),
+          if (down != null)
+            _SplitHalf(
+              key: ValueKey<String>('pane-split-v-$pane'),
+              tooltip: 'Dividir abajo',
+              axis: Axis.vertical,
+              onTap: down,
+            ),
+        ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SplitHalf extends StatelessWidget {
+  const _SplitHalf({super.key, required this.tooltip, required this.axis, required this.onTap});
+
+  final String tooltip;
+  final Axis axis;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        hoverColor: pal.text.withValues(alpha: 0.10),
+        focusColor: pal.text.withValues(alpha: 0.16),
+        child: SizedBox(
+          width: 28,
+          height: 26,
+          child: Center(
+            child: CustomPaint(
+              size: const Size(15, 15),
+              painter: _SplitGlyphPainter(axis: axis, color: splitGlyphInk(pal)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Ink of the split glyphs: the text colour, a step back.
+Color splitGlyphInk(DesktopPalette pal) => Color.lerp(pal.panel2, pal.text, 0.82)!;
+
+/// A window with the pane a split adds filled in: on the right for a split
+/// to the right, at the bottom for a split below.
+class _SplitGlyphPainter extends CustomPainter {
+  const _SplitGlyphPainter({required this.axis, required this.color});
+
+  final Axis axis;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect box = (Offset.zero & size).deflate(0.7);
+    final RRect frame = RRect.fromRectAndRadius(box, const Radius.circular(2.5));
+    final Rect added = axis == Axis.horizontal
+        ? Rect.fromLTRB(box.center.dx, box.top, box.right, box.bottom)
+        : Rect.fromLTRB(box.left, box.center.dy, box.right, box.bottom);
+    canvas.save();
+    canvas.clipRRect(frame);
+    canvas.drawRect(added, Paint()..color = color.withValues(alpha: 0.34));
+    canvas.restore();
+    final Paint stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    canvas.drawRRect(frame, stroke);
+    if (axis == Axis.horizontal) {
+      canvas.drawLine(Offset(box.center.dx, box.top), Offset(box.center.dx, box.bottom), stroke);
+    } else {
+      canvas.drawLine(Offset(box.left, box.center.dy), Offset(box.right, box.center.dy), stroke);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SplitGlyphPainter old) => old.axis != axis || old.color != color;
+}
+
+/// `Aa Lectura ▾`: the reading style of the chat, in the pane header. It is
+/// one setting for every chat, so every pill follows a change made in any.
+class _ChatStylePill extends StatelessWidget {
+  const _ChatStylePill({required this.pane, required this.labelled});
+
+  final String pane;
+
+  /// With the name of the style; `Aa ▾` alone when the pane is tight.
+  final bool labelled;
+
+  Future<void> _open(BuildContext context, DesktopPalette pal) async {
+    final RenderBox? box = context.findRenderObject() as RenderBox?;
+    final RenderBox? overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null || !box.hasSize) return;
+    final Offset at = box.localToGlobal(Offset(0, box.size.height + 4), ancestor: overlay);
+    final ChatMarkdownStyle current = StylePrefs.instance.chatStyle.value;
+    final ChatMarkdownStyle? picked = await showMenu<ChatMarkdownStyle>(
+      context: context,
+      color: pal.panel2,
+      elevation: 8,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: BorderSide(color: pal.line2)),
+      position: RelativeRect.fromLTRB(
+        at.dx,
+        at.dy,
+        (overlay.size.width - at.dx - box.size.width).clamp(0.0, overlay.size.width),
+        (overlay.size.height - at.dy).clamp(0.0, overlay.size.height),
+      ),
+      items: <PopupMenuEntry<ChatMarkdownStyle>>[
+        for (final ChatMarkdownStyle s in ChatMarkdownStyle.values)
+          PopupMenuItem<ChatMarkdownStyle>(
+            key: ValueKey<String>('desktop-chat-style-${s.id}'),
+            value: s,
+            height: 44,
+            child: Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 22,
+                  child: s == current ? Icon(Icons.check_rounded, size: 15, color: pal.brand) : null,
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        s.label,
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 13,
+                          fontWeight: s == current ? FontWeight.w700 : FontWeight.w500,
+                          color: pal.text,
+                        ),
+                      ),
+                      Text(
+                        s.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: pal.dim),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (picked != null) StylePrefs.instance.setChatStyle(picked);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    return ValueListenableBuilder<ChatMarkdownStyle>(
+      valueListenable: StylePrefs.instance.chatStyle,
+      builder: (BuildContext context, ChatMarkdownStyle style, Widget? _) => Tooltip(
+        message: 'Estilo del chat: ${style.label}',
+        child: InkWell(
+          key: ValueKey<String>('pane-chat-style-$pane'),
+          onTap: () => unawaited(_open(context, pal)),
+          borderRadius: BorderRadius.circular(999),
+          hoverColor: pal.text.withValues(alpha: 0.10),
+          focusColor: pal.text.withValues(alpha: 0.16),
+          child: Ink(
+            height: 24,
+            padding: const EdgeInsets.only(left: 9, right: 5),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: pal.line2, width: pal.isContrast ? 1.5 : 1),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  'Aa',
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text),
+                ),
+                if (labelled) ...<Widget>[
+                  const SizedBox(width: 6),
+                  Text(
+                    style.label,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w500, color: pal.dim),
+                  ),
+                ],
+                const SizedBox(width: 2),
+                Icon(Icons.expand_more_rounded, size: 14, color: pal.dim),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

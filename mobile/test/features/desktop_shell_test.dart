@@ -330,16 +330,13 @@ void main() {
       expect(find.byKey(const ValueKey<String>('desktop-ssh-nodo-02')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('desktop-ssh-eacc')), findsOneWidget);
 
-      // Toggle tabs layout (rows <-> row) persists to /prefs-set and keeps < > buttons in both modes
+      // The tabs are one compact row: ‹ › and the «▾ N» switcher sit next to
+      // it, and the old rows/row layout toggle is gone.
       expect(find.byKey(const ValueKey<String>('desktop-tab-prev')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('desktop-tab-next')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')));
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(postedPaths, contains('/prefs-set'));
-      expect(find.byKey(const ValueKey<String>('desktop-tab-prev')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('desktop-tab-next')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')));
-      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const ValueKey<String>('desktop-tab-switcher')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('desktop-tab-rows')), findsNothing);
 
       // Toggle to Native Terminal mode via Zone A action button (pure Flutter/GPU xterm + PTY, zero WebView!)
       await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));

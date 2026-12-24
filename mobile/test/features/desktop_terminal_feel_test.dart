@@ -10,6 +10,7 @@ import 'dart:ui' as ui;
 import 'package:comandos_mobile/core/locator.dart';
 import 'package:comandos_mobile/features/chat/pane_rows.dart';
 import 'package:comandos_mobile/features/desktop/native_terminal_pane.dart';
+import 'package:comandos_mobile/features/notifications/pane_guard.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
 import 'package:comandos_mobile/ui/style_prefs.dart';
 import 'package:flutter/gestures.dart';
@@ -22,6 +23,8 @@ import 'package:xterm/src/ui/box_drawing.dart';
 import 'package:xterm/src/ui/keyboard_listener.dart';
 // ignore: implementation_imports
 import 'package:xterm/src/ui/painter.dart';
+// ignore: implementation_imports
+import 'package:xterm/src/ui/render.dart';
 import 'package:xterm/xterm.dart';
 
 class _MemStyleStore implements StylePrefsStore {
@@ -859,6 +862,600 @@ void main() {
       // test if a timer is still pending afterwards.
       await unmount(tester);
       expect(ptys.single.killed, isTrue);
+    });
+  });
+
+  group('Links', () {
+    final List<String> opened = <String>[];
+
+    /// What the desktop answers to «open this».
+    bool canOpen = true;
+
+    setUp(() {
+      opened.clear();
+      canOpen = true;
+    });
+
+    /// Two tmux panes side by side, a border column between them.
+    List<TmuxPaneGeometry> sideBySide(int cols, int rows) {
+      final int mid = cols ~/ 2;
+      return <TmuxPaneGeometry>[
+        TmuxPaneGeometry(id: '%0', left: 0, top: 1, width: mid, height: rows - 1, active: true),
+        TmuxPaneGeometry(id: '%1', left: mid + 1, top: 1, width: cols - mid - 1, height: rows - 1, active: false),
+      ];
+    }
+
+    Widget linkHost({
+      bool shown = true,
+      int panes = 1,
+      Map<String, PaneGuardInfo> guards = const <String, PaneGuardInfo>{},
+    }) =>
+        MaterialApp(
+          theme: DesktopPalette.noche.toThemeData(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 700,
+                height: 400,
+                child: Offstage(
+                  offstage: !shown,
+                  child: TickerMode(
+                    enabled: shown,
+                    child: NativeTerminalPane(
+                      key: const ValueKey<String>('links'),
+                      session: 'local',
+                      label: 'local',
+                      ptyStarter: starter,
+                      splitPaneCount: panes,
+                      splitGuards: guards,
+                      paneGeometryLoader: (String _) async =>
+                          ptys.isEmpty ? const <TmuxPaneGeometry>[] : sideBySide(ptys.last.cols, ptys.last.rows),
+                      openTarget: (String target) async {
+                        opened.add(target);
+                        return canOpen;
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+    TerminalView viewOf(WidgetTester tester) => tester.widget<TerminalView>(find.byType(TerminalView));
+
+    TerminalController controllerOf(WidgetTester tester) => viewOf(tester).controller!;
+
+    /// The middle of the cell at column [x] of buffer row [y], on screen.
+    Offset cellAt(WidgetTester tester, int x, int y) {
+      final RenderTerminal render = tester.state<TerminalViewState>(find.byType(TerminalView)).renderTerminal;
+      final Size cell = render.cellSize;
+      return render.localToGlobal(render.getOffset(CellOffset(x, y)) + Offset(cell.width / 2, cell.height / 2));
+    }
+
+    const Offset outside = Offset(100, 520);
+
+    Future<TestGesture> mouseAt(WidgetTester tester) async {
+      final TestGesture mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: outside);
+      addTearDown(mouse.removePointer);
+      return mouse;
+    }
+
+    Future<void> start(
+      WidgetTester tester,
+      String text, {
+      int panes = 1,
+      Map<String, PaneGuardInfo> guards = const <String, PaneGuardInfo>{},
+    }) async {
+      await tester.pumpWidget(linkHost(panes: panes, guards: guards));
+      await tester.pump();
+      ptys.single.emit(text);
+      await tester.pump();
+      await tester.pump();
+    }
+
+    Future<void> click(WidgetTester tester, TestGesture mouse, Offset at) async {
+      await mouse.moveTo(at);
+      await tester.pump();
+      await mouse.down(at);
+      await mouse.up();
+      // Past the double-tap window the gesture detector keeps a timer for.
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('hovering a link tints it without the punctuation after it, and leaving clears it',
+        (WidgetTester tester) async {
+      await start(tester, 'ver https://x.dev/a. fin');
+      final TestGesture mouse = await mouseAt(tester);
+      expect(controllerOf(tester).highlights, isEmpty);
+
+      await mouse.moveTo(cellAt(tester, 6, 0));
+      await tester.pump();
+      final TerminalHighlight mark = controllerOf(tester).highlights.single;
+      expect(mark.range!.begin, const CellOffset(4, 0));
+      expect(mark.range!.end, const CellOffset(4 + 'https://x.dev/a'.length, 0), reason: 'the dot stays out');
+      expect(mark.color, DesktopPalette.noche.brand.withValues(alpha: 0.22));
+
+      // Along the same link the tint is the same object: nothing is rebuilt.
+      await mouse.moveTo(cellAt(tester, 12, 0));
+      await tester.pump();
+      expect(identical(controllerOf(tester).highlights.single, mark), isTrue);
+
+      // On the dot after it, on plain text and outside the pane: no tint.
+      await mouse.moveTo(cellAt(tester, 4 + 'https://x.dev/a'.length, 0));
+      await tester.pump();
+      expect(controllerOf(tester).highlights, isEmpty);
+      await mouse.moveTo(cellAt(tester, 6, 0));
+      await tester.pump();
+      expect(controllerOf(tester).highlights, hasLength(1));
+      await mouse.moveTo(cellAt(tester, 1, 0));
+      await tester.pump();
+      expect(controllerOf(tester).highlights, isEmpty);
+      await mouse.moveTo(cellAt(tester, 6, 0));
+      await tester.pump();
+      expect(controllerOf(tester).highlights, hasLength(1));
+      await mouse.moveTo(outside);
+      await tester.pump();
+      expect(controllerOf(tester).highlights, isEmpty);
+
+      await unmount(tester);
+    });
+
+    testWidgets('the hand cursor shows only over a link with Ctrl down, and follows the key without a move',
+        (WidgetTester tester) async {
+      await start(tester, 'ver https://x.dev/a. fin');
+      final TestGesture mouse = await mouseAt(tester);
+      expect(viewOf(tester).mouseCursor, SystemMouseCursors.text);
+
+      // Ctrl over plain text: still the text cursor.
+      await mouse.moveTo(cellAt(tester, 1, 0));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(viewOf(tester).mouseCursor, SystemMouseCursors.text);
+
+      // Moving onto the link with Ctrl held.
+      await mouse.moveTo(cellAt(tester, 6, 0));
+      await tester.pump();
+      expect(viewOf(tester).mouseCursor, SystemMouseCursors.click);
+
+      // Releasing and pressing Ctrl with the mouse still.
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(viewOf(tester).mouseCursor, SystemMouseCursors.text);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(viewOf(tester).mouseCursor, SystemMouseCursors.click);
+
+      // Leaving the pane with Ctrl held.
+      await mouse.moveTo(outside);
+      await tester.pump();
+      expect(viewOf(tester).mouseCursor, SystemMouseCursors.text);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('Ctrl+click opens the trimmed link; a plain click opens nothing', (WidgetTester tester) async {
+      await start(tester, 'ver (https://es.wikipedia.org/wiki/A_(b)). fin\r\nen /home/u/notas.txt hay mas');
+      final TestGesture mouse = await mouseAt(tester);
+
+      await click(tester, mouse, cellAt(tester, 10, 0));
+      expect(opened, isEmpty);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await click(tester, mouse, cellAt(tester, 10, 0));
+      expect(opened, <String>['https://es.wikipedia.org/wiki/A_(b)']);
+
+      // The parenthesis and the dot that close the sentence are not the
+      // link, and are not read as the file path `//es.wikipedia.org/…` either.
+      opened.clear();
+      final int tail = 'ver (https://es.wikipedia.org/wiki/A_(b)'.length;
+      await click(tester, mouse, cellAt(tester, tail, 0));
+      await click(tester, mouse, cellAt(tester, tail + 1, 0));
+      expect(opened, isEmpty);
+
+      // File paths still open with Ctrl+click.
+      await click(tester, mouse, cellAt(tester, 8, 1));
+      expect(opened, <String>['/home/u/notas.txt']);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('with the program taking the mouse (tmux «mouse on») Ctrl+click still opens the link',
+        (WidgetTester tester) async {
+      await start(tester, '\x1b[?1000h\x1b[?1006hver https://x.dev/a, fin');
+      final ptyOut = ptys.single.written;
+      final TestGesture mouse = await mouseAt(tester);
+      final RegExp press = RegExp(r'\x1b\[<\d+;\d+;\d+M');
+
+      // A plain click belongs to the program.
+      ptyOut.clear();
+      await click(tester, mouse, cellAt(tester, 6, 0));
+      expect(press.hasMatch(ptyOut.join()), isTrue);
+      expect(opened, isEmpty);
+
+      // Ctrl over the link: the click opens it and the program hears nothing.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      ptyOut.clear();
+      await click(tester, mouse, cellAt(tester, 6, 0));
+      expect(opened, <String>['https://x.dev/a']);
+      expect(press.hasMatch(ptyOut.join()), isFalse);
+
+      // Ctrl released: clicks reach the program again.
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      ptyOut.clear();
+      await click(tester, mouse, cellAt(tester, 6, 0));
+      expect(press.hasMatch(ptyOut.join()), isTrue);
+      expect(opened, hasLength(1));
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('a link cut by the right edge is one link: wrapped by the terminal or drawn row by row (tmux)',
+        (WidgetTester tester) async {
+      await start(tester, '');
+      final int cols = terminalOf(tester).viewWidth;
+      final String url = 'https://x.dev/${'a' * cols}/fin';
+      final String text = 'ir $url. listo';
+
+      // Rows 0-1: the terminal wraps it. Rows 3-4: each row is placed with a
+      // cursor move, as tmux does, so nothing flags the second as wrapped.
+      ptys.single.emit(text);
+      ptys.single.emit('\x1b[4;1H${text.substring(0, cols)}\x1b[5;1H${text.substring(cols)}');
+      await tester.pump();
+      await tester.pump();
+      expect(terminalOf(tester).buffer.lines[1].isWrapped, isTrue);
+      expect(terminalOf(tester).buffer.lines[4].isWrapped, isFalse);
+
+      final TestGesture mouse = await mouseAt(tester);
+      final int rest = text.length - cols - '. listo'.length;
+      for (final int top in <int>[0, 3]) {
+        for (final Offset at in <Offset>[cellAt(tester, 10, top), cellAt(tester, 2, top + 1)]) {
+          await mouse.moveTo(at);
+          await tester.pump();
+          final BufferRange range = controllerOf(tester).highlights.single.range!;
+          expect(range.begin, CellOffset(3, top), reason: 'row $top');
+          expect(range.end, CellOffset(rest, top + 1), reason: 'row $top');
+        }
+      }
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await click(tester, mouse, cellAt(tester, 2, 4));
+      expect(opened, <String>[url]);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('two tmux panes side by side: a link at the right edge is never joined to the left pane\'s text',
+        (WidgetTester tester) async {
+      await start(tester, '', panes: 2);
+      final int cols = terminalOf(tester).viewWidth;
+      final int mid = cols ~/ 2;
+      String fill(String head, String ch, int width) => head + ch * (width - head.length);
+      final String leftUrl = fill('https://l.dev/', 'a', mid - 3);
+      final String rightUrl = fill('https://r.dev/', 'b', cols - mid - 1 - 4);
+      // Row 0: both panes written up to their last column. Row 1: the left
+      // pane goes on with other text; the right one with the rest of its link.
+      final String row0 = 'ir $leftUrl│ver $rightUrl';
+      final String row1 = '${'Done. sigue'.padRight(mid)}│ccc/fin';
+      expect(row0.length, cols);
+      ptys.single.emit('\x1b[1;1H$row0\x1b[2;1H$row1');
+      await tester.pump();
+      await tester.pump();
+      expect(terminalOf(tester).buffer.lines[1].isWrapped, isFalse);
+
+      final TestGesture mouse = await mouseAt(tester);
+      // Right pane: the link stops with the row, «Done» is not glued to it.
+      await mouse.moveTo(cellAt(tester, mid + 10, 0));
+      await tester.pump();
+      BufferRange range = controllerOf(tester).highlights.single.range!;
+      expect(range.begin, CellOffset(mid + 5, 0));
+      expect(range.end, CellOffset(cols, 0));
+      // Left pane: the border ends the link.
+      await mouse.moveTo(cellAt(tester, 6, 0));
+      await tester.pump();
+      range = controllerOf(tester).highlights.single.range!;
+      expect(range.begin, const CellOffset(3, 0));
+      expect(range.end, CellOffset(mid, 0));
+      // Under them there is no link at all.
+      await mouse.moveTo(cellAt(tester, 2, 1));
+      await tester.pump();
+      expect(controllerOf(tester).highlights, isEmpty);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await click(tester, mouse, cellAt(tester, mid + 10, 0));
+      await click(tester, mouse, cellAt(tester, 6, 0));
+      expect(opened, <String>[rightUrl, leftUrl]);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('one pane: a row that only fills the width and a quote under a link at the edge are not glued',
+        (WidgetTester tester) async {
+      await start(tester, '');
+      final int cols = terminalOf(tester).viewWidth;
+      final String prose = '${('palabras ' * cols).substring(0, cols - 1)}x';
+      final String url = 'https://x.dev/${'a' * (cols - 'ir https://x.dev/'.length)}';
+      ptys.single.emit('\x1b[1;1H$prose\x1b[2;1Hhttps://y.dev/b fin\x1b[4;1Hir $url\x1b[5;1H"cita" y mas');
+      await tester.pump();
+      await tester.pump();
+
+      final TestGesture mouse = await mouseAt(tester);
+      await mouse.moveTo(cellAt(tester, 4, 1));
+      await tester.pump();
+      BufferRange range = controllerOf(tester).highlights.single.range!;
+      expect(range.begin, const CellOffset(0, 1));
+      expect(range.end, CellOffset('https://y.dev/b'.length, 1));
+      await mouse.moveTo(cellAt(tester, 8, 3));
+      await tester.pump();
+      range = controllerOf(tester).highlights.single.range!;
+      expect(range.begin, const CellOffset(3, 3));
+      expect(range.end, CellOffset(cols, 3));
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await click(tester, mouse, cellAt(tester, 4, 1));
+      await click(tester, mouse, cellAt(tester, 8, 3));
+      expect(opened, <String>['https://y.dev/b', url]);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('wide characters before a link do not shift it', (WidgetTester tester) async {
+      await start(tester, '日本語 🚀 https://x.dev/a. fin');
+      final TestGesture mouse = await mouseAt(tester);
+      // 日本語 takes six cells, the blank one, the emoji two, the blank one.
+      const int at = 10;
+      await mouse.moveTo(cellAt(tester, at, 0));
+      await tester.pump();
+      final BufferRange range = controllerOf(tester).highlights.single.range!;
+      expect(range.begin, const CellOffset(at, 0));
+      expect(range.end, const CellOffset(at + 'https://x.dev/a'.length, 0));
+      await mouse.moveTo(cellAt(tester, at - 1, 0));
+      await tester.pump();
+      expect(controllerOf(tester).highlights, isEmpty);
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('the screen redrawn under a still pointer drops the tint', (WidgetTester tester) async {
+      await start(tester, 'ver https://x.dev/a. fin');
+      final TestGesture mouse = await mouseAt(tester);
+      await mouse.moveTo(cellAt(tester, 6, 0));
+      await tester.pump();
+      expect(controllerOf(tester).highlights, hasLength(1));
+
+      // The row is erased and rewritten with something else.
+      ptys.single.emit('\x1b[1;1H\x1b[2Kotra cosa sin enlaces');
+      await tester.pump();
+      await tester.pump();
+      expect(controllerOf(tester).highlights, isEmpty);
+
+      // And a link written where the pointer rests is tinted without a move.
+      ptys.single.emit('\x1b[1;1H\x1b[2Kya https://y.dev/b');
+      await tester.pump();
+      await tester.pump();
+      final TerminalHighlight mark = controllerOf(tester).highlights.single;
+      expect(mark.range!.begin, const CellOffset(3, 0));
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('the wheel scrolling the text away under a still pointer drops the tint', (WidgetTester tester) async {
+      final String filler = <String>[for (int i = 0; i < 80; i++) 'linea $i\r\n'].join();
+      await start(tester, '${filler}ver https://x.dev/a. fin');
+      final Terminal terminal = terminalOf(tester);
+      final int row = terminal.buffer.absoluteCursorY;
+      expect(row, greaterThan(terminal.viewHeight), reason: 'there is scrollback');
+
+      final TestGesture mouse = await mouseAt(tester);
+      final Offset at = cellAt(tester, 6, row);
+      await mouse.moveTo(at);
+      await tester.pump();
+      expect(controllerOf(tester).highlights.single.range!.begin, CellOffset(4, row));
+
+      await tester.sendEventToBinding(PointerScrollEvent(position: at, scrollDelta: const Offset(0, -120)));
+      await tester.pump();
+      await tester.pump();
+      expect(controllerOf(tester).highlights, isEmpty, reason: 'another row is under the pointer now');
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('resting on a link shows how to open it; the note goes with the pointer', (WidgetTester tester) async {
+      await start(tester, 'ver https://x.dev/a. fin');
+      final TestGesture mouse = await mouseAt(tester);
+      const ValueKey<String> hint = ValueKey<String>('desktop-term-link-hint');
+
+      await mouse.moveTo(cellAt(tester, 6, 0));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(hint), findsNothing, reason: 'not while the pointer is passing by');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(hint), findsOneWidget);
+      expect(find.text('Ctrl+clic para abrir'), findsOneWidget);
+      expect(find.text('https://x.dev/a'), findsOneWidget);
+      // The pointer is on the first row: the note sits at the bottom, away from it.
+      expect(tester.getTopLeft(find.byKey(hint)).dy, greaterThan(200));
+
+      await mouse.moveTo(cellAt(tester, 1, 0));
+      await tester.pump();
+      expect(find.byKey(hint), findsNothing);
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('the note is painted over the per-split Context Guard bars, not under them',
+        (WidgetTester tester) async {
+      PaneGuardInfo guard(String pane) => PaneGuardInfo(
+            session: 'local',
+            pane: pane,
+            project: 'p',
+            tokens: 245000,
+            threshold: 350000,
+            sleepActive: false,
+            urgent: false,
+            critical: false,
+            eventKey: 'warn-$pane',
+            costMultiplier: 2.5,
+          );
+      await start(
+        tester,
+        '\r\n\r\nver https://x.dev/a. fin',
+        panes: 2,
+        guards: <String, PaneGuardInfo>{'%0': guard('%0'), '%1': guard('%1')},
+      );
+      // Past the wait the pane takes before asking tmux for its rectangles.
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      final Finder bar = find.byKey(const ValueKey<String>('desktop-split-guard-pos:%0'));
+      expect(bar, findsOneWidget);
+
+      final TestGesture mouse = await mouseAt(tester);
+      await mouse.moveTo(cellAt(tester, 6, 2));
+      await tester.pump(const Duration(milliseconds: 600));
+      final Finder hint = find.byKey(const ValueKey<String>('desktop-term-link-hint'));
+      expect(hint, findsOneWidget);
+
+      final Stack stack = tester.widget<Stack>(find.ancestor(of: bar, matching: find.byType(Stack)).first);
+      final Widget hintSlot = tester.widget(find.ancestor(of: hint, matching: find.byType(Positioned)).first);
+      final int hintAt = stack.children.indexOf(hintSlot);
+      expect(hintAt, greaterThan(stack.children.indexOf(tester.widget(bar))), reason: 'later in the Stack is on top');
+      expect(
+        hintAt,
+        greaterThan(stack.children.indexOf(tester.widget(find.byKey(const ValueKey<String>('desktop-split-guard-pos:%1'))))),
+      );
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      await unmount(tester);
+    });
+
+    testWidgets('a link or a path the desktop cannot open is copied and said whole: Ctrl+click and the menu',
+        (WidgetTester tester) async {
+      final List<String> copied = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map<Object?, Object?>)['text']! as String);
+        }
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      // Short enough for one row of the narrow test view.
+      const String url = 'https://x.dev/r?a=1&b=2#ancla';
+
+      await start(tester, 'ver $url. fin\r\nen /home/u/notas.txt hay mas\r\ny https://ok.dev/z');
+      final TestGesture mouse = await mouseAt(tester);
+
+      // The desktop cannot: the link is on the clipboard and the notice
+      // names it whole.
+      canOpen = false;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await click(tester, mouse, cellAt(tester, 6, 0));
+      await tester.pump();
+      expect(opened, <String>[url]);
+      expect(copied, <String>[url]);
+      expect(find.text('No se pudo abrir · enlace copiado: $url'), findsOneWidget);
+
+      await click(tester, mouse, cellAt(tester, 8, 1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(copied, <String>[url, '/home/u/notas.txt']);
+      expect(find.text('No se pudo abrir · ruta copiada: /home/u/notas.txt'), findsOneWidget);
+      expect(find.textContaining('enlace copiado'), findsNothing, reason: 'one notice at a time');
+
+      // It opens: nothing else is copied and nothing new is said.
+      canOpen = true;
+      await click(tester, mouse, cellAt(tester, 4, 2));
+      await tester.pump();
+      expect(opened.last, 'https://ok.dev/z');
+      expect(copied, hasLength(2));
+      expect(find.textContaining('ok.dev'), findsNothing);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await mouse.moveTo(outside);
+      await tester.pump();
+
+      // The same from the context menu.
+      canOpen = false;
+      copied.clear();
+      await tester.tapAt(cellAt(tester, 6, 0), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Abrir enlace en navegador'));
+      await tester.pumpAndSettle();
+      expect(copied, <String>[url]);
+      expect(find.text('No se pudo abrir · enlace copiado: $url'), findsOneWidget);
+
+      await unmount(tester);
+    });
+
+    testWidgets('the context menu opens and copies the trimmed link', (WidgetTester tester) async {
+      await start(tester, 'ver https://x.dev/a). fin');
+      await tester.tapAt(cellAt(tester, 6, 0), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Abrir enlace en navegador'));
+      await tester.pumpAndSettle();
+      expect(opened, <String>['https://x.dev/a']);
+
+      await unmount(tester);
+    });
+
+    testWidgets('unmounted or hidden under the pointer, the pane leaves no tint, timer or listener behind',
+        (WidgetTester tester) async {
+      await start(tester, 'ver https://x.dev/a. fin');
+      final TestGesture mouse = await mouseAt(tester);
+      await mouse.moveTo(cellAt(tester, 6, 0));
+      await tester.pump();
+      final TerminalController controller = controllerOf(tester);
+      expect(controller.highlights, hasLength(1));
+
+      // Hidden (another tab on screen): the pointer is no longer over it.
+      await tester.pumpWidget(linkHost(shown: false));
+      await tester.pump();
+      await tester.pump();
+      expect(controller.highlights, isEmpty);
+
+      // Shown again and unmounted with the note's timer armed and Ctrl down:
+      // a pending timer would fail the test, and so would a key handler that
+      // outlived the pane and touched its disposed controller.
+      await tester.pumpWidget(linkHost());
+      await tester.pump();
+      await mouse.moveTo(cellAt(tester, 7, 0));
+      await tester.pump();
+      expect(controller.highlights, hasLength(1));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(viewOf(tester).mouseCursor, SystemMouseCursors.click);
+      await unmount(tester);
+      expect(controller.highlights, isEmpty);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
     });
   });
 }

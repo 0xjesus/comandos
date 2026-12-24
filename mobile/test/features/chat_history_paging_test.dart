@@ -513,9 +513,14 @@ void main() {
 
     /// Scrolls up as a finger does, a stretch at a time, to the top of what is loaded.
     Future<void> toTop(WidgetTester tester) async {
-      for (int i = 0; i < 14; i++) {
+      // Until the feed stops moving (a page of prompts is taller since each
+      // one is a «TÚ» surface), a fixed number of drags at most.
+      final ScrollPosition p = Scrollable.of(tester.element(find.byType(MessageView).first)).position;
+      for (int i = 0; i < 30; i++) {
+        final double before = p.pixels;
         await tester.drag(find.byKey(const ValueKey<String>('cv-feed')), const Offset(0, 500));
         await tester.pump(const Duration(milliseconds: 40));
+        if (i >= 13 && p.pixels == before) break;
       }
       await tester.pump(const Duration(milliseconds: 400));
     }

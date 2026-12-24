@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../../app_navigator.dart';
@@ -29,7 +31,6 @@ import '../sessions/sessions_controller.dart';
 import '../shell/catch_up.dart';
 import '../shell/shell_controller.dart';
 import '../shell/tabs_controller.dart';
-import '../usage/usage_logos.dart';
 import 'ai_control_badge.dart';
 import 'context_guard_banner.dart';
 import 'desktop_api.dart';
@@ -118,7 +119,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   double _focusShelfWidth = 320;
   bool _extensionsShelfOpen = false;
   double _extensionsShelfHeight = 320;
-  bool _tabsRowsMode = true; // default multi-row grid (`rows`), synced with `/prefs`
   bool _newsOpenLocal = false;
   bool _newsShowTerminal = false;
   double _newsRightFraction = 0.58; // RIGHT docked Resúmenes split (40%..70%)
@@ -179,13 +179,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     try {
       final Map<String, Object?> prefs = await api.getPrefs();
       DesktopPaletteController.instance.applyServerPrefs(prefs);
-      final Object? rawLayout = prefs['tabs_layout'] ?? prefs['tabsLayout'];
-      if (rawLayout is String && mounted) {
-        final bool isRows = rawLayout == 'rows';
-        if (isRows != _tabsRowsMode) {
-          setState(() => _tabsRowsMode = isRows);
-        }
-      }
     } catch (_) {
       // Best effort.
     }
@@ -292,15 +285,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     if (_shell.chatMode == chat) return;
     if (_shell.active == null && !chat) return;
     _shell.toggleChat();
-  }
-
-  void _toggleTabsLayout() {
-    final bool next = !_tabsRowsMode;
-    setState(() => _tabsRowsMode = next);
-    final DesktopApi? api = _api;
-    if (api != null) {
-      unawaited(api.setPrefs(<String, Object?>{'tabs_layout': next ? 'rows' : 'row'}).catchError((Object _) => const <String, Object?>{}));
-    }
   }
 
   Future<void> _showCloseEmptyShellsDialog() async {
@@ -874,7 +858,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                           tabs: _tabs.tabs,
                           feed: _feed.feed,
                           activeSession: _shell.active,
-                          rowsMode: _tabsRowsMode,
                           chatMode: _shell.chatMode,
                           catchUpOn: _catchUp.on,
                           focusShelfOpen: _focusShelfOpen,
@@ -884,7 +867,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                           onToggleCatchUp: _toggleCatchUp,
                           onToggleMode: () => _setMode(chat: !_shell.chatMode),
                           onNewSession: _newSession,
-                          onToggleRowsMode: _toggleTabsLayout,
+                          onOpenSwitcher: _openQuickSwitcher,
                           onCloseEmptyShells: () => unawaited(_showCloseEmptyShellsDialog()),
                           onToggleFocusShelf: () => setState(() => _focusShelfOpen = !_focusShelfOpen),
                         ),
@@ -1225,7 +1208,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                                 const SizedBox(height: 8),
                                 Expanded(
                                   child: Text(
-                                    quote.isNotEmpty ? quote : (s.prompt.isNotEmpty ? 'Tú: ${s.prompt}' : 'Sin actividad reciente.'),
+                                    quote.isNotEmpty ? quote : (s.prompt.isNotEmpty ? 'Tú: ${feedPrompt(s)}' : 'Sin actividad reciente.'),
                                     maxLines: 4,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, height: 1.38, color: pal.dim),
@@ -1772,6 +1755,8 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           sessionTitle: title,
           row: activePaneRow,
           guardHealth: activeGuard,
+          // The reading style is picked here; it had a 31 px bar over the feed.
+          showChatStyle: true,
           // No × here: in chat the pane is closed from its sub-tab, the one
           // control for it (the header and the pane chips repeated it).
           onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
@@ -1888,8 +1873,15 @@ class _NeonGridPainter extends CustomPainter {
 }
 
 // ============================================================================
-// ZONE A — WORKSPACE TAB STRIP (ABOVE WORKSPACE ONLY, `rows` & `row` modes)
+// ZONE A — WORKSPACE TAB STRIP (one compact row above the workspace)
 // ============================================================================
+
+/// Height of the strip's row; its bottom border adds one more pixel.
+const double _kStripHeight = 36;
+
+/// Width of the gradient over each end of the tab row while tabs hide there.
+/// A tab brought into view stops this far from the edge, clear of it.
+const double _kStripFade = 20;
 
 class _WorkspaceTabStrip extends StatelessWidget {
   const _WorkspaceTabStrip({
@@ -1898,17 +1890,16 @@ class _WorkspaceTabStrip extends StatelessWidget {
     required this.tabs,
     required this.feed,
     required this.activeSession,
-    required this.rowsMode,
     required this.chatMode,
     required this.catchUpOn,
     required this.focusShelfOpen,
     required this.onSelectTab,
     required this.onCloseTab,
     required this.onStepTab,
+    required this.onOpenSwitcher,
     required this.onToggleCatchUp,
     required this.onToggleMode,
     required this.onNewSession,
-    required this.onToggleRowsMode,
     required this.onCloseEmptyShells,
     required this.onToggleFocusShelf,
   });
@@ -1918,19 +1909,42 @@ class _WorkspaceTabStrip extends StatelessWidget {
   final List<TabEntry> tabs;
   final SessionFeed? feed;
   final String? activeSession;
-  final bool rowsMode;
   final bool chatMode;
   final bool catchUpOn;
   final bool focusShelfOpen;
   final ValueChanged<String> onSelectTab;
   final ValueChanged<TabEntry> onCloseTab;
   final ValueChanged<int> onStepTab;
+  final VoidCallback onOpenSwitcher;
   final VoidCallback onToggleCatchUp;
   final VoidCallback onToggleMode;
   final VoidCallback onNewSession;
-  final VoidCallback onToggleRowsMode;
   final VoidCallback onCloseEmptyShells;
   final VoidCallback onToggleFocusShelf;
+
+  /// What the chip no longer has room for: `nombre · agente · modelo · cuenta · estado`.
+  static String _tooltipOf(
+    TabEntry tab,
+    FeedMark mark, {
+    required String agent,
+    required String model,
+    required String account,
+    required String? workFor,
+  }) {
+    final String state = switch (mark) {
+      FeedMark.waiting => 'espera tu respuesta',
+      FeedMark.working => workFor == null ? 'trabajando' : 'trabajando · $workFor',
+      FeedMark.unread => 'sin leer',
+      _ => '',
+    };
+    return <String>[
+      tab.label,
+      if (agent.isNotEmpty && !model.toLowerCase().contains(agent.toLowerCase())) agent,
+      if (model.isNotEmpty) model,
+      if (account.isNotEmpty) account,
+      if (state.isNotEmpty) state,
+    ].join(' · ');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1940,79 +1954,54 @@ class _WorkspaceTabStrip extends StatelessWidget {
       for (final SessionSummary s in feed?.sessions ?? const <SessionSummary>[]) s.session: s,
     };
 
-    Widget buildTabChip(TabEntry tab) {
+    // Each tab's mark, read once: its chip shows it and «▾ N» counts them, so
+    // a tab that waits out of view is still announced.
+    int waiting = 0;
+    int unread = 0;
+    final List<FeedMark> marks = <FeedMark>[
+      for (final TabEntry tab in tabs)
+        switch (bySession[tab.session]) {
+          null => FeedMark.none,
+          final SessionSummary sum => feedMark(sum),
+        },
+    ];
+    for (final FeedMark mark in marks) {
+      if (mark == FeedMark.waiting) waiting++;
+      if (mark == FeedMark.unread) unread++;
+    }
+
+    Widget buildTabChip(TabEntry tab, FeedMark mark) {
       final SessionSummary? sum = bySession[tab.session];
-      final FeedMark mark = sum == null ? FeedMark.none : feedMark(sum);
-      final bool active = tab.session == activeSession;
       final String? activePane = sum == null ? null : (savedPanes[tab.session] ?? sum.pane);
       final String? workFor =
           sum != null && mark == FeedMark.working ? splitWorkFor(sum, activePane, now) : null;
-      final String agent = sum == null ? '' : splitAgent(sum, activePane);
-      final String model = modelLine(sum);
-      final String account = sum == null ? '' : splitAccount(sum, activePane);
       return _SessionTabChip(
+        // The chip's state (hover) follows its session when tabs reorder.
+        key: ValueKey<String>('desktop-tabchip-${tab.session}'),
         tab: tab,
         mark: mark,
-        active: active,
-        rowsMode: rowsMode,
-        agent: agent,
-        model: model,
-        account: account,
-        workFor: workFor,
+        active: tab.session == activeSession,
+        tooltip: _tooltipOf(
+          tab,
+          mark,
+          agent: sum == null ? '' : splitAgent(sum, activePane),
+          model: modelLine(sum),
+          account: sum == null ? '' : splitAccount(sum, activePane),
+          workFor: workFor,
+        ),
         aiControl: sum?.aiControl,
         onTap: () => onSelectTab(tab.session),
         onClose: tab.closable ? () => onCloseTab(tab) : null,
       );
     }
 
-    // 6 exact 32×32 icon-only buttons in L→R order matching original `cc-app`:
-    // 1. Ponerse al día  2. Terminal/Chat  3. + Nueva  4. ⊞ Varias filas  5. Cerrar shells vacíos  6. Foco + Repisa
-    final Widget actionIcons = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        _StripIconBtn(
-          key: const ValueKey<String>('desktop-top-catchup'),
-          icon: Icons.layers_outlined,
-          tooltip: 'Ponerse al día',
-          active: catchUpOn,
-          onTap: onToggleCatchUp,
-        ),
-        _StripIconBtn(
-          key: const ValueKey<String>('desktop-mode-toggle'),
-          icon: chatMode ? Icons.terminal_rounded : Icons.chat_bubble_outline_rounded,
-          tooltip: chatMode ? 'Cambiar a Terminal (Ctrl+Shift+T)' : 'Cambiar a Chat (Ctrl+Shift+T)',
-          active: !chatMode,
-          onTap: onToggleMode,
-        ),
-        _StripIconBtn(
-          key: const ValueKey<String>('desktop-top-new-tab'),
-          icon: Icons.add_rounded,
-          tooltip: 'Nueva sesión (Ctrl+Shift+N)',
-          onTap: onNewSession,
-        ),
-        _StripIconBtn(
-          key: const ValueKey<String>('desktop-tabs-layout-toggle'),
-          icon: Icons.view_agenda_outlined,
-          tooltip: rowsMode ? 'Una sola fila' : 'Varias filas',
-          active: rowsMode,
-          onTap: onToggleRowsMode,
-        ),
-        _StripIconBtn(
-          key: const ValueKey<String>('desktop-close-empty-shells'),
-          icon: Icons.cancel_presentation_outlined,
-          tooltip: 'Cerrar terminales sin IA',
-          onTap: onCloseEmptyShells,
-        ),
-        _StripIconBtn(
-          key: const ValueKey<String>('desktop-top-focus'),
-          icon: Icons.view_column_outlined,
-          tooltip: 'Foco + Repisa (Ctrl+Shift+M)',
-          active: focusShelfOpen,
-          onTap: onToggleFocusShelf,
-          last: true,
-        ),
-      ],
-    );
+    // One hairline between the groups: tabs · session · window.
+    Widget rule() => Container(
+          width: pal.isContrast ? 1.5 : 1,
+          height: 20,
+          margin: const EdgeInsets.symmetric(horizontal: 6),
+          color: pal.line,
+        );
 
     return Container(
       key: const ValueKey<String>('desktop-workspace-tabstrip'),
@@ -2020,162 +2009,383 @@ class _WorkspaceTabStrip extends StatelessWidget {
         color: pal.bar,
         border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
       ),
-      child: LayoutBuilder(
-        builder: (BuildContext _, BoxConstraints outer) {
-          // Estimate center tab area width (minus left toggle ~44px and right
-          // actions ~232px, plus the ‹ › pair that shares their row in rows mode)
-          final double centerW = (outer.maxWidth - (rowsMode ? 336 : 276)).clamp(160.0, 2400.0);
-          final int cols = centerW >= 720 ? 4 : (centerW >= 480 ? 3 : 2);
-          final int rowCount = tabs.isEmpty ? 1 : (tabs.length / cols).ceil();
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+      child: SizedBox(
+        height: _kStripHeight,
+        // The ink of every button in the row (hover, keyboard focus, press)
+        // paints here, over the strip's own fill.
+        child: Material(
+          type: MaterialType.transparency,
+          child: Row(
             children: <Widget>[
-              // Left: [◫] sidebar toggle (36×40, plus ‹ in single-row mode)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                alignment: Alignment.topCenter,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Tooltip(
-                      message: sidebarOpen ? 'Ocultar barra lateral (Ctrl+Shift+B)' : 'Mostrar barra lateral (Ctrl+Shift+B)',
-                      child: InkWell(
-                        key: const ValueKey<String>('desktop-toggle-sidebar'),
-                        onTap: onToggleSidebar,
-                        borderRadius: BorderRadius.circular(7),
-                        child: SizedBox(
-                          width: 36,
-                          height: 36,
-                          child: Icon(
-                            Icons.view_sidebar_outlined,
-                            size: 17,
-                            color: sidebarOpen ? pal.dim : pal.brand,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (!rowsMode)
-                      Tooltip(
-                        message: 'Pestaña anterior (Ctrl+Shift+Tab)',
-                        child: InkWell(
-                          key: const ValueKey<String>('desktop-tab-prev'),
-                          onTap: () => onStepTab(-1),
-                          borderRadius: BorderRadius.circular(6),
-                          child: SizedBox(
-                            width: 24,
-                            height: 36,
-                            child: Icon(Icons.chevron_left_rounded, size: 18, color: pal.dim),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              // Center: Open tabs in either `rows` (4-col homogeneous grid) or `row` (single-row scroll)
-              Expanded(
-                child: rowsMode
-                    // Four rows at most (4×28 + gaps + padding = 136); more
-                    // tabs scroll here instead of eating the terminal.
-                    ? ConstrainedBox(
-                        key: const ValueKey<String>('desktop-tab-rows'),
-                        constraints: const BoxConstraints(maxHeight: 136),
-                        child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(6),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            for (int r = 0; r < rowCount; r++) ...<Widget>[
-                              if (r > 0) const SizedBox(height: 4),
-                              Row(
-                                children: <Widget>[
-                                  for (int col = 0; col < cols; col++) ...<Widget>[
-                                    if (col > 0) const SizedBox(width: 4),
-                                    Expanded(
-                                      child: (r * cols + col) < tabs.length
-                                          ? buildTabChip(tabs[r * cols + col])
-                                          : const SizedBox.shrink(),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ],
-                          ],
-                        ),
-                        ),
-                      )
-                    : SizedBox(
-                        height: 44,
-                        child: ListView.builder(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: tabs.length,
-                          itemBuilder: (BuildContext _, int i) => buildTabChip(tabs[i]),
-                        ),
-                      ),
-              ),
-              if (!rowsMode)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-                  child: Tooltip(
-                    message: 'Pestaña siguiente (Ctrl+Tab)',
-                    child: InkWell(
-                      key: const ValueKey<String>('desktop-tab-next'),
-                      onTap: () => onStepTab(1),
-                      borderRadius: BorderRadius.circular(6),
-                      child: SizedBox(
-                        width: 24,
-                        height: 36,
-                        child: Icon(Icons.chevron_right_rounded, size: 18, color: pal.dim),
-                      ),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: sidebarOpen ? 'Ocultar barra lateral (Ctrl+Shift+B)' : 'Mostrar barra lateral (Ctrl+Shift+B)',
+                child: InkWell(
+                  key: const ValueKey<String>('desktop-toggle-sidebar'),
+                  onTap: onToggleSidebar,
+                  borderRadius: BorderRadius.circular(7),
+                  hoverColor: pal.text.withValues(alpha: 0.10),
+                  focusColor: pal.text.withValues(alpha: 0.16),
+                  child: SizedBox(
+                    width: 32,
+                    height: 28,
+                    child: Icon(
+                      Icons.view_sidebar_outlined,
+                      size: 17,
+                      color: sidebarOpen ? pal.dim : pal.brand,
                     ),
                   ),
                 ),
-              // Right: `.actions` (border-left: 1px line, 6 icons + `< >` cycle buttons underneath in `rows` mode)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                decoration: BoxDecoration(
-                  border: Border(left: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-                ),
-                // ‹ › sit on the icons' row: stacked under them they forced a
-                // 74 px strip even with a single row of tabs.
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+              ),
+              const SizedBox(width: 2),
+              // Open tabs: one row that scrolls sideways, whatever their number.
+              Expanded(
+                child: _TabRowScroller(
+                  fade: pal.bar,
                   children: <Widget>[
-                    actionIcons,
-                    if (rowsMode) ...<Widget>[
-                      const SizedBox(width: 4),
-                      Tooltip(
-                        message: 'Pestaña anterior (Ctrl+Shift+Tab)',
-                        child: InkWell(
-                          key: const ValueKey<String>('desktop-tab-prev'),
-                          onTap: () => onStepTab(-1),
-                          borderRadius: BorderRadius.circular(6),
-                          child: SizedBox(
-                            width: 28,
-                            height: 28,
-                            child: Icon(Icons.chevron_left_rounded, size: 17, color: pal.dim),
-                          ),
-                        ),
-                      ),
-                      Tooltip(
-                        message: 'Pestaña siguiente (Ctrl+Tab)',
-                        child: InkWell(
-                          key: const ValueKey<String>('desktop-tab-next'),
-                          onTap: () => onStepTab(1),
-                          borderRadius: BorderRadius.circular(6),
-                          child: SizedBox(
-                            width: 28,
-                            height: 28,
-                            child: Icon(Icons.chevron_right_rounded, size: 17, color: pal.dim),
-                          ),
-                        ),
-                      ),
-                    ],
+                    for (int i = 0; i < tabs.length; i++) buildTabChip(tabs[i], marks[i]),
                   ],
                 ),
               ),
+              rule(),
+              // Tabs: step through them, or see them all.
+              _StripArrowBtn(
+                key: const ValueKey<String>('desktop-tab-prev'),
+                icon: Icons.chevron_left_rounded,
+                tooltip: 'Pestaña anterior (Ctrl+Shift+Tab)',
+                onTap: () => onStepTab(-1),
+              ),
+              _StripArrowBtn(
+                key: const ValueKey<String>('desktop-tab-next'),
+                icon: Icons.chevron_right_rounded,
+                tooltip: 'Pestaña siguiente (Ctrl+Tab)',
+                onTap: () => onStepTab(1),
+              ),
+              const SizedBox(width: 4),
+              _TabSwitcherBtn(
+                key: const ValueKey<String>('desktop-tab-switcher'),
+                count: tabs.length,
+                waiting: waiting,
+                unread: unread,
+                onTap: onOpenSwitcher,
+              ),
+              rule(),
+              // Session: catch up, terminal/chat, new.
+              _StripIconBtn(
+                key: const ValueKey<String>('desktop-top-catchup'),
+                icon: Icons.layers_outlined,
+                tooltip: 'Ponerse al día',
+                active: catchUpOn,
+                onTap: onToggleCatchUp,
+              ),
+              _StripIconBtn(
+                key: const ValueKey<String>('desktop-mode-toggle'),
+                icon: chatMode ? Icons.terminal_rounded : Icons.chat_bubble_outline_rounded,
+                tooltip: chatMode ? 'Cambiar a Terminal (Ctrl+Shift+T)' : 'Cambiar a Chat (Ctrl+Shift+T)',
+                active: !chatMode,
+                onTap: onToggleMode,
+              ),
+              _StripIconBtn(
+                key: const ValueKey<String>('desktop-top-new-tab'),
+                icon: Icons.add_rounded,
+                tooltip: 'Nueva sesión (Ctrl+Shift+N)',
+                onTap: onNewSession,
+                last: true,
+              ),
+              rule(),
+              // Window: tidy empty shells, focus + shelf.
+              _StripIconBtn(
+                key: const ValueKey<String>('desktop-close-empty-shells'),
+                icon: Icons.cancel_presentation_outlined,
+                tooltip: 'Cerrar terminales sin IA',
+                onTap: onCloseEmptyShells,
+              ),
+              _StripIconBtn(
+                key: const ValueKey<String>('desktop-top-focus'),
+                icon: Icons.view_column_outlined,
+                tooltip: 'Foco + Repisa (Ctrl+Shift+M)',
+                active: focusShelfOpen,
+                onTap: onToggleFocusShelf,
+                last: true,
+              ),
+              const SizedBox(width: 6),
             ],
-          );
-        },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The tabs in one row that scrolls sideways: the mouse wheel moves it, and a
+/// gradient covers each end while tabs hide beyond it. Scrolling never rebuilds
+/// the shell: the offset and both gradients live here.
+class _TabRowScroller extends StatefulWidget {
+  const _TabRowScroller({required this.fade, required this.children});
+
+  /// The strip's own color: what the tabs fade into at each end.
+  final Color fade;
+  final List<Widget> children;
+
+  @override
+  State<_TabRowScroller> createState() => _TabRowScrollerState();
+}
+
+class _TabRowScrollerState extends State<_TabRowScroller> {
+  final ScrollController _ctl = ScrollController();
+
+  /// Bit 1: tabs hide to the left; bit 2: to the right. It changes when one of
+  /// the two flips, not on every pixel scrolled.
+  final ValueNotifier<int> _edges = ValueNotifier<int>(0);
+
+  /// The active tab while it is mounted (it signs in and out by itself): the
+  /// one this row keeps in view when its size or its tabs change.
+  _SessionTabChipState? _active;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctl.addListener(_syncEdges);
+  }
+
+  @override
+  void dispose() {
+    _ctl.removeListener(_syncEdges);
+    _ctl.dispose();
+    _edges.dispose();
+    super.dispose();
+  }
+
+  void _syncEdges() {
+    if (!_ctl.hasClients) return;
+    final ScrollPosition p = _ctl.position;
+    if (!p.hasContentDimensions) return;
+    _edges.value =
+        (p.pixels > p.minScrollExtent + 0.5 ? 1 : 0) | (p.pixels < p.maxScrollExtent - 0.5 ? 2 : 0);
+  }
+
+  /// Tabs opened or closed, or the window resized: no scroll happened, yet
+  /// what hides at each end changed, and the active tab may have been cut.
+  /// Sent once per change of metrics, after the frame: never per frame.
+  bool _onMetrics(ScrollMetricsNotification _) {
+    _syncEdges();
+    if (_ctl.hasClients) _active?._rowChanged(_ctl.position);
+    return false;
+  }
+
+  /// A scroll came to rest: the active tab notes whether it is still in view.
+  bool _onScrollEnd(ScrollEndNotification _) {
+    if (_ctl.hasClients) _active?._rowScrolled(_ctl.position);
+    return false;
+  }
+
+  /// A plain mouse wheel is vertical; here it moves the row sideways. Sideways
+  /// gestures (trackpad, Shift+wheel) are the scroll view's own.
+  void _onSignal(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent || !_ctl.hasClients) return;
+    final Offset d = e.scrollDelta;
+    if (d.dy == 0 || d.dx.abs() >= d.dy.abs()) return;
+    final ScrollPosition p = _ctl.position;
+    if (!p.hasContentDimensions) return;
+    final double to = (p.pixels + d.dy).clamp(p.minScrollExtent, p.maxScrollExtent);
+    if (to == p.pixels) return;
+    GestureBinding.instance.pointerSignalResolver.register(e, (PointerSignalEvent _) {
+      if (_ctl.hasClients) _ctl.position.pointerScroll(d.dy);
+    });
+  }
+
+  Widget _fade({required int bit, required Key key}) {
+    final bool left = bit == 1;
+    return Positioned(
+      left: left ? 0 : null,
+      right: left ? null : 0,
+      top: 0,
+      bottom: 0,
+      width: _kStripFade,
+      child: IgnorePointer(
+        child: ValueListenableBuilder<int>(
+          valueListenable: _edges,
+          builder: (BuildContext _, int edges, Widget? _) => edges & bit == 0
+              ? const SizedBox.shrink()
+              : DecoratedBox(
+                  key: key,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: left ? Alignment.centerLeft : Alignment.centerRight,
+                      end: left ? Alignment.centerRight : Alignment.centerLeft,
+                      colors: <Color>[widget.fade, widget.fade.withValues(alpha: 0)],
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Widget> chips = widget.children;
+    return Stack(
+      children: <Widget>[
+        Positioned.fill(
+          child: Listener(
+            onPointerSignal: _onSignal,
+            child: NotificationListener<ScrollMetricsNotification>(
+              onNotification: _onMetrics,
+              child: NotificationListener<ScrollEndNotification>(
+                onNotification: _onScrollEnd,
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                  child: SingleChildScrollView(
+                    key: const ValueKey<String>('desktop-tab-scroller'),
+                    controller: _ctl,
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      children: <Widget>[
+                        for (int i = 0; i < chips.length; i++) ...<Widget>[
+                          if (i > 0) const SizedBox(width: 4),
+                          chips[i],
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        _fade(bit: 1, key: const ValueKey<String>('desktop-tab-fade-left')),
+        _fade(bit: 2, key: const ValueKey<String>('desktop-tab-fade-right')),
+      ],
+    );
+  }
+}
+
+/// ‹ and ›: the tab before and the tab after.
+class _StripArrowBtn extends StatelessWidget {
+  const _StripArrowBtn({super.key, required this.icon, required this.tooltip, required this.onTap});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        hoverColor: pal.text.withValues(alpha: 0.10),
+        focusColor: pal.text.withValues(alpha: 0.16),
+        child: SizedBox(
+          width: 24,
+          height: 28,
+          child: Icon(icon, size: 18, color: pal.dim),
+        ),
+      ),
+    );
+  }
+}
+
+/// «▾ 20»: how many tabs are open; opens the quick switcher over all of them.
+/// The row shows a few tabs and this button answers for all: a dot in its
+/// corner says that some wait for the person or, failing that, have something
+/// unread. The dot takes no room, so nothing beside the button moves.
+class _TabSwitcherBtn extends StatelessWidget {
+  const _TabSwitcherBtn({
+    super.key,
+    required this.count,
+    required this.waiting,
+    required this.unread,
+    required this.onTap,
+  });
+
+  final int count;
+
+  /// Tabs that wait for the person (a permission, a usage limit).
+  final int waiting;
+
+  /// Tabs with an answer not read yet and nothing more urgent.
+  final int unread;
+  final VoidCallback onTap;
+
+  /// The shell opens the switcher with Ctrl+K and with Ctrl+Shift+P. Ctrl+K is
+  /// tmux's while the terminal has focus, so the one named is the other.
+  static const String _keys = 'Ctrl+Shift+P';
+
+  String get _tooltip {
+    if (waiting > 0) {
+      return 'Todas las pestañas · ${waiting == 1 ? '1 te espera' : '$waiting te esperan'} ($_keys)';
+    }
+    if (unread > 0) return 'Todas las pestañas · $unread sin leer ($_keys)';
+    return 'Todas las pestañas ($_keys)';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    return Tooltip(
+      message: _tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(7),
+        hoverColor: pal.text.withValues(alpha: 0.10),
+        focusColor: pal.text.withValues(alpha: 0.16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 40),
+          // Ink, not a filled box: the button's own fill would cover its ink.
+          child: Ink(
+            height: 28,
+            decoration: BoxDecoration(
+              color: pal.panel,
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(color: pal.line, width: pal.isContrast ? 1.4 : 1),
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, right: 7),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.expand_more_rounded, size: 15, color: pal.dim),
+                      const SizedBox(width: 1),
+                      Text(
+                        '$count',
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.2,
+                          color: count == 0 ? pal.faint : pal.text,
+                          fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (waiting > 0 || unread > 0)
+                  Positioned(
+                    top: 2,
+                    right: 2,
+                    child: Container(
+                      key: const ValueKey<String>('desktop-tab-switcher-alert'),
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: waiting > 0 ? pal.brand : pal.brand.withValues(alpha: 0.45),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2194,48 +2404,59 @@ class _StripIconBtn extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final bool active;
+
+  /// The last of its group: no gap after it.
   final bool last;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(7),
-        child: Container(
-          width: 32,
-          height: 32,
-          margin: EdgeInsets.only(right: last ? 0 : 4),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: active ? pal.brand.withValues(alpha: 0.14) : pal.panel,
-            borderRadius: BorderRadius.circular(7),
-            border: Border.all(
-              color: active ? pal.brand.withValues(alpha: 0.55) : pal.line,
-              width: pal.isContrast ? 1.4 : 1,
+    return Padding(
+      padding: EdgeInsets.only(right: last ? 0 : 4),
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(7),
+          hoverColor: pal.text.withValues(alpha: 0.10),
+          focusColor: pal.text.withValues(alpha: 0.16),
+          // Ink, not a filled box: the button's own fill would cover its ink.
+          child: Ink(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: active ? pal.brand.withValues(alpha: 0.14) : pal.panel,
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: active ? pal.brand.withValues(alpha: 0.55) : pal.line,
+                width: pal.isContrast ? 1.4 : 1,
+              ),
             ),
+            child: Center(child: Icon(icon, size: 15, color: active ? pal.brand : pal.dim)),
           ),
-          child: Icon(icon, size: 15.5, color: active ? pal.brand : pal.dim),
         ),
       ),
     );
   }
 }
 
+/// The room after a tab's name for its one signal, or for × under the pointer.
+const double _kTabSlot = 18;
+
+/// One open tab: its project, its name and a slot of fixed width that holds at
+/// most one signal (working, waiting or unread), or × while the pointer is over
+/// the tab. Its width follows its name alone (92–176), so a change of state
+/// never moves the tabs after it. Model, account, state and the time working
+/// are in the tooltip.
 class _SessionTabChip extends StatefulWidget {
   const _SessionTabChip({
+    super.key,
     required this.tab,
     required this.mark,
     required this.active,
-    required this.rowsMode,
-    required this.agent,
-    required this.model,
-    required this.account,
+    required this.tooltip,
     required this.onTap,
-    this.workFor,
     this.aiControl,
     this.onClose,
   });
@@ -2243,11 +2464,7 @@ class _SessionTabChip extends StatefulWidget {
   final TabEntry tab;
   final FeedMark mark;
   final bool active;
-  final bool rowsMode;
-  final String agent;
-  final String model;
-  final String account;
-  final String? workFor;
+  final String tooltip;
   final AiControlInfo? aiControl;
   final VoidCallback onTap;
   final VoidCallback? onClose;
@@ -2259,194 +2476,324 @@ class _SessionTabChip extends StatefulWidget {
 class _SessionTabChipState extends State<_SessionTabChip> {
   bool _hovered = false;
 
+  /// The row this tab is the active one of; null for any other tab.
+  _TabRowScrollerState? _row;
+
+  /// Scrolled to less than `low` the row cuts this tab's end; to more than
+  /// `high`, its start. As last measured while it is the active tab.
+  ({double low, double high})? _span;
+
+  /// The row was last left with this tab in it. Scrolled out of it by hand, a
+  /// change of size does not bring it back.
+  bool _held = false;
+
+  /// The row's glide to this tab, while it runs.
+  Object? _glide;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) {
+      _signIn();
+      _revealSoon(animate: false);
+    }
+  }
+
   @override
   void didUpdateWidget(_SessionTabChip old) {
     super.didUpdateWidget(old);
-    // The multi-row grid scrolls past four rows: keep the tab that just
-    // became active in view.
-    if (widget.rowsMode && widget.active && !old.active) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) Scrollable.ensureVisible(context, alignment: 0.5);
-      });
+    if (widget.active && !old.active) {
+      _signIn();
+      _revealSoon(animate: true);
+    } else if (!widget.active && old.active) {
+      _signOut();
     }
+  }
+
+  @override
+  void dispose() {
+    _signOut();
+    super.dispose();
+  }
+
+  /// Only the active tab hears from the row: one reference, no listener a tab.
+  void _signIn() {
+    _row = context.findAncestorStateOfType<_TabRowScrollerState>();
+    _row?._active = this;
+  }
+
+  void _signOut() {
+    if (identical(_row?._active, this)) _row!._active = null;
+    _row = null;
+    _span = null;
+    _held = false;
+    _glide = null;
+  }
+
+  void _revealSoon({required bool animate}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.active) _reveal(animate: animate);
+    });
+  }
+
+  /// This tab's box once it is laid out inside a row that knows its size.
+  RenderBox? _box(ScrollPosition p) {
+    if (!mounted || !p.hasContentDimensions || !p.hasViewportDimension) return null;
+    final RenderObject? box = context.findRenderObject();
+    return box is RenderBox && box.attached && box.hasSize ? box : null;
+  }
+
+  /// The offsets of the row between which this tab is whole in it, [margin]
+  /// clear of each end.
+  static ({double low, double high})? _measure(RenderBox box, double margin) {
+    final RenderAbstractViewport? viewport = RenderAbstractViewport.maybeOf(box);
+    if (viewport == null) return null;
+    final Rect rect = (Offset.zero & box.size).inflate(margin);
+    return (
+      low: viewport.getOffsetToReveal(box, 1.0, rect: rect).offset,
+      high: viewport.getOffsetToReveal(box, 0.0, rect: rect).offset,
+    );
+  }
+
+  /// What a revealed tab keeps from each end: the gradient's width, or half of
+  /// what the row has to spare when it is too narrow for that.
+  static double _clearance(ScrollPosition p, RenderBox box) =>
+      math.min(_kStripFade, math.max(0.0, (p.viewportDimension - box.size.width) / 2));
+
+  /// Where the row rests with this tab in it, moving the least it can from
+  /// where it is. A tab wider than the row shows its start.
+  static double _rest(ScrollPosition p, ({double low, double high}) span) {
+    double to = p.pixels;
+    if (to < span.low) to = span.low;
+    if (to > span.high) to = span.high;
+    return to.clamp(p.minScrollExtent, p.maxScrollExtent);
+  }
+
+  /// Brings this tab whole into the row, clear of the edge gradients, moving
+  /// the least it can: a tab already whole and clear stays where it is.
+  void _reveal({required bool animate}) {
+    final ScrollPosition? p = Scrollable.maybeOf(context)?.position;
+    final RenderBox? box = p == null ? null : _box(p);
+    if (p == null || box == null) return;
+    final ({double low, double high})? clear = _measure(box, _clearance(p, box));
+    if (clear == null) return;
+    _span = _measure(box, 0);
+    _held = true;
+    final double to = _rest(p, clear);
+    if ((to - p.pixels).abs() < 0.5) return;
+    if (animate && !MediaQuery.disableAnimationsOf(context)) {
+      final Object glide = _glide = Object();
+      unawaited(
+        p.animateTo(to, duration: const Duration(milliseconds: 160), curve: Curves.easeOutCubic).whenComplete(() {
+          if (identical(_glide, glide)) _glide = null;
+        }),
+      );
+    } else {
+      p.jumpTo(to);
+    }
+  }
+
+  /// A scroll of the row came to rest: is this tab still whole in it? Plain
+  /// arithmetic over the last measure, whatever the frame is doing.
+  void _rowScrolled(ScrollPosition p) {
+    final ({double low, double high})? span = _span;
+    if (span != null) _held = (_rest(p, span) - p.pixels).abs() < 0.5;
+  }
+
+  /// The row's size or its tabs changed with no scroll (a narrower window, the
+  /// sidebar, a tab closed before this one). If that cut this tab out of a row
+  /// that had it in view, the row follows it; whole in the row, or scrolled
+  /// away by hand, nothing moves — so this ends at its first answer.
+  void _rowChanged(ScrollPosition p) {
+    final RenderBox? box = _box(p);
+    final ({double low, double high})? span = box == null ? null : _measure(box, 0);
+    if (box == null || span == null) return;
+    _span = span;
+    // A drag or a fling goes on to where the person sends it.
+    if (!_held || (p.isScrollingNotifier.value && _glide == null)) return;
+    if ((_rest(p, span) - p.pixels).abs() < 0.5) return;
+    final ({double low, double high})? clear = _measure(box, _clearance(p, box));
+    if (clear != null) p.jumpTo(_rest(p, clear));
   }
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     final bool waiting = widget.mark == FeedMark.waiting;
+    final bool working = widget.mark == FeedMark.working;
     final bool unread = widget.mark == FeedMark.unread;
+    final bool heavy = widget.active || waiting || unread;
     final Color ink = waiting
         ? pal.onBrand
-        : widget.active || unread
+        : heavy
             ? pal.text
             : pal.dim;
-    final Color metaInk = waiting ? pal.onBrand : pal.faint;
-    final Widget? agMark = agentMark(widget.agent, size: 10);
+    final bool closing = widget.onClose != null && _hovered;
+    final TextStyle nameStyle = TextStyle(
+      fontFamily: Orbita.sans,
+      fontSize: 12,
+      fontWeight: heavy ? FontWeight.w600 : FontWeight.w500,
+      color: ink,
+    );
 
     return ProjectIconsBuilder(
       builder: (BuildContext _, ProjectIcons? icons) {
         final Color? ptint = resolveProjectTint(widget.tab.session, icons: icons);
         final Color pc = resolveProjectColor(widget.tab.session, pal, icons: icons);
+        final BoxDecoration face = projectTabDecoration(
+          pal: pal,
+          active: widget.active,
+          mark: widget.mark,
+          ptint: ptint,
+          hovered: _hovered,
+        );
+        // One signal, never wider than its slot: how long it has worked is in
+        // the tooltip.
+        final Widget? signal = working
+            ? WorkClock(color: widget.active ? pal.brand : pc, ringSize: 8.5, stepped: true)
+            : waiting
+                ? Icon(Icons.priority_high_rounded, size: 12, color: pal.onBrand)
+                : unread
+                    ? Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(color: pal.brand, shape: BoxShape.circle),
+                      )
+                    : null;
 
-        return MouseRegion(
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
-          child: InkWell(
-            key: ValueKey<String>('desktop-tab-${widget.tab.session}'),
-            onTap: widget.onTap,
-            borderRadius: widget.rowsMode ? BorderRadius.circular(8) : BorderRadius.zero,
-            child: Container(
-              height: widget.rowsMode ? 28 : 44,
-              constraints: widget.rowsMode ? null : const BoxConstraints(minWidth: 140, maxWidth: 230),
-              decoration: projectTabDecoration(
-                pal: pal,
-                active: widget.active,
-                mark: widget.mark,
-                ptint: ptint,
-                rowsMode: widget.rowsMode,
-                hovered: _hovered,
-              ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: <Widget>[
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: widget.rowsMode ? 8 : 12),
-                    child: LayoutBuilder(
-                      builder: (BuildContext context, BoxConstraints box) {
-                        // Narrow chips (multi-row grid, many tabs) drop the
-                        // account, then the model, then the "IA" letters, so
-                        // the fixed icons of the metadata block never get
-                        // squeezed below their own width.
-                        final bool hasAi = widget.aiControl != null;
-                        final bool hasModel = widget.model.isNotEmpty;
-                        final bool hasAccount = widget.account.isNotEmpty;
-                        final double inner = box.maxWidth.isFinite ? box.maxWidth : 206;
-                        final double fixedW = (widget.rowsMode ? 18 : 20) +
-                            7 +
-                            (hasAi ? 47 : 0) +
-                            (widget.mark == FeedMark.working ? 52 : (unread ? 12 : 0)) +
-                            (widget.onClose != null && _hovered ? 20 : 0);
-                        // The metadata block is the flex-2 of a 3:2 split.
-                        final double metaW = (inner - fixedW - 5) * 2 / 5;
-                        final bool showModel = hasModel && metaW >= 30;
-                        final bool showAccount = hasAccount && metaW >= (hasModel ? 56 : 30);
-                        final bool aiIconOnly = hasAi && inner - fixedW < 64;
-                        return Row(
+        return RepaintBoundary(
+          child: Tooltip(
+            message: widget.tooltip,
+            waitDuration: const Duration(milliseconds: 400),
+            child: MouseRegion(
+              onEnter: (_) => setState(() => _hovered = true),
+              onExit: (_) => setState(() => _hovered = false),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 92, maxWidth: 176),
+                // The tab's own Material: its ink paints here, inside the row's
+                // clip and over the face below (an Ink, not a filled box).
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    key: ValueKey<String>('desktop-tab-${widget.tab.session}'),
+                    onTap: widget.onTap,
+                    borderRadius: BorderRadius.circular(8),
+                    // An inactive tab already lifts its face under the pointer.
+                    hoverColor: widget.active || waiting ? ink.withValues(alpha: 0.08) : Colors.transparent,
+                    focusColor: ink.withValues(alpha: 0.16),
+                    child: Ink(
+                      height: 28,
+                      decoration: face,
+                      child: Stack(
+                        alignment: AlignmentDirectional.centerStart,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.only(left: 8, right: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
                                 ProjectAvatar(
                                   session: widget.tab.session,
                                   label: widget.tab.label,
-                                  size: widget.rowsMode ? 18 : 20,
+                                  size: 16,
                                   active: widget.active || waiting,
-                                  working: widget.mark == FeedMark.working,
+                                  working: working,
                                   hovered: _hovered,
                                 ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 3,
-                                  child: Text(
-                                    widget.tab.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontFamily: Orbita.sans,
-                                      fontSize: 12,
-                                      fontWeight: (widget.active || waiting || unread) ? FontWeight.w600 : FontWeight.w500,
-                                      color: ink,
-                                    ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Stack(
+                                    alignment: AlignmentDirectional.centerStart,
+                                    children: <Widget>[
+                                      // The name holds the room of its heavier
+                                      // weight, unseen: a tab that turns active,
+                                      // unread or waiting keeps its width.
+                                      if (!heavy)
+                                        ExcludeSemantics(
+                                          child: Opacity(
+                                            opacity: 0,
+                                            child: Builder(
+                                              builder: (BuildContext context) => RichText(
+                                                text: TextSpan(
+                                                  text: widget.tab.label,
+                                                  style: DefaultTextStyle.of(context)
+                                                      .style
+                                                      .merge(nameStyle.copyWith(fontWeight: FontWeight.w600)),
+                                                ),
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                overflow: TextOverflow.ellipsis,
+                                                textScaler: MediaQuery.textScalerOf(context),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      Text(
+                                        widget.tab.label,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: nameStyle,
+                                      ),
+                                    ],
                                   ),
                                 ),
                                 if (widget.aiControl != null) ...<Widget>[
-                                  const SizedBox(width: 4),
+                                  const SizedBox(width: 5),
+                                  // Before the slot, never under it or under ×.
                                   AiControlBadge(
                                     key: ValueKey<String>('desktop-tab-ai-control-${widget.tab.session}'),
                                     tooltip: widget.aiControl!.tooltip,
                                     onBrandSurface: waiting,
-                                    iconOnly: aiIconOnly,
+                                    iconOnly: true,
                                   ),
                                 ],
-                                if (showModel || showAccount) ...<Widget>[
-                                  const SizedBox(width: 4),
-                                  Flexible(
-                                    flex: 2,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: <Widget>[
-                                        if (showModel) ...<Widget>[
-                                          if (agMark != null) ...<Widget>[
-                                            agMark,
-                                            const SizedBox(width: 4),
-                                          ],
-                                          Flexible(
-                                            child: Text(
-                                              widget.model,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: metaInk),
-                                            ),
-                                          ),
-                                        ],
-                                        if (showAccount) ...<Widget>[
-                                          if (showModel) const SizedBox(width: 4),
-                                          Icon(Icons.person_outline_rounded, size: 10, color: metaInk),
-                                          const SizedBox(width: 2),
-                                          Flexible(
-                                            child: Text(
-                                              widget.account,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: metaInk),
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                                if (widget.mark == FeedMark.working) ...<Widget>[
-                                  const SizedBox(width: 6),
-                                  WorkClock(
-                                    color: waiting ? pal.onBrand : (widget.active ? pal.brand : pc),
-                                    ringSize: 8.5,
-                                    time: widget.workFor,
-                                    stepped: true,
-                                  ),
-                                ] else if (unread) ...<Widget>[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(color: pal.brand, shape: BoxShape.circle),
-                                  ),
-                                ],
-                                if (widget.onClose != null && _hovered) ...<Widget>[
-                                  const SizedBox(width: 4),
-                                  InkWell(
-                                    onTap: widget.onClose,
-                                    borderRadius: BorderRadius.circular(4),
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(2),
-                                      child: Icon(Icons.close_rounded, size: 12, color: waiting ? pal.onBrand : pal.dim),
-                                    ),
-                                  ),
-                                ],
+                                // The slot's room, whatever it holds.
+                                const SizedBox(width: 4 + _kTabSlot),
                               ],
-                            );
-                      },
-                    ),
-                  ),
-                  if (!widget.rowsMode && widget.active && !waiting)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: Container(
-                        height: 2,
-                        color: ptint ?? pal.brand,
+                            ),
+                          ),
+                          Positioned(
+                            right: 4,
+                            top: 0,
+                            bottom: 0,
+                            child: Center(
+                              child: SizedBox(
+                                key: ValueKey<String>('desktop-tab-slot-${widget.tab.session}'),
+                                width: _kTabSlot,
+                                height: _kTabSlot,
+                                child: closing
+                                    ? Tooltip(
+                                        message: 'Cerrar pestaña',
+                                        child: Material(
+                                          type: MaterialType.transparency,
+                                          child: InkWell(
+                                            key: ValueKey<String>('desktop-tab-close-${widget.tab.session}'),
+                                            onTap: widget.onClose,
+                                            borderRadius: BorderRadius.circular(5),
+                                            hoverColor: ink.withValues(alpha: 0.16),
+                                            focusColor: ink.withValues(alpha: 0.24),
+                                            child: Center(
+                                              child: Icon(
+                                                Icons.close_rounded,
+                                                size: 12,
+                                                color: waiting ? pal.onBrand : pal.text,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : signal == null
+                                        ? null
+                                        : Center(child: signal),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                ],
+                  ),
+                ),
               ),
             ),
           ),
