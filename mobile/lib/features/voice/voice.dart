@@ -82,12 +82,20 @@ class _LazySpeaker implements Speaker {
 
   @override
   Future<void> stop() async {
+    _readGen++;
     _phoneGen++;
+    readAloudActive.value = null;
     phoneReading.value = false;
     await VoiceServices.existing?.speech.stop();
     await DeviceVoice.tts.stop();
   }
 }
+
+/// Text currently being read aloud by [readAloud] (from the instant the user
+/// taps «Leer» until playback ends or is stopped), so [ReadAloudAct] reacts on
+/// the very first tap without eagerly instantiating [VoiceServices] at startup.
+final ValueNotifier<String?> readAloudActive = ValueNotifier<String?>(null);
+int _readGen = 0;
 
 /// True while the phone's own voice reads an answer (the last resort of «Leer»),
 /// so its button says «Callar» then too.
@@ -99,33 +107,55 @@ int _phoneGen = 0;
 /// model OpenAI no longer serves, no edge-tts on the desktop…) the phone's own
 /// voice reads it, so «Leer» never stays silent and never needs a key.
 Future<void> readAloud(String text, {required ReadMode mode}) async {
-  final VoiceServices v = VoiceServices.instance;
-  await v.ready();
-  final SpeakResult r = await v.speech.speakReply(text, mode: mode);
-  if (r != SpeakResult.failed) return;
-  final OpenAiException? e = v.speech.lastError;
-  if (e == null) return;
-  final BuildContext? context = AppNavigator.key.currentContext;
-  // Without a key the phone's voice just takes over; an OpenAI failure is said.
-  if (e.kind != OpenAiErrorKind.missingKey && context != null && context.mounted) {
-    ScaffoldMessenger.maybeOf(context)
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text('${e.userMessage} Lo leo con la voz del teléfono.'),
-        duration: const Duration(seconds: 6),
-        action: SnackBarAction(label: 'Voz', onPressed: () => unawaited(openVoiceSettings())),
-      ));
-  }
-  final settings = v.settings.value;
-  final int gen = ++_phoneGen;
-  phoneReading.value = true;
+  final int readGen = ++_readGen;
+  readAloudActive.value = text;
   try {
-    for (final String chunk in speechChunksFor(text, mode)) {
-      if (gen != _phoneGen) break;
-      if (!await DeviceVoice.tts.speak(chunk, language: settings.language, speed: settings.speed)) break;
+    final VoiceServices v = VoiceServices.instance;
+    await v.ready();
+    if (readGen != _readGen) return;
+    final SpeakResult r = await v.speech.speakReply(text, mode: mode);
+    if (r != SpeakResult.failed || readGen != _readGen) return;
+    final OpenAiException? e = v.speech.lastError;
+    if (e == null) return;
+    final BuildContext? context = AppNavigator.key.currentContext;
+    // Without a key the phone's voice just takes over; an OpenAI failure is said.
+    if (e.kind != OpenAiErrorKind.missingKey && context != null && context.mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text('${e.userMessage} Lo leo con la voz del teléfono.'),
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(label: 'Voz', onPressed: () => unawaited(openVoiceSettings())),
+        ));
+    }
+    final settings = v.settings.value;
+    final int gen = ++_phoneGen;
+    phoneReading.value = true;
+    bool spokeAny = false;
+    try {
+      for (final String chunk in speechChunksFor(text, mode)) {
+        if (gen != _phoneGen || readGen != _readGen) break;
+        if (!await DeviceVoice.tts.speak(chunk, language: settings.language, speed: settings.speed)) break;
+        spokeAny = true;
+      }
+    } finally {
+      if (gen == _phoneGen) phoneReading.value = false;
+    }
+    if (!spokeAny && gen == _phoneGen && readGen == _readGen) {
+      final BuildContext? ctx = AppNavigator.key.currentContext;
+      if (ctx != null && ctx.mounted) {
+        ScaffoldMessenger.maybeOf(ctx)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(const SnackBar(
+            content: Text('No se pudo reproducir el audio. Revisa la voz del teléfono en Ajustes.'),
+            duration: Duration(seconds: 5),
+          ));
+      }
     }
   } finally {
-    if (gen == _phoneGen) phoneReading.value = false;
+    if (readGen == _readGen && readAloudActive.value == text) {
+      readAloudActive.value = null;
+    }
   }
 }
 

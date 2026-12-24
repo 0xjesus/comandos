@@ -137,6 +137,7 @@ class DictationController extends ChangeNotifier {
   PendingTake? _current;
   Completer<DictationOutcome>? _done;
   bool _cancelled = false;
+  void Function()? _pendingStop;
   final List<_Job> _jobs = <_Job>[];
 
   /// Per owner, the end of the last take handed in: texts reach the box in
@@ -335,6 +336,7 @@ class DictationController extends ChangeNotifier {
     _elapsedMs = 0;
     _level = 0;
     _cancelled = false;
+    _pendingStop = null;
     notifyListeners();
     final String? problem = await _precheck?.call();
     if (problem != null) return _deny(owner, problem);
@@ -371,6 +373,12 @@ class DictationController extends ChangeNotifier {
       unawaited(cancel());
       return done.future;
     }
+    final void Function()? deferredStop = _pendingStop;
+    _pendingStop = null;
+    if (deferredStop != null) {
+      deferredStop();
+      return done.future;
+    }
     _detector = SilenceDetector(silence: Duration(milliseconds: (_silenceSeconds() * 1000).round()));
     _levels = _recorder.levels().listen(_onLevel, onError: (Object _) {});
     _cap = _timer(maxDuration, () => unawaited(stop()));
@@ -382,6 +390,7 @@ class DictationController extends ChangeNotifier {
     unawaited(_afterRecord?.call());
     _phase = DictationPhase.idle;
     _owner = null;
+    _pendingStop = null;
     if (message != null) _notices[owner] = message;
     notifyListeners();
     return message == null ? const DictationCancelled() : DictationDenied(message);
@@ -409,7 +418,11 @@ class DictationController extends ChangeNotifier {
   /// Ends the recording now and transcribes it. With [send] («Enviar») the
   /// text, once in the composer, is sent; without it («Revisar») it waits there.
   Future<void> stop({bool send = false}) async {
-    if (_phase != DictationPhase.recording || _current == null) return;
+    if (_phase != DictationPhase.recording) return;
+    if (_current == null) {
+      _pendingStop = () => unawaited(stop(send: send));
+      return;
+    }
     final PendingTake take = _current!;
     take.send = send;
     final bool silent = _requireSpeech && !(_detector?.heardSpeech ?? false);
@@ -441,7 +454,11 @@ class DictationController extends ChangeNotifier {
   /// was recorded for). A failure keeps the recording for «Reintentar» on its
   /// session and puts [restoreOnFail] (text that was in the box) back there.
   Future<void> stopAway(Future<void> Function(String heard) send, {String restoreOnFail = ''}) async {
-    if (_phase != DictationPhase.recording || _current == null) return;
+    if (_phase != DictationPhase.recording) return;
+    if (_current == null) {
+      _pendingStop = () => unawaited(stopAway(send, restoreOnFail: restoreOnFail));
+      return;
+    }
     final PendingTake take = _current!;
     final bool silent = _requireSpeech && !(_detector?.heardSpeech ?? false);
     _stopSignals();
@@ -521,6 +538,7 @@ class DictationController extends ChangeNotifier {
   Future<void> cancel() async {
     if (_phase == DictationPhase.idle) return;
     _cancelled = true;
+    _pendingStop = null;
     if (_phase == DictationPhase.recording && _current != null) {
       final PendingTake take = _current!;
       _stopSignals();

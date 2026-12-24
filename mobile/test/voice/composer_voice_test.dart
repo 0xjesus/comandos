@@ -8,6 +8,7 @@ import 'package:comandos_mobile/core/outbox/outbox_item.dart';
 import 'package:comandos_mobile/core/outbox/outbox_store.dart';
 import 'package:comandos_mobile/core/outbox/message_transport.dart';
 import 'package:comandos_mobile/features/chat/composer.dart';
+import 'package:comandos_mobile/features/voice/chat_voice.dart';
 import 'package:comandos_mobile/features/voice/dictation.dart';
 import 'package:comandos_mobile/features/voice/voice.dart';
 import 'package:comandos_mobile/features/voice/voice_services.dart';
@@ -123,10 +124,10 @@ void main() {
     await tester.pump();
     await tester.runAsync(() async {
       await tester.tap(find.byTooltip(tooltip));
-      await waitFor(() => v.dictation.phase == DictationPhase.idle && text.text.contains(heard));
-      // «Enviar» that can go: wait for it to be in the outbox.
       if (tooltip == 'Terminar y enviar' && blocked == null) {
         await waitFor(() => sl.get<Outbox>().items.isNotEmpty);
+      } else {
+        await waitFor(() => v.dictation.phase == DictationPhase.idle && text.text.contains(heard));
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
@@ -154,6 +155,57 @@ void main() {
     expect(sl.get<Outbox>().items, isEmpty);
     expect(text.text, 'Revisa el último commit');
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('«Enviar» keeps transcribing and sends in background even after leaving the session',
+      (WidgetTester tester) async {
+    final Completer<String> whisper = Completer<String>();
+    final VoiceServices v = VoiceServices.instance = testVoiceServices(
+      dir: dir.path,
+      key: 'sk-' 'test-0000000000000000000000abcd',
+      recorder: rec,
+      transcribe: (String p, Future<void> a) => whisper.future,
+    );
+    await tester.runAsync(() => v.dictation.load());
+    await pumpComposer(tester);
+    await tester.runAsync(() async {
+      await tester.tap(find.byTooltip('Dictar'));
+      await waitFor(() => rec.path != null);
+      File(rec.path!).writeAsBytesSync(<int>[1, 2, 3]);
+    });
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(find.byTooltip('Terminar y enviar'));
+      await waitFor(() => v.dictation.phase == DictationPhase.idle);
+    });
+    await tester.pump();
+    // User switches tabs / disposes this composer before Whisper finishes.
+    await tester.pumpWidget(const SizedBox());
+    expect(sl.get<Outbox>().items, isEmpty);
+
+    await tester.runAsync(() async {
+      whisper.complete('mándalo aunque cambie de pane');
+      await waitFor(() => sl.get<Outbox>().items.isNotEmpty);
+    });
+    expect(sl.get<Outbox>().items.map((OutboxItem i) => i.text), <String>['Revisa mándalo aunque cambie de pane']);
+    expect(sl.get<Outbox>().items.first.session, 's1');
+    expect(sl.get<Outbox>().items.first.pane, '%1');
+  });
+
+  testWidgets('ReadAloudAct switches to Callar on first tap even before VoiceServices exists',
+      (WidgetTester tester) async {
+    VoiceServices.instance = null;
+    readAloudActive.value = null;
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(body: ReadAloudAct(text: 'Hola mundo')),
+    ));
+    expect(find.text('Leer'), findsOneWidget);
+    readAloudActive.value = 'Hola mundo';
+    await tester.pump();
+    expect(find.text('Callar'), findsOneWidget);
+    readAloudActive.value = null;
+    await tester.pump();
+    expect(find.text('Leer'), findsOneWidget);
   });
 
   testWidgets('no key: no mic', (WidgetTester tester) async {

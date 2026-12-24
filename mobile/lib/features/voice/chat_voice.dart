@@ -355,7 +355,6 @@ class ReadAloudAct extends StatelessWidget {
   Widget build(BuildContext context) {
     final Speaker? speaker = sl.maybe<Speaker>();
     if (speaker == null) return const SizedBox.shrink();
-    final VoiceServices? v = VoiceServices.existing;
     Widget button(bool speaking) => SelectionContainer.disabled(
           child: WebButton(
             tooltip: speaking ? 'Callar' : 'Leer en voz alta',
@@ -385,11 +384,20 @@ class ReadAloudAct extends StatelessWidget {
             ),
           ),
         );
-    if (v == null) return button(false);
+    final VoiceServices? v = VoiceServices.existing;
+    final List<Listenable> sources = <Listenable>[
+      readAloudActive,
+      phoneReading,
+      if (v != null) v.speech,
+    ];
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[v.speech, phoneReading]),
-      builder: (BuildContext context, Widget? _) =>
-          button((v.speech.speaking || phoneReading.value) && _reading == text),
+      listenable: Listenable.merge(sources),
+      builder: (BuildContext context, Widget? _) {
+        final VoiceServices? live = VoiceServices.existing;
+        final bool active = readAloudActive.value == text ||
+            (((live?.speech.speaking ?? false) || phoneReading.value) && _reading == text);
+        return button(active);
+      },
     );
   }
 }

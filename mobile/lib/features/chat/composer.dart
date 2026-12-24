@@ -222,14 +222,17 @@ class _ComposerState extends State<Composer> {
     }
   }
 
-  /// «Enviar» while dictating in Ponerse al día: the box (typed text) goes
-  /// with the take, the queue moves on now, and the text is sent to this
-  /// session and split once transcribed. A prompt or an edit in progress
-  /// needs this screen: then it waits as usual.
+  /// «Enviar» while dictating: captures the current session, pane and any
+  /// typed text, frees the microphone immediately, and transcribes + enqueues
+  /// to the outbox in the background — so it finishes and sends even if the
+  /// user switches tabs, panes, or locks the phone. A prompt or an edit in
+  /// progress needs this screen: then it waits here as usual.
   void _voiceAway() {
     final DictationController d = VoiceServices.instance.dictation;
     final VoidCallback? away = widget.onVoiceAway;
-    if (away == null || widget.sendBlockedReason != null || _outbox.editingFor(widget.session) != null) {
+    if (widget.sendBlockedReason != null ||
+        _outbox.editingFor(widget.session) != null ||
+        widget.onIntercept != null) {
       unawaited(d.stop(send: true));
       return;
     }
@@ -245,9 +248,10 @@ class _ComposerState extends State<Composer> {
     unawaited(d.stopAway((String heard) async {
       final String text = appendToDraft(typed, heard);
       await outbox.enqueue(session: session, pane: pane, text: text, transcriptBaseline: baselineFor(text));
+      if (mounted) widget.onSent();
     }, restoreOnFail: typed));
     _say('Tu dictado se transcribe y se envía solo');
-    away();
+    away?.call();
   }
 
   @override
@@ -347,7 +351,7 @@ class _ComposerState extends State<Composer> {
                 DictationSendKey(
                   owner: widget.session,
                   idle: _sendKey(),
-                  onSend: widget.onVoiceAway == null ? null : _voiceAway,
+                  onSend: _voiceAway,
                 )
               else
                 _sendKey(),

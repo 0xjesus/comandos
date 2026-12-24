@@ -52,25 +52,30 @@ Future<void> releaseAudioFocus() async {
 /// Routing follows Android's default (Bluetooth when connected).
 class JustAudioOut implements AudioOut {
   AudioPlayer? _player;
+  bool _stopped = false;
 
   @override
   Future<bool> play(String path, double speed) async {
+    _stopped = false;
     await _ensureSession();
     final AudioPlayer p = _player ??= AudioPlayer();
     try {
       await p.setFilePath(path);
+      if (_stopped) return false;
       await p.setSpeed(speed);
       await p.play(); // completes at the end, or when stopped/paused
       final bool ended = p.processingState == ProcessingState.completed;
       await p.pause(); // play() leaves `playing` true after completion
       return ended;
     } catch (_) {
-      return false;
+      if (_stopped) return false;
+      rethrow;
     }
   }
 
   @override
   Future<void> stop() async {
+    _stopped = true;
     try {
       await _player?.stop();
     } catch (_) {}
