@@ -399,18 +399,34 @@ void main() {
       s.send(<String, Object?>{'t': 'ready'});
       await tester.pump();
       expect(TerminalBridge.active.value, isNotNull);
+      expect(find.byKey(const Key('fake-web')), findsOneWidget);
+      expect(TerminalEngine.live!.status, TermStatus.ready);
+      // How many times the pane built the surface's view so far: when it
+      // mounted, and again when «ready» took the loading skeleton away (that
+      // rebuild lands in this pump or in the next frame: not counted here).
+      final int shown = s.views;
+      expect(shown, greaterThanOrEqualTo(1));
 
       await tester.pumpWidget(pane('term-r1', show: false));
       await tester.pump();
       expect(TerminalBridge.active.value, isNull);
       expect(s.disposed, isFalse);
+      expect(find.byKey(const Key('fake-web')), findsNothing);
+      final int left = s.views;
+      expect(left, shown, reason: 'leaving builds nothing');
 
       await tester.pump(const Duration(seconds: 10));
+      expect(s.views, left, reason: 'warm and off screen: nobody builds its view');
+      expect(s.disposed, isFalse);
       await tester.pumpWidget(pane('term-r1'));
       await tester.pump();
       expect(surfaces, hasLength(1), reason: 'warm WebView reused');
       expect(s.loads, hasLength(1), reason: 'same session: no reload');
-      expect(s.views, 2);
+      expect(find.byKey(const Key('fake-web')), findsOneWidget);
+      expect(s.views, left + 1, reason: 'back on screen in ONE build: still ready, no loading state to go through');
+      expect(TerminalEngine.live!.status, TermStatus.ready);
+      expect(TerminalBridge.active.value, isNotNull, reason: 'live again without a new «ready» from the page');
+      expect(tester.hasRunningAnimations, isFalse, reason: 'no loading skeleton on the way back');
 
       await tester.pumpWidget(pane('term-r1', show: false));
       await tester.pump(const Duration(seconds: 31));

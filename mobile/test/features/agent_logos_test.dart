@@ -14,6 +14,7 @@ import 'package:comandos_mobile/features/sessions/sections.dart';
 import 'package:comandos_mobile/features/shell/nav_bar.dart';
 import 'package:comandos_mobile/features/shell/tabs_controller.dart';
 import 'package:comandos_mobile/features/usage/usage_logos.dart';
+import 'package:comandos_mobile/ui/stepped_ticker.dart';
 import 'package:comandos_mobile/ui/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -25,7 +26,8 @@ import 'package:http/testing.dart';
 // and rows; the tool's logo is a discreet greyscale mark. «En sombra»: the icon
 // (and the tint) shows its full color only on the open tab/row or a working
 // session; otherwise its colors in shade. «Halo que respira»: a working session's icon
-// stays still while a halo of its project's color fades in and out around it.
+// stays still while a halo of its project's color breathes around it, in the
+// steps of the one shared clock (no frame ticker), never fully off.
 
 /// The six tools with a logo.
 const List<String> _agents = <String>['claude', 'codex', 'opencode', 'omp', 'agy', 'grok'];
@@ -137,25 +139,74 @@ void _expectStill(WidgetTester tester, Rect rect, [Finder? scope]) {
   expect(tester.widget<ColorFiltered>(icon).colorFilter, litProjectFilter);
 }
 
-/// The halo levels of one full breath (and a bit), sampled every 50 ms; the icon
-/// stays still all along.
+/// The stepped breath (`SteppedPulseClock.haloBreath`): six levels from the
+/// floor up to the peak and back down. Never 0 while the session works.
+const List<double> _wave = <double>[.12, .38, .70, 1, .70, .38];
+const double _haloFloor = .12;
+
+/// One step of the shared clock, and how long the halo holds a level: two steps.
+Duration get _step => SteppedPulseClock.instance.stepInterval;
+Duration get _hold => _step * 2;
+
+/// One whole breath: every level of [_wave] once.
+Duration get _breathTime => _hold * _wave.length;
+
+/// [_breath] takes this many samples of each level.
+const int _samplesPerHold = 8;
+
+/// The halo levels of one full breath and a level more, [_samplesPerHold]
+/// samples a level; the icon stays still all along.
 Future<List<double>> _breath(WidgetTester tester, [Finder? scope]) async {
   final Finder badge = scope == null ? find.byType(ProjectBadge) : find.descendant(of: scope, matching: find.byType(ProjectBadge));
   final Rect rect = tester.getRect(badge);
+  final Duration sample = _hold ~/ _samplesPerHold;
   final List<double> out = <double>[_haloLevel(tester, scope)];
-  for (int ms = 0; ms < projectHaloPeriod.inMilliseconds + 200; ms += 50) {
-    await tester.pump(const Duration(milliseconds: 50));
+  for (Duration t = Duration.zero; t < _breathTime + _hold; t += sample) {
+    await tester.pump(sample);
     out.add(_haloLevel(tester, scope));
     expect(tester.getRect(badge), rect, reason: 'the layout never changes');
   }
   return out;
 }
 
-/// A breath: from nothing up to the peak and back, never beyond.
+/// A breath, as [_breath] sampled it: only the levels of [_wave] (stepped,
+/// nothing in between), in their order, each held two steps of the clock; up to
+/// the peak and never under the floor.
 void _expectBreathes(List<double> levels) {
-  expect(levels.every((double v) => v >= 0 && v <= 1 + 1e-9), isTrue, reason: '$levels');
-  expect(levels.reduce((double a, double b) => a > b ? a : b), closeTo(1, .005));
-  expect(levels.reduce((double a, double b) => a < b ? a : b), closeTo(0, .005));
+  int? at(double v) {
+    for (int i = 0; i < _wave.length; i++) {
+      if ((v - _wave[i]).abs() < 1e-6) return i;
+    }
+    return null;
+  }
+
+  expect(levels.every((double v) => at(v) != null), isTrue, reason: 'a level outside the wave: $levels');
+  expect(levels.reduce((double a, double b) => a > b ? a : b), closeTo(1, 1e-6));
+  expect(levels.reduce((double a, double b) => a < b ? a : b), closeTo(_haloFloor, 1e-6), reason: 'never off');
+  // Runs of one same level.
+  final List<double> runs = <double>[];
+  final List<int> lengths = <int>[];
+  for (final double v in levels) {
+    if (runs.isNotEmpty && (runs.last - v).abs() < 1e-6) {
+      lengths.last++;
+    } else {
+      runs.add(v);
+      lengths.add(1);
+    }
+  }
+  expect(runs.length, greaterThanOrEqualTo(_wave.length), reason: 'a whole breath: $runs');
+  // The wave's order, from wherever the shared clock was.
+  bool follows(int from) {
+    for (int i = 0; i < runs.length; i++) {
+      if ((runs[i] - _wave[(from + i) % _wave.length]).abs() >= 1e-6) return false;
+    }
+    return true;
+  }
+
+  expect(<int>[for (int i = 0; i < _wave.length; i++) i].any(follows), isTrue, reason: 'out of order: $runs');
+  // Each level whole in the sample (not the first nor the last) held two steps.
+  expect(lengths.sublist(1, lengths.length - 1).every((int n) => n == _samplesPerHold), isTrue,
+      reason: 'levels $runs held $lengths samples');
 }
 
 Finder _chipOf(String label) => find.ancestor(of: find.text(label), matching: find.byType(TabChip));
@@ -573,6 +624,10 @@ void main() {
   });
 
   group('«Halo que respira»', () {
+    // The clock is one for the whole app and keeps its count: every test from step 0.
+    setUp(SteppedPulseClock.instance.resetForTest);
+    tearDown(SteppedPulseClock.instance.resetForTest);
+
     testWidgets('the open idle tab: full color, still, no halo', (WidgetTester tester) async {
       _icons(looks: <String, ProjectLook>{'s': _relotto});
       await tester.pumpWidget(_host(_chip(on: true)));
@@ -592,31 +647,67 @@ void main() {
       expect(_halo(tester), isNull);
     });
 
-    testWidgets('a working session\'s tab: the icon still, its halo breathes in the tint', (WidgetTester tester) async {
+    testWidgets('a working session\'s tab: the icon still, its halo breathes in the tint, in steps and never off',
+        (WidgetTester tester) async {
       _icons(looks: <String, ProjectLook>{'s': _relotto});
       await tester.pumpWidget(_host(_chip(mark: FeedMark.working)));
-      expect(tester.hasRunningAnimations, isTrue);
+      // The breath is the shared clock's, not a frame ticker of this icon.
+      expect(SteppedPulseClock.instance.isTicking, isTrue);
       final Rect rect = tester.getRect(find.byKey(const ValueKey<String>('proj-calm')));
       expect(rect.size, const Size(20, 20));
-      // At the start: nothing.
-      expect(_halo(tester), isNull);
-      // Half a breath: the peak, `0 0 10px 2px` in the tint at 55 %.
-      await tester.pump(projectHaloPeriod ~/ 2);
+      // At the start: already there, at the floor (12 % of the peak), in the tint.
+      final BoxShadow floor = _halo(tester)!;
+      expect(floor.color, _tint.withValues(alpha: .55 * _haloFloor));
+      expect(floor.blurRadius, closeTo(10 * _haloFloor, 1e-9));
+      expect(floor.spreadRadius, closeTo(2 * _haloFloor, 1e-9));
+      expect(floor.offset, Offset.zero);
+      // Stepped: it holds the level until the clock's second step, then jumps.
+      await tester.pump(_step + _step ~/ 2);
+      expect(_haloLevel(tester), closeTo(_haloFloor, 1e-9), reason: 'one step in: the same level');
+      await tester.pump(_step);
+      expect(_haloLevel(tester), closeTo(.38, 1e-9), reason: 'two steps in: the next level, nothing in between');
+      // Half a breath (here well inside the level): the peak, `0 0 10px 2px` in the tint at 55 %.
+      await tester.pump(_breathTime ~/ 2 - _hold);
       final BoxShadow peak = _halo(tester)!;
       expect(peak.color, _tint.withValues(alpha: .55));
       expect(peak.blurRadius, closeTo(10, 1e-9));
       expect(peak.spreadRadius, closeTo(2, 1e-9));
       expect(peak.offset, Offset.zero);
       _expectStill(tester, rect);
-      // A full breath: nothing again.
-      await tester.pump(projectHaloPeriod ~/ 2);
-      expect(_haloLevel(tester), closeTo(0, 1e-9));
+      // A full breath: back at the floor, not at nothing.
+      await tester.pump(_breathTime ~/ 2);
+      expect(_haloLevel(tester), closeTo(_haloFloor, 1e-9));
+      expect(_halo(tester), isNotNull);
       _expectStill(tester, rect);
-      // Ease-in-out: a quarter of the way in time is not a quarter of the way.
-      await tester.pump(projectHaloPeriod ~/ 8);
-      expect(_haloLevel(tester), lessThan(.25));
       _expectBreathes(await _breath(tester));
       _expectStill(tester, rect);
+    });
+
+    testWidgets('the halo breathes on the one shared clock: no frame ticker of its own, and none left when the work ends',
+        (WidgetTester tester) async {
+      Widget badge({required bool working}) =>
+          _host(ProjectBadge(size: 20, look: _relotto, lit: true, working: working));
+      // Not at work: no halo, and nobody asks the clock for anything.
+      await tester.pumpWidget(badge(working: false));
+      expect(_halo(tester), isNull);
+      expect(SteppedPulseClock.instance.isTicking, isFalse);
+      expect(tester.hasRunningAnimations, isFalse);
+
+      // At work: the clock steps (some 4,5 times a second) and no ticker runs per frame.
+      await tester.pumpWidget(badge(working: true));
+      expect(SteppedPulseClock.instance.isTicking, isTrue);
+      expect(tester.hasRunningAnimations, isFalse, reason: 'no 60 fps ticker behind the halo');
+      final int from = SteppedPulseClock.instance.tick;
+      _expectBreathes(await _breath(tester));
+      expect(tester.hasRunningAnimations, isFalse);
+      // A whole breath and a level more went by: two steps of the clock a level.
+      expect(SteppedPulseClock.instance.tick - from, (_wave.length + 1) * 2);
+
+      // The work ends: no halo, and the clock stops with its last listener.
+      await tester.pumpWidget(badge(working: false));
+      expect(_halo(tester), isNull);
+      expect(SteppedPulseClock.instance.isTicking, isFalse);
+      expect((await _breath(tester)).every((double v) => v == 0), isTrue);
     });
 
     testWidgets('the halo paints behind the icon and nothing in the chip clips it', (WidgetTester tester) async {
@@ -642,13 +733,16 @@ void main() {
       _icons(looks: <String, ProjectLook>{'s': plain});
       await tester.pumpWidget(_host(
           FeedRow(entry: _session('s', 'claude', state: SessionState.work), ago: 'ahora', onTap: () {})));
-      expect(tester.hasRunningAnimations, isTrue);
+      expect(SteppedPulseClock.instance.isTicking, isTrue);
       // The letters square has its halo too.
       expect(find.descendant(of: _haloBox, matching: find.byKey(const ValueKey<String>('proj-letters'))),
           findsOneWidget);
       final Rect rect = tester.getRect(find.byKey(const ValueKey<String>('proj-calm')));
       expect(rect.size, const Size(32, 32));
-      await tester.pump(projectHaloPeriod ~/ 2);
+      // From the first frame, at the floor, in the mono.
+      expect(_halo(tester)!.color, _mono.withValues(alpha: .55 * _haloFloor));
+      // Half a breath (and half a step, well inside the level): the peak.
+      await tester.pump(_breathTime ~/ 2 + _step ~/ 2);
       expect(_halo(tester)!.color, _mono.withValues(alpha: .55));
       _expectStill(tester, rect);
       _expectBreathes(await _breath(tester));
@@ -677,7 +771,12 @@ void main() {
           ),
         ),
       ));
-      await tester.pump(projectHaloPeriod ~/ 2);
+      // From the first frame the working tab has its halo (the floor); the others none.
+      expect(_haloLevel(tester, _chipOf('Busy')), closeTo(_haloFloor, 1e-9));
+      expect(_halo(tester, _chipOf('Open')), isNull);
+      expect(_halo(tester, _chipOf('Idle')), isNull);
+      // Half a breath (and half a step, well inside the level): its peak; still none on the others.
+      await tester.pump(_breathTime ~/ 2 + _step ~/ 2);
       expect(_haloLevel(tester, _chipOf('Busy')), closeTo(1, 1e-9));
       expect(_halo(tester, _chipOf('Open')), isNull);
       expect(_halo(tester, _chipOf('Idle')), isNull);
@@ -724,12 +823,18 @@ void main() {
       addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
       await tester.pumpWidget(_host(_chip(mark: FeedMark.working)));
       expect(tester.hasRunningAnimations, isFalse);
+      expect(SteppedPulseClock.instance.isTicking, isFalse, reason: 'nobody listens to the shared clock');
+      // Not even the floor: no shadow at all, for a whole breath.
+      expect(_halo(tester), isNull);
       expect((await _breath(tester)).every((double v) => v == 0), isTrue);
+      expect(_halo(tester), isNull);
+      expect(_iconFilter(tester), litProjectFilter, reason: 'still lit: it is at work');
 
-      // Turned back on: the halo breathes again.
+      // Turned back on: the halo breathes again, from the floor.
       tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures();
       await tester.pump();
-      expect(tester.hasRunningAnimations, isTrue);
+      expect(SteppedPulseClock.instance.isTicking, isTrue);
+      expect(_haloLevel(tester), closeTo(_haloFloor, 1e-9));
       _expectBreathes(await _breath(tester));
     });
   });

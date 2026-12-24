@@ -1,11 +1,6 @@
 # ComandOS — Centro de comando local-first para agentes de programación con IA
 
-Corre Claude Code, OpenAI Codex CLI, Gemini CLI, OpenCode y otros agentes en
-paralelo dentro de terminales tmux persistentes. Recibe notificaciones
-accionables, administra conexiones SSH directas, monitorea el uso de tus planes
-y continúa de forma segura desde tu escritorio, celular o tablet mediante la
-PWA de terminal remota sobre Tailscale, sin un backend alojado de ComandOS, una
-base de datos externa de ComandOS, telemetría ni un proxy SSH de ComandOS.
+Corre Claude Code, OpenAI Codex CLI, Gemini CLI, OpenCode, Grok Build y otros agentes de programación en paralelo, dentro de terminales tmux persistentes. ComandOS te dice cuál te necesita, te deja contestar desde una app de escritorio en Linux o desde un teléfono Android, administra sesiones SSH directas y vigila el uso de tus planes. Es local-first: un servidor en Rust en `127.0.0.1`, una app en Flutter y un servidor tmux en tu propia computadora, sin backend alojado de ComandOS, sin telemetría y sin proxy SSH.
 
 [![licencia](https://img.shields.io/badge/licencia-MIT-2EE59D?style=flat-square)](./LICENSE)
 [![GitHub Sponsors](https://img.shields.io/badge/sponsor-0xAI--Builders-f38ba8.svg?style=flat-square&logo=github-sponsors)](https://github.com/sponsors/0xAI-Builders)
@@ -13,183 +8,247 @@ base de datos externa de ComandOS, telemetría ni un proxy SSH de ComandOS.
 
 **[Read it in English →](./README.md)**
 
-![ComandOS — mission control for parallel Claude Code agents](.github/media/dashboard.png)
+## Capturas
+
+Todavía no hay capturas de la interfaz actual. La imagen que abría este README mostraba la app GTK anterior, que ya no se ejecuta, así que se quitó de esta página en lugar de presentarla como la app de hoy.
 
 ## Por qué
 
-Cuando corres muchos agentes a la vez, el problema no son las terminales: es
-**saber cuál te necesita y volver a él sin fricción**. ComandOS convierte Claude
-Code, Codex CLI, Gemini CLI, OpenCode y sesiones shell normales en un flujo por
-eventos: el sistema te interrumpe (voz + popup accionable), respondes con una
-tecla o una línea y sigues. No escaneas pestañas.
+Cuando corres muchos agentes de programación a la vez, el problema no son las terminales. Es **saber cuál te necesita y volver a él sin fricción**. ComandOS convierte Claude Code, Codex CLI, Gemini CLI, OpenCode y las sesiones de shell normales en un flujo por eventos: el sistema te avisa quién está esperando, te muestra la pregunta con sus opciones reales, contestas con una tecla o una línea y sigues.
 
-## Local-first por diseño
+## Qué incluye
 
-ComandOS corre en tu computadora. Su estado operativo vive en sesiones tmux,
-archivos JSON y de configuración locales, y SQLite local en
-`~/.claude/hooks/comandos-usage.sqlite`. No requiere un backend alojado de
-ComandOS, una base de datos externa de ComandOS, un servicio de telemetría ni
-un proxy SSH de ComandOS.
+**Sesiones y terminales**
 
-Los hosts SSH se leen desde `~/.ssh/config` y el cliente OpenSSH instalado se
-conecta directamente desde tu computadora al servidor elegido. ComandOS no
-sube tu configuración SSH ni tus llaves privadas a un servicio de ComandOS. Si
-pides explícitamente configurar el acceso sin contraseña, `ssh-copy-id` copia
-únicamente la llave pública seleccionada a ese servidor.
+- Una sesión de tmux por proyecto, en pestañas de una sola fila, con splits a la derecha o hacia abajo desde un mismo botón segmentado.
+- Una terminal nativa en la app de escritorio (`xterm` de Dart sobre un PTY, 8,000 líneas de historial) con enlaces clicables.
+- Cambio rápido de sesión con **Ctrl+K**, asistente de sesión nueva con **Ctrl+T** (agente, cuenta, modelo, carpeta) y snippets reutilizables con **Ctrl+Shift+K**.
+- Una barra lateral con vista previa e insignias por sesión, y nueve temas.
+- Se mantienen en memoria 4 superficies vivas como máximo; se libera la menos reciente.
 
-Algunas funciones usan la red solo cuando las utilizas o configuras:
+**Vista de chat**
 
-- Los CLI de agentes se comunican con sus propios proveedores de IA según la
-  configuración y los términos de cada proveedor.
-- El monitoreo de uso puede consultar directamente los endpoints de Anthropic
-  u OpenAI cuando existen las credenciales correspondientes.
-- El acceso remoto mediante Tailscale Serve es opcional y permanece dentro de
-  la configuración de tailnet que tú controlas.
-- ComandOS ya no incluye un bot de Telegram: los avisos no pasan por la API
-  de bots de Telegram. Al actualizar, un `telegram.env` antiguo queda intacto
-  en disco; bórralo tú si ya no lo usas.
-- La voz se reproduce localmente una vez instalada; `cc-doctor --fix` puede
-  descargar un modelo de voz opcional de Piper cuando le pides reparar la voz.
+- Cada sesión se puede leer como chat en vez de terminal: Markdown renderizado, el historial completo cargado por páginas, rutas y enlaces clicables dentro de backticks, y «Leer» para escuchar una respuesta en voz alta.
+- El compositor autocompleta `/` con un catálogo real (`GET /commands/slash`): los comandos del agente más tus propias skills y comandos. Un comando de barra que enviaste aparece como pill en el historial.
 
-## Qué hace
+**Saber quién te necesita**
 
-- **Tablero en vivo** (`127.0.0.1:4777`): lo que espera TU respuesta sale arriba y
-  grande, con las opciones reales de cada pregunta como botones.
-- **Popups accionables**: texto completo con markdown renderizado (tablas incluidas),
-  botones 1/2/3, input, Copiar y "Ver TODO". Nunca respondas a ciegas.
-- **App nativa** (GTK + VTE): una pestaña por sesión con punto de estado
-  (ámbar espera · azul trabaja · verde listo), **Ctrl+K** salta a cualquier sesión,
-  pestañas renombrables, splits y temas Noche/Día/Cálido.
-- **Copia y exporta** cualquier respuesta: portapapeles, `.txt` o PDF con markdown
-  renderizado — desde la terminal, el popup o el tablero.
-- **Voz local** (piper, 100% offline) y chime, con UN volumen global.
-- **Servidores SSH**: CRUD sobre `~/.ssh/config`, conexión de un click, detecta
-  túneles multiplexados vivos (reconexión sin password).
-- **Snippets**: guardá comandos shell reutilizables (una línea o scripts multilínea) y pegalos en la sesión activa con **Ctrl+Shift+K**. Bracketed paste — nada se ejecuta hasta que aprietes Enter.
-- **Estado local-first**: tmux, archivos JSON/de configuración y SQLite local
-  sobreviven reinicios sin un servicio alojado de ComandOS.
-- UI en **inglés y español** (auto-detectado por `$LANG`, cambiable en Ajustes).
+- AskCard: una pregunta en espera aparece con sus opciones reales como botones. La detección pasa por cuatro niveles y se detiene en el primero que ve algo; cada fallo de los dos primeros niveles se guarda en disco para poder corregirlo.
+- Popups accionables (`comandos-notifyd`): el texto con Markdown renderizado, botones de opción, respuesta en línea y Copiar. Se apilan 8 como máximo.
+- Avisos dentro de la app en el escritorio, un sonido y un aviso hablado con una voz local de Piper si `piper` está instalado.
+- En Android: avisos en segundo plano, que tú activas, y notificaciones de conversación para Android Auto.
 
-- **Reparto de cuota** (Analytics → Reparto): cada plan es un tanque que muestra lo
-  gastado y lo que tus sesiones vivas añadirán antes de que se renueve, diciendo
-  "llega al reset" o "se acaba en 1d 22h" en vez de un porcentaje a secas. Un clic
-  propone cómo repartirlas entre cuentas, motores, modelos y esfuerzos; arrastra una
-  sesión a otro tanque para corregirlo; al aplicar se reinician conservando la
-  conversación, con progreso por sesión y opción de revertir.
+**Context Guard y handoff limpio**
 
-### Chat del operador
+- Una guarda plegable en cada panel avisa en 220,000, 350,000 y 420,000 tokens. Nunca bloquea un prompt.
+- El «handoff limpio» escribe un documento corto de handoff, cierra el agente, limpia su árbol de procesos (`proc_tree`) y relanza un agente nuevo en el mismo panel con ese documento. El trabajo tiene 7 fases y sobrevive aunque se cierre el cliente.
+- Una franja de progreso muestra la fase en la app de escritorio, en el teléfono y en el tablero web, con acciones de reintentar y forzar cuando una fase falla.
 
-El chat del operador responde en **streaming** (el texto llega por partes) y puede
-ejecutar cualquier acción del tablero, la terminal web y la app GTK. Catálogo
-completo: [`docs/operator-actions.md`](./docs/operator-actions.md).
+**Cuentas, uso y herramientas**
+
+- Uso del plan por cuenta, y Reparto, una vista de cómo se reparte la cuota entre cuentas ([docs/reparto.md](docs/reparto.md), en español).
+- Cambio de cuenta, modelo y esfuerzo por panel. Solo Claude Code permite cambiar la cuenta de una sesión en vivo.
+- Un estante MCPs · Skills por panel ([docs/pane-extensions.md](docs/pane-extensions.md), en español) y un solo broker MCP compartido por todas las sesiones, para que las herramientas se busquen bajo demanda en vez de cargar cada catálogo en el contexto de cada agente.
+- Un administrador de SSH sobre `~/.ssh/config`, y un lector de noticias de skills y servidores MCP, sin duplicados por URL.
+
+**Voz**
+
+- Dictado transcrito en tu propia computadora con Whisper. En el teléfono, «Enviar» sigue transcribiendo y envía en segundo plano aunque cambies de pestaña o de panel.
+- «Leer» lee una respuesta en voz alta en el escritorio, la web y el teléfono.
+- «Modo auto» en Android: una llamada manos libres con una sesión orquestadora que pide un «sí» antes de enviar cualquier cosa.
+
+Hoy la interfaz está solo en español.
+
+## Cómo está hecho
+
+ComandOS es un conjunto de procesos locales. La implementación anterior en Python + GTK/WebKit ya no se ejecuta; parte de ella sigue en el repositorio solo como referencia de las pruebas de paridad.
+
+| Proceso | Rol | Código | Escucha en |
+|---|---|---|---|
+| `comandos dash` (unidad `cc-dash.service`) | Servidor en Rust: lee las sesiones de tus agentes desde tmux y sus transcripts, y sirve la API, el tablero web y la terminal en `/term/` | `crates/comandos-server`, al que se entra por `crates/comandos-cli` | `127.0.0.1:4777` |
+| `comandos_desktop` (enlace `cc-app`) | App de escritorio en Flutter para Linux; la única interfaz de escritorio viva | `mobile/` | nada; es un cliente |
+| APK de Android | El mismo código Flutter, compilado para Android | `mobile/` | nada; llega al servidor por Tailscale Serve |
+| `comandos-notifyd` | Daemon en Rust que pinta los popups. Sus ventanas siguen siendo widgets de GTK 3: es la única interfaz que todavía se escribe contra GTK (el runner de Flutter para Linux también enlaza GTK 3) | `crates/comandos-notifyd` | `127.0.0.1:4778` |
+| `comandos ext broker` | Broker MCP compartido por todas las sesiones | `crates/comandos-extensions` | socket Unix `broker-v2.sock` |
+| Tablero web y terminal WASM | Se conservan y los sirve el servidor; el APK abre su terminal en `/term/` | `crates/comandos-web*`, `crates/comandos-term-web` | por el puerto 4777 |
+| Servidor tmux | Guarda todas las sesiones y sobrevive a todo lo anterior | `systemd/tmux.service`, `config/tmux.conf` | socket Unix |
+
+Los nombres de comando `cc-*` son alias del único binario `comandos`, que se resuelven por `argv[0]`.
+
+## Requisitos
+
+- Linux, x86_64 o aarch64, con servicios de usuario de systemd. La máquina de uso diario es una laptop x86_64 con Ubuntu 22.04 en X11 y tmux 3.2a; no se prueba en nada más.
+- Paquetes del sistema (Debian/Ubuntu): `sudo apt install tmux git build-essential pkg-config libgtk-3-dev clang cmake ninja-build python3`. La guía de Flutter para Linux pide además `liblzma-dev` y `libstdc++-12-dev`.
+- Rust 1.96 o más nuevo (se instala con rustup), más `rustup target add wasm32-unknown-unknown`, `cargo install --locked wasm-bindgen-cli --version =0.2.129` y `cargo install --locked wasm-opt --version =0.116.1`.
+- El SDK de Flutter con Dart 3.10.3 o más nuevo.
+- Para el teléfono: Tailscale en la computadora y en el teléfono y, si quieres, `qrencode` para ver el QR de emparejamiento en la terminal.
+- Al menos un CLI de agente instalado y con sesión iniciada (consulta Agentes compatibles).
+
+`cmake`, un compilador de C++ y libclang hacen falta porque el servidor compila whisper.cpp para el dictado. Las cabeceras de GTK 3 las piden `comandos-notifyd` y la compilación de Flutter para Linux.
 
 ## Instalar
 
 ```bash
 git clone https://github.com/0xjesus/comandos.git
-cd comandos && ./install.sh
+cd comandos
+./install.sh --dry-run   # comprueba prerrequisitos e imprime el plan; no escribe nada
+./install.sh
 ```
 
-Requisitos: Linux con GNOME/X11, `python3-gi`, `tmux`, `jq`.
-Recomendados: `xclip`, `wmctrl`, `piper` (voz), `kitty`.
-Abre **ComandOS** desde el menú de apps o el tablero en <http://127.0.0.1:4777>.
+`install.sh` es el instalador del sistema Rust + Flutter para Linux.
 
-## Agentes
+- **Qué hace.** Comprueba los prerrequisitos y lista exactamente lo que falta. Compila los binarios de Rust y el bundle web en un solo turno de la caché de compilación compartida, y después el bundle de Flutter para Linux. Los copia a una release nueva en `~/.local/share/comandos/releases/<commit>/` y `<commit>-flutter/`, copia las unidades de usuario `tmux`, `cc-dash`, `cc-notifyd` y `comandos-broker-v2` si faltan, y cambia de forma atómica `current`, `previous` y los enlaces `comandos`, `cc-dash`, `comandos-notifyd`, `cc-notifyd` y `cc-app` de `~/.local/bin`. Si el cambio falla a la mitad, restaura los enlaces anteriores.
+- **Qué no hace.** No usa sudo ni instala paquetes del sistema. No reinicia servicios ni toca tmux: imprime los comandos `systemctl --user` para que los corras tú. No instala el APK. No registra hooks de agentes, no toca `~/.claude`, no crea el lanzador `.desktop` ni los demás alias `cc-*` (`comandos install --link NOMBRE` crea uno). Se niega a correr en macOS, en Windows y como root.
+- **Banderas útiles.** `--dry-run` no escribe nada. `--prefix DIR` instala bajo `DIR` como si fuera `$HOME`, para probar. `--skip-build` instala artefactos que ya existen. `--units` reemplaza las unidades existentes por las del repositorio y guarda una copia `.bak-<fecha>`. `./install.sh --help` lista las demás.
+- **Hasta dónde se probó.** Solo en sandbox: con `--dry-run`, y con `--skip-build --artifacts … --prefix …` hacia un directorio temporal, más su propio script de pruebas con herramientas de compilación falsas. Una compilación real desde el script, una instalación en un `$HOME` real, el arranque de los servicios y una instalación en una máquina limpia **no** se han probado.
 
-| Agente | Integración | Qué obtienes |
-|---|---|---|
-| **Claude Code** | hooks nativos (auto vía `install.sh`) | working · waiting **con opciones reales** · done · respuesta completa |
-| **Codex CLI** | hooks lifecycle + fallback `notify` (`cc-agents setup`) | working · waiting por permisos · done + ultimo mensaje |
-| **Grok Build** | CLI oficial xAI + hooks (`cc-agents setup`) | Grok 4.6/4.5 · low→xhigh · MCPs · skills · subagentes · cuentas · splits |
-| **OpenCode** | plugin (`cc-agents setup`) | working · waiting · errores · done |
-| **Gemini CLI** | hooks (`cc-agents setup`) | working · waiting · done · respuesta completa |
-| **Antigravity CLI** (`agy`) | hooks (`cc-agents setup`) | working · done — verificado con sesión real |
+Dos cosas que una máquina nueva necesita y que el script no deja listas:
 
-Un comando conecta todo lo que tengas instalado: **`cc-agents setup`**.
-Si Codex te pide revisar hooks nuevos, abre `/hooks` en Codex y confia una vez
-en el hook de ComandOS.
+- `comandos dash` sirve los archivos del tablero desde `~/.claude/hooks/dash` o desde `COMANDOS_DASH_DIR` (por ejemplo, la carpeta `dash/` de este repositorio). El script no crea ese directorio.
+- La unidad `systemd/cc-dash.service` arranca `cc-dash 4777 --no-open`. La máquina del mantenedor agrega `--background front --web-native --term native --webterm-compat 4779,4780` en un drop-in de systemd que no está en este repositorio. Sin `--term native` el servidor no sirve la terminal en `/term/`.
 
-Grok tiene dos modos: **Grok Build nativo** (`ccx -a grok proyecto`, recomendado)
-y **Grok como motor dentro de Claude Code**. Ambos reutilizan la suscripción de
-`~/.grok/auth.json`; no requieren `XAI_API_KEY`. El segundo modo pasa por el
-gateway local y se marca Labs porque el endpoint de suscripción del CLI no es
-una API pública estable. El selector conserva el mismo session ID/contexto al
-cambiar Claude ↔ Codex ↔ Grok y confirma modelo/esfuerzo antes de actualizar la card.
-Cualquier otro agente entra por el binario de hooks: `comandos hook <agente> …` (los
-adaptadores de `adapters/` muestran la llamada exacta). El antiguo `POST 127.0.0.1:4777/event`
-está retirado y responde 410.
-
-## Celular y tablet (seguro)
-
-Sigue prompteando desde el celular — de forma segura, con un comando:
+## Primeros pasos
 
 ```bash
-cc-mobile          # conecta por tu tailnet y muestra un QR para emparejar
+systemctl --user daemon-reload
+systemctl --user enable --now tmux.service cc-dash.service cc-notifyd.service comandos-broker-v2.service
+cc-app                           # la app de escritorio
+comandos x mi-proyecto           # sesión de tmux para ~/codebase/mi-proyecto
+comandos x -a codex mi-proyecto  # lo mismo, con otro agente
+comandos agents setup            # conecta los CLI de agentes que tengas instalados
+comandos doctor                  # diagnóstico
 ```
 
-Escanea el QR, abre el tablero, "Agregar a inicio" — se instala como app
-(PWA), sin App Store. Responde prompts, contesta agentes, corre sesiones
-desde la cama.
+Usa las líneas exactas de `systemctl` que `install.sh` imprime al final. Nunca reinicies `tmux.service` ni el servidor tmux: ahí viven tus sesiones.
 
-**¿Quieres la terminal COMPLETA e interactiva en el celular?** Instala `ttyd`
-y corre `cc-webterm` — cada sesión tiene un botón **Terminal** que abre la
-terminal real, viva (xterm.js attacheado a la misma sesión tmux). Tecleas,
-scrolleas, corres `vim` — igual que sentado en tu escritorio, en vivo y
-compartido. Se enruta en `/term` por el mismo Tailscale Serve. ComandOS pasa el
-token existente como capacidad de arranque por conexión; el helper de attach
-rechaza la conexión antes de abrir tmux si falta o es incorrecto. No aparece un
-segundo login.
+En la app, **Ctrl+T** abre una sesión nueva y **Ctrl+K** salta a cualquier sesión. Cuando un agente pregunta algo, la pregunta aparece como AskCard con sus opciones.
 
-**Cuando activas el acceso remoto, la seguridad usa varias capas:**
-- **Tailscale** (WireGuard): el acceso sigue la política de tu tailnet para usuarios y dispositivos autorizados, con cifrado extremo a extremo. ComandOS usa Serve, jamás Funnel público.
-- **TLS automático** vía `tailscale serve` (https en tu tailnet).
-- **Token de acceso**: protege el tablero remoto, la API de cc-dash y cada
-  conexión a la terminal interactiva. `cc-dash` sigue escuchando solo en
-  `127.0.0.1`; Serve hace de puente.
-- **Frontera de la terminal interactiva**: ttyd también escucha únicamente en
-  loopback. Su helper valida el mismo token antes de abrir tmux, mientras la
-  política de Tailscale limita quién alcanza `/term` y `:8443`.
-- **Anti DNS-rebinding**: allowlist de cabecera Host (loopback + `*.ts.net`).
-- Los clientes locales reciben automáticamente la capacidad de terminal; las
-  peticiones remotas/proxeadas del tablero y la API deben presentar el token.
+## Agentes compatibles
 
-`cc-mobile off` deja de exponerlo.
+Capacidades tal como las declara `config/providers.json`.
+
+| Agente | Cómo se conecta | Modelos | Esfuerzo | Cuentas | Reanudar |
+|---|---|---|---|---|---|
+| **Claude Code** | hook `comandos hook claude` | sí | sí | sí, también en una sesión en vivo | sí |
+| **Codex CLI** | hooks de ciclo de vida más respaldo `notify` (`comandos agents setup`) | sí | sí | sí | sí |
+| **Grok Build** | hooks (`comandos agents setup`) | sí | sí | sí | sí |
+| **OpenCode** | plugin (`comandos agents setup`) | sí | no | no | no |
+| **Gemini CLI** | hooks (`comandos agents setup`) | no | no | no | no |
+| **Antigravity** (`agy`) | hooks (`comandos agents setup`) | sí | sí | no | sí |
+| **Oh My Pi** (`omp`), **Muse Code** (`muse`) | se lanzan y se observan desde tmux; sin adaptador de hooks | sí | sí | no | sí |
+| **ComandOS ACP** (`comandos acp`) | ComandOS como cliente ACP ([docs/acp.md](docs/acp.md), con partes desactualizadas) | sí | sí | no | sí |
+| **Shell** | terminal normal | no | no | no | no |
+
+`comandos agents` muestra qué está conectado y `comandos agents setup` conecta lo que está instalado. El hook de Claude Code es el alias `cc-notify.sh` del binario `comandos`; `install.sh` no lo crea ni lo registra en `~/.claude/settings.json`. El endpoint viejo `POST /event` y el chat del operador (`/operator`) están retirados y responden 410.
+
+## Teléfono y tablet
+
+Solo Android. No hay app para iOS.
+
+1. **Compila el APK.** `cd mobile && flutter build apk --release`. El comando exacto de la versión final, con un APK por ABI, está en [mobile/README.md](mobile/README.md) (en español). El APK va firmado con la llave de depuración local y no está en ninguna tienda: cópialo al equipo o usa `adb install -r`.
+2. **Enciende el acceso remoto.** Corre `comandos mobile on`, o abre «Remoto» en la app de escritorio. Esto publica el servidor en tu tailnet con Tailscale Serve y muestra un QR con un enlace como `https://<equipo>.<tailnet>.ts.net/?token=<TOKEN>`.
+3. **Empareja.** En la app, escanea el QR o pega el enlace. Usa siempre el nombre `…ts.net`, nunca la IP de Tailscale: el servidor la rechaza.
+4. `comandos mobile status` muestra el estado y `comandos mobile off` deja de publicarlo.
+
+El teléfono recibe la lista de sesiones, el chat con AskCards, la voz, la franja de handoff y la terminal real, que es la terminal WASM que sirve tu computadora en `/term/`. La terminal recibe el token existente como capacidad de arranque por conexión, y el servidor lo valida antes de abrir tmux. El tablero web también se puede abrir desde un navegador en la misma dirección `…ts.net`.
+
+## Benchmarks
+
+Medido el 24-dic-2026 sobre la release viva `229ca0da` (28 CPU lógicas, carga media entre 2.6 y 5.0, 42 panes de tmux, 11 CLIs de agentes). Tablas completas, método y salvedades: [docs/BENCHMARKS.es.md](docs/BENCHMARKS.es.md).
+
+| Métrica | Hoy (Rust + Flutter) | Cifra anterior (Python + WebKit2/GTK3) | ¿Comparable? |
+|---|---|---|---|
+| Memoria de la app de escritorio (RSS) | 271,064 kB (265 MiB), un proceso, 9.7 h de uptime | 1,161 MB en tres procesos, 22.5 h (4-oct-2026) | A medias: los uptimes difieren |
+| Memoria del servidor (PSS) | 679,422 kB (663 MiB) a las 9.6 h | 688 MiB a las 4 h (4-oct-2026) | Sí: no es más ligero. Un bloque de 561,064 kB coincide con el tamaño del modelo de voz (probable, no demostrado) |
+| Daemon de avisos (RSS) | 43,096 kB (42 MiB) | «ronda 41 MB» | Sí: sin mejora |
+| `GET /state` | p50 1.3 ms, p95 42.9 ms (en vivo, en caché) | p50 171 ms, p95 276 ms (pila aislada) | No: método distinto |
+| `GET /notifs/count` | p50 349.6 ms para 16 bytes | 30 ms (4-oct-2026) | Sí: regresión abierta |
+| CPU de la app de escritorio | 0.9–1.3 % de un núcleo (ventanas de 6 a 265 s) | 5.2–5.7 % (14-sep-2026) | A medias: carga y número de panes distintos |
+| Binario `comandos` | 50,475,704 bytes | 44,315,576 bytes (7-oct-2026) | Sí |
+| Bundle de Flutter para Linux / APK arm64 | 53,171,894 / 75,685,277 bytes | no existe | Primera medición |
+| Arranque a ventana visible, latencia de tecla a pantalla, FPS, batería en Android | nunca medidos | nunca medidos | No existe ninguna cifra |
+
+Dos resultados que no favorecen a la reescritura:
+
+- **El servidor Rust no es más ligero que el de Python.** La mayor parte de su memoria es un bloque del tamaño del modelo de voz Whisper que mantiene cargado para el dictado. Esa explicación es probable, pero no está demostrada.
+- **`GET /notifs/count` se volvió más lento**: pasó de 30 ms a un p50 de 349.6 ms para una respuesta de 16 bytes. No se ha investigado la causa.
+
+## Guardas
+
+El Context Guard avisa en 220,000, 350,000 y 420,000 tokens con una guardia plegada y no bloqueante en el panel, y ofrece un handoff limpio de 7 fases. No bloquea nunca: una sesión puede seguir creciendo más allá del último nivel.
+
+| Área | Guarda | Valor exacto |
+|---|---|---|
+| Context Guard | Niveles de aviso, alto y crítico | 220,000 / 350,000 / 420,000 tokens; avisa y nunca bloquea |
+| Context Guard | Documento de handoff limpio | Máximo 6,000 bytes, modo 0600; se conservan 100 archivos o 30 días |
+| Context Guard | Handoff en vivo | 7 fases, un trabajo por panel, se niega con `409` si corre alguno de 21 programas ocupados |
+| Context Guard | Limpieza de procesos (`proc_tree`) | `SIGTERM`, 2 s, `SIGKILL`, comprobación de hasta 1 s; solo pids exactos con el mismo inicio |
+| Rendimiento | Superficies vivas en la app de escritorio | 4; se libera la menos reciente |
+| Rendimiento | Límites del servidor | 256 conexiones, 64 WebSockets, 8 hilos de bloqueo, 2 lecturas de transcript a la vez |
+| Rendimiento | Caché de compilación | 16 GiB asignados, 16 GiB libres, una compilación a la vez |
+| Seguridad | Superficie de red | Solo `127.0.0.1:4777`; lista de Host, Origin igual a Host, token de 32 bytes; Tailscale Serve, nunca Funnel |
+| Seguridad | Rust `unsafe` | Prohibido en el workspace; una excepción, la app de macOS (35 usos, todos en `ffi/`) |
+| Operación | Popups | 8 como máximo; ninguno de `context_limit`, `info` o `done` mientras ComandOS tiene el foco |
+
+Lista completa, con el lugar de cada valor en el código y los huecos conocidos: [docs/GUARDS.es.md](docs/GUARDS.es.md).
+
+## Privacidad y red
+
+ComandOS corre en tu computadora. Su estado vive en sesiones locales de tmux, en archivos JSON y de configuración dentro de `~/.claude/hooks/`, y en bases SQLite locales (`~/.claude/hooks/comandos-usage.sqlite`, `~/.local/share/comandos/comandos.sqlite3` y `~/.local/state/comandos/app-state.sqlite3`). Las releases y el modelo de voz están en `~/.local/share/comandos/`. No existe un backend alojado de ComandOS, una base de datos externa de ComandOS, un servicio de telemetría ni un proxy SSH de ComandOS.
+
+Los hosts SSH se leen de `~/.ssh/config`, y el cliente OpenSSH instalado se conecta directamente desde tu computadora al servidor que elijas. ComandOS no sube tu configuración SSH ni tus llaves privadas a ningún lado. Si pides configurar el acceso sin contraseña, `ssh-copy-id` copia a ese servidor solo la llave pública que elegiste.
+
+Qué sale a la red, y cuándo:
+
+- Los CLI de agentes hablan con sus propios proveedores de IA, bajo los términos de cada uno.
+- El monitoreo de uso consulta directamente el endpoint de uso del proveedor cuando existen las credenciales correspondientes.
+- El acceso remoto por Tailscale Serve es opcional y se queda dentro de tu tailnet.
+- «Leer» usa la voz en línea de Microsoft Edge mediante el comando `edge-tts`: el texto que se lee sale hacia Microsoft. Sin ese comando, el teléfono y el navegador usan su propia voz.
+- El dictado corre en local con Whisper, pero su modelo (574,041,195 bytes) se descarga una sola vez de Hugging Face. El teléfono puede usar OpenAI para transcribir o para la voz solo si lo activas y pones tu propia llave.
+- El lector de noticias descarga feeds públicos.
+- `comandos doctor --fix` puede descargar una voz opcional de Piper cuando le pides reparar la voz.
+- ComandOS ya no incluye un bot de Telegram: los avisos no pasan por la API de bots de Telegram. Un `telegram.env` antiguo se queda intacto en disco.
+
+## Seguridad
+
+El servidor controla tmux, edita `~/.ssh/config` y puede escribir en tus agentes, así que trata su token de acceso como una contraseña. Escucha solo en `127.0.0.1`, revisa las cabeceras Host y Origin, y pide a las peticiones remotas un token de 32 bytes que se guarda en `~/.claude/hooks/dash-token`. El acceso remoto es Tailscale Serve dentro de tu tailnet, nunca Funnel.
+
+El modelo de amenazas, las defensas y los **huecos conocidos** están en [SECURITY.md](SECURITY.md) (en inglés). Entre los huecos que lista: dos rutas de solo lectura le contestan sin token a un equipo de la tailnet, hay un solo token permanente sin revocación por dispositivo, y el QR de emparejamiento lo lleva en su URL.
 
 ## Plataformas
 
 | Plataforma | Estado |
 |---|---|
-| **Linux** (GNOME/X11) | Todo — es el daily driver ✓ |
-| **Windows 11** | Vía **WSL2 + WSLg** (app GUI, audio y todo) ✓ |
-| **macOS** | Motor + tablero web + **app nativa** (`cc-app`, PyObjC + WKWebView; requiere `pip install pyobjc-framework-Cocoa pyobjc-framework-WebKit` + `brew install tmux jq ttyd`) + notificaciones/voz nativas (`osascript`, `say`, `afplay`); popups pendientes — beta, [se buscan testers](https://github.com/0xjesus/comandos/issues) |
+| **Linux** (Flutter desktop + Rust nativo) | Activa y probada. Uso diario en Ubuntu 22.04 x86_64 con X11. El instalador acepta aarch64, que no se ha probado |
+| **Android** (APK Flutter) | Activa y probada. Se compila en local; no está publicada en ninguna tienda |
+| **macOS** | Sin soporte. Hay código (`crates/comandos-app-mac`) sin mantenimiento ni pruebas actuales, y su prueba de instalación todavía apunta al `install.sh` anterior. `install.sh` se niega a correr |
+| **Windows** | Sin soporte. `install.sh` se niega a correr. Las instrucciones anteriores de WSL2 eran de la versión Python y se quitaron |
+| **iOS** | No existe. `mobile/` no tiene destino iOS |
 
-### Setup Windows (WSL2 + WSLg)
+## Estado del proyecto y limitaciones conocidas
 
-1. En PowerShell (como Administrador): `wsl --install -d Ubuntu-24.04` y reinicia cuando te lo pida.
-2. Abre Ubuntu desde el menú Inicio y define tu usuario/contraseña Linux.
-3. Dentro de Ubuntu: `git clone https://github.com/0xjesus/comandos.git && cd comandos && ./install.sh`
-4. Si el instalador te pide habilitar systemd, sigue sus instrucciones: desde PowerShell corre `wsl --shutdown`, reabre Ubuntu y vuelve a correr `./install.sh`.
-5. Busca **ComandOS** en el menú Inicio de Windows (WSLg lo publica automáticamente) o abre Edge en `http://127.0.0.1:4777`.
+ComandOS es la herramienta diaria de una persona, publicada tal como está.
 
-## Piezas
+- El instalador solo se ha probado en sandbox (consulta Instalar). Hasta que existió, las releases se desplegaban a mano, y no tiene comando de rollback: conserva el enlace `previous`.
+- No hay CI ni releases automatizadas.
+- Los snapshots de pestañas para recuperarlas tras un reinicio no los escribe la app actual ni el servidor; el servidor solo lee los viejos.
+- El servidor marca el nivel crítico en 420,000 tokens, pero los clientes todavía marcan un panel como crítico desde 250,000 y algunos textos muestran umbrales viejos.
+- La interfaz está solo en español, y no hay capturas de la app actual.
+- El servidor no es más ligero que el de Python y `GET /notifs/count` es más lento (consulta Benchmarks). El arranque a ventana visible, la latencia de tecla a pantalla, los FPS y el consumo de batería en Android nunca se han medido.
+- En el repositorio queda Python heredado como oráculo de las pruebas de paridad, y varias pruebas heredadas todavía describen el instalador anterior.
+- [docs/GUARDS.es.md](docs/GUARDS.es.md) lista 20 huecos conocidos y [SECURITY.md](SECURITY.md) lista los de seguridad.
 
-| Pieza | Qué es |
-|---|---|
-| `bin/cc-dash` | Motor: tablero + acciones sobre tmux/ssh (127.0.0.1:4777) |
-| `bin/cc-app` | App nativa: tablero + pestañas de terminal |
-| `bin/cc-notifyd` | Demonio de popups accionables |
-| `hooks/cc-notify.sh` | Hook de Claude Code: estado + notificaciones |
-| `bin/ccx` | Una sesión tmux por proyecto (`ccx nombre`, `ccx -a codex nombre`) |
-| `bin/cc-agents` | Conecta Codex / OpenCode / Gemini / Antigravity |
-| `bin/cc-doctor` | Diagnóstico: chequea plataforma, deps, servicios (`--fix` para arreglos batched) |
-| `bin/cc-mobile` | Expone el tablero a tu celular por Tailscale (seguro) |
-| `bin/cc-webterm` | Terminal web completa e interactiva (ttyd) de tus sesiones |
+## Documentación
 
-## Apóyalo
+[docs/README.md](docs/README.md) es el índice de `docs/`. La mayoría de los archivos de ahí se escribieron para la versión Python o durante la migración y se conservan como registro; el índice dice cuáles describen el sistema actual. Empieza por [docs/GUARDS.es.md](docs/GUARDS.es.md), [docs/BENCHMARKS.es.md](docs/BENCHMARKS.es.md), [SECURITY.md](SECURITY.md) y, para la app Flutter, [mobile/ARCHITECTURE.md](mobile/ARCHITECTURE.md).
 
-Si te ahorra tiempo, invítame un café:
-[Buy Me a Coffee](https://buymeacoffee.com/0xjesus) ·
-[GitHub Sponsors](https://github.com/sponsors/0xAI-Builders)
+## Apoyo
+
+Si te ahorra tiempo, invítame un café: [Buy Me a Coffee](https://buymeacoffee.com/0xjesus) · [GitHub Sponsors](https://github.com/sponsors/0xAI-Builders)
+
+## Créditos de arte
+
+El pixel art de terceros y sus licencias están en [assets/pomodoro/CREDITS.md](assets/pomodoro/CREDITS.md) y [assets/pixel-packs/CREDITS.md](assets/pixel-packs/CREDITS.md). Los logos de los CLI de agentes se acreditan en [assets/brand-logos/CREDITS.md](assets/brand-logos/CREDITS.md); esas marcas pertenecen a sus dueños.
 
 ## Licencia
 

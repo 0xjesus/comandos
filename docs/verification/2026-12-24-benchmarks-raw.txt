@@ -1,0 +1,197 @@
+ComandOS — raw live measurements, 2026-12-24 (read-only: /proc and curl to loopback)
+Source data for docs/BENCHMARKS.md and docs/BENCHMARKS.es.md. Host: 28 threads, 96 GB RAM. Release measured: 229ca0da.
+Process ids: 1287770 = cc-dash (comandos dash), 1278111 = desktop app (cc-app -> comandos_desktop), 1287561 = cc-notifyd,
+562830 = tmux server, 1810854 = MCP broker, 1742 = cc-proxy.
+Known script slips, kept as measured: in pass 1 the lines 'app: sin pid' and 'tmux: sin pid' are a pattern miss, fixed in passes 2-3;
+GET /commands/slash is 404 because release 229ca0da predates the commit that adds the route.
+Not retained: the raw tick samples of the 63.9 s and 264.7 s CPU windows quoted in BENCHMARKS (taken by a separate reader the same night).
+
+===== script (medir.sh) =====
+#!/usr/bin/env bash
+# Mediciones de solo lectura. Uso: medir.sh > salida.txt
+set -u
+echo "fecha: $(date '+%Y-%m-%d %H:%M:%S %Z')"; echo "host: $(hostname) cpus=$(nproc)"; echo "loadavg: $(cat /proc/loadavg)"
+free -m | sed -n '2,3p'
+echo "release current -> $(readlink ~/.local/share/comandos/releases/current) ; previous -> $(readlink ~/.local/share/comandos/releases/previous 2>/dev/null)"
+pid_of(){ systemctl --user show -p MainPID --value "$1" 2>/dev/null; }
+declare -A P
+P[cc-dash]=$(pid_of cc-dash.service); P[cc-notifyd]=$(pid_of cc-notifyd.service); P[broker]=$(pid_of comandos-broker-v2.service); P[cc-proxy]=$(pid_of cc-proxy.service)
+P[app]=$(pgrep -o -f 'comandos_desktop' | head -1); P[tmux]=$(pgrep -o -x tmux | head -1)
+for k in cc-dash app cc-notifyd broker cc-proxy tmux; do p=${P[$k]:-}; [ -n "$p" ] && [ -d /proc/$p ] || { echo "$k: sin pid"; continue; }
+  et=$(ps -o etimes= -p $p | tr -d ' '); exe=$(readlink /proc/$p/exe)
+  st=$(grep -E '^(VmRSS|VmHWM|RssAnon|RssFile|VmSwap|Threads):' /proc/$p/status | tr -s '\t ' ' ' | tr '\n' ';')
+  pss=$(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup 2>/dev/null); fds=$(ls /proc/$p/fd 2>/dev/null | wc -l)
+  ticks=$(awk '{print $14+$15}' /proc/$p/stat)
+  echo "$k pid=$p uptime_s=$et exe=$exe"; echo "   $st Pss_kB=$pss fds=$fds cpu_ticks=$ticks t=$(date +%s.%N)"
+done
+p=${P[cc-dash]}; echo "cc-dash mayores mapeos anónimos (kB):"; awk '/^[0-9a-f]+-[0-9a-f]+ /{name=$6} /^Rss:/{if(name=="")a[NR]=$2} END{n=asort(a);for(i=n;i>n-3&&i>0;i--)print "   "a[i]}' /proc/$p/smaps 2>/dev/null
+echo "procesos comandos ext: $(pgrep -fc 'comandos ext|comandos-extensions') ; RSS total kB: $(ps -o rss= -p $(pgrep -f 'comandos ext|comandos-extensions' | tr '\n' ',' | sed 's/,$//') 2>/dev/null | awk '{s+=$1}END{print s}')"
+echo "tmux: sesiones=$(tmux list-sessions 2>/dev/null | wc -l) panes=$(tmux list-panes -a 2>/dev/null | wc -l)"
+echo "agentes CLI: $(pgrep -c -x claude) claude, $(pgrep -c -x codex) codex"
+lat(){ local path="$1" n="$2"; local f; f=$(mktemp); local code size
+  for i in $(seq $n); do curl -s -o /dev/null -w '%{time_total} %{http_code} %{size_download}\n' "http://127.0.0.1:4777$path" >> $f; done
+  code=$(awk '{print $2}' $f | sort -u | tr '\n' ','); size=$(tail -1 $f | awk '{print $3}')
+  awk '{print $1*1000}' $f | sort -n | awk -v p="$path" -v c="$code" -v s="$size" -v n="$n" '{a[NR]=$1} END{printf "%-22s n=%d http=%s bytes=%s min=%.1f p50=%.1f p95=%.1f max=%.1f ms\n",p,n,c,s,a[1],a[int((NR+1)/2)],a[int(NR*0.95+0.5)],a[NR]}'; rm -f $f; }
+lat /state 20; lat /tabs 20; lat /prefs 20; lat /notifs/count 20; lat /usage/state 20; lat /accounts 20; lat '/notices?limit=20' 5; lat /api/system-health 5; lat / 3; lat /web/status 3; lat '/commands/slash' 5
+echo "tamaños:"; R=~/.local/share/comandos/releases; C=$R/$(readlink $R/current)
+ls -l $C 2>/dev/null | awk '{print "   "$5" "$9}' | head -12; du -sh $R/* 2>/dev/null | head -20
+ls -l ~/.config/comandos/comandos.sqlite3* 2>/dev/null | awk '{print "   "$5" "$9}'
+
+===== pass 1 =====
+fecha: 2026-12-24 01:18:26 CST
+host: (laptop) cpus=28
+loadavg: 2.63 3.60 4.00 3/10495 120648
+Mem:           96216       31811        6596        1833       57808       57888
+Swap:          18431       18405          26
+release current -> 229ca0da ; previous -> 7b0a7362
+cc-dash pid=1287770 uptime_s=34671 exe=~/.local/share/comandos/releases/229ca0da/comandos
+   VmHWM: 1105272 kB;VmRSS: 683604 kB;RssAnon: 652772 kB;RssFile: 30832 kB;VmSwap: 0 kB;Threads: 11; Pss_kB=679422 fds=50 cpu_ticks=569713 t=1798096706.491534587
+app: sin pid
+cc-notifyd pid=1287561 uptime_s=34673 exe=~/.local/share/comandos/notifyd/comandos-notifyd-229ca0da
+   VmHWM: 43096 kB;VmRSS: 43096 kB;RssAnon: 9492 kB;RssFile: 33544 kB;VmSwap: 0 kB;Threads: 7; Pss_kB=13365 fds=11 cpu_ticks=160 t=1798096706.538695283
+broker pid=1810854 uptime_s=203320 exe=~/.local/share/comandos/releases/14bb93b59a74/comandos (deleted)
+   VmHWM: 21664 kB;VmRSS: 16884 kB;RssAnon: 11972 kB;RssFile: 4912 kB;VmSwap: 2980 kB;Threads: 1; Pss_kB=12324 fds=187 cpu_ticks=26525 t=1798096706.589519430
+cc-proxy pid=1742 uptime_s=1356688 exe=~/.local/bin/cc-model-proxy
+   VmHWM: 1080584 kB;VmRSS: 280832 kB;RssAnon: 276124 kB;RssFile: 4708 kB;VmSwap: 865140 kB;Threads: 29; Pss_kB=279716 fds=12 cpu_ticks=199494 t=1798096706.645381623
+tmux: sin pid
+cc-dash mayores mapeos anónimos (kB):
+   561064
+   22948
+   780
+procesos comandos ext: 40 ; RSS total kB: 250344
+tmux: sesiones=40 panes=42
+agentes CLI: 9 claude, 2 codex
+/state                 n=20 http=200, bytes=1122438 min=1.2 p50=1.3 p95=42.9 max=150.1 ms
+/tabs                  n=20 http=200, bytes=2241 min=4.6 p50=5.3 p95=6.0 max=6.1 ms
+/prefs                 n=20 http=200, bytes=1728 min=0.5 p50=0.8 p95=1.2 max=1.3 ms
+/notifs/count          n=20 http=200, bytes=16 min=330.2 p50=349.6 p95=475.5 max=987.8 ms
+/usage/state           n=20 http=200, bytes=287859 min=152.8 p50=157.5 p95=264.2 max=2420.5 ms
+/accounts              n=20 http=200, bytes=559 min=13.5 p50=15.3 p95=19.3 max=21.4 ms
+/notices?limit=20      n=5 http=200, bytes=7144 min=327.5 p50=334.5 p95=417.9 max=417.9 ms
+/api/system-health     n=5 http=200, bytes=10813 min=1.6 p50=1.9 p95=1372.4 max=1372.4 ms
+/                      n=3 http=200, bytes=211204 min=6.0 p50=6.2 p95=8.8 max=8.8 ms
+/web/status            n=3 http=200, bytes=883 min=2.2 p50=2.3 p95=2.9 max=2.9 ms
+/commands/slash        n=5 http=404, bytes=469 min=0.6 p50=0.7 p95=1.1 max=1.1 ms
+tamaños:
+    
+   50475704 comandos
+49M	~/.local/share/comandos/releases/229ca0da
+51M	~/.local/share/comandos/releases/229ca0da-flutter
+51M	~/.local/share/comandos/releases/7750dd46-flutter
+49M	~/.local/share/comandos/releases/7b0a7362
+51M	~/.local/share/comandos/releases/7b0a7362-flutter
+49M	~/.local/share/comandos/releases/8ae9b61f
+51M	~/.local/share/comandos/releases/8ae9b61f-flutter
+51M	~/.local/share/comandos/releases/9bf43c7b-flutter
+51M	~/.local/share/comandos/releases/c3aa23df-flutter
+0	~/.local/share/comandos/releases/current
+49M	~/.local/share/comandos/releases/f40f2d0d0911
+0	~/.local/share/comandos/releases/previous
+
+===== pass 2 =====
+--- segunda pasada 01:18:55
+ 562830 1154019 5069980 tmux: server  /usr/bin/tmux -S /tmp/tmux-1000/default start-server ; set-option -s exit-empty off
+1278111   34828 256368 cc-app         ~/.local/bin/cc-app
+pid=562830 comm=tmux: server uptime_s=1154019 exe=/usr/bin/tmux
+   VmHWM: 5231764 kB;VmRSS: 5069980 kB;RssAnon: 5066772 kB;RssFile: 3208 kB;VmSwap: 1959936 kB;Threads: 1; Pss_kB=5067767 fds=58 cpu_ticks=8621747 t=1798096735.692625990
+cc-dash.service pid=1287770 cpu_ticks=572589 t=1798096735.699957238
+cc-notifyd.service pid=1287561 cpu_ticks=160 t=1798096735.706936079
+   comandos-pane-2-3b9ba0a0f150a0cb41fccab9.scope active running
+   comandos-pane-5-93cbe055bcca0353d57c2272.scope active running
+   comandos-pane-53-43e09d75791850c76c90e9ec.scope active running
+   comandos-pane-6-cfce4c5bafc3c5110ef125b5.scope active running
+   comandos-pane-7-4d9de0f60dd6ee976cf8f1a4.scope active running
+   comandos-tmux-1796942714380.scope active running
+   cc-dash.service active running
+   ● loaded failed
+   cc-notifyd.service active running
+   cc-proxy.service active running
+   ● loaded failed
+   comandos-app.service active running
+   comandos-broker-v2.service active running
+   tmux.service active exited
+   cc-model-sync.timer active waiting
+   cc-quality-weekly.timer active waiting
+   cc-token-doctor.timer active waiting
+   comandos-extensions-sync.timer active waiting
+   comandos-token-audit.timer active waiting
+total 12
+drwxrwxr-x  3 user user 4096 dic 23 15:38 .
+drwxrwxr-x 12 user user 4096 dic 23 15:40 ..
+drwxrwxr-x  4 user user 4096 dic 23 15:38 bundle
+agents.lock
+assets
+backups
+bin
+branch-backup-20261112.bundle
+cc-extensions.symlink-backup
+codex-yolo
+comandos.sqlite3
+comandos.sqlite3.domain-modes.lock
+comandos.sqlite3.migration.lock
+comandos.sqlite3-shm
+comandos.sqlite3-wal
+compat
+components
+databases
+extensions
+extensions-venv
+hsts-storage.sqlite
+install-journals
+launch
+localstorage
+mediakeys
+models
+Modo auto
+notifyd
+opencode-bridge.mjs
+opencode-bridge.mjs.bak-comandos-20261121-015932
+releases
+rollback
+storage
+~/.local/bin/cc-app -> ~/.local/share/comandos/releases/229ca0da-flutter/bundle/comandos_desktop
+~/.local/bin/cc-dash -> ~/.local/share/comandos/releases/f40f2d0d0911/comandos
+~/.local/bin/cc-notifyd -> ~/.local/share/comandos/notifyd/comandos-notifyd-9a9007ef402e
+~/.local/bin/comandos -> ~/.local/share/comandos/releases/229ca0da/comandos
+
+===== pass 3 (desktop app, sizes, CPU window) =====
+--- app Flutter 01:19:37
+pid=1278111 comm=cc-app uptime_s=34870 exe=~/.local/share/comandos/releases/229ca0da-flutter/bundle/comandos_desktop
+   VmHWM: 271064 kB;VmRSS: 271064 kB;RssAnon: 129628 kB;RssFile: 141356 kB;VmSwap: 0 kB;Threads: 66; Pss_kB=179931 fds=38
+cgroup app: 278511616
+53171894
+   12911536 229ca0da-flutter/bundle/lib/libapp.so
+   33866304 229ca0da-flutter/bundle/lib/libflutter_linux_gtk.so
+   26976 229ca0da-flutter/bundle/lib/libflutter_pty.so
+   16688 229ca0da-flutter/bundle/lib/librecord_linux_plugin.so
+   1015808 notifyd
+   75685277 dic 23 15:52 app-arm64-v8a-release.apk
+   70396062 dic 22 13:38 app-armeabi-v7a-release.apk
+   93258265 dic 23 01:52 app-release.apk
+   75169785 dic 22 13:38 app-x86_64-release.apk
+sysconf CLK_TCK=100
+A pid=1287770 ticks=574748 t=1798096777.470378485
+A pid=1278111 ticks=31628 t=1798096777.473496724
+A pid=1287561 ticks=160 t=1798096777.476632623
+A pid=562830 ticks=8621782 t=1798096777.479748378
+B pid=1287770 ticks=574781 t=1798096783.756746861
+B pid=1278111 ticks=31636 t=1798096783.762385900
+B pid=1287561 ticks=160 t=1798096783.767091052
+B pid=562830 ticks=8621787 t=1798096783.771972347
+CPU ventana limpia pid=1287770: 5.2 % de un núcleo en 6.3 s
+CPU ventana limpia pid=1278111: 1.3 % de un núcleo en 6.3 s
+CPU ventana limpia pid=1287561: 0.0 % de un núcleo en 6.3 s
+CPU ventana limpia pid=562830: 0.8 % de un núcleo en 6.3 s
+pids: 1287770=cc-dash 1278111=app Flutter 1287561=cc-notifyd 562830=tmux
+
+===== pass 4 (later CPU window) =====
+--- ventana larga de CPU 2026-12-24 02:05:42 CST loadavg=5.04 5.63 5.07 8/10905 463917
+C pid=1287770 comm=comandos ticks=635591 t=1798099542.579049903
+C pid=1287561 comm=comandos-notify ticks=183 t=1798099542.583845405
+C pid=562830 comm=tmux: server ticks=8625540 t=1798099542.588090230
+D pid=1287770 ticks=635665 t=1798099552.844377631
+D pid=1287561 ticks=183 t=1798099552.847666335
+D pid=562830 ticks=8625565 t=1798099552.850315524
+loadavg al cierre: 5.17 5.64 5.08 9/10939 466746
+CPU pid=1287770: 7.2 % de un núcleo en 10.3 s
+CPU pid=1287561: 0.0 % de un núcleo en 10.3 s

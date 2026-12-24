@@ -1,6 +1,10 @@
 # ComandOS para Android
 
-Cliente nativo (Flutter, solo Android) del panel de ComandOS por Tailscale.
+De esta carpeta salen dos apps Flutter: el cliente de Android, que se conecta al
+panel de ComandOS por Tailscale, y la app de escritorio para Linux
+(`comandos_desktop`, se compila con `tool/build-linux.sh` o con `./install.sh`
+desde la raíz del repo). Este documento cubre la de Android; la instalación del
+escritorio está en el [README de la raíz](../README.es.md).
 Estructura, reglas y puntos de extensión: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Compilar la versión final
@@ -49,5 +53,7 @@ ajustes de la app y pon la batería en «Sin restricciones».
 Cada permiso está justificado en `android/app/src/main/AndroidManifest.xml`:
 internet y estado de red (hablar con tu computadora), cámara (QR, se pide al
 escanear), micrófono (dictado, se pide al usarlo), notificaciones y servicio en
-primer plano (avisos en segundo plano, solo si los activas) y arranque del
-teléfono (reactivar los avisos tras reiniciar, solo si estaban activos).
+primer plano (avisos en segundo plano, solo si los activas; y Modo auto, para
+seguir escuchando durante una llamada con la pantalla apagada), Bluetooth (el
+micrófono del coche en Modo auto) y arranque del teléfono (reactivar los avisos
+tras reiniciar, solo si estaban activos).

@@ -96,13 +96,14 @@ def install_env(tmp_path, home, **extra):
     fake = tmp_path / "fakebin"
     return {"HOME": str(home), "PATH": f"{fake}:/usr/bin:/bin", "SYSTEMCTL_LOG": str(tmp_path / "systemctl.log"),
             "CC_MOCK_UNAME": "Linux", "CC_MOCK_OSRELEASE_FILE": str(tmp_path / "none"),
-            "CC_MOCK_OS_RELEASE_FILE": str(tmp_path / "none"), "LANG": "C.UTF-8", **extra}
+            "CC_MOCK_OS_RELEASE_FILE": str(tmp_path / "none"), "LANG": "C.UTF-8",
+            "COMANDOS_LEGACY_INSTALL_ORACLE": "1", **extra}
 
 
 def test_installer_never_registers_the_bot_and_migrates_only_on_request(home, tmp_path):
     units = home / ".config" / "systemd" / "user"
     (units / "cc-telegram.service").symlink_to(ROOT / "systemd" / "cc-telegram.service")
-    proc = subprocess.run(["bash", str(ROOT / "install.sh")], env=install_env(tmp_path, home),
+    proc = subprocess.run(["bash", str(ROOT / "lib" / "install-legacy.sh")], env=install_env(tmp_path, home),
                           capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
     log = (tmp_path / "systemctl.log").read_text()
@@ -113,7 +114,7 @@ def test_installer_never_registers_the_bot_and_migrates_only_on_request(home, tm
     assert "telegram" not in proc.stdout.lower()
 
     (tmp_path / "systemctl.log").unlink()
-    proc = subprocess.run(["bash", str(ROOT / "install.sh")],
+    proc = subprocess.run(["bash", str(ROOT / "lib" / "install-legacy.sh")],
                           env=install_env(tmp_path, home, COMANDOS_RETIRE_TELEGRAM="1"),
                           capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stderr[-2000:]

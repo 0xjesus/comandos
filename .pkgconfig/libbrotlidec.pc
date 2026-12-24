@@ -1,6 +1,0 @@
-prefix=/usr
-Name: libbrotlidec
-Description: pkg-config metadata shim for GTK SDK private dependency
-Version: 1.0.0
-Libs:
-Cflags:

@@ -1,5 +1,26 @@
 # Reglas para agentes en este repo
 
+## Arquitectura en una pantalla
+
+- **Motor** `comandos dash` (Rust, `127.0.0.1:4777`): `crates/comandos-server`. Entra por el
+  binario `comandos` (`crates/comandos-cli`; los alias `cc-*` se resuelven por `argv[0]` en
+  `dispatch.rs`). Con `--term native` también sirve la terminal en `/term/`.
+- **App** Flutter en `mobile/`: escritorio Linux (`comandos_desktop`, se compila con
+  `mobile/tool/build-linux.sh`) y APK Android. Es la única interfaz de escritorio viva.
+- **Popups** `comandos-notifyd` (Rust + GTK 3, `127.0.0.1:4778`): `crates/comandos-notifyd`.
+- **Broker MCP** `comandos ext broker` (socket `broker-v2.sock`): `crates/comandos-extensions`.
+- **Tablero web y terminal WASM**: `crates/comandos-web*` y `crates/comandos-term-web`; el APK
+  abre la terminal por `/term/`.
+- **tmux**: servidor aparte que sobrevive a todo lo anterior (regla siguiente).
+- **Legado que ya no se ejecuta**: `bin/cc-dash`, `bin/cc-app`, `bin/cc-notifyd` y `lib/*.py`
+  (Python + GTK/WebKit). Parte sigue en el repo solo como oráculo de los tests de paridad en
+  Rust: no pruebes ahí un cambio ni lo borres sin revisar `docs/verification/retirement.json`.
+  `dash/` no es solo legado: el motor, los popups y varios `include_str!` leen sus archivos.
+- Releases instaladas: `~/.local/share/comandos/releases/<sha>/` (binarios) y
+  `<sha>-flutter/bundle/` (app de escritorio).
+- Plataformas activas: Linux y Android. macOS y Windows, sin soporte activo: `install.sh` se
+  niega a correr ahí y `crates/comandos-app-mac` queda sin mantenimiento.
+
 ## tmux: nunca el servidor del usuario
 
 Las sesiones de trabajo de Jesús (20+ agentes) viven en el tmux `default` de
@@ -67,3 +88,28 @@ Las sesiones de trabajo de Jesús (20+ agentes) viven en el tmux `default` de
   evidencias de entrega, respaldos, conversaciones, sesiones ni historiales.
   No detener procesos de trabajo para vaciar la caché. Una nueva compilación
   volverá a generar los artifacts que necesite en el mismo target compartido.
+
+## Cómo verificar
+
+- Flutter, dentro de `mobile/`: `dart analyze lib` y `flutter test`.
+- Rust, siempre por el runner y con `--` (vale para toda compilación, no solo las «de
+  migración»): `scripts/rust-build-cache -- cargo check -p comandos-cli -p comandos-notifyd`.
+- Bundle web y terminal: `scripts/rust-build-cache -- cargo xtask web-build`. Sale en
+  `<target>/web` (`manifest.json` y un directorio por hash); con el runner, `<target>` es
+  `.build/target-integration-acp`, no `target/`.
+
+## Revisión antes de entregar
+
+Skills de `~/.agents/skills/`:
+- Todo código → `0x-edge-cases` (regla global; ahí se elige el nivel).
+- Cambio de UI (Flutter, web o popups) → `0x-revision-ui`: lanza en paralelo `0x-ux-caminos`,
+  `0x-diseno-estetica`, `0x-layout-flex`, `0x-detalle-fino` y `0x-performance-intenso`.
+- Cualquier cambio con costo de CPU, RAM, FPS, batería, disco o red (timers, polling, cachés,
+  listas, streams), aunque no toque UI → `0x-performance-intenso`. Un `ROJO` bloquea la entrega.
+- `0x-revision-mkt` es de marketing: no aplica a este repo.
+
+## Más documentación
+
+- [docs/README.md](docs/README.md): índice de `docs/`; separa lo vigente del registro histórico.
+- [docs/GUARDS.es.md](docs/GUARDS.es.md): guardas que el sistema aplica solas y sus umbrales.
+- [docs/BENCHMARKS.es.md](docs/BENCHMARKS.es.md): cifras medidas, con fecha, commit y método.

@@ -21,7 +21,7 @@ def test_work_marks_node_checks():
 def test_dashboard_loads_and_installer_links_the_script():
     html = (ROOT / "dash" / "index.html").read_text()
     assert re.search(r'<script src="/work-marks.js(\?v=[^"]*)?"></script>', html), 'the dashboard loads work-marks.js (cache-busted)'
-    install = (ROOT / "install.sh").read_text()
+    install = (ROOT / "lib" / "install-legacy.sh").read_text()
     assert " work-marks.js " in install
 
 

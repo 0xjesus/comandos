@@ -349,7 +349,7 @@ def test_remote_api_paths_still_require_the_token(dash, monkeypatch, tmp_path, p
 
 
 def test_remote_assets_load_from_the_installed_symlink_layout(dash, monkeypatch, tmp_path):
-    """install.sh links each dash file into ~/.claude/hooks/dash."""
+    """The legacy installer (lib/install-legacy.sh) links each dash file into ~/.claude/hooks/dash."""
     repo, installed = tmp_path / "repo", tmp_path / "installed"
     repo.mkdir(); installed.mkdir()
     (repo / "workspace.css").write_text("/* linked */")

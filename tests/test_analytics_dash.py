@@ -92,7 +92,7 @@ def test_old_analytics_is_gone():
 
 
 def test_install_links_the_new_files():
-    install = Path("install.sh").read_text()
+    install = Path("lib/install-legacy.sh").read_text()
     for name in ("analytics.js", "analytics-render.js", "analytics.css"):
         assert f" {name}" in install
     assert "reparto.js" not in install and "reparto.css" not in install

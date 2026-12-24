@@ -28,6 +28,57 @@ def test_primary_readme_positions_supported_agents_and_local_first():
         assert phrase in first
 
 
+def test_readmes_describe_the_rust_flutter_system():
+    for text in (README, README_ES):
+        lowered = text.lower()
+        for phrase in (
+            "rust",
+            "flutter",
+            "linux",
+            "android",
+            "`comandos dash`",
+            "`comandos-notifyd`",
+            "gtk 3",
+            "./install.sh --dry-run",
+            "220,000",
+            "350,000",
+            "420,000",
+        ):
+            assert phrase in lowered
+        # Promises of the retired Python + GTK/WebKit program.
+        for stale in (
+            "gtk + vte",
+            "python3-gi",
+            "pyobjc",
+            "wslg",
+            "install `ttyd`",
+            "instala `ttyd`",
+            "add to home screen",
+            ".github/media/dashboard.png",
+        ):
+            assert stale not in lowered
+    assert "no longer runs" in README
+    assert "ya no se ejecuta" in README_ES
+    assert "never blocks" in README.lower()
+    assert "nunca bloquea" in README_ES.lower()
+    for name in ("docs/GUARDS.md", "docs/BENCHMARKS.md", "SECURITY.md", "docs/README.md"):
+        assert name in README
+    for name in ("docs/GUARDS.es.md", "docs/BENCHMARKS.es.md", "SECURITY.md", "docs/README.md"):
+        assert name in README_ES
+
+
+def test_readmes_have_the_same_shape():
+    def shape(text):
+        lines = text.splitlines()
+        return (
+            sum(line.startswith("## ") for line in lines),
+            sum(line.startswith("|") for line in lines),
+            sum(line.startswith("- ") for line in lines),
+        )
+
+    assert shape(README) == shape(README_ES)
+
+
 def test_privacy_claims_are_precise():
     for text in (README, README_ES):
         lowered = text.lower()

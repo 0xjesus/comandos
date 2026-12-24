@@ -311,8 +311,10 @@ final x = 42;
     });
   });
 
-  group('Entrega 3 — 3E PaneGuardOverlay (sleep/200k veil, 120k slim bar, re-expand on prompt, never silent)', () {
-    testWidgets('>=200k starts as veil, folds to slim bar, re-expands on promptEpoch, and shows explicit error feedback',
+  group('Entrega 3 — 3E PaneGuardOverlay (always starts folded and non-blocking, veil only on tap, never silent)', () {
+    testWidgets(
+        '>=200k starts as the slim bar with the chat usable; the veil opens only on tap, folds back, '
+        'is never re-opened by a new prompt or alert, and shows explicit error feedback',
         (WidgetTester tester) async {
       final MockClient client = MockClient((http.Request req) async {
         return http.Response(jsonEncode(<String, Object?>{'ok': false, 'error': 'Backend ocupado'}), 200);
@@ -329,7 +331,16 @@ final x = 42;
         guardHealth: const GuardHealth(status: 'danger', tokens: 225000, label: '225k'),
       )!;
 
+      expect(info.urgent, isTrue, reason: 'the most severe kind of guard is the one under test');
+
+      final Finder veil = find.byKey(const ValueKey<String>('pane-guard-veil'));
+      final Finder bar = find.byKey(const ValueKey<String>('pane-guard-bar'));
+      // The chat is usable only while nothing is painted over it.
+      final Finder chatReachable = find.text('CHAT BODY VISIBLE').hitTestable();
+
       int epoch = 0;
+      int expanded = 0;
+      PaneGuardInfo current = info;
       late StateSetter outerSetState;
       await tester.pumpWidget(MaterialApp(
         theme: buildTheme(),
@@ -338,9 +349,10 @@ final x = 42;
             builder: (BuildContext _, StateSetter setState) {
               outerSetState = setState;
               return PaneGuardOverlay(
-                info: info,
+                info: current,
                 promptEpoch: epoch,
                 api: api,
+                onExpanded: () => expanded++,
                 child: const Center(child: Text('CHAT BODY VISIBLE')),
               );
             },
@@ -348,9 +360,27 @@ final x = 42;
         ),
       ));
 
-      // Starts expanded as translucent veil over ONLY this pane
-      expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsOneWidget);
+      // Starts FOLDED even at >=200k: a slim bar inside the pane, no veil, the chat in reach.
+      expect(veil, findsNothing, reason: 'the guard never covers the pane by itself');
+      expect(bar, findsOneWidget);
+      expect(find.textContaining('contexto crítico'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('pane-guard-bar-handoff')), findsOneWidget);
+      expect(find.text('Ver chat (plegar arriba)'), findsNothing);
+      expect(chatReachable, findsOneWidget);
+      expect(tester.getSize(bar).height, lessThan(tester.getSize(find.byType(PaneGuardOverlay)).height * 0.1),
+          reason: 'slim: under a tenth of the pane');
+      expect(tester.getRect(find.text('CHAT BODY VISIBLE')).top, greaterThanOrEqualTo(tester.getRect(bar).bottom),
+          reason: 'the bar takes its own room above the chat, it does not sit on it');
+      expect(expanded, 0);
+
+      // The veil is opt-in: only the bar's «expand» key opens it, over this pane.
+      await tester.tap(find.byKey(const ValueKey<String>('pane-guard-expand')));
+      await tester.pump();
+      expect(veil, findsOneWidget);
+      expect(bar, findsNothing);
       expect(find.text('Ver chat (plegar arriba)'), findsOneWidget);
+      expect(chatReachable, findsNothing, reason: 'open, the veil does cover the chat');
+      expect(expanded, 1);
 
       // Error feedback is never silent!
       await tester.tap(find.byKey(const ValueKey<String>('pane-guard-handoff')));
@@ -358,19 +388,22 @@ final x = 42;
       expect(find.byKey(const ValueKey<String>('pane-guard-feedback')), findsOneWidget);
       expect(find.text('Backend ocupado'), findsWidgets);
 
-      // Fold to slim top bar
+      // Fold to slim top bar: the failure stays in sight under it.
       await tester.tap(find.byKey(const ValueKey<String>('pane-guard-fold')));
       await tester.pump();
-      expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing);
-      expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsOneWidget);
-      expect(find.text('CHAT BODY VISIBLE'), findsOneWidget);
+      expect(veil, findsNothing);
+      expect(bar, findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('pane-guard-feedback')), findsOneWidget);
+      expect(chatReachable, findsOneWidget);
 
-      // Next prompt (promptEpoch++) re-expands the veil while still >=200k!
+      // Next prompt (promptEpoch++) while still >=200k: it used to re-open the veil. Not any more.
       outerSetState(() => epoch = 1);
       await tester.pump();
-      expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsOneWidget);
+      expect(veil, findsNothing, reason: 'a new prompt never re-opens the veil');
+      expect(bar, findsOneWidget);
+      expect(chatReachable, findsOneWidget);
 
-      // Sleep also triggers translucent veil!
+      // Nor does a brand-new alert of the same pane (another eventKey): sleep, the other urgent kind.
       final PaneGuardInfo sleepInfo = PaneGuardInfo.resolve(
         session: 'term-a',
         pane: '%1',
@@ -379,6 +412,22 @@ final x = 42;
       )!;
       expect(sleepInfo.sleepActive, isTrue);
       expect(sleepInfo.urgent, isTrue);
+      expect(sleepInfo.eventKey, isNot(info.eventKey));
+      outerSetState(() => current = sleepInfo);
+      await tester.pump();
+      expect(veil, findsNothing, reason: 'sleep does not open the veil either');
+      expect(bar, findsOneWidget);
+      expect(find.text('Proceso sleep detectado'), findsOneWidget);
+      expect(chatReachable, findsOneWidget);
+      expect(expanded, 1, reason: 'nothing but the tap ever expanded it');
+
+      // And sleep's veil is one tap away too.
+      await tester.tap(find.byKey(const ValueKey<String>('pane-guard-expand')));
+      await tester.pump();
+      expect(veil, findsOneWidget);
+      expect(find.text('SLEEP DETECTADO'), findsOneWidget);
+      expect(find.text('Proceso sleep activo en este pane'), findsOneWidget);
+      expect(expanded, 2);
 
       await tester.pump(const Duration(seconds: 4));
       api.close();
@@ -405,6 +454,35 @@ final x = 42;
       expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing);
       expect(find.text('CONVERSACION LEGIBLE'), findsOneWidget);
+    });
+
+    testWidgets('a healthy pane has no guard at all: no bar, no veil, the chat takes the whole pane',
+        (WidgetTester tester) async {
+      final PaneGuardInfo? info = PaneGuardInfo.resolve(
+        session: 'term-c',
+        pane: '%3',
+        project: 'Sano',
+        guardHealth: const GuardHealth(tokens: 60000, label: '60k'),
+      );
+      expect(info, isNull);
+
+      await tester.pumpWidget(MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: PaneGuardOverlay(
+            info: info,
+            session: 'term-c',
+            pane: '%3',
+            child: const SizedBox.expand(key: ValueKey<String>('chat-sano')),
+          ),
+        ),
+      ));
+
+      expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('pane-guard-expand')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('pane-guard-feedback')), findsNothing);
+      expect(tester.getSize(find.byKey(const ValueKey<String>('chat-sano'))), tester.getSize(find.byType(PaneGuardOverlay)));
     });
   });
 

@@ -131,7 +131,7 @@ def test_installer_serves_every_local_dashboard_script_and_stylesheet(tmp_path):
     home = tmp_path / "home"
     hooks = home / ".claude" / "hooks"
     (hooks / "dash").mkdir(parents=True)
-    installer = (ROOT / "install.sh").read_text()
+    installer = (ROOT / "lib" / "install-legacy.sh").read_text()
     block = installer.split("# Hooks + dashboard\n", 1)[1].split(
         '[ -f "$HOOKS/cc-notify.conf" ]', 1)[0]
     bindir = home / "bin"

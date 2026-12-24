@@ -4,7 +4,6 @@ assets/xterm/
 assets/opentype/
 assets/uisfx/
 dash/vendor/
-dash/prototypes/vendor/
 crates/comandos-web-dom/src/audio_recipes.json
 crates/comandos-core/tests/notification_fixture.json
 crates/comandos-store/tests/notification_fixture.json

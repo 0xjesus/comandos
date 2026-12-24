@@ -55,7 +55,7 @@ const ORIGINAL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 "#;
 #[test]
 fn agent_preserves_original_heredoc_and_selects_native_terminal() {
-    let script = include_str!("../../../install.sh");
+    let script = include_str!("../../../lib/install-legacy.sh");
     let heredoc = script
         .split("<<PLIST\n")
         .nth(1)

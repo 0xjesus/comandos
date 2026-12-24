@@ -18,7 +18,7 @@ def test_command_sidebar_node_checks():
 
 
 def test_install_links_the_module():
-    assert "command-sidebar.js" in (ROOT / "install.sh").read_text()
+    assert "command-sidebar.js" in (ROOT / "lib" / "install-legacy.sh").read_text()
 
 
 def test_fixture_matches_the_real_catalog_view():

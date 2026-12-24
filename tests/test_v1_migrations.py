@@ -107,9 +107,9 @@ def test_installer_runs_twice_on_a_temporary_home(tmp_path):
     path = [d for d in env["PATH"].split(os.pathsep) if d and not os.path.exists(os.path.join(d, "cargo"))]
     env.update(HOME=str(home), PATH=os.pathsep.join([str(fake_bin)] + path), CC_MOCK_UNAME="Linux",
                CC_MOCK_OSRELEASE_FILE=str(tmp_path / "none"), CC_MOCK_OS_RELEASE_FILE=str(tmp_path / "none2"),
-               XDG_STATE_HOME=str(home / ".local/state"))
+               XDG_STATE_HOME=str(home / ".local/state"), COMANDOS_LEGACY_INSTALL_ORACLE="1")
     env.pop("COMANDOS_RETIRE_TELEGRAM", None)
-    runs = [subprocess.run(["bash", str(ROOT / "install.sh")], env=env, capture_output=True, text=True, timeout=240)
+    runs = [subprocess.run(["bash", str(ROOT / "lib" / "install-legacy.sh")], env=env, capture_output=True, text=True, timeout=240)
             for _ in range(2)]
     assert [r.returncode for r in runs] == [0, 0], runs[-1].stdout[-2000:] + runs[-1].stderr[-2000:]
     settings = json.loads((home / ".claude/settings.json").read_text())

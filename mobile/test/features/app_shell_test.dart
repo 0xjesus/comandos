@@ -182,7 +182,7 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
   });
 
-  testWidgets('AppShell uses 3E pane-scoped foldable guard instead of a global blocking dialog', (
+  testWidgets('AppShell 3E pane-scoped guard starts folded at every severity; its veil opens only on the user\'s tap', (
     WidgetTester tester,
   ) async {
     final List<Map<String, Object?>> handoffCalls = <Map<String, Object?>>[];
@@ -231,7 +231,8 @@ void main() {
               ],
             });
           }
-          // Phase 1: new eventId p2 for term-a re-expands the folded pane guard veil!
+          // Phase 1 (after the handoff): the next prompt's alert, eventId p2, for term-a.
+          // The folded guard takes its numbers and stays folded.
           return _json(<String, Object?>{
             'now': 1005.0,
             'sessions': <Object?>[
@@ -337,12 +338,27 @@ void main() {
     expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing);
 
-    // Switch freely to term-a (>=200k alert) -> translucent veil scoped ONLY to term-a's pane!
+    // Switch freely to term-a (>=200k alert): it ALSO starts folded. Nothing
+    // covers the chat until the user asks for the veil.
     await tester.tap(find.descendant(of: find.byType(TabChip), matching: find.text('Pagos')));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
     await tester.pump();
     await tester.pump();
+    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing,
+        reason: 'the >=200k guard never opens its veil by itself');
+    expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsOneWidget);
+    expect(find.textContaining('210k tok'), findsOneWidget);
+    expect(find.textContaining('contexto crítico'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('pane-guard-bar-handoff')), findsOneWidget);
+    expect(find.text('Contexto en 210k tokens'), findsNothing);
+    expect(handoffCalls, isEmpty);
+    expect(exitCalls, isEmpty);
+
+    // The veil is the user's choice: the bar's «expand» key opens it, scoped to term-a's pane.
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-expand')));
+    await tester.pump();
     expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsNothing);
     expect(find.text('Contexto en 210k tokens'), findsOneWidget);
     expect(find.text('Ver chat (plegar arriba)'), findsOneWidget);
     // Strictly zero emojis!
@@ -358,17 +374,30 @@ void main() {
     expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing);
     expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsOneWidget);
 
-    // Expand back and run Handoff + Terminar sesión + 2-tap Terminar y cerrar terminal!
-    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-expand')));
-    await tester.pump();
-    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsOneWidget);
-
-    await tester.ensureVisible(find.byKey(const ValueKey<String>('pane-guard-handoff')));
-    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-handoff')));
+    // Handoff without ever opening the veil: the folded bar carries its own key.
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-bar-handoff')));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+    await tester.pump();
     await tester.pump();
     expect(handoffCalls, hasLength(1));
     expect(handoffCalls.single['reopen'], isTrue);
+    expect(handoffCalls.single['session'], 'term-a');
+    expect(handoffCalls.single['pane'], '%1');
+
+    // The feed now carries the NEXT prompt's alert (eventId p2, 215k, ignored
+    // once). It used to re-open the veil; a folded guard stays folded.
+    expect(find.textContaining('215k tok'), findsOneWidget, reason: 'the bar follows the new alert');
+    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsNothing,
+        reason: 'a new prompt alert never covers the chat by itself');
+    expect(find.byKey(const ValueKey<String>('pane-guard-bar')), findsOneWidget);
+
+    // Expand back for Terminar sesión + 2-tap Terminar y cerrar terminal!
+    await tester.tap(find.byKey(const ValueKey<String>('pane-guard-expand')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('pane-guard-veil')), findsOneWidget);
+    expect(find.text('Contexto en 215k tokens'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('pane-guard-ignored-pill')), findsOneWidget);
+    expect(find.text('Ignorado 1 vez'), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(const ValueKey<String>('pane-guard-exit')));
     await tester.tap(find.byKey(const ValueKey<String>('pane-guard-exit')));
