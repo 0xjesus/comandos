@@ -18,6 +18,12 @@
 //! - El relanzado solo se teclea con un shell al frente; si el pane murió
 //!   (su raíz era el agente) se usa `respawn-pane`.
 //! - «Reabierto» exige un proceso de agente nuevo bajo el pane.
+//!
+//! Design references (see `docs/REFERENCES.md` §4):
+//! - Durable multi-step saga / observable state transitions: Garcia-Molina &
+//!   Salem, *Sagas* (ACM SIGMOD 1987, DOI `10.1145/38713.38742`).
+//! - Crash-safe atomic state persistence: POSIX `rename(2)` + `fsync(2)` via
+//!   `comandos_store::files::write_atomic`.
 use super::*;
 use comandos_runtime::{
     proc_tree::{self, Class, Member, Policy, ProcTable},
@@ -3331,7 +3337,7 @@ while IFS= read -r line; do case "$line" in */exit*) exit 0;; esac; done
 
         // Exactamente un agente (el nuevo) y con el handoff en pantalla.
         assert_eq!(rig.agents().await, 1);
-        assert!(rig.screen().await.contains("Lee el handoff en"));
+        assert!(rig.screen().await.contains("Read the handoff at"));
 
         // Estado y feed lo publican; la validación previa no dejó candado.
         assert_eq!(rig.status().await["phase"], "done");
@@ -4219,7 +4225,7 @@ while IFS= read -r line; do case "$line" in */exit*) exit 0;; esac; done
         assert_eq!(done["reopened"], true);
         assert_eq!(done["delivery"], "argv");
         assert_eq!(done["handoffId"], body["handoffId"]);
-        rig.wait_screen("FAKE_AGENT_READY Lee el handoff").await;
+        rig.wait_screen("FAKE_AGENT_READY Read the handoff").await;
         assert_eq!(rig.agents().await, 1, "exactly one new agent");
         // El comando se tecleó una sola vez: el lanzador corrió una vez.
         let launches = fs::read_to_string(rig.bin.join("launches")).unwrap();

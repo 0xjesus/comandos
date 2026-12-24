@@ -2220,7 +2220,7 @@ async fn context_prompt(native: &Native, request: &Request) -> Answer {
 /// Note: `agy` rejects positional prompt arguments and requires `-i` / `--prompt-interactive`.
 pub fn fresh_reopen_command(harness: &str, fresh_cmd: &str, handoff_path: &Path) -> String {
     let prompt = format!(
-        "Lee el handoff en {} y continúa la tarea desde ahí (sesión limpia 0k). NO leas el transcript completo; usa consultar_sesion_anterior si necesitas un dato puntual.",
+        "Read the handoff at {} and continue the task from there (clean 0k session). Do NOT read the full transcript; call query_previous_session if you need a specific detail.",
         handoff_path.display()
     );
     let quoted_prompt = shlex_quote(&prompt);
@@ -2701,8 +2701,16 @@ fn extract_anchored_digest(transcript_path: &Path) -> (Option<String>, Vec<Strin
     (first_goal, touched_files, turns[recent_start..].to_vec())
 }
 
-/// Builds a compact, anchored Handoff v2 document strictly capped at `<= 6,000` bytes
-/// so the fresh session never bloats to 200k reconstructing context.
+/// Builds a compact, deterministic, anchored Handoff v2 document strictly capped at
+/// `<= 6,000` bytes (`HANDOFF_MAX_BYTES`) with zero LLM inference so the fresh session
+/// starts at 0k instead of bloating back to 200k reconstructing history.
+///
+/// Prior art & design references (see `docs/REFERENCES.md`):
+/// - Structured anchored sections (intent, touched files, state): Factory,
+///   *Evaluating Context Compression for AI Agents* (2025), and Anthropic,
+///   *Effective Context Engineering for AI Agents* (2025).
+/// - On-demand transcript pull (`query_previous_session`): Packer et al.,
+///   *MemGPT: Towards LLMs as Operating Systems* (arXiv:2310.08560, 2023).
 fn build_anchored_handoff_v2(
     handoff_id: &str,
     harness: &str,
@@ -2765,7 +2773,7 @@ fn build_anchored_handoff_v2(
         "\n## 6. Regla anti-200k (cómo consultar detalles previos)\n\
          - **NO leas el transcript `.jsonl` completo en tu hilo principal.**\n\
          - Si necesitas una decisión exacta, error o comando previo de la sesión anterior, llama al hub MCP:\n\
-           `usar_herramienta(servidor=\"comandos\", herramienta=\"consultar_sesion_anterior\", argumentos={{\"handoff_id\":\"{handoff_id}\",\"pregunta\":\"...\"}})`\n\
+           `call_tool(server=\"comandos\", tool=\"query_previous_session\", arguments={{\"handoff_id\":\"{handoff_id}\",\"question\":\"...\"}})`\n\
          - Cuando termines de leer este archivo, puedes borrarlo.\n"
     );
 
@@ -4376,7 +4384,7 @@ mod tests {
         assert!(doc.len() <= HANDOFF_MAX_BYTES + 80, "len={}", doc.len());
         assert!(doc.contains("## 1. Objetivo activo\nTerminar deploy de stripe.rs"));
         assert!(doc.contains("`src/stripe.rs`"));
-        assert!(doc.contains("consultar_sesion_anterior"));
+        assert!(doc.contains("query_previous_session"));
         assert!(doc.contains("demo-p1-1234"));
         assert!(!doc.contains("Revisa archivos y git si necesitas"));
         let _ = fs::remove_dir_all(&tmp);

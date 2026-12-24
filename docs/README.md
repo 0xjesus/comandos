@@ -20,6 +20,7 @@ el sistema actual. Empieza por la sección 1.
 |---|---|---|
 | [README.md](../README.md) · [README.es.md](../README.es.md) | What ComandOS is and how to install it. | Qué es ComandOS y cómo se instala. |
 | [GUARDS.md](GUARDS.md) · [GUARDS.es.md](GUARDS.es.md) | Rules the system enforces on its own: what each one watches, its threshold and where the code lives. | Reglas que el sistema aplica solo: qué vigila cada una, su umbral y dónde está el código. |
+| [REFERENCES.md](REFERENCES.md) · [REFERENCES.es.md](REFERENCES.es.md) | Primary sources, papers, specs, and prior art behind each engineering approach, separating external foundations from ComandOS-specific design. | Fuentes primarias, papers, especificaciones y arte previo detrás de cada enfoque de ingeniería, separando bases externas del diseño propio de ComandOS. |
 | [BENCHMARKS.md](BENCHMARKS.md) · [BENCHMARKS.es.md](BENCHMARKS.es.md) | Measured figures with date, commit and method, and which old numbers no longer apply. | Cifras medidas con fecha, commit y método, y qué números viejos ya no aplican. |
 | [SECURITY.md](../SECURITY.md) | Threat model, defenses and known gaps. English only. | Modelo de amenazas, defensas y huecos conocidos. Solo en inglés. |
 | [CLAUDE.md](../CLAUDE.md) | Rules for coding agents: architecture on one screen, tmux, build cache, how to verify. Spanish only. | Reglas para agentes de código: arquitectura en una pantalla, tmux, caché de compilación y cómo verificar. Solo en español. |

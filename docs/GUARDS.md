@@ -1,6 +1,6 @@
 # ComandOS guards
 
-[Español](GUARDS.es.md) · Related: [BENCHMARKS.md](BENCHMARKS.md) · [SECURITY.md](../SECURITY.md) · [README](../README.md)
+[Español](GUARDS.es.md) · Related: [REFERENCES.md](REFERENCES.md) · [BENCHMARKS.md](BENCHMARKS.md) · [SECURITY.md](../SECURITY.md) · [README](../README.md)
 
 This document lists the limits, locks and checks that ComandOS enforces, with the exact value of each one and the place in the code where it lives. It also lists what is not protected.
 
@@ -40,7 +40,7 @@ The Context Guard watches how many tokens each agent pane carries and pushes the
 | Check cadence | Every 10 s in the background; at most once every 5 s on a poll | `crates/comandos-server/src/dash/native/context_guard.rs` · `MONITOR_INTERVAL`, `POLL_MIN_INTERVAL` | |
 | It never blocks | The hook always exits 0. Modal dialogs and `cc-notifyd` popups for `context_limit` need `COMANDOS_CONTEXT_POPUPS=1` | `hooks/cc-context-guard.sh`; `crates/comandos-server/src/dash/native/context_guard.rs` · `blocking_popups_enabled` | Off by default: only chips, strips and bars. With popups on, "ignore this prompt" unlocks after 3 s (`IGNORE_COOLDOWN_SECS`) and lasts one prompt. |
 | Agent-side hook | Warns at 220,000 and 350,000 tokens; reads the last 512 KiB; repeats every 10 tool calls; warns above 3 images; warns on `sleep` of 3 s or more | `hooks/cc-context-guard.sh` · `warn_tokens`, `popup_tokens`, `tail_bytes`, `debounce_calls`, `max_screenshots` | Adds text to the agent's context; it does not stop the tool. Each value can be overridden with `CC_CONTEXT_*`. |
-| `consultar_sesion_anterior` | Reply of at most 4,800 bytes; reads the last 8 MiB of the old transcript; 1 to 10 turns (6 by default) | `crates/comandos-extensions/src/hub.rs` · `QUERY_HANDOFF_TOOL`, `HANDOFF_QUERY_MAX_BYTES`, `HANDOFF_TRANSCRIPT_TAIL_BYTES` | The MCP tool a new session uses to ask the previous one, instead of reading its transcript. |
+| `query_previous_session` (alias: `consultar_sesion_anterior`) | Reply of at most 4,800 bytes; reads the last 8 MiB of the old transcript; 1 to 10 turns (6 by default) | `crates/comandos-extensions/src/hub.rs` · `QUERY_HANDOFF_TOOL`, `HANDOFF_QUERY_MAX_BYTES`, `HANDOFF_TRANSCRIPT_TAIL_BYTES` | The MCP tool a new session uses to ask the previous one, instead of reading its transcript. Exposed via `search_tools` / `call_tool` (legacy aliases `buscar_herramientas` / `usar_herramienta`). Sources: [REFERENCES.md §2](REFERENCES.md#2-on-demand-bounded-transcript-query-query_previous_session). |
 | Tool search replies | 16 KiB in total; a schema takes at most 4,096 bytes when there is one result and 1,500 when there are several | `crates/comandos-extensions/src/hub.rs` · `SEARCH_TOTAL_BUDGET`, `SCHEMA_BUDGET_SINGLE`, `SCHEMA_BUDGET_MULTI` | Keeps the MCP catalog out of the agent's context. |
 | Large tool replies go to disk | Over 8 KiB (8,192 bytes); the file is kept 24 h; the reply keeps the first 2,200 and last 600 characters | `crates/comandos-extensions/src/hub.rs` · `DEFAULT_SPILL_BYTES`, `SPILL_TTL_SECS`, `SPILL_PREVIEW_HEAD_CHARS`, `SPILL_PREVIEW_TAIL_CHARS` | `COMANDOS_HUB_SPILL_BYTES` changes the threshold. The folder is created with mode 0700. |
 
@@ -169,7 +169,9 @@ Each item was checked again at `82d02ec5`.
 19. **The popup clips long text.** "Full text" in a `cc-notifyd` popup shows at most 16,000 characters (`crates/comandos-notifyd/src/model.rs` · `FULL_CHARS`).
 20. **The dashboard's remote toggle does not check for Funnel.** `cc-mobile` refuses to change Serve when Funnel is active on port 443 or on a ComandOS endpoint (`safe_to_change`). `/remote-on` (`crates/comandos-server/src/dash/native/remote.rs`) makes no such check.
 
-## 6. How to check a value
+## 6. Design sources & how to check a value
+
+The primary sources, papers, and specifications behind each guard (Context Rot, Lost in the Middle, Anthropic Prompt Caching & Context Engineering, Factory anchored compression, MemGPT, MCP Tools Specification, Linux `proc_pid_stat(5)`, RFC 6454, OWASP SSRF & LLM01, Tailscale Serve/Funnel, and `GLIBC_TUNABLES`) are documented in [REFERENCES.md](REFERENCES.md).
 
 Every row names a symbol. To confirm a value, search for the symbol in the file of the *Where* column, for example:
 

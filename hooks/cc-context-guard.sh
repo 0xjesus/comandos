@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Fast (<15ms) Claude Code context & efficiency guard hook for ComandOS.
 # - PreToolUse (Bash): warns when standalone `sleep >= 3` is used for polling.
-# - PostToolUse: warns at >=120k tokens (soft), >=200k tokens (strong), and
+# - PostToolUse: warns at >=220k tokens (soft), >=350k tokens (strong), and
 #   when the recent transcript window accumulates >3 screenshots/images.
 #   Uses per-transcript debounce so it never spams every single tool call, and
 #   caps scans to the last 512 KiB for predictable <15ms latency on huge JSONLs.
+# - PreCompact: writes a handoff metadata checkpoint and reminds the agent to use
+#   `call_tool(server="comandos", tool="query_previous_session", ...)` instead of
+#   re-reading the full JSONL transcript.
 # Never blocks execution (always exits 0); zero network calls, zero LLM tokens.
+# Design references: see docs/REFERENCES.md (Context Rot, Lost in the Middle,
+# Anthropic Prompt Caching & Effective Context Engineering).
 set -u
 
 command -v jq >/dev/null 2>&1 || exit 0
@@ -61,7 +66,7 @@ if [ "$ev" = "PreCompact" ] && [ -n "$transcript" ] && [ -r "$transcript" ]; the
   (umask 077 && jq -nc --arg id "$hid" --arg tp "$transcript" \
     '{version:1,handoffId:$id,harness:"claude",transcriptPath:$tp,source:"PreCompact"}' > "$meta_file" 2>/dev/null) || true
   emit_context "PreCompact" \
-    "[ComandOS context-guard] Checkpoint PreCompact guardado (${hid}). Tras compactar, NO leas el JSONL crudo; si necesitas un detalle exacto previo usa usar_herramienta(servidor=\"comandos\", herramienta=\"consultar_sesion_anterior\", argumentos={handoff_id:\"${hid}\", pregunta:\"...\"})"
+    "[ComandOS context-guard] PreCompact checkpoint saved (${hid}). After compaction, do NOT read the raw JSONL transcript; if you need an exact earlier detail, call call_tool(server=\"comandos\", tool=\"query_previous_session\", arguments={handoff_id:\"${hid}\", question:\"...\"})"
   exit 0
 fi
 

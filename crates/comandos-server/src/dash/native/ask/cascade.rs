@@ -12,6 +12,9 @@
 //!
 //! Steps 3 and 4 are why a question is never silent; every time they are needed the
 //! screen is kept ([`record_miss`]) so the reader can be taught that menu.
+//!
+//! Design rationale: see `docs/REFERENCES.md` §9 (graceful-degradation cascade +
+//! deduplicated miss corpus capture, original to ComandOS).
 use super::{Kind, Level, Menu, Reading, Row, hint_line, marks, option_line, read, to_json};
 use crate::dash::native::Native;
 use serde_json::Value;

@@ -1,17 +1,28 @@
-//! `hub`: servidor MCP stdio con solo dos herramientas que da acceso bajo demanda a todo
-//! el catálogo compartido. OpenCode y agy cargan las definiciones de cada MCP en cada
-//! petición y no saben diferirlas (≈1.100 herramientas, ≈500k tokens por mensaje); con el
-//! hub pagan dos herramientas y cargan el resto solo cuando el agente las busca.
+//! `hub`: two-tool stdio MCP server giving on-demand access to the full shared MCP
+//! catalog. Harnesses that inject every MCP server's tool definitions on every turn
+//! pay huge upfront context overhead (~1,100 tools, ~500k tokens per message); through
+//! the hub they pay for two tools (`search_tools` and `call_tool`) and load schemas
+//! lazily via progressive disclosure.
 //!
-//! - `buscar_herramientas` consulta un índice de `tools/list` por servidor, guardado en
-//!   `state_dir/hub/<servidor>.json`. Se construye la primera vez que hace falta, lanzando
-//!   `serve <servidor>` en paralelo (con tope de tiempo por servidor), y se refresca en
-//!   segundo plano pasadas 24 h o cuando cambia la entrada del catálogo.
-//! - `usar_herramienta` reenvía `tools/call` a un hijo `serve <servidor>` que se arranca
-//!   la primera vez, se reutiliza mientras viva el hub y muere con él.
+//! Design references (see `docs/REFERENCES.md` for full citations):
+//! - Progressive tool discovery & tool-result offloading: Anthropic, *Code execution
+//!   with MCP* (2025) and *Advanced Tool Use / Tool Search Tool* (2025).
+//! - On-demand bounded session memory (`query_previous_session`): Packer et al.,
+//!   *MemGPT: Towards LLMs as Operating Systems* (arXiv:2310.08560, 2023) and
+//!   Anthropic, *Effective Context Engineering for AI Agents* (2025).
+//! - Human-in-the-loop protected tool confirmation: Model Context Protocol Tools
+//!   Specification (2025-06-18).
 //!
-//! Los hijos son el mismo `serve` que reciben los demás clientes: broker compartido,
-//! credenciales y filtros `enabled_tools`/`disabled_tools` incluidos.
+//! - `search_tools` (legacy alias: `buscar_herramientas`) queries a per-server
+//!   `tools/list` index cached in `state_dir/hub/<server>.json`. Built lazily via
+//!   parallel `serve <server>` probes (per-server timeout) and refreshed in the
+//!   background after 24 h or when the catalog fingerprint changes.
+//! - `call_tool` (legacy alias: `usar_herramienta`) forwards `tools/call` to a
+//!   persistent `serve <server>` child spawned on first use, reused for the hub's
+//!   lifetime, and terminated with it.
+//!
+//! Children are the exact same `serve` process used by direct clients: shared broker,
+//! credentials, and `enabled_tools`/`disabled_tools` filters included.
 use crate::{
     Result, config,
     serve::normalize,
@@ -36,15 +47,22 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 
-/// Nombre con el que los clientes declaran el hub.
+/// Server name declared by MCP clients for the hub.
 pub const NAME: &str = "comandos";
-pub const SEARCH: &str = "buscar_herramientas";
-pub const CALL: &str = "usar_herramienta";
-pub const QUERY_HANDOFF_TOOL: &str = "consultar_sesion_anterior";
-pub const LIST_SESSIONS_TOOL: &str = "listar_sesiones";
-pub const OPEN_SESSION_TOOL: &str = "abrir_sesion";
-pub const SEND_TO_SESSION_TOOL: &str = "enviar_a_sesion";
-pub const READ_SESSION_TOOL: &str = "leer_sesion";
+pub const SEARCH: &str = "search_tools";
+pub const SEARCH_LEGACY: &str = "buscar_herramientas";
+pub const CALL: &str = "call_tool";
+pub const CALL_LEGACY: &str = "usar_herramienta";
+pub const QUERY_HANDOFF_TOOL: &str = "query_previous_session";
+pub const QUERY_HANDOFF_TOOL_LEGACY: &str = "consultar_sesion_anterior";
+pub const LIST_SESSIONS_TOOL: &str = "list_sessions";
+pub const LIST_SESSIONS_TOOL_LEGACY: &str = "listar_sesiones";
+pub const OPEN_SESSION_TOOL: &str = "open_session";
+pub const OPEN_SESSION_TOOL_LEGACY: &str = "abrir_sesion";
+pub const SEND_TO_SESSION_TOOL: &str = "send_to_session";
+pub const SEND_TO_SESSION_TOOL_LEGACY: &str = "enviar_a_sesion";
+pub const READ_SESSION_TOOL: &str = "read_session";
+pub const READ_SESSION_TOOL_LEGACY: &str = "leer_sesion";
 pub const DEFAULT_APPROVAL_TTL_SECS: u64 = 120;
 pub const DEFAULT_APPROVAL_USES: u64 = 1;
 
@@ -78,12 +96,12 @@ fn default_protected_rules() -> BTreeMap<String, Vec<String>> {
     add(&mut rules, &["telegram"], &["send_*", "edit_*", "delete_*"]);
     add(
         &mut rules,
-        &["gmail", "gmail-signara", "qcdr-mail", "proton-mail"],
+        &["gmail", "*gmail*", "*-mail", "proton*", "outlook*"],
         &["send_*", "reply_*", "delete_*", "trash_*"],
     );
     add(
         &mut rules,
-        &["bitso", "bybit"],
+        &["bitso", "bybit", "binance", "coinbase", "kraken"],
         &["*place*", "*cancel*", "*close*", "*withdraw*", "*transfer*"],
     );
     add(
@@ -496,12 +514,12 @@ async fn request_interactive_approval(
             Some("approved") => return Some(Ok(())),
             Some("denied") => {
                 return Some(Err(format!(
-                    "Acción cancelada por el usuario en el chat o notificación: {server}/{tool}."
+                    "Action denied by user in chat or notification: {server}/{tool}."
                 )));
             }
             Some("expired") => {
                 return Some(Err(format!(
-                    "Tiempo de aprobación agotado para {server}/{tool}. Reintenta para volver a mostrar la tarjeta en el chat o usa: cc-approve {server} 120"
+                    "Approval timed out for {server}/{tool}. Retry to prompt again or authorize 1 use with: cc-approve {server} 120"
                 )));
             }
             _ => {}
@@ -529,73 +547,73 @@ fn builtin_tools() -> Vec<Value> {
     vec![
         json!({
             "name": QUERY_HANDOFF_TOOL,
-            "title": "Consultar sesión anterior (handoff)",
-            "description": "Busca y extrae citas verificadas (<=1.2k tokens) del transcript de una sesión anterior a partir de su handoff_id sin cargar el JSONL completo al contexto. Incluye revisiones posteriores para evitar datos obsoletos.",
+            "title": "Query previous session (handoff)",
+            "description": "Searches and extracts verified excerpts (<=4.8 KB / ~1.2k tokens) from a previous session transcript by handoff_id without loading the full JSONL into context. Includes post-match revision turns to avoid stale data.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "handoff_id": {"type": "string", "description": "ID del handoff (sin extensión .md)."},
-                    "pregunta": {"type": "string", "description": "Pregunta o palabras clave a buscar en la sesión anterior."},
-                    "max_turnos": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Máximo de turnos coincidentes (6 por omisión)."}
+                    "handoff_id": {"type": "string", "description": "Handoff ID (without the .md extension)."},
+                    "question": {"type": "string", "description": "Question or keywords to search in the previous session."},
+                    "max_turns": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum matching turns to return (default: 6)."}
                 },
-                "required": ["handoff_id", "pregunta"]
+                "required": ["handoff_id", "question"]
             }
         }),
         json!({
             "name": LIST_SESSIONS_TOOL,
-            "title": "Listar sesiones de ComandOS",
-            "description": "Lista las pestañas visibles en el tabbar de ComandOS y las sesiones con agentes vivos (session, label, pane, agent, status, cwd).",
+            "title": "List ComandOS sessions",
+            "description": "Lists tabs visible in the ComandOS tab bar and sessions with live agents (session, label, pane, agent, status, cwd).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "incluir_muertas": {"type": "boolean", "description": "Incluir sesiones históricas muertas (false por omisión)."}
+                    "include_dead": {"type": "boolean", "description": "Include historical dead sessions (default: false)."}
                 }
             }
         }),
         json!({
             "name": OPEN_SESSION_TOOL,
-            "title": "Abrir sesión visible en ComandOS",
-            "description": "Crea una sesión nueva en ComandOS vía POST /session-new (registrada automáticamente en el tabbar de Web, Escritorio y Móvil) con carpeta cwd, agente opcional (claude, agy, codex, gemini, opencode, shell) y prompt inicial opcional.",
+            "title": "Open visible session in ComandOS",
+            "description": "Creates a new session in ComandOS via POST /session-new (automatically registered in Web, Desktop and Mobile tab bars) with working directory cwd, optional agent (claude, agy, codex, gemini, opencode, shell) and optional initial prompt.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "cwd": {"type": "string", "description": "Ruta absoluta de la carpeta de trabajo."},
-                    "agent": {"type": "string", "description": "Agente a lanzar: claude, agy, codex, gemini, opencode, shell (claude por omisión)."},
-                    "label": {"type": "string", "description": "Nombre visible para la pestaña (opcional; por omisión usa el nombre de la carpeta)."},
-                    "model": {"type": "string", "description": "Modelo opcional del agente."},
-                    "effort": {"type": "string", "description": "Nivel de esfuerzo opcional (low, medium, high, max)."},
-                    "account": {"type": "string", "description": "Alias de cuenta opcional (ej. main)."},
-                    "danger": {"type": "boolean", "description": "Activar permisos sin confirmación si el agente lo soporta."},
-                    "prompt": {"type": "string", "description": "Mensaje inicial opcional a enviar una vez arrancada la sesión."}
+                    "cwd": {"type": "string", "description": "Absolute path of the working directory."},
+                    "agent": {"type": "string", "description": "Agent to launch: claude, agy, codex, gemini, opencode, shell (default: claude)."},
+                    "label": {"type": "string", "description": "Optional visible tab label (defaults to folder name)."},
+                    "model": {"type": "string", "description": "Optional agent model."},
+                    "effort": {"type": "string", "description": "Optional reasoning effort level (low, medium, high, max)."},
+                    "account": {"type": "string", "description": "Optional account alias (e.g. main)."},
+                    "danger": {"type": "boolean", "description": "Enable bypass-permissions mode if supported by the agent."},
+                    "prompt": {"type": "string", "description": "Optional initial message sent once the session starts."}
                 },
                 "required": ["cwd"]
             }
         }),
         json!({
             "name": SEND_TO_SESSION_TOOL,
-            "title": "Enviar mensaje o comando a una sesión de ComandOS",
-            "description": "Envía texto y Enter (o solo pega texto si solo_pegar=true) a una sesión/pane existente de ComandOS.",
+            "title": "Send message or command to a ComandOS session",
+            "description": "Sends text and Enter (or pastes text only when paste_only=true) to an existing ComandOS session/pane.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "session": {"type": "string", "description": "Nombre de la sesión tmux en ComandOS (ej. term-r12345)."},
-                    "pane": {"type": "string", "description": "ID del pane opcional (ej. %42)."},
-                    "text": {"type": "string", "description": "Texto o comando a enviar."},
-                    "solo_pegar": {"type": "boolean", "description": "Si es true usa /paste sin enviar Enter (false por omisión)."}
+                    "session": {"type": "string", "description": "ComandOS tmux session name (e.g. term-r12345)."},
+                    "pane": {"type": "string", "description": "Optional pane ID (e.g. %42)."},
+                    "text": {"type": "string", "description": "Text or command to send."},
+                    "paste_only": {"type": "boolean", "description": "If true, uses /paste without pressing Enter (default: false)."}
                 },
                 "required": ["session", "text"]
             }
         }),
         json!({
             "name": READ_SESSION_TOOL,
-            "title": "Leer estado y salida reciente de una sesión de ComandOS",
-            "description": "Lee el estado en vivo y las últimas líneas visibles de una sesión/pane de ComandOS (acotado a <=6 KB para cuidar tokens).",
+            "title": "Read status and recent output of a ComandOS session",
+            "description": "Reads the live status and recent visible lines of a ComandOS session/pane (bounded to <=6 KB to protect context tokens).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "session": {"type": "string", "description": "Nombre de la sesión tmux en ComandOS."},
-                    "pane": {"type": "string", "description": "ID del pane opcional (ej. %42)."},
-                    "lineas": {"type": "integer", "minimum": 10, "maximum": 200, "description": "Líneas recientes a capturar (80 por omisión)."}
+                    "session": {"type": "string", "description": "ComandOS tmux session name."},
+                    "pane": {"type": "string", "description": "Optional pane ID (e.g. %42)."},
+                    "lines": {"type": "integer", "minimum": 10, "maximum": 200, "description": "Recent lines to capture (default: 80)."}
                 },
                 "required": ["session"]
             }
@@ -620,7 +638,8 @@ fn valid_pane_token(raw: &str) -> bool {
 
 async fn list_comandos_sessions(home: &Path, args: &Value) -> Value {
     let include_dead = args
-        .get("incluir_muertas")
+        .get("include_dead")
+        .or_else(|| args.get("incluir_muertas"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let (dash_base, token) = dash_http_config(home);
@@ -629,7 +648,7 @@ async fn list_comandos_sessions(home: &Path, args: &Value) -> Value {
         .timeout(Duration::from_secs(6))
         .build()
     else {
-        return tool_error("No se pudo inicializar cliente HTTP hacia cc-dash.");
+        return tool_error("Failed to initialize HTTP client for cc-dash.");
     };
     let mut tabs_req = client.get(format!("{dash_base}/tabs"));
     let mut state_req = client.get(format!("{dash_base}/state"));
@@ -639,8 +658,8 @@ async fn list_comandos_sessions(home: &Path, args: &Value) -> Value {
     }
     let tabs: Vec<Value> = match tabs_req.send().await {
         Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
-        Ok(r) => return tool_error(&format!("cc-dash /tabs devolvió HTTP {}", r.status())),
-        Err(e) => return tool_error(&format!("No se pudo conectar a cc-dash ({dash_base}): {e}")),
+        Ok(r) => return tool_error(&format!("cc-dash /tabs returned HTTP {}", r.status())),
+        Err(e) => return tool_error(&format!("Failed to connect to cc-dash ({dash_base}): {e}")),
     };
     let state: Vec<Value> = match state_req.send().await {
         Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
@@ -661,15 +680,15 @@ async fn list_comandos_sessions(home: &Path, args: &Value) -> Value {
                 "agent": s.get("agent").cloned().unwrap_or(Value::Null),
                 "status": s.get("status").cloned().unwrap_or(Value::Null),
                 "cwd": s.get("cwd").cloned().unwrap_or(Value::Null),
-                "en_tabbar": tab_names.contains(sess),
+                "in_tabbar": tab_names.contains(sess),
             })
         })
         .collect();
     text_result(&json!({
         "tabs": tabs,
-        "agentes_vivos": agents,
+        "live_agents": agents,
         "total_tabs": tabs.len(),
-        "total_agentes": agents.len(),
+        "total_agents": agents.len(),
     }))
 }
 
@@ -766,9 +785,9 @@ async fn open_comandos_session(home: &Path, args: &Value) -> Value {
         }
     }
     if let Some(obj) = payload.as_object_mut() {
-        obj.insert("en_tabbar".into(), json!(true));
+        obj.insert("in_tabbar".into(), json!(true));
         if prompt.is_some() {
-            obj.insert("prompt_enviado".into(), json!(prompt_sent));
+            obj.insert("prompt_sent".into(), json!(prompt_sent));
         }
     }
     text_result(&payload)
@@ -782,10 +801,10 @@ async fn send_to_comandos_session(home: &Path, args: &Value) -> Value {
         .unwrap_or("");
     let text = args.get("text").and_then(Value::as_str).unwrap_or("");
     if !valid_session_token(session) {
-        return tool_error("Parámetro session inválido o vacío.");
+        return tool_error("Invalid or empty session parameter.");
     }
     if text.trim().is_empty() {
-        return tool_error("Parámetro text vacío.");
+        return tool_error("Empty text parameter.");
     }
     let pane = args
         .get("pane")
@@ -795,10 +814,11 @@ async fn send_to_comandos_session(home: &Path, args: &Value) -> Value {
     if let Some(p) = pane
         && !valid_pane_token(p)
     {
-        return tool_error("Parámetro pane inválido (esperado formato %N).");
+        return tool_error("Invalid pane parameter (expected %N format).");
     }
     let paste_only = args
-        .get("solo_pegar")
+        .get("paste_only")
+        .or_else(|| args.get("solo_pegar"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let endpoint = if paste_only { "/paste" } else { "/send" };
@@ -812,7 +832,7 @@ async fn send_to_comandos_session(home: &Path, args: &Value) -> Value {
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "IA".to_owned());
+        .unwrap_or_else(|| "AI".to_owned());
     body.insert("aiController".into(), json!(controller));
     let (dash_base, token) = dash_http_config(home);
     let Ok(client) = reqwest::Client::builder()
@@ -820,7 +840,7 @@ async fn send_to_comandos_session(home: &Path, args: &Value) -> Value {
         .timeout(Duration::from_secs(10))
         .build()
     else {
-        return tool_error("No se pudo inicializar cliente HTTP hacia cc-dash.");
+        return tool_error("Failed to initialize HTTP client for cc-dash.");
     };
     let mut req = client
         .post(format!("{dash_base}{endpoint}"))
@@ -833,7 +853,7 @@ async fn send_to_comandos_session(home: &Path, args: &Value) -> Value {
             "ok": true,
             "session": session,
             "pane": pane,
-            "modo": if paste_only { "paste" } else { "send" },
+            "mode": if paste_only { "paste" } else { "send" },
         })),
         Ok(r) => {
             let status = r.status();
@@ -841,10 +861,10 @@ async fn send_to_comandos_session(home: &Path, args: &Value) -> Value {
             let msg = err_body
                 .get("error")
                 .and_then(Value::as_str)
-                .unwrap_or("Error enviando a la sesión");
-            tool_error(&format!("POST {endpoint} falló (HTTP {status}): {msg}"))
+                .unwrap_or("Failed to send to session");
+            tool_error(&format!("POST {endpoint} failed (HTTP {status}): {msg}"))
         }
-        Err(e) => tool_error(&format!("No se pudo conectar a cc-dash ({dash_base}): {e}")),
+        Err(e) => tool_error(&format!("Failed to connect to cc-dash ({dash_base}): {e}")),
     }
 }
 
@@ -855,7 +875,7 @@ async fn read_comandos_session(home: &Path, args: &Value) -> Value {
         .map(str::trim)
         .unwrap_or("");
     if !valid_session_token(session) {
-        return tool_error("Parámetro session inválido o vacío.");
+        return tool_error("Invalid or empty session parameter.");
     }
     let pane = args
         .get("pane")
@@ -865,10 +885,11 @@ async fn read_comandos_session(home: &Path, args: &Value) -> Value {
     if let Some(p) = pane
         && !valid_pane_token(p)
     {
-        return tool_error("Parámetro pane inválido (esperado formato %N).");
+        return tool_error("Invalid pane parameter (expected %N format).");
     }
     let lines = args
-        .get("lineas")
+        .get("lines")
+        .or_else(|| args.get("lineas"))
         .and_then(Value::as_u64)
         .unwrap_or(80)
         .clamp(10, 200);
@@ -886,7 +907,7 @@ async fn read_comandos_session(home: &Path, args: &Value) -> Value {
             let char_count = trimmed.chars().count();
             if char_count > 6000 {
                 let skip = char_count - 6000;
-                format!("…(truncado)…\n{}", trimmed.chars().skip(skip).collect::<String>())
+                format!("…(truncated)…\n{}", trimmed.chars().skip(skip).collect::<String>())
             } else {
                 trimmed.to_owned()
             }
@@ -894,11 +915,11 @@ async fn read_comandos_session(home: &Path, args: &Value) -> Value {
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
             return tool_error(&format!(
-                "No se pudo capturar la sesión '{session}': {}",
-                if err.is_empty() { "sesión o pane no encontrado" } else { &err }
+                "Failed to capture session '{session}': {}",
+                if err.is_empty() { "session or pane not found" } else { &err }
             ));
         }
-        Err(e) => return tool_error(&format!("Error ejecutando tmux capture-pane: {e}")),
+        Err(e) => return tool_error(&format!("Failed to run tmux capture-pane: {e}")),
     };
     let (dash_base, token) = dash_http_config(home);
     let mut state_summary = Value::Null;
@@ -931,8 +952,8 @@ async fn read_comandos_session(home: &Path, args: &Value) -> Value {
     text_result(&json!({
         "session": session,
         "pane": pane,
-        "estado": state_summary,
-        "salida": output_text,
+        "state": state_summary,
+        "output": output_text,
     }))
 }
 
@@ -1173,18 +1194,20 @@ fn query_previous_session(home: &Path, args: &Value) -> Value {
         .and_then(Value::as_str)
         .and_then(sanitize_handoff_id)
     else {
-        return tool_error("handoff_id inválido o vacío (usa solo el ID del handoff sin rutas).");
+        return tool_error("Invalid or empty handoff_id (pass only the handoff ID without paths).");
     };
-    let pregunta = args
-        .get("pregunta")
+    let question = args
+        .get("question")
+        .or_else(|| args.get("pregunta"))
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if pregunta.is_empty() {
-        return tool_error("Falta 'pregunta' con las palabras clave o duda a consultar.");
+    if question.is_empty() {
+        return tool_error("Missing 'question' with the keywords or query to search.");
     }
-    let max_turnos = args
-        .get("max_turnos")
+    let max_turns = args
+        .get("max_turns")
+        .or_else(|| args.get("max_turnos"))
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(1, 10))
         .unwrap_or(6);
@@ -1193,7 +1216,7 @@ fn query_previous_session(home: &Path, args: &Value) -> Value {
     let meta_path = handoffs_dir.join(format!("{handoff_id}.meta.json"));
     let md_path = handoffs_dir.join(format!("{handoff_id}.md"));
 
-    let mut harness = String::from("desconocido");
+    let mut harness = String::from("unknown");
     let mut transcript_str = String::new();
     if let Ok(raw_meta) = fs::read_to_string(&meta_path)
         && let Ok(meta) = serde_json::from_str::<Value>(&raw_meta)
@@ -1213,33 +1236,33 @@ fn query_previous_session(home: &Path, args: &Value) -> Value {
     }
     if transcript_str.is_empty() {
         return tool_error(&format!(
-            "No se encontró transcript asociado a handoff_id '{handoff_id}'."
+            "No transcript found for handoff_id '{handoff_id}'."
         ));
     }
 
     let Ok(home_canon) = fs::canonicalize(home) else {
-        return tool_error("No se pudo verificar el directorio home.");
+        return tool_error("Failed to verify home directory.");
     };
     let Ok(tp_canon) = fs::canonicalize(&transcript_str) else {
         return tool_error(&format!(
-            "El archivo de transcript no existe en disco para handoff_id '{handoff_id}'."
+            "Transcript file does not exist on disk for handoff_id '{handoff_id}'."
         ));
     };
     if !tp_canon.starts_with(&home_canon) {
-        return tool_error("Ruta de transcript rechazada: fuera del directorio del usuario.");
+        return tool_error("Transcript path rejected: outside the user's home directory.");
     }
 
     let raw = match read_tail_utf8(&tp_canon, HANDOFF_TRANSCRIPT_TAIL_BYTES) {
         Ok(s) => s,
-        Err(e) => return tool_error(&format!("No se pudo leer el transcript: {e}")),
+        Err(e) => return tool_error(&format!("Failed to read transcript: {e}")),
     };
     let turns = parse_transcript_turns(&raw);
     if turns.is_empty() {
-        return tool_error("El transcript no contiene turnos legibles.");
+        return tool_error("Transcript contains no readable turns.");
     }
 
-    let q_words = words(pregunta);
-    let q_fold = fold(pregunta);
+    let q_words = words(question);
+    let q_fold = fold(question);
     let total_turns = turns.len();
     let mut scored: Vec<(i64, usize)> = Vec::new();
     for (pos, t) in turns.iter().enumerate() {
@@ -1268,7 +1291,7 @@ fn query_previous_session(home: &Path, args: &Value) -> Value {
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
     let mut chosen_positions: Vec<usize> = Vec::new();
-    for &(_, pos) in scored.iter().take(max_turnos) {
+    for &(_, pos) in scored.iter().take(max_turns) {
         if !chosen_positions.contains(&pos) {
             chosen_positions.push(pos);
         }
@@ -1614,8 +1637,8 @@ fn compact_input_schema(schema: &Value, max_bytes: usize) -> Value {
         compact.insert("properties".into(), Value::Object(cprops));
     }
     compact.insert(
-        "_compactado".into(),
-        json!("Esquema reducido; busca esta herramienta por nombre exacto si necesitas detalles."),
+        "_compacted".into(),
+        json!("Schema compacted; search this tool by exact name if you need full details."),
     );
     Value::Object(compact)
 }
@@ -1624,30 +1647,30 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": SEARCH,
-            "title": "Buscar herramientas de ComandOS",
-            "description": "Busca herramientas en los servidores MCP de ComandOS, que no están cargados en esta sesión para ahorrar contexto. Devuelve servidor, herramienta, descripción e inputSchema de las que coinciden. Úsala siempre antes de usar_herramienta. Con query vacía y servidor, lista las herramientas de ese servidor; sin query ni servidor, lista los servidores disponibles.",
+            "title": "Search ComandOS tools",
+            "description": "Searches tools across ComandOS MCP servers, which are not preloaded into this session to save context. Returns matching server, tool, description, and inputSchema. Always call this before call_tool. With empty query and a server, lists that server's tools; with neither query nor server, lists available servers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Palabras clave: acción, tema o nombre de herramienta (p. ej. «enviar correo», «whatsapp mensajes», «crear tarea clickup»)."},
-                    "servidor": {"type": "string", "description": "Opcional: limita la búsqueda a este servidor."},
-                    "limite": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Opcional: máximo de resultados (15 por omisión)."}
+                    "query": {"type": "string", "description": "Keywords: action, topic, or tool name (e.g. 'send email', 'whatsapp messages', 'create task')."},
+                    "server": {"type": "string", "description": "Optional: restrict search to this server."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Optional: max results (default: 15)."}
                 },
                 "required": ["query"]
             }
         },
         {
             "name": CALL,
-            "title": "Usar una herramienta de ComandOS",
-            "description": "Ejecuta una herramienta de un servidor MCP de ComandOS encontrada con buscar_herramientas. Pasa el servidor, el nombre exacto de la herramienta y los argumentos que pide su inputSchema; salidas >8 KB se guardan en archivo temporal y devuelve resumen + ruta.",
+            "title": "Call a ComandOS tool",
+            "description": "Invokes a tool on a ComandOS MCP server found via search_tools. Pass the server, exact tool name, and arguments matching its inputSchema; outputs >8 KB are spilled to a private temp file and returned with a preview + path.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "servidor": {"type": "string", "description": "Servidor que devolvió buscar_herramientas."},
-                    "herramienta": {"type": "string", "description": "Nombre exacto de la herramienta."},
-                    "argumentos": {"type": "object", "additionalProperties": true, "description": "Argumentos según el inputSchema de la herramienta."}
+                    "server": {"type": "string", "description": "Server returned by search_tools."},
+                    "tool": {"type": "string", "description": "Exact tool name."},
+                    "arguments": {"type": "object", "additionalProperties": true, "description": "Arguments matching the tool's inputSchema."}
                 },
-                "required": ["servidor", "herramienta"]
+                "required": ["server", "tool"]
             }
         }
     ])
@@ -1666,7 +1689,7 @@ struct Failure {
     at: f64,
     fingerprint: String,
 }
-/// Estado de un servidor en el índice: su último listado (aunque caduque) y su último fallo.
+/// Cached server state in the hub index: its latest tool listing and latest failure.
 #[derive(Clone, Default)]
 struct Entry {
     listing: Option<Listing>,
@@ -1674,33 +1697,61 @@ struct Entry {
 }
 impl Entry {
     fn to_json(&self, name: &str) -> Value {
-        let mut data = json!({"version":1,"servidor":name});
+        let mut data = json!({"version":1,"server":name});
         if let Some(l) = &self.listing {
-            data["actualizado"] = json!(l.updated);
-            data["huella"] = json!(l.fingerprint);
-            data["resumen"] = json!(l.summary);
-            data["herramientas"] = json!(*l.tools);
+            data["updated_at"] = json!(l.updated);
+            data["fingerprint"] = json!(l.fingerprint);
+            data["summary"] = json!(l.summary);
+            data["tools"] = json!(*l.tools);
         }
         if let Some(f) = &self.failure {
-            data["fallo"] = json!({"motivo":f.reason,"en":f.at,"huella":f.fingerprint});
+            data["failure"] = json!({"reason":f.reason,"at":f.at,"fingerprint":f.fingerprint});
         }
         data
     }
     fn from_json(data: &Value) -> Option<Self> {
         let listing = (|| {
             Some(Listing {
-                updated: data["actualizado"].as_f64()?,
-                fingerprint: data["huella"].as_str()?.to_owned(),
-                summary: data["resumen"].as_str().unwrap_or("").to_owned(),
-                tools: Arc::new(data["herramientas"].as_array()?.clone()),
+                updated: data
+                    .get("updated_at")
+                    .or_else(|| data.get("actualizado"))
+                    .and_then(Value::as_f64)?,
+                fingerprint: data
+                    .get("fingerprint")
+                    .or_else(|| data.get("huella"))
+                    .and_then(Value::as_str)?
+                    .to_owned(),
+                summary: data
+                    .get("summary")
+                    .or_else(|| data.get("resumen"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                tools: Arc::new(
+                    data.get("tools")
+                        .or_else(|| data.get("herramientas"))
+                        .and_then(Value::as_array)?
+                        .clone(),
+                ),
             })
         })();
         let failure = (|| {
-            let f = &data["fallo"];
+            let f = data.get("failure").or_else(|| data.get("fallo"))?;
             Some(Failure {
-                reason: f["motivo"].as_str()?.to_owned(),
-                at: f["en"].as_f64()?,
-                fingerprint: f["huella"].as_str()?.to_owned(),
+                reason: f
+                    .get("reason")
+                    .or_else(|| f.get("motivo"))
+                    .and_then(Value::as_str)?
+                    .to_owned(),
+                at: f
+                    .get("at")
+                    .or_else(|| f.get("en"))
+                    .and_then(Value::as_f64)?,
+                fingerprint: f
+                    .get("fingerprint")
+                    .or_else(|| f.get("huella"))
+                    .and_then(Value::as_str)?
+                    .to_owned(),
             })
         })();
         (listing.is_some() || failure.is_some()).then_some(Self { listing, failure })
@@ -2107,20 +2158,20 @@ impl Hub {
         let entry = lock(&self.index).get(name).cloned().unwrap_or_default();
         let reason = match (&entry.listing, &entry.failure) {
             (Some(_), _) => return None,
-            (None, Some(failure)) => format!("no disponible: {}", failure.reason),
+            (None, Some(failure)) => format!("unavailable: {}", failure.reason),
             (None, None) if lock(&self.running).contains_key(name) => {
-                "indexando; reintenta en unos segundos".to_owned()
+                "indexing; retry in a few seconds".to_owned()
             }
-            (None, None) => "sin índice".to_owned(),
+            (None, None) => "not indexed".to_owned(),
         };
-        Some(json!({"servidor":name,"motivo":reason}))
+        Some(json!({"server":name,"reason":reason}))
     }
 
     async fn instructions(self: &Arc<Self>) -> String {
         self.load_disk().await;
         let servers = self.servers().unwrap_or_default();
         let header = format!(
-            "ComandOS da acceso bajo demanda a {} servidores MCP sin cargar sus herramientas en el contexto. Para usarlos: llama a {SEARCH} con palabras clave (y opcionalmente servidor) y después a {CALL} con servidor, herramienta y argumentos según el inputSchema devuelto.\nServidores:",
+            "ComandOS provides on-demand access to {} MCP servers without preloading their tools into context. Call {SEARCH} with keywords (and optionally server), then call {CALL} with server, tool, and arguments matching the returned inputSchema.\nServers:",
             servers.len()
         );
         let mut entries: Vec<(String, String)> = {
@@ -2175,7 +2226,7 @@ impl Hub {
             shown += 1;
         }
         text.push_str(&format!(
-            "\n… y {} más (llama a {SEARCH} sin query para verlos).",
+            "\n… and {} more (call {SEARCH} with empty query to list them).",
             entries.len() - shown
         ));
         text
@@ -2183,25 +2234,27 @@ impl Hub {
 
     async fn search(self: &Arc<Self>, args: &Value) -> Value {
         let query = args["query"].as_str().unwrap_or("").trim().to_owned();
-        let server = args["servidor"]
-            .as_str()
+        let server = args
+            .get("server")
+            .or_else(|| args.get("servidor"))
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| crate::catalog::alias(s).to_owned());
-        let limit = args["limite"]
-            .as_u64()
-            .or_else(|| args["limite"].as_f64().map(|f| f.max(0.0) as u64))
+        let limit_val = args.get("limit").or_else(|| args.get("limite"));
+        let limit = limit_val
+            .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
             .map(|n| (n as usize).clamp(1, MAX_LIMIT));
         let servers = match self.servers() {
             Ok(servers) => servers,
-            Err(error) => return tool_error(&format!("Catálogo no disponible: {error}")),
+            Err(error) => return tool_error(&format!("Catalog unavailable: {error}")),
         };
         if let Some(server) = &server
             && server != NAME
             && !servers.contains_key(server)
         {
             return tool_error(&format!(
-                "Servidor desconocido o desactivado: {server}. Disponibles: {NAME}, {}",
+                "Unknown or disabled server: {server}. Available: {NAME}, {}",
                 servers.keys().cloned().collect::<Vec<_>>().join(", ")
             ));
         }
@@ -2211,30 +2264,30 @@ impl Hub {
             let mut list: Vec<Value> = servers
                 .iter()
                 .map(|(name, spec)| {
-                    let mut row = json!({"servidor":name});
+                    let mut row = json!({"server":name});
                     if let Some(d) = spec["description"].as_str() {
-                        row["descripcion"] = json!(clip(d, DESCRIPTION));
+                        row["description"] = json!(clip(d, DESCRIPTION));
                     }
                     if let Some(Entry {
                         listing: Some(l), ..
                     }) = index.get(name)
                     {
-                        if !l.summary.is_empty() && row.get("descripcion").is_none() {
-                            row["descripcion"] = json!(l.summary);
+                        if !l.summary.is_empty() && row.get("description").is_none() {
+                            row["description"] = json!(l.summary);
                         }
-                        row["herramientas"] = json!(l.tools.len());
+                        row["tools"] = json!(l.tools.len());
                     }
                     row
                 })
                 .collect();
             list.push(json!({
-                "servidor": NAME,
-                "herramientas": builtin_tools().len(),
-                "descripcion": "Herramientas internas de ComandOS: listar, abrir, enviar y leer sesiones visibles en el tabbar + consultar sesiones anteriores tras handoff."
+                "server": NAME,
+                "tools": builtin_tools().len(),
+                "description": "Built-in ComandOS tools: list, open, send to, and read visible tab-bar sessions, plus query previous handoff sessions."
             }));
-            list.sort_by(|a, b| a["servidor"].as_str().cmp(&b["servidor"].as_str()));
+            list.sort_by(|a, b| a["server"].as_str().cmp(&b["server"].as_str()));
             return text_result(
-                &json!({"servidores":list,"siguiente_paso":format!("Llama a {SEARCH} con una query o con servidor para ver sus herramientas.")}),
+                &json!({"servers":list,"next_step":format!("Call {SEARCH} with a query or server to inspect tools.")}),
             );
         }
         let targets: Vec<(&String, &Value)> = servers
@@ -2265,14 +2318,14 @@ impl Hub {
             }
         }
         let entry = |server: &str, tool: &Value, schema_budget: Option<usize>| {
-            let mut row = json!({"servidor":server,"herramienta":tool["name"],"descripcion":clip(tool["description"].as_str().unwrap_or(""),DESCRIPTION)});
+            let mut row = json!({"server":server,"tool":tool["name"],"description":clip(tool["description"].as_str().unwrap_or(""),DESCRIPTION)});
             if let Some(budget) = schema_budget {
                 row["inputSchema"] = compact_input_schema(&tool["inputSchema"], budget);
             }
             row
         };
         let mut result = if query.is_empty() {
-            // Listado de un servidor: todas sus herramientas; el esquema solo si caben.
+            // Single-server listing: all its tools; include schemas only if they fit the budget.
             let (name, tools) = listings
                 .first()
                 .map(|(n, t)| (n.clone(), t.clone()))
@@ -2295,15 +2348,15 @@ impl Hub {
                 used_bytes = used_bytes.saturating_add(row.to_string().len());
                 rows.push(row);
             }
-            let mut result = json!({"servidor":name,"total":tools.len(),"herramientas":rows});
+            let mut result = json!({"server":name,"total":tools.len(),"tools":rows});
             if schema_budget.is_none() {
-                result["nota"] = json!(format!(
-                    "Sin inputSchema por ser {} herramientas: busca por nombre con {SEARCH} para ver el esquema.",
+                result["note"] = json!(format!(
+                    "inputSchema omitted for {} tools: search by exact name with {SEARCH} to inspect its schema.",
                     tools.len()
                 ));
             } else if omitted_schemas > 0 {
-                result["nota"] = json!(format!(
-                    "Se omitió inputSchema en {omitted_schemas} herramienta(s) para cuidar el contexto; busca por nombre exacto con {SEARCH} para verlo."
+                result["note"] = json!(format!(
+                    "inputSchema omitted on {omitted_schemas} tool(s) to preserve context; search by exact name with {SEARCH} to inspect it."
                 ));
             }
             result
@@ -2383,59 +2436,73 @@ impl Hub {
                 used_bytes = used_bytes.saturating_add(row.to_string().len());
                 hits.push(row);
             }
-            let mut result = json!({"total":total,"herramientas":hits});
+            let mut result = json!({"total":total,"tools":hits});
             if total == 0 {
-                result["nota"] = json!(format!(
-                    "Sin coincidencias. Prueba otras palabras (en inglés suelen estar los nombres) o {SEARCH} sin query para ver los servidores."
+                result["note"] = json!(format!(
+                    "No matches. Try different keywords or call {SEARCH} with an empty query to list servers."
                 ));
             } else if omitted_schemas > 0 {
-                result["nota"] = json!(format!(
-                    "Se omitió inputSchema en {omitted_schemas} resultado(s) para cuidar el contexto; busca por nombre exacto con {SEARCH} para verlo."
+                result["note"] = json!(format!(
+                    "inputSchema omitted on {omitted_schemas} result(s) to preserve context; search by exact name with {SEARCH} to inspect it."
                 ));
             }
             result
         };
         if !unavailable.is_empty() {
-            result["no_disponibles"] = json!(unavailable);
+            result["unavailable"] = json!(unavailable);
         }
-        result["siguiente_paso"] = json!(format!(
-            "Llama a {CALL} con servidor, herramienta y argumentos."
+        result["next_step"] = json!(format!(
+            "Call {CALL} with server, tool, and arguments."
         ));
         text_result(&result)
     }
 
     async fn call(self: &Arc<Self>, args: &Value) -> Value {
         let (Some(server), Some(tool)) = (
-            args["servidor"].as_str().filter(|s| !s.is_empty()),
-            args["herramienta"].as_str().filter(|s| !s.is_empty()),
+            args.get("server")
+                .or_else(|| args.get("servidor"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+            args.get("tool")
+                .or_else(|| args.get("herramienta"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
         ) else {
-            return tool_error("Faltan servidor y herramienta (usa buscar_herramientas).");
+            return tool_error(&format!("Missing server and tool (use {SEARCH})."));
         };
         let server = crate::catalog::alias(server);
-        let arguments = match args.get("argumentos") {
+        let arguments = match args.get("arguments").or_else(|| args.get("argumentos")) {
             None | Some(Value::Null) => json!({}),
             Some(Value::Object(o)) => Value::Object(o.clone()),
-            // Algunos modelos mandan los argumentos como texto JSON.
+            // Some models pass arguments as a JSON-encoded string.
             Some(Value::String(s)) => match serde_json::from_str::<Value>(s) {
                 Ok(v) if v.is_object() => v,
-                _ => return tool_error("argumentos debe ser un objeto JSON."),
+                _ => return tool_error("arguments must be a JSON object."),
             },
-            Some(_) => return tool_error("argumentos debe ser un objeto JSON."),
+            Some(_) => return tool_error("arguments must be a JSON object."),
         };
         if server == NAME {
             return match tool {
-                QUERY_HANDOFF_TOOL => {
+                QUERY_HANDOFF_TOOL | QUERY_HANDOFF_TOOL_LEGACY => {
                     let home = self.home.clone();
                     tokio::task::spawn_blocking(move || query_previous_session(&home, &arguments))
                         .await
-                        .unwrap_or_else(|_| tool_error("Error consultando la sesión anterior."))
+                        .unwrap_or_else(|_| tool_error("Failed querying previous session."))
                 }
-                LIST_SESSIONS_TOOL => list_comandos_sessions(&self.home, &arguments).await,
-                OPEN_SESSION_TOOL => open_comandos_session(&self.home, &arguments).await,
-                SEND_TO_SESSION_TOOL => send_to_comandos_session(&self.home, &arguments).await,
-                READ_SESSION_TOOL => read_comandos_session(&self.home, &arguments).await,
+                LIST_SESSIONS_TOOL | LIST_SESSIONS_TOOL_LEGACY => {
+                    list_comandos_sessions(&self.home, &arguments).await
+                }
+                OPEN_SESSION_TOOL | OPEN_SESSION_TOOL_LEGACY => {
+                    open_comandos_session(&self.home, &arguments).await
+                }
+                SEND_TO_SESSION_TOOL | SEND_TO_SESSION_TOOL_LEGACY => {
+                    send_to_comandos_session(&self.home, &arguments).await
+                }
+                READ_SESSION_TOOL | READ_SESSION_TOOL_LEGACY => {
+                    read_comandos_session(&self.home, &arguments).await
+                }
                 _ => tool_error(&format!(
-                    "Herramienta interna desconocida en {NAME}: {tool}. Disponibles: {LIST_SESSIONS_TOOL}, {OPEN_SESSION_TOOL}, {SEND_TO_SESSION_TOOL}, {READ_SESSION_TOOL}, {QUERY_HANDOFF_TOOL}."
+                    "Unknown built-in tool on {NAME}: {tool}. Available: {LIST_SESSIONS_TOOL}, {OPEN_SESSION_TOOL}, {SEND_TO_SESSION_TOOL}, {READ_SESSION_TOOL}, {QUERY_HANDOFF_TOOL}."
                 )),
             };
         }
@@ -2443,10 +2510,10 @@ impl Hub {
             Ok(servers) if servers.contains_key(server) => {}
             Ok(_) => {
                 return tool_error(&format!(
-                    "Servidor desconocido o desactivado: {server}. Usa buscar_herramientas sin query para ver los disponibles."
+                    "Unknown or disabled server: {server}. Call {SEARCH} with an empty query to list available servers."
                 ));
             }
-            Err(error) => return tool_error(&format!("Catálogo no disponible: {error}")),
+            Err(error) => return tool_error(&format!("Catalog unavailable: {error}")),
         }
         if is_protected(&self.home, server, tool) {
             let home = self.home.clone();
@@ -2463,14 +2530,14 @@ impl Hub {
                         Some(Err(msg)) => return tool_error(&msg),
                         None => {
                             return tool_error(&format!(
-                                "Acción protegida bloqueada por guarda del hub: {server}/{tool} requiere aprobación explícita. Autoriza 1 uso con: cc-approve {server} 120 (o: cc-extensions approve {server} 120 1)"
+                                "Protected action blocked by hub guard: {server}/{tool} requires explicit approval. Authorize 1 use with: cc-approve {server} 120 (or: cc-extensions approve {server} 120 1)"
                             ));
                         }
                     }
                 }
                 Err(error) => {
                     return tool_error(&format!(
-                        "Error verificando aprobación para {server}/{tool}: {error}. Autoriza 1 uso con: cc-approve {server} 120"
+                        "Failed checking approval for {server}/{tool}: {error}. Authorize 1 use with: cc-approve {server} 120"
                     ));
                 }
             }
@@ -2543,8 +2610,8 @@ async fn respond(hub: Arc<Hub>, request: Value) -> Value {
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let result = match params["name"].as_str().unwrap_or("") {
-                SEARCH => hub.search(&arguments).await,
-                CALL => hub.call(&arguments).await,
+                SEARCH | SEARCH_LEGACY => hub.search(&arguments).await,
+                CALL | CALL_LEGACY => hub.call(&arguments).await,
                 other => return error(id, -32602, &format!("Unknown tool: {other}")),
             };
             json!({"jsonrpc":"2.0","id":id,"result":result})
@@ -2712,7 +2779,7 @@ mod tests {
         assert!(is_protected(&tmp, "telegram", "delete_message"));
         assert!(!is_protected(&tmp, "telegram", "list_dialogs"));
 
-        for mail in ["gmail", "gmail-signara", "qcdr-mail", "proton-mail"] {
+        for mail in ["gmail", "gmail-work", "corp-mail", "proton-mail"] {
             assert!(is_protected(&tmp, mail, "send_email"), "{mail}");
             assert!(is_protected(&tmp, mail, "reply_thread"), "{mail}");
             assert!(is_protected(&tmp, mail, "trash_message"), "{mail}");
@@ -2831,7 +2898,7 @@ mod tests {
         assert!(compact.to_string().len() < 2000);
         assert_eq!(compact["required"], json!(["campo_0", "campo_1"]));
         assert_eq!(compact["properties"]["campo_0"]["type"], "string");
-        assert!(compact.get("_compactado").is_some());
+        assert!(compact.get("_compacted").is_some());
     }
 
     #[test]
@@ -2873,7 +2940,7 @@ mod tests {
 
         let res = query_previous_session(
             &tmp,
-            &json!({"handoff_id":"h-demo","pregunta":"timeout Redis decisión"}),
+            &json!({"handoff_id":"h-demo","question":"timeout Redis decisión"}),
         );
         assert!(res.get("isError").is_none());
         let text = res["content"][0]["text"].as_str().unwrap();
@@ -2881,10 +2948,18 @@ mod tests {
         assert!(text.contains("backoff exponencial"));
         assert!(text.len() <= HANDOFF_QUERY_MAX_BYTES + 200);
 
+        // Legacy Spanish parameter alias (`pregunta`) remains supported
+        let legacy_res = query_previous_session(
+            &tmp,
+            &json!({"handoff_id":"h-demo","pregunta":"timeout Redis decisión"}),
+        );
+        assert!(legacy_res.get("isError").is_none());
+        assert!(legacy_res["content"][0]["text"].as_str().unwrap().contains("30s"));
+
         // Reject path traversal
         let bad = query_previous_session(
             &tmp,
-            &json!({"handoff_id":"../etc/passwd","pregunta":"root"}),
+            &json!({"handoff_id":"../etc/passwd","question":"root"}),
         );
         assert_eq!(bad["isError"], true);
 
@@ -2896,7 +2971,7 @@ mod tests {
         .unwrap();
         let esc = query_previous_session(
             &tmp,
-            &json!({"handoff_id":"h-escape","pregunta":"localhost"}),
+            &json!({"handoff_id":"h-escape","question":"localhost"}),
         );
         assert_eq!(esc["isError"], true);
 
@@ -2923,7 +2998,7 @@ mod tests {
         .unwrap();
         let res = query_previous_session(
             &tmp,
-            &json!({"handoff_id":"agy-1","pregunta":"APK R2 206"}),
+            &json!({"handoff_id":"agy-1","question":"APK R2 206"}),
         );
         let text = res["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("2.4.49+67"));

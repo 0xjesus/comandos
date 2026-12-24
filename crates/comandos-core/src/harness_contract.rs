@@ -3,6 +3,11 @@
 //! Pure domain rules: validates that every runnable agent harness declares
 //! MCP hub config, skills budget (<= 80), send guard, context monitor with
 //! required popup, handoff-and-exit action, and cheap-model browser policy.
+//!
+//! Design references (see `docs/REFERENCES.md` §3):
+//! - Context-length accuracy degradation: Chroma, *Context Rot* (2025), and
+//!   Liu et al., *Lost in the Middle* (TACL 2024, arXiv:2307.03172).
+//! - Prompt-cache ephemeral TTL economics: Anthropic *Prompt Caching* docs.
 use serde_json::Value;
 
 pub const MAX_SKILLS_BUDGET: u64 = 80;

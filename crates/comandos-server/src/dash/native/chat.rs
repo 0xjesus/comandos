@@ -777,7 +777,9 @@ fn previous_in(home: &Path, path: &Path, head: &[u8]) -> Option<String> {
 
 /// The transcript a handoff closed, from the prompt that reopened the session.
 fn handoff_source(home: &Path, prompt: &str) -> Option<String> {
-    let rest = prompt.strip_prefix("Lee el handoff en ")?;
+    let rest = prompt
+        .strip_prefix("Read the handoff at ")
+        .or_else(|| prompt.strip_prefix("Lee el handoff en "))?;
     let note = Path::new(&rest[..rest.find(".md")? + 3]);
     let folder = home.join(".claude/hooks/session-handoffs");
     let id = note.file_stem()?.to_str()?;

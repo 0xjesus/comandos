@@ -240,7 +240,7 @@ ComandOS is one person's daily tool, published as it is.
 
 ## Documentation
 
-[docs/README.md](docs/README.md) is the index of `docs/`. Most files there were written for the Python version or during the migration and are kept as a record; the index says which ones describe the current system. Start with [docs/GUARDS.md](docs/GUARDS.md), [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [SECURITY.md](SECURITY.md) and, for the Flutter app, [mobile/ARCHITECTURE.md](mobile/ARCHITECTURE.md).
+[docs/README.md](docs/README.md) is the index of `docs/`. Most files there were written for the Python version or during the migration and are kept as a record; the index says which ones describe the current system. Start with [docs/GUARDS.md](docs/GUARDS.md), [docs/REFERENCES.md](docs/REFERENCES.md), [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [SECURITY.md](SECURITY.md) and, for the Flutter app, [mobile/ARCHITECTURE.md](mobile/ARCHITECTURE.md).
 
 ## Support
 

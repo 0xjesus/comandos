@@ -178,7 +178,7 @@ impl Hub {
         response["result"].clone()
     }
     fn search(&mut self, arguments: Value) -> Value {
-        let result = self.call("buscar_herramientas", arguments);
+        let result = self.call("search_tools", arguments);
         assert!(result.get("isError").is_none(), "{result}");
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
     }
@@ -214,15 +214,15 @@ fn gone(pid: i32) -> bool {
 }
 
 fn names(result: &Value) -> Vec<String> {
-    result["herramientas"]
+    result["tools"]
         .as_array()
         .unwrap()
         .iter()
         .map(|t| {
             format!(
                 "{}/{}",
-                t["servidor"].as_str().unwrap(),
-                t["herramienta"].as_str().unwrap()
+                t["server"].as_str().unwrap(),
+                t["tool"].as_str().unwrap()
             )
         })
         .collect()
@@ -248,7 +248,7 @@ fn initialize_and_tools_list_expose_exactly_two_tools() {
         !instructions.contains("- off"),
         "disabled servers are not offered"
     );
-    assert!(instructions.contains("buscar_herramientas"));
+    assert!(instructions.contains("search_tools"));
     let tools = hub.request("tools/list", json!({}))["result"]["tools"].clone();
     let listed: Vec<_> = tools
         .as_array()
@@ -256,7 +256,7 @@ fn initialize_and_tools_list_expose_exactly_two_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(listed, ["buscar_herramientas", "usar_herramienta"]);
+    assert_eq!(listed, ["search_tools", "call_tool"]);
     for tool in tools.as_array().unwrap() {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert!(tool["description"].as_str().unwrap().len() > 40);
@@ -281,11 +281,11 @@ fn search_indexes_lazily_ranks_and_reports_unavailable_servers() {
     let mut hub = fixture.hub();
     hub.initialize();
     let overview = hub.search(json!({"query":""}));
-    let servers: Vec<_> = overview["servidores"]
+    let servers: Vec<_> = overview["servers"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| s["servidor"].as_str().unwrap())
+        .map(|s| s["server"].as_str().unwrap())
         .collect();
     assert_eq!(servers, ["alpha", "beta", "broken", "comandos"]);
     assert!(
@@ -295,44 +295,44 @@ fn search_indexes_lazily_ranks_and_reports_unavailable_servers() {
 
     let found = hub.search(json!({"query":"whatsapp message"}));
     assert_eq!(names(&found)[0], "alpha/send_message");
-    let first = &found["herramientas"][0];
+    let first = &found["tools"][0];
     assert_eq!(first["inputSchema"]["required"], json!(["chat", "text"]));
-    assert_eq!(first["descripcion"], "Send a WhatsApp message to a chat");
-    let unavailable = found["no_disponibles"].as_array().unwrap();
+    assert_eq!(first["description"], "Send a WhatsApp message to a chat");
+    let unavailable = found["unavailable"].as_array().unwrap();
     assert_eq!(unavailable.len(), 1);
-    assert_eq!(unavailable[0]["servidor"], "broken");
+    assert_eq!(unavailable[0]["server"], "broken");
     assert!(
-        unavailable[0]["motivo"]
+        unavailable[0]["reason"]
             .as_str()
             .unwrap()
-            .starts_with("no disponible"),
+            .starts_with("unavailable"),
         "{unavailable:?}"
     );
-    // Consulta en español y sin tildes; la descripción larga se recorta.
-    let task = hub.search(json!({"query":"crear tárea","limite":1}));
+    // Spanish query without accents; long description is clipped.
+    let task = hub.search(json!({"query":"crear tárea","limit":1}));
     assert_eq!(names(&task), ["beta/create_task"]);
     assert!(
-        task["herramientas"][0]["descripcion"]
+        task["tools"][0]["description"]
             .as_str()
             .unwrap()
             .chars()
             .count()
             <= 300
     );
-    // Query vacía + servidor: lista sus herramientas (paginadas en el servidor).
-    let beta = hub.search(json!({"query":"","servidor":"beta"}));
+    // Empty query + server: lists its tools (paginated on the server).
+    let beta = hub.search(json!({"query":"","server":"beta"}));
     assert_eq!(beta["total"], 3);
     assert_eq!(
         names(&beta),
         ["beta/create_task", "beta/explode", "beta/soft_fail"]
     );
-    assert!(beta["herramientas"][0]["inputSchema"].is_object());
-    let compact = hub.search(json!({"query":"","servidor":"beta","limite":2}));
-    assert!(compact["herramientas"][0].get("inputSchema").is_none());
-    assert!(compact["nota"].is_string());
-    let unknown = hub.call("buscar_herramientas", json!({"query":"x","servidor":"off"}));
+    assert!(beta["tools"][0]["inputSchema"].is_object());
+    let compact = hub.search(json!({"query":"","server":"beta","limit":2}));
+    assert!(compact["tools"][0].get("inputSchema").is_none());
+    assert!(compact["note"].is_string());
+    let unknown = hub.call("search_tools", json!({"query":"x","server":"off"}));
     assert_eq!(unknown["isError"], true);
-    // El índice se hizo una sola vez por servidor y quedó en disco.
+    // Index is built once per server and cached on disk.
     assert_eq!(fixture.starts("alpha").len(), 1);
     assert_eq!(fixture.starts("beta").len(), 1);
     assert_eq!(
@@ -344,8 +344,8 @@ fn search_indexes_lazily_ranks_and_reports_unavailable_servers() {
         .home()
         .join(".local/state/comandos/extensions/hub/alpha.json");
     let cached: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
-    assert_eq!(cached["herramientas"].as_array().unwrap().len(), 2);
-    assert_eq!(cached["resumen"], "Servidor alpha de prueba");
+    assert_eq!(cached["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(cached["summary"], "Servidor alpha de prueba");
     assert!(hub.close().success());
     for pid in fixture
         .starts("alpha")
@@ -358,7 +358,7 @@ fn search_indexes_lazily_ranks_and_reports_unavailable_servers() {
         );
     }
 
-    // Otro hub reutiliza el índice en disco sin arrancar los servidores.
+    // Another hub reuses the on-disk index without restarting servers.
     let mut again = fixture.hub();
     let init = again.initialize();
     assert!(
@@ -372,9 +372,9 @@ fn search_indexes_lazily_ranks_and_reports_unavailable_servers() {
         "alpha/send_message"
     );
     assert_eq!(fixture.starts("alpha").len(), 1);
-    // El fallo de `broken` también quedó en disco: no se reintenta en cada sesión.
-    let failed = again.search(json!({"query":"x","servidor":"broken"}));
-    assert_eq!(failed["no_disponibles"][0]["servidor"], "broken");
+    // The failure of `broken` is also cached on disk: not retried each session.
+    let failed = again.search(json!({"query":"x","server":"broken"}));
+    assert_eq!(failed["unavailable"][0]["server"], "broken");
     assert_eq!(fixture.starts("broken").len(), 1);
     assert!(again.close().success());
 }
@@ -385,8 +385,8 @@ fn call_round_trips_reuses_one_child_and_reports_errors_as_tool_errors() {
     let mut hub = fixture.hub();
     hub.initialize();
     let result = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"alpha","herramienta":"send_message","argumentos":{"chat":"c1","text":"hola"}}),
+        "call_tool",
+        json!({"server":"alpha","tool":"send_message","arguments":{"chat":"c1","text":"hola"}}),
     );
     assert!(result.get("isError").is_none(), "{result}");
     let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -395,25 +395,25 @@ fn call_round_trips_reuses_one_child_and_reports_errors_as_tool_errors() {
         json!({"server":"alpha","tool":"send_message","args":{"chat":"c1","text":"hola"}})
     );
     let pid = result["structuredContent"]["pid"].as_i64().unwrap();
-    // Argumentos como texto JSON, y omitidos.
+    // Arguments as JSON string, and omitted.
     let second = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"alpha","herramienta":"list_chats","argumentos":"{\"n\":1}"}),
+        "call_tool",
+        json!({"server":"alpha","tool":"list_chats","arguments":"{\"n\":1}"}),
     );
     assert_eq!(second["structuredContent"]["pid"].as_i64().unwrap(), pid);
     let third = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"alpha","herramienta":"list_chats"}),
+        "call_tool",
+        json!({"server":"alpha","tool":"list_chats"}),
     );
     assert_eq!(third["structuredContent"]["pid"].as_i64().unwrap(), pid);
     assert_eq!(fixture.starts("alpha").len(), 1, "one persistent child");
-    // Una búsqueda posterior reutiliza el hijo vivo en lugar de arrancar otro.
-    hub.search(json!({"query":"chats","servidor":"alpha"}));
+    // A subsequent search reuses the live child instead of spawning another.
+    hub.search(json!({"query":"chats","server":"alpha"}));
     assert_eq!(fixture.starts("alpha").len(), 1);
 
     let rpc_error = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"beta","herramienta":"explode","argumentos":{}}),
+        "call_tool",
+        json!({"server":"beta","tool":"explode","arguments":{}}),
     );
     assert_eq!(rpc_error["isError"], true);
     assert!(
@@ -423,33 +423,33 @@ fn call_round_trips_reuses_one_child_and_reports_errors_as_tool_errors() {
             .contains("kaboom")
     );
     let soft = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"beta","herramienta":"soft_fail","argumentos":{}}),
+        "call_tool",
+        json!({"server":"beta","tool":"soft_fail","arguments":{}}),
     );
     assert_eq!(
         soft,
         json!({"content":[{"type":"text","text":"bad input"}],"isError":true})
     );
     let broken = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"broken","herramienta":"x","argumentos":{}}),
+        "call_tool",
+        json!({"server":"broken","tool":"x","arguments":{}}),
     );
     assert_eq!(broken["isError"], true);
     let disabled = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"off","herramienta":"x","argumentos":{}}),
+        "call_tool",
+        json!({"server":"off","tool":"x","arguments":{}}),
     );
     assert_eq!(disabled["isError"], true);
     let invalid = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"alpha","herramienta":"x","argumentos":[1]}),
+        "call_tool",
+        json!({"server":"alpha","tool":"x","arguments":[1]}),
     );
     assert_eq!(invalid["isError"], true);
-    // El hub sigue vivo tras los errores.
+    // Hub stays alive after errors.
     assert_eq!(
         hub.call(
-            "usar_herramienta",
-            json!({"servidor":"alpha","herramienta":"list_chats"})
+            "call_tool",
+            json!({"server":"alpha","tool":"list_chats"})
         )["structuredContent"]["pid"]
             .as_i64()
             .unwrap(),
@@ -487,15 +487,15 @@ fn hub_guard_blocks_unapproved_send_and_allows_read_and_single_use_approval() {
 
     // 1. Read-only tool passes freely with zero friction.
     let read_res = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"whatsapp","herramienta":"list_chats","argumentos":{}}),
+        "call_tool",
+        json!({"server":"whatsapp","tool":"list_chats","arguments":{}}),
     );
     assert!(read_res.get("isError").is_none(), "{read_res}");
 
     // 2. Protected send tool is blocked without approval and explains how to approve.
     let blocked = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"c1","text":"hi"}}),
+        "call_tool",
+        json!({"server":"whatsapp","tool":"send_message","arguments":{"chat":"c1","text":"hi"}}),
     );
     assert_eq!(blocked["isError"], true, "{blocked}");
     let blocked_msg = blocked["content"][0]["text"].as_str().unwrap();
@@ -538,8 +538,8 @@ fn hub_guard_blocks_unapproved_send_and_allows_read_and_single_use_approval() {
 
     // 4. Protected send tool now succeeds once.
     let allowed = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"c1","text":"hi"}}),
+        "call_tool",
+        json!({"server":"whatsapp","tool":"send_message","arguments":{"chat":"c1","text":"hi"}}),
     );
     assert!(allowed.get("isError").is_none(), "{allowed}");
     let body: Value =
@@ -549,8 +549,8 @@ fn hub_guard_blocks_unapproved_send_and_allows_read_and_single_use_approval() {
 
     // 5. Second call is blocked again because single-use approval was atomically consumed.
     let blocked_again = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"c1","text":"again"}}),
+        "call_tool",
+        json!({"server":"whatsapp","tool":"send_message","arguments":{"chat":"c1","text":"again"}}),
     );
     assert_eq!(blocked_again["isError"], true, "{blocked_again}");
 
@@ -614,8 +614,8 @@ fn send_guard_interactive_1click_approval_executes_or_denies() {
 
     // 1. Approved in 1 click -> executes immediately without cc-approve.
     let ok_res = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"+15550100123","text":"Mensaje de prueba"}}),
+        "call_tool",
+        json!({"server":"whatsapp","tool":"send_message","arguments":{"chat":"+15550100123","text":"Mensaje de prueba"}}),
     );
     assert!(ok_res.get("isError").is_none(), "{ok_res}");
     let body: Value =
@@ -625,13 +625,13 @@ fn send_guard_interactive_1click_approval_executes_or_denies() {
 
     // 2. Denied in 1 click -> returns immediate clear rejection.
     let denied_res = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"whatsapp","herramienta":"send_message","argumentos":{"chat":"+15550100123","text":"No enviar"}}),
+        "call_tool",
+        json!({"server":"whatsapp","tool":"send_message","arguments":{"chat":"+15550100123","text":"No enviar"}}),
     );
     assert_eq!(denied_res["isError"], true, "{denied_res}");
     let denied_msg = denied_res["content"][0]["text"].as_str().unwrap();
     assert!(
-        denied_msg.to_lowercase().contains("rechaz"),
+        denied_msg.to_lowercase().contains("denied"),
         "{denied_msg}"
     );
 
@@ -683,52 +683,83 @@ fn builtin_comandos_session_tools_are_discoverable_and_call_dash() {
     let mut hub = fixture.hub_with_env(&[("COMANDOS_DASH_URL", &dash_url)]);
     hub.initialize();
 
-    let listed = hub.call("buscar_herramientas", json!({"servidor":"comandos"}));
+    let listed = hub.call("search_tools", json!({"server":"comandos"}));
     assert!(listed.get("isError").is_none(), "{listed}");
     let listed_doc: Value =
         serde_json::from_str(listed["content"][0]["text"].as_str().unwrap()).unwrap();
-    let names: Vec<&str> = listed_doc["herramientas"]
+    let names: Vec<&str> = listed_doc["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|h| h["herramienta"].as_str())
+        .filter_map(|h| h["tool"].as_str())
         .collect();
     for expected in [
-        "consultar_sesion_anterior",
-        "listar_sesiones",
-        "abrir_sesion",
-        "enviar_a_sesion",
-        "leer_sesion",
+        "query_previous_session",
+        "list_sessions",
+        "open_session",
+        "send_to_session",
+        "read_session",
     ] {
         assert!(names.contains(&expected), "missing {expected} in {names:?}");
     }
 
     let sessions = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"comandos","herramienta":"listar_sesiones","argumentos":{}}),
+        "call_tool",
+        json!({"server":"comandos","tool":"list_sessions","arguments":{}}),
     );
     assert!(sessions.get("isError").is_none(), "{sessions}");
     let sessions_doc: Value =
         serde_json::from_str(sessions["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(sessions_doc["total_tabs"], 2);
-    assert_eq!(sessions_doc["total_agentes"], 1);
+    assert_eq!(sessions_doc["total_agents"], 1);
 
     let opened = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"comandos","herramienta":"abrir_sesion","argumentos":{"cwd":"/tmp/demo","agent":"shell","label":"Demo"}}),
+        "call_tool",
+        json!({"server":"comandos","tool":"open_session","arguments":{"cwd":"/tmp/demo","agent":"shell","label":"Demo"}}),
     );
     assert!(opened.get("isError").is_none(), "{opened}");
     let opened_doc: Value =
         serde_json::from_str(opened["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(opened_doc["session"], "term-r99");
-    assert_eq!(opened_doc["en_tabbar"], true);
+    assert_eq!(opened_doc["in_tabbar"], true);
 
     let sent = hub.call(
-        "usar_herramienta",
-        json!({"servidor":"comandos","herramienta":"enviar_a_sesion","argumentos":{"session":"term-r99","text":"echo ok"}}),
+        "call_tool",
+        json!({"server":"comandos","tool":"send_to_session","arguments":{"session":"term-r99","text":"echo ok"}}),
     );
     assert!(sent.get("isError").is_none(), "{sent}");
 
     dash_thread.join().unwrap();
     assert!(hub.close().success());
+}
+
+#[test]
+fn legacy_spanish_tool_names_and_params_remain_supported_as_aliases() {
+    let fixture = Fixture::new();
+    let mut hub = fixture.hub();
+    hub.initialize();
+
+    let legacy_search = hub.call(
+        "buscar_herramientas",
+        json!({"query":"whatsapp","servidor":"alpha","limite":1}),
+    );
+    assert!(legacy_search.get("isError").is_none(), "{legacy_search}");
+    let search_doc: Value =
+        serde_json::from_str(legacy_search["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(names(&search_doc), ["alpha/send_message"]);
+
+    let legacy_call = hub.call(
+        "usar_herramienta",
+        json!({"servidor":"alpha","herramienta":"list_chats","argumentos":{}}),
+    );
+    assert!(legacy_call.get("isError").is_none(), "{legacy_call}");
+    let call_doc: Value =
+        serde_json::from_str(legacy_call["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(call_doc["server"], "alpha");
+    assert_eq!(call_doc["tool"], "list_chats");
+
+    assert!(hub.close().success());
+    for pid in fixture.starts("alpha") {
+        assert!(gone(pid), "child {pid} must die with the hub");
+    }
 }

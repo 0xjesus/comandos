@@ -1,6 +1,6 @@
 # Guardas de ComandOS
 
-[English](GUARDS.md) · Relacionado: [BENCHMARKS.es.md](BENCHMARKS.es.md) · [SECURITY.md](../SECURITY.md) · [README](../README.es.md)
+[English](GUARDS.md) · Relacionado: [REFERENCES.es.md](REFERENCES.es.md) · [BENCHMARKS.es.md](BENCHMARKS.es.md) · [SECURITY.md](../SECURITY.md) · [README](../README.es.md)
 
 Este documento reúne los límites, candados y comprobaciones que ComandOS hace cumplir, con el valor exacto de cada uno y el lugar del código donde vive. También dice qué no está protegido.
 
@@ -40,7 +40,7 @@ El Context Guard vigila cuántos tokens carga cada panel de agente y empuja a ha
 | Cada cuánto se revisa | Cada 10 s en segundo plano; como mucho una vez cada 5 s en un sondeo | `crates/comandos-server/src/dash/native/context_guard.rs` · `MONITOR_INTERVAL`, `POLL_MIN_INTERVAL` | |
 | Nunca bloquea | El hook siempre sale con 0. Los diálogos modales y los popups de `cc-notifyd` para `context_limit` piden `COMANDOS_CONTEXT_POPUPS=1` | `hooks/cc-context-guard.sh`; `crates/comandos-server/src/dash/native/context_guard.rs` · `blocking_popups_enabled` | Apagado por omisión: solo chips, franjas y barras. Con los popups activos, «ignorar este prompt» se desbloquea a los 3 s (`IGNORE_COOLDOWN_SECS`) y vale por un prompt. |
 | Hook del lado del agente | Avisa a los 220,000 y a los 350,000 tokens; lee los últimos 512 KiB; repite cada 10 llamadas a herramientas; avisa con más de 3 imágenes; avisa ante un `sleep` de 3 s o más | `hooks/cc-context-guard.sh` · `warn_tokens`, `popup_tokens`, `tail_bytes`, `debounce_calls`, `max_screenshots` | Agrega texto al contexto del agente; no detiene la herramienta. Cada valor se puede cambiar con `CC_CONTEXT_*`. |
-| `consultar_sesion_anterior` | Respuesta de 4,800 bytes como máximo; lee los últimos 8 MiB del transcript anterior; de 1 a 10 turnos (6 por omisión) | `crates/comandos-extensions/src/hub.rs` · `QUERY_HANDOFF_TOOL`, `HANDOFF_QUERY_MAX_BYTES`, `HANDOFF_TRANSCRIPT_TAIL_BYTES` | La herramienta MCP con la que una sesión nueva le pregunta a la anterior, en vez de leer su transcript. |
+| `query_previous_session` (alias: `consultar_sesion_anterior`) | Respuesta de 4,800 bytes como máximo; lee los últimos 8 MiB del transcript anterior; de 1 a 10 turnos (6 por omisión) | `crates/comandos-extensions/src/hub.rs` · `QUERY_HANDOFF_TOOL`, `HANDOFF_QUERY_MAX_BYTES`, `HANDOFF_TRANSCRIPT_TAIL_BYTES` | La herramienta MCP con la que una sesión nueva le pregunta a la anterior, en vez de leer su transcript. Expuesta vía `search_tools` / `call_tool` (alias heredados `buscar_herramientas` / `usar_herramienta`). Fuentes: [REFERENCES.es.md §2](REFERENCES.es.md#2-consulta-acotada-bajo-demanda-al-transcript-previo-query_previous_session). |
 | Respuestas de búsqueda de herramientas | 16 KiB en total; un esquema ocupa como máximo 4,096 bytes si hay un resultado y 1,500 si hay varios | `crates/comandos-extensions/src/hub.rs` · `SEARCH_TOTAL_BUDGET`, `SCHEMA_BUDGET_SINGLE`, `SCHEMA_BUDGET_MULTI` | Mantiene el catálogo MCP fuera del contexto del agente. |
 | Las respuestas grandes de herramientas van a disco | Más de 8 KiB (8,192 bytes); el archivo se conserva 24 h; la respuesta deja los primeros 2,200 y los últimos 600 caracteres | `crates/comandos-extensions/src/hub.rs` · `DEFAULT_SPILL_BYTES`, `SPILL_TTL_SECS`, `SPILL_PREVIEW_HEAD_CHARS`, `SPILL_PREVIEW_TAIL_CHARS` | `COMANDOS_HUB_SPILL_BYTES` cambia el umbral. La carpeta se crea con modo 0700. |
 
@@ -169,7 +169,9 @@ Cada punto se volvió a comprobar en `82d02ec5`.
 19. **El popup recorta el texto largo.** El «texto completo» de un popup de `cc-notifyd` muestra 16,000 caracteres como máximo (`crates/comandos-notifyd/src/model.rs` · `FULL_CHARS`).
 20. **El interruptor remoto del tablero no revisa Funnel.** `cc-mobile` se niega a cambiar Serve cuando Funnel está activo en el puerto 443 o en un endpoint de ComandOS (`safe_to_change`). `/remote-on` (`crates/comandos-server/src/dash/native/remote.rs`) no hace esa comprobación.
 
-## 6. Cómo comprobar un valor
+## 6. Fuentes de diseño y cómo comprobar un valor
+
+Las fuentes primarias, artículos y especificaciones detrás de cada guarda (Context Rot, Lost in the Middle, Anthropic Prompt Caching y Context Engineering, compresión anclada de Factory, MemGPT, especificación de herramientas MCP, `proc_pid_stat(5)` de Linux, RFC 6454, OWASP SSRF y LLM01, Tailscale Serve/Funnel y `GLIBC_TUNABLES`) están documentadas en [REFERENCES.es.md](REFERENCES.es.md).
 
 Cada fila nombra un símbolo. Para confirmar un valor, busca el símbolo en el archivo de la columna *Dónde*, por ejemplo:
 

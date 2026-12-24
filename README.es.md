@@ -240,7 +240,7 @@ ComandOS es la herramienta diaria de una persona, publicada tal como está.
 
 ## Documentación
 
-[docs/README.md](docs/README.md) es el índice de `docs/`. La mayoría de los archivos de ahí se escribieron para la versión Python o durante la migración y se conservan como registro; el índice dice cuáles describen el sistema actual. Empieza por [docs/GUARDS.es.md](docs/GUARDS.es.md), [docs/BENCHMARKS.es.md](docs/BENCHMARKS.es.md), [SECURITY.md](SECURITY.md) y, para la app Flutter, [mobile/ARCHITECTURE.md](mobile/ARCHITECTURE.md).
+[docs/README.md](docs/README.md) es el índice de `docs/`. La mayoría de los archivos de ahí se escribieron para la versión Python o durante la migración y se conservan como registro; el índice dice cuáles describen el sistema actual. Empieza por [docs/GUARDS.es.md](docs/GUARDS.es.md), [docs/REFERENCES.es.md](docs/REFERENCES.es.md), [docs/BENCHMARKS.es.md](docs/BENCHMARKS.es.md), [SECURITY.md](SECURITY.md) y, para la app Flutter, [mobile/ARCHITECTURE.md](mobile/ARCHITECTURE.md).
 
 ## Apoyo
 

@@ -11,6 +11,10 @@
 //! grupos de procesos ni patrones, nunca el propio proceso ni el pid 1.
 //!
 //! Solo Linux: sin `/proc` la tabla sale vacía y nada se señala.
+//!
+//! Design references (see `docs/REFERENCES.md` §5):
+//! - PID-reuse protection via field 22 (`starttime`): Linux `proc_pid_stat(5)`
+//!   and the race-free process-identity principle of `pidfd_open(2)`.
 use nix::{errno::Errno, sys::signal, unistd::Pid};
 use std::{
     collections::{HashMap, HashSet},

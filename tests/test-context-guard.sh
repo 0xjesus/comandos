@@ -86,8 +86,8 @@ echo "$out" | jq -e '.hookSpecificOutput.additionalContext | contains("250k")' >
 # 10. PreCompact hook writes meta.json and returns handoff_id reminder
 T_PC_DIR="$TMP/handoffs"
 out=$(jq -nc --arg t "$T_HIGH" '{hook_event_name:"PreCompact",transcript_path:$t}' | CC_HANDOFF_DIR="$T_PC_DIR" bash "$HOOK")
-echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PreCompact" and (.hookSpecificOutput.additionalContext | contains("consultar_sesion_anterior"))' >/dev/null \
-  || { echo "FAIL: PreCompact should emit consultar_sesion_anterior reminder, got: $out"; exit 1; }
+echo "$out" | jq -e '.hookSpecificOutput.hookEventName == "PreCompact" and (.hookSpecificOutput.additionalContext | contains("query_previous_session"))' >/dev/null \
+  || { echo "FAIL: PreCompact should emit query_previous_session reminder, got: $out"; exit 1; }
 ls "$T_PC_DIR"/precompact-*.meta.json >/dev/null 2>&1 \
   || { echo "FAIL: PreCompact did not write meta.json in $T_PC_DIR"; exit 1; }
 
