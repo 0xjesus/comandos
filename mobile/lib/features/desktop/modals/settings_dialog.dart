@@ -14,6 +14,7 @@ import '../../../ui/widgets/busy_button.dart';
 import '../../../ui/widgets/skeletons.dart';
 import '../desktop_api.dart';
 import 'settings_health_tab.dart';
+import 'settings_skills_tab.dart';
 import 'settings_themes_tab.dart';
 import 'settings_usage_tab.dart';
 
@@ -78,6 +79,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
     ('notices', 'Avisos', Icons.notifications_outlined),
     ('health', 'Salud · Auditores', Icons.health_and_safety_outlined),
     ('general', 'General', Icons.tune_rounded),
+    ('skills', 'Skills · Forja', Icons.auto_awesome_outlined),
   ];
 
   late int _tabIndex = widget.initialTab.clamp(0, _tabs.length - 1);
@@ -501,13 +503,14 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     ready: () => _buildNoticesTab(pal),
                   ),
                 4 => SettingsHealthTab(api: _api),
-                _ => _gated(
+                5 => _gated(
                     pal,
                     id: 'general',
                     needs: const <_Src>{_Src.conf, _Src.prefs},
                     what: 'los ajustes generales',
                     ready: () => _buildGeneralTab(pal),
                   ),
+                _ => SettingsSkillsTab(api: _api),
               },
             ),
           ),
