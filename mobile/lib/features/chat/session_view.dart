@@ -28,6 +28,9 @@ import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../car/car_mode.dart';
 import '../desktop/desktop_audio.dart';
+import '../notifications/handoff_controller.dart';
+import '../notifications/handoff_job.dart';
+import '../notifications/handoff_progress_strip.dart';
 import '../notifications/pane_guard.dart';
 import '../usage/usage_logos.dart';
 import '../voice/chat_voice.dart';
@@ -870,29 +873,24 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final ComandosApi? api = sl.maybe<Connection>()?.api;
-    if (api == null) return;
-    final Map<String, Object?> res;
-    try {
-      res = await api.exitPane(
-        session: session,
-        pane: row.pane,
-        closeTerminal: true,
-      );
-    } on ApiException catch (e) {
-      if (mounted) showWebToast(context, 'No se pudo cerrar el split: ${e.userMessage}', error: true);
-      return;
-    } catch (_) {
-      if (mounted) showWebToast(context, 'No se pudo cerrar el split', error: true);
-      return;
-    }
+    // Through the handoff controller: a handoff running on that pane refuses
+    // it there, and the body's `ok` is what counts as closed.
+    final HandoffExitResult res = await HandoffController.shared.exitPane(
+      session,
+      row.pane,
+      closeTerminal: true,
+    );
     if (!mounted) return;
-    if (res['ok'] == true) {
+    if (res.ok) {
       showWebToast(context, 'Split cerrado');
       unawaited(_panes.refresh());
       w.onGuardActionDone?.call();
     } else {
-      showWebToast(context, 'No se pudo cerrar el split');
+      showWebToast(
+        context,
+        res.message.isEmpty ? 'No se pudo cerrar el split' : 'No se pudo cerrar el split: ${res.message}',
+        error: true,
+      );
     }
   }
 
@@ -1679,8 +1677,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             ),
           Expanded(
             child: w.terminal
-                ? (w.terminalBuilder?.call(context, session, _pane, w.title) ??
-                    TerminalPane(session: session, pane: _pane, label: w.title))
+                // A phone's terminal draws no guard: this pane's handoff job
+                // is painted over its top edge, without resizing it. (The
+                // desktop's native terminal carries its own banner.)
+                ? (isDesktop
+                    ? (w.terminalBuilder?.call(context, session, _pane, w.title) ??
+                        TerminalPane(session: session, pane: _pane, label: w.title))
+                    : HandoffStripOver(
+                        session: session,
+                        pane: _pane ?? '',
+                        child: w.terminalBuilder?.call(context, session, _pane, w.title) ??
+                            TerminalPane(session: session, pane: _pane, label: w.title),
+                      ))
                 // The feed, and under it (over the composer, out of the
                 // scroll) what waits for the person. Always the same two
                 // children: a question coming or going never remounts the feed.
@@ -1691,6 +1699,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                         Expanded(
                           child: PaneGuardOverlay(
                             info: guardInfo,
+                            // With no alert it still shows this pane's
+                            // handoff job. The desktop draws its own banner.
+                            session: isDesktop ? null : session,
+                            pane: isDesktop ? null : _pane,
                             promptEpoch: _promptEpoch,
                             // The veil covers the chat: a caret left in the
                             // box would keep the command list over it.
@@ -1712,12 +1724,27 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                         ),
                         // The guard's folded bar (a phone) is part of this
                         // height: the dock leaves it its room.
-                        _askDock(
-                          box.maxHeight,
-                          keyboard: keyboard,
-                          isDesktop: isDesktop,
-                          reserve: guardInfo == null ? 0 : 44,
-                        ),
+                        if (isDesktop)
+                          _askDock(
+                            box.maxHeight,
+                            keyboard: keyboard,
+                            isDesktop: isDesktop,
+                            reserve: guardInfo == null ? 0 : PaneGuardOverlay.slimBarHeight,
+                          )
+                        else
+                          // A phone also leaves room for this pane's handoff
+                          // strip, which sits under the bar. Only the dock
+                          // rebuilds when the job comes or goes.
+                          ValueListenableBuilder<HandoffJob?>(
+                            valueListenable: HandoffController.shared.listenableFor(session, _pane ?? ''),
+                            builder: (BuildContext _, HandoffJob? job, Widget? _) => _askDock(
+                              box.maxHeight,
+                              keyboard: keyboard,
+                              isDesktop: isDesktop,
+                              reserve: (guardInfo == null ? 0 : PaneGuardOverlay.slimBarHeight) +
+                                  (job == null ? 0 : HandoffProgressStrip.reserveHeight),
+                            ),
+                          ),
                       ],
                     ),
                   ),

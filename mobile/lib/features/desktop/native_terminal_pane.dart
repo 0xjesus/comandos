@@ -17,6 +17,7 @@ import '../../ui/stepped_ticker.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../chat/pane_rows.dart';
+import '../notifications/handoff_progress_strip.dart';
 import '../notifications/pane_guard.dart';
 import 'context_guard_banner.dart';
 import 'desktop_audio.dart';
@@ -716,6 +717,24 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     return snapCellSizeToDevicePixels(cell, devicePixelRatio);
   }
 
+  Size? _cell;
+  Object? _cellFor;
+
+  /// [_measureCellSize], laid out once per font, zoom and pixel ratio: with
+  /// splits it is asked on every build.
+  Size _cellSize(
+    DesktopTerminalPrefs prefs,
+    TerminalVisualStyle vista,
+    TextScaler scaler,
+    double devicePixelRatio,
+  ) {
+    final Object key = (prefs.fontFamily, prefs.fontSize, vista.nativeLineHeight, scaler, devicePixelRatio);
+    final Size? cached = _cell;
+    if (cached != null && _cellFor == key) return cached;
+    _cellFor = key;
+    return _cell = _measureCellSize(prefs, vista, scaler, devicePixelRatio);
+  }
+
   DesktopPalette? _themePalette;
   TerminalTheme? _baseTheme;
   TerminalTheme? _dimCursorTheme;
@@ -1353,9 +1372,14 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           // Always LayoutBuilder > Stack with the terminal first, even with
           // no bars to draw: a per-split alert coming or going must not
           // remount the TerminalView (flicker, lost scroll position).
-          final bool wantsBars = perSplitOverlayMode && widget.splitGuards.isNotEmpty && _tmuxPanes.isNotEmpty;
+          // Every split gets its own overlay, alert or not: while a handoff
+          // runs the server withdraws the pane's alert, and the job's strip
+          // (phase, cause, «Reintentar») must stay inside that pane. Each
+          // overlay listens to its own pane's job and draws nothing without
+          // one.
+          final bool wantsBars = perSplitOverlayMode && _tmuxPanes.isNotEmpty;
           final Size measuredCell = wantsBars
-              ? _measureCellSize(
+              ? _cellSize(
                   prefs,
                   vista,
                   MediaQuery.textScalerOf(context),
@@ -1406,7 +1430,26 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                   );
               final double maxW = box.maxWidth.isFinite ? box.maxWidth : 0.0;
               final double maxH = box.maxHeight.isFinite ? box.maxHeight : 0.0;
-              if (!wantsBars || maxW <= 0 || maxH <= 0) return frame(const <Widget>[]);
+              // The active pane's job when its strip cannot be anchored to
+              // its own rectangle (no geometry yet, a sliver of a pane): it
+              // spans the top and names its pane, so it cannot be read as
+              // the neighbour's.
+              Widget unanchored() => Positioned(
+                    key: const ValueKey<String>('desktop-split-handoff-unanchored'),
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: HandoffPaneStrip(
+                      session: widget.session,
+                      pane: widget.pane ?? '',
+                      palette: pal,
+                      dense: true,
+                      paneLabel: widget.pane,
+                      maxHeight: (maxH * 0.7).clamp(0.0, 240.0),
+                    ),
+                  );
+              if (!perSplitOverlayMode || maxW <= 0 || maxH <= 0) return frame(const <Widget>[]);
+              if (!wantsBars) return frame(<Widget>[unanchored()]);
               final double termH = maxH - reserve;
 
               int maxRight = _terminal.viewWidth;
@@ -1425,14 +1468,15 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
               }
 
               final List<Widget> overlays = <Widget>[];
+              bool activeAnchored = false;
               for (final TmuxPaneGeometry p in _tmuxPanes) {
-                final PaneGuardInfo? info = widget.splitGuards[p.id];
-                if (info == null) continue;
                 final bool firstRow = p.top == 0;
                 // First row: the bar lives in the reserved strip. Lower rows:
                 // it sits on the tmux separator line above the pane, one cell
-                // high, so it covers no terminal text.
-                if (firstRow && reserve == 0) continue;
+                // high, so it covers no terminal text. With no room to
+                // reserve, the alert bar is left out; the overlay stays for
+                // the pane's handoff strip alone.
+                final PaneGuardInfo? info = firstRow && reserve == 0 ? null : widget.splitGuards[p.id];
                 final double barH = firstRow ? barMax : cellH.clamp(14.0, barMax);
                 final double x = (p.left * cellW).clamp(0.0, maxW);
                 final double y = firstRow ? 0.0 : (reserve + (p.top - 1) * cellH).clamp(0.0, maxH);
@@ -1440,6 +1484,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                 final double paneH = firstRow ? reserve + p.height * cellH : (p.height + 1) * cellH;
                 final double h = paneH.clamp(0.0, maxH - y);
                 if (w < 48.0 || h < barH) continue;
+                if (p.id == widget.pane) activeAnchored = true;
                 overlays.add(
                   Positioned(
                     key: ValueKey<String>('desktop-split-guard-pos:${p.id}'),
@@ -1451,6 +1496,10 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                       child: ContextGuardBanner(
                         key: ValueKey<String>('desktop-guard:${widget.session}:${p.id}'),
                         info: info,
+                        // With no alert it still stands for this pane: its
+                        // handoff strip is drawn inside this rectangle.
+                        session: widget.session,
+                        pane: p.id,
                         overlayOnly: true,
                         barHeight: barH,
                         onActionDone: widget.onActionDone,
@@ -1459,6 +1508,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                   ),
                 );
               }
+              if (!activeAnchored) overlays.add(unanchored());
               return frame(overlays);
             },
           );
@@ -1493,6 +1543,14 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         final Widget guardedBody = ContextGuardBanner(
           key: ValueKey<String>('desktop-guard:${widget.session}'),
           info: perSplitOverlayMode ? null : widget.guardInfo,
+          // With no alert the banner still shows the pane's handoff job.
+          // With splits each pane has its own overlay inside the terminal
+          // (anchored to its rectangle, or naming its pane when it cannot
+          // be), so this one stands for no pane.
+          session: widget.session,
+          pane: perSplitOverlayMode ? null : widget.pane,
+          // Painted over the terminal: a handoff never resizes it.
+          pinBody: true,
           onActionDone: widget.onActionDone,
           child: terminalSurface,
         );

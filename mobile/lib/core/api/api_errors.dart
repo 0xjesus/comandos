@@ -37,10 +37,27 @@ class NotFoundException extends ApiException {
 }
 
 /// 409 / 429: the server is busy with this target; retry shortly.
+///
+/// [userMessage] stays the typed copy every caller already shows. What the
+/// server itself said travels along in [code] and [serverError], so a caller
+/// that must tell conflicts apart (only `busy_children` may be forced) does
+/// not lose it.
 class BusyException extends ApiException {
-  const BusyException({required int status})
+  const BusyException({required int status, this.code, this.serverError})
       : super('Tu equipo está ocupado con esa sesión. Reintento en un momento.',
             status: status);
+
+  /// Machine code of the body (`busy_children`, `pane_moved`…), if any.
+  final String? code;
+
+  /// The body's `error` text, if any.
+  final String? serverError;
+
+  /// The server's own words when it gave them, else the typed copy.
+  String get literalMessage {
+    final String? e = serverError;
+    return e != null && e.isNotEmpty ? e : userMessage;
+  }
 
   @override
   bool get isTransient => true;

@@ -31,6 +31,7 @@ pub enum Text {
     HubApprovalTag,
     ApproveOnce,
     DenyAction,
+    ActionErrorTag,
 }
 
 /// `tr(clave)` (y los literales `"…" if UI_LANG == "es" else "…"`).
@@ -73,6 +74,7 @@ pub fn tr(text: Text, lang: Lang) -> &'static str {
         Text::HubApprovalTag => ("requiere aprobación", "needs approval"),
         Text::ApproveOnce => ("Aprobar 1 vez", "Approve once"),
         Text::DenyAction => ("Rechazar", "Deny"),
+        Text::ActionErrorTag => ("acción no completada", "action not completed"),
     };
     match lang {
         Lang::Es => es,
@@ -209,6 +211,9 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
     let waiting = notice.kind == "waiting";
     let context_limit = notice.kind == "context_limit";
     let hub_approval = notice.kind == "hub_approval";
+    // Un handoff o cierre pedido desde un popup que el tablero no completó: la causa
+    // queda a la vista hasta que se cierre a mano (no es «listo» ni se cierra solo).
+    let action_error = notice.kind == crate::actions::ACTION_ERROR_KIND;
     let critical = context_limit
         && (notice.severity == "critical"
             || notice.tokens >= 250_000
@@ -271,7 +276,9 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         icon,
         icon_color,
         kind_tip: tr(
-            if hub_approval {
+            if action_error {
+                Text::ActionErrorTag
+            } else if hub_approval {
                 Text::HubApprovalTag
             } else if context_limit {
                 Text::ContextLimitTag
@@ -303,7 +310,7 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         ignore_prompt_tip: tr(Text::IgnoreThisPromptTip, lang),
         approve_once_label: tr(Text::ApproveOnce, lang),
         deny_action_label: tr(Text::DenyAction, lang),
-        auto_close: !waiting && !context_limit && !hub_approval,
+        auto_close: !waiting && !context_limit && !hub_approval && !action_error,
     }
 }
 
@@ -318,6 +325,31 @@ mod tests {
     use super::*;
     use crate::theme::tokens;
     use serde_json::json;
+
+    #[test]
+    fn a_failed_action_stays_visible_with_its_literal_cause() {
+        let notice = Notice {
+            title: "Handoff no completado".into(),
+            body: "El agente no cerró tras SIGKILL".into(),
+            full: "El agente no cerró tras SIGKILL".into(),
+            session: "term-r54".into(),
+            pane: "%127".into(),
+            kind: crate::actions::ACTION_ERROR_KIND.into(),
+            ..Notice::default()
+        };
+        let tk = tokens(&json!({}), &json!("noche")).unwrap();
+        let model = popup_model(&notice, Lang::Es, &tk);
+        assert!(!model.auto_close, "the cause stays until closed by hand");
+        assert!(model.show_close_button);
+        assert!(!model.waiting && !model.context_limit, "the sweep and the handoff buttons skip it");
+        assert_eq!(model.key, "term-r54|%127");
+        assert_eq!(model.first_line, "El agente no cerró tras SIGKILL");
+        assert_eq!(model.kind_tip, "acción no completada");
+        assert_eq!(model.icon, "bell", "never the «listo» check");
+        let waiting = popup_model(&Notice { kind: "waiting".into(), ..notice.clone() }, Lang::Es, &tk);
+        assert!(model.icon_color.is_some());
+        assert_ne!(model.icon_color, waiting.icon_color, "the theme's error colour, not the waiting amber");
+    }
 
     #[test]
     fn context_limit_popup_model_is_sticky_without_close_button_and_with_cooldown() {

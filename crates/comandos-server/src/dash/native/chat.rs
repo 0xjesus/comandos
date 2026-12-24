@@ -1298,10 +1298,19 @@ pub async fn open_file_answer(request: &Request) -> Answer {
         .stderr(Stdio::null())
         .spawn();
     match spawned {
-        Ok(_) => reply(
-            StatusCode::OK,
-            &json!({"ok": true, "opened": canon.display().to_string()}),
-        ),
+        Ok(mut child) => {
+            // Sin `wait` quedaría un zombie por cada archivo abierto hasta
+            // reiniciar el tablero.
+            let _ = std::thread::Builder::new()
+                .name("comandos-xdg-open".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+            reply(
+                StatusCode::OK,
+                &json!({"ok": true, "opened": canon.display().to_string()}),
+            )
+        }
         Err(e) => reply(
             StatusCode::OK,
             &json!({"ok": false, "error": e.to_string()}),

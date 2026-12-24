@@ -173,6 +173,22 @@ pub fn terminal_state(s: &Value) -> bool {
     )
 }
 
+/// Why `POST /api/session/exit-pane` did not close the pane, in the server's own words
+/// (`error`), or `None` when the body says `ok: true`. The HTTP status alone is not
+/// enough: 502 `agent_stuck` and 409 `handoff_in_progress` carry `ok: false`, and an
+/// old client took any answer as done.
+pub fn exit_failure(reply: &Result<Value, String>, fallback: &str) -> Option<String> {
+    let cause = match reply {
+        Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => return None,
+        Ok(v) => text(v, "error"),
+        Err(e) => e.clone(),
+    };
+    Some(if cause.trim().is_empty() {
+        fallback.into()
+    } else {
+        cause
+    })
+}
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
@@ -183,6 +199,27 @@ pub use browser::{attach, chosen, dispose, unchanged};
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn exit_pane_is_done_only_when_the_body_says_ok() {
+        let fallback = "No se pudo cerrar el pane";
+        let ok: Result<Value, String> = Ok(serde_json::json!({"ok":true,"exited":true,"closedPane":true}));
+        assert_eq!(exit_failure(&ok, fallback), None);
+        // 502 `agent_stuck` and 409 `handoff_in_progress`: the literal cause.
+        let stuck: Result<Value, String> =
+            Ok(serde_json::json!({"ok":false,"exited":false,"code":"agent_stuck","error":"El agente no cerró"}));
+        assert_eq!(exit_failure(&stuck, fallback).as_deref(), Some("El agente no cerró"));
+        let busy: Result<Value, String> = Err("Hay un handoff en curso en este pane".into());
+        assert_eq!(
+            exit_failure(&busy, fallback).as_deref(),
+            Some("Hay un handoff en curso en este pane")
+        );
+        // No `ok` or no cause: never taken as done.
+        let bare: Result<Value, String> = Ok(serde_json::json!({}));
+        assert_eq!(exit_failure(&bare, fallback).as_deref(), Some(fallback));
+        let silent: Result<Value, String> = Ok(serde_json::json!({"ok":false,"error":"  "}));
+        assert_eq!(exit_failure(&silent, fallback).as_deref(), Some(fallback));
+    }
+
     #[test]
     fn geometry_matches_stacked_and_vertical_gutters() {
         let p = json!({"id":"%1","left":0,"top":1,"width":20,"height":10});

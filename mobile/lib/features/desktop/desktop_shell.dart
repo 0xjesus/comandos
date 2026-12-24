@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 import '../../app_navigator.dart';
 import '../../core/api/api_client.dart';
 import '../../core/api/api_errors.dart';
+import '../notifications/handoff_controller.dart';
+import 'split_close_key.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
@@ -552,6 +554,12 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   Future<void> _closeSplitPane(String session, String pane) async {
     final DesktopApi? api = _api;
     if (api == null || session.isEmpty || pane.isEmpty) return;
+    // Every way to close a split (the ×, the header, a shortcut) stops here
+    // while the pane is in the middle of a handoff or an exit.
+    if (HandoffController.shared.jobFor(session, pane)?.isActive ?? false) {
+      _toast(SplitCloseKey.busyTip);
+      return;
+    }
     final String closing = '$session\x00$pane';
     if (!_closingSplits.add(closing)) return;
     try {
@@ -609,7 +617,8 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       _feed.poke();
       _tabs.poke();
     } catch (e) {
-      _toast('No se pudo cerrar el split. ${_why(e)}');
+      // A 409 (`handoff_in_progress`…) says why in the server's own words.
+      _toast('No se pudo cerrar el split. ${e is BusyException ? e.literalMessage : _why(e)}');
     }
   }
 
@@ -1516,16 +1525,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                           ),
                         ],
                         const SizedBox(width: 6),
-                        InkWell(
-                          onTap: () => unawaited(_closeSplitPane(session, p.pane)),
-                          borderRadius: BorderRadius.circular(4),
-                          child: SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: Center(
-                              child: Icon(Icons.close_rounded, size: 12, color: on ? pal.dim : pal.faint),
-                            ),
-                          ),
+                        // Off while this pane has a handoff or exit running;
+                        // it listens to its own pane, the shell does not.
+                        SplitCloseKey(
+                          session: session,
+                          pane: p.pane,
+                          color: on ? pal.dim : pal.faint,
+                          onClose: () => unawaited(_closeSplitPane(session, p.pane)),
                         ),
                       ],
                     ),
@@ -1755,8 +1761,15 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       valueListenable: _chatAskingRev,
       child: chatView,
       builder: (BuildContext _, int _, Widget? chat) => ContextGuardBanner(
+        // Keyed by session only: this banner is an ancestor of the chat, and
+        // a key that changed with the pane would remount the chat on every
+        // split switch. What belongs to one pane (job, «Forzar», progress
+        // strip) is keyed `session|pane` in the handoff controller and in the
+        // strip itself; the banner only listens to the pane it is given.
         key: ValueKey<String>('desktop-guard:$session'),
         info: guardInfo,
+        session: session,
+        pane: activePane,
         // The person is being asked something (the pane's state says so, or
         // the chat shows a question or an approval): the question is over the
         // composer, and an urgent veil must not open over it by itself.

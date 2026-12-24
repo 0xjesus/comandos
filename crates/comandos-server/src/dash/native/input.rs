@@ -518,6 +518,9 @@ async fn kill(native: &Native, pt: &target::PostTarget, fx: &AtomicBool) -> Answ
         let message = format!("No hay sesion tmux '{}'", pt.sess);
         return error_reply(StatusCode::NOT_FOUND, &message);
     }
+    // Foto de lo que cuelga de sus panes ANTES de matarla: `kill-session`
+    // solo manda SIGHUP y lo que lo ignore quedaría huérfano.
+    let doomed = super::context_guard::session_tree(opts, &pt.target).await;
     let killed = mutate(fx, opts, &["kill-session", "-t", &pt.target]).await?;
     if !killed.ok {
         return error_reply(
@@ -525,6 +528,7 @@ async fn kill(native: &Native, pt: &target::PostTarget, fx: &AtomicBool) -> Answ
             &stderr_or(&killed, "tmux fallo"),
         );
     }
+    comandos_runtime::proc_tree::reap_after_close(&opts.proc_root, doomed);
     ok_reply()
 }
 

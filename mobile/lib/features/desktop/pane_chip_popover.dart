@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
-import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
@@ -12,6 +11,9 @@ import '../../ui/theme.dart';
 import '../../ui/widgets/guard_health_pill.dart';
 import '../chat/pane_extensions.dart';
 import '../chat/pane_rows.dart';
+import '../notifications/handoff_controller.dart';
+import '../notifications/handoff_job.dart';
+import '../notifications/handoff_progress_strip.dart';
 import 'desktop_api.dart';
 
 /// Opens the desktop 4-tab unified 2B popover (`Guard | Cuenta | MCPs | Skills`)
@@ -124,7 +126,6 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
   bool _loadingAccounts = false;
   bool _loadingExt = false;
   String? _busy;
-  bool _forceHandoffArmed = false;
   bool _confirmCloseArmed = false;
   String? _confirmDeleteAlias;
   String? _feedback;
@@ -212,72 +213,40 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
     });
   }
 
-  Future<void> _runHandoff() async {
-    final DesktopApi? api = _api;
-    if (api == null || _busy != null) return;
-    final bool force = _forceHandoffArmed;
-    setState(() {
-      _busy = 'handoff';
-      _feedback = null;
-    });
-    try {
-      final ApiResponse r = await api.handoffTerminateRaw(
-        session: widget.session,
-        pane: widget.row.pane,
-        reopen: true,
-        force: force,
-      );
-      if (!mounted) return;
-      if (r.status == 409 && !force) {
-        setState(() => _forceHandoffArmed = true);
-        _setFeedback('El agente está ocupado (409). Haz clic otra vez para forzar Handoff.', error: true);
-        return;
-      }
-      if (!r.ok) {
-        final Object? err = r.map['error'];
-        _setFeedback(err is String && err.isNotEmpty ? err : 'Error en Handoff (${r.status})', error: true);
-        return;
-      }
-      setState(() => _forceHandoffArmed = false);
-      _setFeedback('Handoff v2 completado y sesión reiniciada limpia.');
-      widget.onActionDone?.call();
-    } on ApiException catch (e) {
-      _setFeedback(e.userMessage, error: true);
-    } finally {
-      if (mounted) setState(() => _busy = null);
-    }
+  // Handoff and exit go through the handoff controller, keyed by this pane:
+  // the request and its answer outlive this popover, and the banner of the
+  // pane shows the same job. Nothing of it is kept here.
+  HandoffController get _handoff => HandoffController.shared;
+
+  Future<void> _runHandoff(HandoffJob? job) async {
+    if (_busy != null || (job?.isActive ?? false)) return;
+    if (_confirmCloseArmed) setState(() => _confirmCloseArmed = false);
+    final HandoffStartResult r = await _handoff.start(
+      widget.session,
+      widget.row.pane,
+      reopen: true,
+      force: job?.forceOffered ?? false,
+    );
+    if (mounted && r.accepted) widget.onActionDone?.call();
   }
 
-  Future<void> _runExit({required bool closeTerminal}) async {
-    final DesktopApi? api = _api;
-    if (api == null || _busy != null) return;
-    if (closeTerminal && !_confirmCloseArmed) {
+  Future<void> _runExit(HandoffJob? job, {required bool closeTerminal}) async {
+    if (_busy != null || (job?.isActive ?? false)) return;
+    // The same reading the key shows: «Forzar» on offer hides this arming.
+    final bool armed = _confirmCloseArmed && !(job?.forceOffered ?? false);
+    if (closeTerminal && !armed) {
+      // One confirmation at a time: arming this one withdraws «Forzar».
+      _handoff.disarmForce(widget.session, widget.row.pane);
       setState(() => _confirmCloseArmed = true);
       return;
     }
-    setState(() {
-      _busy = closeTerminal ? 'exit_close' : 'exit';
-      _confirmCloseArmed = false;
-      _feedback = null;
-    });
-    try {
-      final Map<String, Object?> res = await api.exitPane(
-        session: widget.session,
-        pane: widget.row.pane,
-        closeTerminal: closeTerminal,
-      );
-      if (!mounted) return;
-      if (res['ok'] == false) {
-        _setFeedback((res['error'] as String?) ?? 'No se pudo terminar.', error: true);
-      } else {
-        _setFeedback(closeTerminal ? 'Sesión terminada y terminal cerrada.' : 'Sesión terminada (/exit).');
-        widget.onActionDone?.call();
-      }
-    } on ApiException catch (e) {
-      _setFeedback(e.userMessage, error: true);
-    } finally {
-      if (mounted) setState(() => _busy = null);
-    }
+    if (_confirmCloseArmed) setState(() => _confirmCloseArmed = false);
+    final HandoffExitResult r = await _handoff.exitPane(
+      widget.session,
+      widget.row.pane,
+      closeTerminal: closeTerminal,
+    );
+    if (mounted && r.ok) widget.onActionDone?.call();
   }
 
   Future<void> _switchAccount(String alias) async {
@@ -524,40 +493,71 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
           ),
         ),
         const SizedBox(height: 12),
-        FilledButton.icon(
-          key: const ValueKey<String>('popover-handoff-btn'),
-          onPressed: _busy != null ? null : () => unawaited(_runHandoff()),
-          style: FilledButton.styleFrom(
-            backgroundColor: _forceHandoffArmed ? pal.err : pal.brand,
-            foregroundColor: pal.onBrand,
-          ),
-          icon: const Icon(Icons.restart_alt_rounded, size: 16),
-          label: Text(
-            _busy == 'handoff'
-                ? 'Ejecutando Handoff v2…'
-                : (_forceHandoffArmed ? 'Forzar Handoff ahora (clic de nuevo)' : 'Handoff v2 y abrir sesión limpia'),
-          ),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          key: const ValueKey<String>('popover-exit-btn'),
-          onPressed: _busy != null ? null : () => unawaited(_runExit(closeTerminal: false)),
-          icon: Icon(Icons.power_settings_new_rounded, size: 16, color: pal.text),
-          label: Text('Terminar (/exit)', style: TextStyle(color: pal.text)),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          key: const ValueKey<String>('popover-exit-close-btn'),
-          onPressed: _busy != null ? null : () => unawaited(_runExit(closeTerminal: true)),
-          style: OutlinedButton.styleFrom(
-            side: BorderSide(color: pal.err),
-            backgroundColor: _confirmCloseArmed ? pal.err : Colors.transparent,
-          ),
-          icon: Icon(Icons.close_rounded, size: 16, color: _confirmCloseArmed ? pal.onBrand : pal.err),
-          label: Text(
-            _confirmCloseArmed ? '¿Confirmar cerrar terminal?' : 'Terminar y cerrar terminal',
-            style: TextStyle(color: _confirmCloseArmed ? pal.onBrand : pal.err),
-          ),
+        // Only this part follows the pane's job: its progress strip, and the
+        // three keys off while the job runs.
+        ValueListenableBuilder<HandoffJob?>(
+          valueListenable: _handoff.listenableFor(widget.session, widget.row.pane),
+          builder: (BuildContext _, HandoffJob? job, Widget? _) {
+            final bool locked = _busy != null || (job?.isActive ?? false);
+            final bool force = job?.forceOffered ?? false;
+            // «Forzar» on offer and «cerrar» armed never show together.
+            final bool closeArmed = _confirmCloseArmed && !force;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (job != null) ...<Widget>[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: HandoffProgressStrip.of(
+                      _handoff,
+                      job,
+                      key: ValueKey<String>('handoff-strip:${job.key}'),
+                      palette: pal,
+                      dense: true,
+                      forceHint: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                FilledButton.icon(
+                  key: const ValueKey<String>('popover-handoff-btn'),
+                  onPressed: locked ? null : () => unawaited(_runHandoff(job)),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: force ? pal.err : pal.brand,
+                    foregroundColor: pal.onBrand,
+                  ),
+                  icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                  label: Text(
+                    (job?.isActive ?? false) && !job!.isExit
+                        ? 'Ejecutando Handoff v2…'
+                        : (force ? 'Forzar Handoff ahora (clic de nuevo)' : 'Handoff v2 y abrir sesión limpia'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('popover-exit-btn'),
+                  onPressed: locked ? null : () => unawaited(_runExit(job, closeTerminal: false)),
+                  icon: Icon(Icons.power_settings_new_rounded, size: 16, color: pal.text),
+                  label: Text('Terminar (/exit)', style: TextStyle(color: pal.text)),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('popover-exit-close-btn'),
+                  onPressed: locked ? null : () => unawaited(_runExit(job, closeTerminal: true)),
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: pal.err),
+                    backgroundColor: closeArmed ? pal.err : Colors.transparent,
+                  ),
+                  icon: Icon(Icons.close_rounded, size: 16, color: closeArmed ? pal.onBrand : pal.err),
+                  label: Text(
+                    closeArmed ? '¿Confirmar cerrar terminal?' : 'Terminar y cerrar terminal',
+                    style: TextStyle(color: closeArmed ? pal.onBrand : pal.err),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ],
     );

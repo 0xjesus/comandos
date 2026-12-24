@@ -182,7 +182,11 @@ pub fn context_limit_css(t: &Tokens) -> String {
 /// `done` (`tk.get(...) or "#…"`). Color `None` si el token no es texto: en el
 /// Python `color.encode()` falla y el icono cae a la viñeta `•`.
 pub fn kind_icon(kind: &str, t: &Tokens) -> (&'static str, Option<String>) {
-    let (name, key, fallback) = if matches!(kind, "waiting" | "context_limit") {
+    // `action_error` (un handoff o cierre que el tablero no completó): la campana en el
+    // color de error del tema, nunca la palomita de «listo» ni el ámbar de «te espera».
+    let (name, key, fallback) = if kind == "action_error" {
+        ("bell", "err", "#FF7580")
+    } else if matches!(kind, "waiting" | "context_limit") {
         ("bell", "waiting", "#F5B14C")
     } else {
         ("check", "done", "#34D399")

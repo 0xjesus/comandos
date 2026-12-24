@@ -181,6 +181,22 @@ async fn history(native: &Native, data: Value) -> Answer {
 }
 
 async fn panes(native: &Native, data: Value) -> Answer {
+    // Cerrar un split a media operación dejaría al corredor del handoff (o
+    // de «Terminar») tecleando y señalando sobre un pane que ya no existe.
+    // Antes de cualquier efecto, y también con el corte `tabs` apagado.
+    if data.get("action").and_then(Value::as_str) == Some("close")
+        && let Some(pane) = data.get("pane").and_then(Value::as_str)
+        && native.context_guard.handoff_jobs.active_in_pane(pane)
+    {
+        return reply(
+            StatusCode::CONFLICT,
+            &serde_json::json!({
+                "ok": false,
+                "code": "handoff_in_progress",
+                "error": "Hay un handoff en curso en este panel; espera a que termine o fuerza el cierre desde su aviso",
+            }),
+        );
+    }
     // La ruta es de la 2c (`Cut::Base`), pero `close` es del corte `tabs`
     // (2f-1): con ese corte apagado se declina antes de cualquier efecto.
     if data.get("action").and_then(Value::as_str) == Some("close")

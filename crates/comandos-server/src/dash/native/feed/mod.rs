@@ -728,6 +728,15 @@ async fn feed(native: &Native) -> Answer {
     if let Some(obj) = body.as_object_mut() {
         obj.insert("contextAlerts".into(), Value::Array(context_alerts));
         obj.insert("contextWarnings".into(), Value::Array(context_warnings));
+        // Trabajos de handoff activos o recién terminados (normalmente vacío).
+        native
+            .context_guard
+            .handoff_jobs
+            .ensure_loaded(&native.options().hooks);
+        obj.insert(
+            "handoffJobs".into(),
+            Value::Array(native.context_guard.handoff_jobs.list_json()),
+        );
     }
     reply(StatusCode::OK, &body)
 }

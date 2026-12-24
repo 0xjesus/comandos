@@ -29,7 +29,14 @@ ApiException exceptionFor(ApiResponse r) {
   if (s == 401) return const UnauthorizedException();
   if (s == 403) return const HostForbiddenException();
   if (s == 404) return NotFoundException(code: r.code);
-  if (s == 409 || s == 429) return BusyException(status: s);
+  if (s == 409 || s == 429) {
+    final Object? error = r.map['error'];
+    return BusyException(
+      status: s,
+      code: r.code,
+      serverError: error is String && error.trim().isNotEmpty ? error.trim() : null,
+    );
+  }
   if (s >= 500) return ServerException(status: s);
   return BadResponseException(status: s);
 }

@@ -15,6 +15,7 @@
 //! - Absent route (404 until the server ships it): nothing new shows and polling backs off.
 use crate::components::web_support::*;
 use comandos_web_dom::port::*;
+use comandos_web_view::handoff_job as hj;
 use comandos_web_view::session_feed as view;
 use serde_json::json;
 use std::cell::RefCell;
@@ -32,6 +33,20 @@ const LONG_PRESS_MS: f64 = 450.0;
 const CHOOSE_DELAY_MS: f64 = 250.0;
 const SEEN_THROTTLE_MS: f64 = 2000.0;
 const CHIP_KEY: &str = "comandos.feed.chip";
+/// `GET /api/session/handoff-status` while a job of the pane on screen runs, and the
+/// slower pace after rounds in a row without an answer.
+const HJ_POLL_MS: f64 = 500.0;
+const HJ_POLL_SLOW_MS: f64 = 5000.0;
+const HJ_FAILS_BEFORE_SLOW: u8 = 4;
+/// A status round older than this no longer blocks the next one (a request that never ended).
+const HJ_ROUND_STALE_MS: f64 = 10_000.0;
+/// How long «Forzar handoff» stays on offer after a `busy_children` refusal.
+const HJ_FORCE_MS: f64 = 12_000.0;
+const HJ_HIDDEN_MAX: usize = 16;
+/// How long a POST may take before the pane is unlocked: `async: true` and job actions
+/// answer in 1-3 s; `exit-pane` waits for the agent on the server (up to ~64 s).
+const HJ_POST_MS: f64 = 20_000.0;
+const HJ_EXIT_MS: f64 = 80_000.0;
 
 struct Peek {
     session: String,
@@ -60,12 +75,24 @@ struct Feed {
     pg_folded_keys: Vec<String>,
     pg_last_session: String,
     pg_last_html: String,
-    pg_busy: bool,
     pg_armed_close: bool,
     pg_confirm_timer: Option<JsValue>,
-    pg_force_handoff: Option<(String, String, f64)>,
     pg_status: Option<(String, bool)>,
     pg_status_timer: Option<JsValue>,
+    /// Handoff/exit jobs by pane: the feed, the POST answers and the status polls, merged.
+    hj: hj::Jobs,
+    /// `session|pane` with a POST of this page on its way.
+    hj_posting: Vec<String>,
+    /// The `busy_children` refusal that may be forced, and when the offer ends.
+    hj_force: Option<(hj::ForceOffer, f64)>,
+    hj_force_timer: Option<JsValue>,
+    /// Finished jobs hidden here («Cerrar aviso» on a done job), by id.
+    hj_hidden: Vec<String>,
+    /// The one status timer, its callback (made once) and the round on its way (0: none).
+    hj_timer: Option<JsValue>,
+    hj_tick: Option<JsValue>,
+    hj_round: f64,
+    hj_fails: u8,
 }
 
 thread_local! {
@@ -242,6 +269,8 @@ fn start() -> Result<JsValue, JsValue> {
             } else {
                 hide_peek();
             }
+            // Hidden: the status timer stops. Shown again: it resumes if a job still runs.
+            hj_schedule();
             Ok(JsValue::UNDEFINED)
         }),
     );
@@ -331,6 +360,7 @@ fn tick() -> Result<JsValue, JsValue> {
             s.busy = false;
             match parsed {
                 Some(feed) => {
+                    s.hj.merge_feed(&feed.handoff_jobs);
                     s.data = Some(feed);
                     s.last_raw = raw_200.unwrap_or_default();
                     s.until = 0.0;
@@ -367,6 +397,11 @@ fn paint() {
     paint_tab();
     refresh_peek();
     paint_pane_guard();
+    announce();
+}
+
+/// Tells the other surfaces (the chat header's 2B chip and popover) to read the state again.
+fn announce() {
     if let Ok(ctor) = global("Event").dyn_into::<js_sys::Function>()
         && let Ok(ev) = js_sys::Reflect::construct(&ctor, &js_sys::Array::of1(&"comandos:feed".into()))
     {
@@ -1162,46 +1197,6 @@ fn show_toast(es: &str, en: &str, is_err: bool) {
     }
 }
 
-/// Extracts an explicit human-readable HTTP error message from a `request()` result.
-pub fn http_error_message(resp: &Result<JsValue, JsValue>, fallback_es: &str, fallback_en: &str) -> String {
-    let en = english();
-    match resp {
-        Ok(r) => {
-            let status = number(&get(r, "status")) as u16;
-            let body = to_utf16_json(&get(r, "body"));
-            let detail = body
-                .get("error")
-                .or_else(|| body.get("detail"))
-                .or_else(|| body.get("message"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if !detail.is_empty() && status > 0 {
-                format!("HTTP {status}: {detail}")
-            } else if !detail.is_empty() {
-                detail.to_owned()
-            } else if status > 0 {
-                if en {
-                    format!("HTTP {status}: {fallback_en}")
-                } else {
-                    format!("Error HTTP {status}: {fallback_es}")
-                }
-            } else if en {
-                fallback_en.to_owned()
-            } else {
-                fallback_es.to_owned()
-            }
-        }
-        Err(_) => {
-            if en {
-                format!("Network error: {fallback_en}")
-            } else {
-                format!("Error de red: {fallback_es}")
-            }
-        }
-    }
-}
-
 fn remove_pane_guard() {
     cancel_timer(|s| &mut s.pg_confirm_timer);
     cancel_timer(|s| &mut s.pg_status_timer);
@@ -1219,7 +1214,7 @@ fn remove_pane_guard() {
 fn set_pg_status(msg: String, is_err: bool, clear_after_ms: Option<f64>) {
     cancel_timer(|s| &mut s.pg_status_timer);
     with(|s| s.pg_status = Some((msg, is_err)));
-    paint_pane_guard();
+    hj_changed();
     if let Some(ms) = clear_after_ms {
         let timer = later(
             function(|_| {
@@ -1227,7 +1222,7 @@ fn set_pg_status(msg: String, is_err: bool, clear_after_ms: Option<f64>) {
                     s.pg_status = None;
                     s.pg_status_timer = None;
                 });
-                paint_pane_guard();
+                hj_changed();
                 Ok(JsValue::UNDEFINED)
             }),
             ms,
@@ -1249,19 +1244,28 @@ fn current_pane_guard_alert() -> Option<view::PaneGuardAlert> {
     })
 }
 
+/// The pane area is on screen with a session open: the only place a job strip shows.
+fn pane_area_session() -> Option<String> {
+    let area = id("term-area");
+    let session = active_session();
+    (truthy(&area) && !session.is_empty() && has_class(&area, "on")).then_some(session)
+}
+
 /// Entrega 3 (3E · Guardia de Pane Plegable):
 /// Renders strictly inside `#term-area` (never full-screen over `document.body`).
 /// - `>=120k` starts folded as a slim 28px top strip inside the pane.
 /// - `>=200k` or `sleep` renders a translucent veil over ONLY `#term-area` with
 ///   «Ver terminal (plegar arriba)» that folds it to the 28px strip (and re-expands
 ///   automatically on the next prompt when `event_id`/`prompt_seq` advances).
+///
+/// The pane's handoff job goes first, as a progress strip: while it runs the alert (and
+/// its Handoff / Terminar / Cerrar buttons) is not drawn; once it ends the alert is back.
 fn paint_pane_guard() {
-    let area = id("term-area");
-    let session = active_session();
-    if !truthy(&area) || session.is_empty() || !has_class(&area, "on") {
+    let Some(session) = pane_area_session() else {
         remove_pane_guard();
+        hj_schedule();
         return;
-    }
+    };
     let switched = with(|s| {
         if s.pg_last_session != session {
             s.pg_last_session = session.clone();
@@ -1276,40 +1280,526 @@ fn paint_pane_guard() {
         cancel_timer(|s| &mut s.pg_confirm_timer);
         cancel_timer(|s| &mut s.pg_status_timer);
     }
-    let Some(alert) = current_pane_guard_alert() else {
-        remove_pane_guard();
-        return;
-    };
-    let key = alert.key();
-    let (folded, armed, status) = with(|s| {
-        let folded = !alert.is_danger || s.pg_folded_keys.contains(&key);
-        (folded, s.pg_armed_close, s.pg_status.clone())
+    let alert = current_pane_guard_alert();
+    let pane = crate::components::chat_view::tab_pane(&session)
+        .or_else(|| alert.as_ref().map(|a| a.pane.clone()));
+    let en = english();
+    let now = now_ms();
+    // The job strip (or the «Forzar» offer) of this pane, and whether a job locks its buttons.
+    let (top, locked) = with(|s| {
+        let job = s.hj.for_pane(&session, pane.as_deref());
+        let key = job
+            .map(hj::HandoffJob::key)
+            .or_else(|| pane.as_ref().map(|p| format!("{session}|{p}")))
+            .unwrap_or_default();
+        let posting = s.hj_posting.contains(&key);
+        // A live «Forzar» offer goes before a job that already ended (an old «Listo»
+        // must not hide the button); a running job goes before everything.
+        let offer = s
+            .hj_force
+            .as_ref()
+            .filter(|(o, until)| o.key() == key && now < *until)
+            .map(|(o, _)| o);
+        match (job, offer) {
+            (Some(j), _) if j.is_active() => (hj::strip_html(j, posting, en), true),
+            (_, Some(offer)) => (hj::force_offer_html(offer, posting, en), posting),
+            (Some(j), None) if j.is_done() && s.hj_hidden.contains(&j.id) => {
+                (String::new(), posting)
+            }
+            (Some(j), None) => (hj::strip_html(j, posting, en), posting),
+            (None, None) => (String::new(), posting),
+        }
     });
-    let html = view::pane_guard_html(
-        &alert,
-        folded,
-        armed,
-        status.as_ref().map(|(m, e)| (m.as_str(), *e)),
-        english(),
-    );
-    let existing = id(PANE_GUARD_HOST_ID);
-    if truthy(&existing) && with(|s| s.pg_last_html == html) {
+    let mut veil = false;
+    let below = match alert.as_ref().filter(|_| !locked) {
+        Some(alert) => {
+            let key = alert.key();
+            let (folded, armed, status) = with(|s| {
+                let folded = !alert.is_danger || s.pg_folded_keys.contains(&key);
+                (folded, s.pg_armed_close, s.pg_status.clone())
+            });
+            veil = !folded && alert.is_danger;
+            view::pane_guard_html(
+                alert,
+                folded,
+                armed,
+                status.as_ref().map(|(m, e)| (m.as_str(), *e)),
+                en,
+            )
+        }
+        // No alert to carry it: a refusal still shows, in the server's words.
+        None => with(|s| s.pg_status.clone())
+            .map(|(m, e)| hj::notice_html(&m, e))
+            .unwrap_or_default(),
+    };
+    let html = format!("{top}{below}");
+    if html.is_empty() {
+        remove_pane_guard();
+        hj_schedule();
         return;
     }
-    let host = if truthy(&existing) {
-        existing
-    } else {
-        let Ok(el) = call(&doc(), "createElement", &["div".into()]) else {
+    let existing = id(PANE_GUARD_HOST_ID);
+    if !(truthy(&existing) && with(|s| s.pg_last_html == html)) {
+        let host = if truthy(&existing) {
+            existing
+        } else {
+            let Ok(el) = call(&doc(), "createElement", &["div".into()]) else {
+                return;
+            };
+            let _ = set(&el, "id", &PANE_GUARD_HOST_ID.into());
+            let _ = call(&id("term-area"), "appendChild", std::slice::from_ref(&el));
+            bind_pane_guard(&el);
+            el
+        };
+        classes(&host, "veil-open", veil);
+        // A long cause scrolls inside the strip: keep its place across repaints.
+        let scrolled = get(&query(&host, ".cc-hj"), "scrollTop");
+        let _ = set(&host, "innerHTML", &utf16_value(&html));
+        if number(&scrolled) > 0.0 {
+            let _ = set(&query(&host, ".cc-hj"), "scrollTop", &scrolled);
+        }
+        with(|s| s.pg_last_html = html);
+    }
+    hj_schedule();
+}
+
+/// A job, an offer or a message changed: the pane strip and the chat popover read it again.
+fn hj_changed() {
+    paint_pane_guard();
+    announce();
+}
+
+/// What the chat popover shows for the pane: the job's line (else the «Forzar» offer, else
+/// the last message of this pane area) and how its buttons behave.
+pub fn handoff_view(session: &str, pane: &str) -> (Option<(String, bool)>, view::PopoverJob) {
+    let en = english();
+    let now = now_ms();
+    with(|s| {
+        let posting = s.hj_posting.contains(&format!("{session}|{pane}"));
+        let job = s
+            .hj
+            .get(session, pane)
+            .filter(|j| !(j.is_done() && s.hj_hidden.contains(&j.id)));
+        let offer = s
+            .hj_force
+            .as_ref()
+            .filter(|(o, until)| o.session == session && o.pane == pane && now < *until)
+            .map(|(o, _)| o);
+        let running = job.is_some_and(hj::HandoffJob::is_active);
+        let status = match (job, offer) {
+            (Some(j), _) if running => Some(hj::status_line(j, en)),
+            (_, Some(o)) => Some((o.text(en), true)),
+            (Some(j), None) => Some(hj::status_line(j, en)),
+            (None, None) => s
+                .pg_status
+                .clone()
+                .filter(|_| s.pg_last_session == session),
+        };
+        let failed = job.filter(|j| j.is_error() && offer.is_none());
+        (
+            status,
+            view::PopoverJob {
+                locked: posting || running,
+                force: offer.is_some() && !running,
+                error_job: failed.map(|j| j.id.clone()).unwrap_or_default(),
+                retry: failed.is_some_and(|j| j.allows("retry")),
+                force_close: failed.is_some_and(|j| j.allows("force_close")),
+            },
+        )
+    })
+}
+
+/// Panes of the session on screen whose job still runs on the server: what is polled.
+fn hj_wanted() -> (String, Vec<String>) {
+    if !visible() {
+        return Default::default();
+    }
+    let Some(session) = pane_area_session() else {
+        return Default::default();
+    };
+    let panes = with(|s| s.hj.active_panes(&session));
+    (session, panes)
+}
+
+/// Keeps ONE status timer alive while a job of the pane area runs, and none otherwise
+/// (no job, page hidden, pane area gone). Called after every change; cheap when idle.
+fn hj_schedule() {
+    if hj_wanted().1.is_empty() {
+        cancel_timer(|s| &mut s.hj_timer);
+        with(|s| s.hj_fails = 0);
+        return;
+    }
+    if with(|s| s.hj_timer.is_some()) {
+        return;
+    }
+    // One callback for every round: a closure per tick would pile up.
+    let tick = with(|s| s.hj_tick.clone()).unwrap_or_else(|| {
+        let f = function(|_| {
+            with(|s| s.hj_timer = None);
+            hj_poll();
+            Ok(JsValue::UNDEFINED)
+        });
+        with(|s| s.hj_tick = Some(f.clone()));
+        f
+    });
+    let slow = with(|s| s.hj_fails >= HJ_FAILS_BEFORE_SLOW);
+    let timer = later(tick, if slow { HJ_POLL_SLOW_MS } else { HJ_POLL_MS });
+    let kept = with(|s| {
+        s.hj_timer = Some(timer.clone());
+        Some(())
+    });
+    // The state was busy and the handle was not kept: never leave a timer nobody owns.
+    if kept.is_none() {
+        cancel(timer);
+    }
+}
+
+/// One status round: a request per pane with a running job, one after another. The next
+/// round is scheduled only when this one ends, so slow answers never pile up.
+fn hj_poll() {
+    let (session, panes) = hj_wanted();
+    if panes.is_empty() {
+        return;
+    }
+    let now = now_ms();
+    let go = with(|s| {
+        if s.hj_round != 0.0 && now - s.hj_round < HJ_ROUND_STALE_MS {
+            false
+        } else {
+            s.hj_round = now;
+            true
+        }
+    });
+    if !go {
+        return;
+    }
+    spawn_local(async move {
+        let mut changed = false;
+        let mut finished = false;
+        let mut answered = false;
+        for pane in panes {
+            let path = format!(
+                "/api/session/handoff-status?session={}&pane={}",
+                String::from(js_sys::encode_uri_component(&session)),
+                String::from(js_sys::encode_uri_component(&pane)),
+            );
+            let Ok(r) = request("GET", &path, JsValue::UNDEFINED).await else {
+                continue;
+            };
+            let body = to_utf16_json(&get(&r, "body"));
+            if number(&get(&r, "status")) != 200.0
+                || body.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+            {
+                continue;
+            }
+            answered = true;
+            match body.get("job") {
+                Some(v) if v.is_null() => changed |= with(|s| s.hj.remove(&session, &pane)),
+                Some(v) => {
+                    if let Some(job) = hj::HandoffJob::parse(v) {
+                        let ended = !job.is_active();
+                        if with(|s| s.hj.upsert(job)) {
+                            changed = true;
+                            finished |= ended;
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        with(|s| {
+            s.hj_round = 0.0;
+            s.hj_fails = if answered { 0 } else { s.hj_fails.saturating_add(1) };
+        });
+        if changed {
+            hj_changed();
+        }
+        if finished {
+            // The session's state changed with it (new agent, alert gone): read the feed now.
+            refresh_now();
+        }
+        hj_schedule();
+    });
+}
+
+/// A POST with a deadline: `None` when the dashboard did not answer in `ms`. The request
+/// is not cancelled (the server may still act on it): its late answer is dropped and the
+/// feed / `handoff-status` show whatever job really exists.
+async fn post_within(path: &'static str, body: JsValue, ms: f64) -> Option<Result<JsValue, JsValue>> {
+    let timer = std::rc::Rc::new(std::cell::Cell::new(JsValue::NULL));
+    let slot = timer.clone();
+    // The timer resolves with nothing; an answer is always an object.
+    let deadline = js_sys::Promise::new(&mut |resolve, _| slot.set(later(resolve.into(), ms)));
+    let answer = promise(async move { request("POST", path, body).await });
+    let first = js_sys::Promise::race(js_sys::Array::of2(&answer, &deadline).as_ref());
+    let out = wait(Ok(first.into())).await;
+    cancel(timer.replace(JsValue::NULL));
+    match out {
+        Ok(v) if !truthy(&v) => None,
+        other => Some(other),
+    }
+}
+
+/// The deadline passed: say so, unlock (done by the caller) and read the real state.
+fn hj_no_answer() {
+    hj_say(
+        t(
+            "El tablero no respondió. Si el trabajo arrancó, su avance aparecerá aquí.",
+            "The dashboard did not answer. If the job started, its progress will show here.",
+        ),
+        true,
+        8000.0,
+    );
+    refresh_now();
+}
+
+fn hj_clear_force() {
+    cancel_timer(|s| &mut s.hj_force_timer);
+    with(|s| s.hj_force = None);
+}
+
+/// A literal message for the pane area: toast (whole text) and the strip / popover line.
+fn hj_say(msg: String, is_err: bool, ms: f64) {
+    show_toast(&msg, &msg, is_err);
+    set_pg_status(msg, is_err, Some(ms));
+}
+
+/// Marks a POST for the pane as on its way; `false` when one already is, or a job runs.
+fn hj_admit(session: &str, pane: &str, placeholder: Option<&str>) -> bool {
+    let key = format!("{session}|{pane}");
+    with(|s| {
+        if s.hj_posting.contains(&key) {
+            return None;
+        }
+        if placeholder.is_some() && s.hj.get(session, pane).is_some_and(hj::HandoffJob::is_active) {
+            return None;
+        }
+        s.hj_posting.push(key);
+        if let Some(kind) = placeholder {
+            s.hj.upsert(hj::HandoffJob::local(session, pane, kind));
+        }
+        Some(())
+    })
+    .is_some()
+}
+
+fn hj_release(session: &str, pane: &str) {
+    let key = format!("{session}|{pane}");
+    with(|s| {
+        s.hj_posting.retain(|k| *k != key);
+        s.hj.remove_local(session, pane);
+    });
+}
+
+/// Handoff of a pane (`async: true`): the server answers with a job and this page follows
+/// it. `force` goes out only while the `busy_children` offer for this very pane is alive.
+pub fn handoff_start(session: &str, pane: &str, force: bool) {
+    if session.is_empty() {
+        return;
+    }
+    let now = now_ms();
+    let offered = with(|s| {
+        s.hj_force
+            .as_ref()
+            .is_some_and(|(o, until)| o.session == session && o.pane == pane && now < *until)
+    });
+    if force && !offered {
+        return;
+    }
+    if !hj_admit(session, pane, Some("handoff")) {
+        return;
+    }
+    hj_clear_force();
+    hj_post(
+        session.to_owned(),
+        pane.to_owned(),
+        json!({"session": session, "pane": pane, "reopen": true, "force": force, "async": true}),
+        "",
+    );
+}
+
+/// `retry`, `force_close` or `dismiss` on the pane's job in error (pane strip and chat
+/// popover share it). Anything else is ignored.
+pub fn handoff_job_action(session: &str, pane: &str, action: &str, job_id: &str) {
+    let action = match action {
+        "retry" => "retry",
+        "force_close" => "force_close",
+        "dismiss" => "dismiss",
+        _ => return,
+    };
+    if session.is_empty() || job_id.is_empty() || !hj_admit(session, pane, None) {
+        return;
+    }
+    hj_post(
+        session.to_owned(),
+        pane.to_owned(),
+        json!({"session": session, "pane": pane, "action": action, "jobId": job_id}),
+        action,
+    );
+}
+
+fn hj_post(session: String, pane: String, payload: serde_json::Value, action: &'static str) {
+    hj_changed();
+    spawn_local(async move {
+        let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
+        let resp = post_within("/api/session/handoff-terminate", body, HJ_POST_MS).await;
+        hj_release(&session, &pane);
+        let Some(resp) = resp else {
+            hj_no_answer();
             return;
         };
-        let _ = set(&el, "id", &PANE_GUARD_HOST_ID.into());
-        let _ = call(&area, "appendChild", std::slice::from_ref(&el));
-        bind_pane_guard(&el);
-        el
-    };
-    classes(&host, "veil-open", !folded && alert.is_danger);
-    let _ = set(&host, "innerHTML", &utf16_value(&html));
-    with(|s| s.pg_last_html = html);
+        let Ok(r) = resp else {
+            hj_say(
+                t(
+                    "Error de red: el handoff no llegó al servidor",
+                    "Network error: the handoff did not reach the server",
+                ),
+                true,
+                8000.0,
+            );
+            return;
+        };
+        let status = number(&get(&r, "status")) as u16;
+        let body = to_utf16_json(&get(&r, "body"));
+        match hj::classify_reply(status, &body) {
+            hj::Reply::Job(job) => {
+                let already = body.get("alreadyDone").and_then(serde_json::Value::as_bool) == Some(true);
+                with(|s| {
+                    if already {
+                        s.hj_hidden.retain(|h| *h != job.id);
+                    }
+                    s.hj.upsert(*job);
+                });
+                if already {
+                    hj_say(
+                        t(
+                            "El handoff de este pane acaba de terminar; no se inició otro",
+                            "This pane's handoff just finished; no new one was started",
+                        ),
+                        false,
+                        6000.0,
+                    );
+                }
+                hj_changed();
+            }
+            hj::Reply::Final => {
+                if !action.is_empty() {
+                    // Dismissed (or an action that left no job): nothing more to show.
+                    with(|s| s.hj.remove(&session, &pane));
+                    hj_changed();
+                } else {
+                    // A server without jobs answered when it was all done.
+                    hj_say(
+                        t(
+                            "Handoff guardado y sesión reiniciada limpia",
+                            "Handoff saved and fresh session started",
+                        ),
+                        false,
+                        3000.0,
+                    );
+                }
+                refresh_now();
+            }
+            hj::Reply::Busy { message, children } => {
+                hj_clear_force();
+                let offer = hj::ForceOffer {
+                    session: session.clone(),
+                    pane: pane.clone(),
+                    message,
+                    children,
+                };
+                show_toast(&offer.text(false), &offer.text(true), true);
+                let timer = later(
+                    function(|_| {
+                        with(|s| {
+                            s.hj_force = None;
+                            s.hj_force_timer = None;
+                        });
+                        hj_changed();
+                        Ok(JsValue::UNDEFINED)
+                    }),
+                    HJ_FORCE_MS,
+                );
+                with(|s| {
+                    s.hj_force = Some((offer, now_ms() + HJ_FORCE_MS));
+                    s.hj_force_timer = Some(timer);
+                });
+                hj_changed();
+            }
+            hj::Reply::Refused { code, message } => {
+                if code == "job_not_found" {
+                    // The job moved on (retried or dismissed elsewhere): drop what is shown
+                    // and let the feed say what is there now.
+                    with(|s| s.hj.remove(&session, &pane));
+                    refresh_now();
+                }
+                let msg = if message.is_empty() {
+                    if english() {
+                        format!("Could not complete the handoff (HTTP {status})")
+                    } else {
+                        format!("No se pudo completar el handoff (HTTP {status})")
+                    }
+                } else {
+                    message
+                };
+                hj_say(msg, true, 8000.0);
+            }
+        }
+    });
+}
+
+/// «Terminar sesión» (`/exit`) of a pane, closing its terminal or not. Synchronous on the
+/// server; done only when the body says `ok: true`, else the server's own words.
+pub fn pane_exit(session: &str, pane: &str, close_terminal: bool) {
+    if session.is_empty() || !hj_admit(session, pane, Some("exit")) {
+        return;
+    }
+    hj_clear_force();
+    hj_changed();
+    let (session, pane) = (session.to_owned(), pane.to_owned());
+    spawn_local(async move {
+        let payload = json!({"session": session, "pane": pane, "closeTerminal": close_terminal});
+        let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
+        let resp = post_within("/api/session/exit-pane", body, HJ_EXIT_MS).await;
+        hj_release(&session, &pane);
+        let Some(resp) = resp else {
+            hj_no_answer();
+            return;
+        };
+        let (status, body) = match &resp {
+            Ok(r) => (number(&get(r, "status")) as u16, to_utf16_json(&get(r, "body"))),
+            Err(_) => (0, serde_json::Value::Null),
+        };
+        match hj::exit_result(status, &body) {
+            Ok(()) => {
+                if let Some(job) = body.get("job").and_then(hj::HandoffJob::parse) {
+                    with(|s| s.hj.upsert(job));
+                }
+                let (es, en) = if close_terminal {
+                    ("Sesión terminada y terminal cerrada", "Session ended and terminal closed")
+                } else {
+                    ("Sesión terminada · terminal libre", "Session ended · terminal open")
+                };
+                hj_say(t(es, en), false, 3000.0);
+                refresh_now();
+            }
+            Err(message) => {
+                let msg = if !message.is_empty() {
+                    message
+                } else if status == 0 {
+                    t(
+                        "Error de red: no se pudo terminar la sesión",
+                        "Network error: could not end the session",
+                    )
+                } else if english() {
+                    format!("Could not end the session (HTTP {status})")
+                } else {
+                    format!("No se pudo terminar la sesión (HTTP {status})")
+                };
+                hj_say(msg, true, 8000.0);
+            }
+        }
+    });
 }
 
 fn bind_pane_guard(host: &JsValue) {
@@ -1322,12 +1812,44 @@ fn bind_pane_guard(host: &JsValue) {
         "click",
         function(|args| {
             let e = args.get(0);
-            let btn = closest(&get(&e, "target"), "[data-pg-action]");
+            let btn = closest(&get(&e, "target"), "[data-pg-action],[data-hj-action]");
             if !truthy(&btn) {
                 return Ok(JsValue::UNDEFINED);
             }
             stop(&e);
             let data = get(&btn, "dataset");
+            let session = text(&get(&data, "session"));
+            let pane = text(&get(&data, "pane"));
+            // The job strip: its own actions, always for the pane the button names.
+            match text(&get(&data, "hjAction")).as_str() {
+                "" => {}
+                "hide" => {
+                    let job = text(&get(&data, "job"));
+                    with(|s| {
+                        if !job.is_empty() && !s.hj_hidden.contains(&job) {
+                            if s.hj_hidden.len() >= HJ_HIDDEN_MAX {
+                                s.hj_hidden.remove(0);
+                            }
+                            s.hj_hidden.push(job);
+                        }
+                    });
+                    hj_changed();
+                    return Ok(JsValue::UNDEFINED);
+                }
+                "force" => {
+                    handoff_start(&session, &pane, true);
+                    return Ok(JsValue::UNDEFINED);
+                }
+                "cancel-force" => {
+                    hj_clear_force();
+                    hj_changed();
+                    return Ok(JsValue::UNDEFINED);
+                }
+                action => {
+                    handoff_job_action(&session, &pane, action, &text(&get(&data, "job")));
+                    return Ok(JsValue::UNDEFINED);
+                }
+            }
             let action = text(&get(&data, "pgAction"));
             match action.as_str() {
                 "fold" => {
@@ -1377,115 +1899,16 @@ fn bind_pane_guard(host: &JsValue) {
                     paint_pane_guard();
                 }
                 "reopen" | "exit" | "confirm-close" => {
-                    let session = text(&get(&data, "session"));
-                    let pane = text(&get(&data, "pane"));
                     if session.is_empty() {
                         return Ok(JsValue::UNDEFINED);
                     }
                     cancel_timer(|s| &mut s.pg_confirm_timer);
-                    let busy = with(|s| {
-                        s.pg_armed_close = false;
-                        if s.pg_busy {
-                            true
-                        } else {
-                            s.pg_busy = true;
-                            false
-                        }
-                    });
-                    if busy {
-                        return Ok(JsValue::UNDEFINED);
+                    with(|s| s.pg_armed_close = false);
+                    match action.as_str() {
+                        "reopen" => handoff_start(&session, &pane, false),
+                        "exit" => pane_exit(&session, &pane, false),
+                        _ => pane_exit(&session, &pane, true),
                     }
-                    let force_handoff = action == "reopen"
-                        && with(|s| {
-                            let armed = s.pg_force_handoff.as_ref().is_some_and(|(ss, pp, exp)| {
-                                ss == &session && pp == &pane && now_ms() < *exp
-                            });
-                            if armed {
-                                s.pg_force_handoff = None;
-                            }
-                            armed
-                        });
-                    set_pg_status(
-                        t(
-                            if force_handoff {
-                                "Forzando handoff..."
-                            } else {
-                                "Ejecutando..."
-                            },
-                            if force_handoff {
-                                "Forcing handoff..."
-                            } else {
-                                "Running..."
-                            },
-                        ),
-                        false,
-                        None,
-                    );
-                    let action_owned = action.clone();
-                    let session_for_resp = session.clone();
-                    let pane_for_resp = pane.clone();
-                    spawn_local(async move {
-                        let (path, payload, ok_es, ok_en, err_es, err_en) =
-                            match action_owned.as_str() {
-                                "reopen" => (
-                                    "/api/session/handoff-terminate",
-                                    json!({"session": session, "pane": pane, "reopen": true, "force": force_handoff}),
-                                    "Handoff guardado y sesión reiniciada limpia",
-                                    "Handoff saved and fresh session started",
-                                    "No se pudo completar el handoff",
-                                    "Could not complete handoff",
-                                ),
-                                "exit" => (
-                                    "/api/session/exit-pane",
-                                    json!({"session": session, "pane": pane, "closeTerminal": false}),
-                                    "Sesión terminada · terminal libre",
-                                    "Session ended · terminal open",
-                                    "No se pudo terminar la sesión",
-                                    "Could not end session",
-                                ),
-                                _ => (
-                                    "/api/session/exit-pane",
-                                    json!({"session": session, "pane": pane, "closeTerminal": true}),
-                                    "Sesión terminada y terminal cerrada",
-                                    "Session ended and terminal closed",
-                                    "No se pudo cerrar la terminal",
-                                    "Could not close terminal",
-                                ),
-                            };
-                        let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
-                        let resp = request("POST", path, body).await;
-                        let status = resp
-                            .as_ref()
-                            .map(|r| number(&get(r, "status")))
-                            .unwrap_or(0.0);
-                        let ok = status == 200.0;
-                        with(|s| s.pg_busy = false);
-                        if ok {
-                            with(|s| s.pg_force_handoff = None);
-                            let msg = t(ok_es, ok_en);
-                            set_pg_status(msg, false, Some(3000.0));
-                            show_toast(ok_es, ok_en, false);
-                            refresh_now();
-                        } else if action_owned == "reopen" && status == 409.0 {
-                            with(|s| {
-                                s.pg_force_handoff = Some((
-                                    session_for_resp,
-                                    pane_for_resp,
-                                    now_ms() + 12_000.0,
-                                ));
-                            });
-                            let msg = t(
-                                "Proceso activo en curso · pulsa Handoff otra vez (12s) para forzar",
-                                "Active process running · click Handoff again (12s) to force",
-                            );
-                            set_pg_status(msg.clone(), true, Some(12_000.0));
-                            show_toast(&msg, &msg, true);
-                        } else {
-                            let err = http_error_message(&resp, err_es, err_en);
-                            set_pg_status(err.clone(), true, Some(6000.0));
-                            show_toast(&err, &err, true);
-                        }
-                    });
                 }
                 _ => {}
             }

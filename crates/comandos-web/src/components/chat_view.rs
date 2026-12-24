@@ -95,10 +95,6 @@ struct Chat {
     guard_open: Cell<bool>,
     guard_armed: Cell<bool>,
     guard_arm_timer: Cell<i32>,
-    guard_busy: Cell<bool>,
-    guard_force_handoff: RefCell<Option<(String, String, f64)>>,
-    guard_status: RefCell<Option<(String, bool)>>,
-    guard_status_timer: Cell<i32>,
     /// Last rendered HTML for the C · Pestañas header slots (avoids DOM churn).
     tabs_html: RefCell<String>,
     chip_html: RefCell<String>,
@@ -527,7 +523,9 @@ impl Chat {
         let pop_host = query(&id("cv-head"), ".cv-pop-host");
         if truthy(&pop_host) {
             let pop = if self.guard_open.get() {
-                let st = self.guard_status.borrow();
+                // The pane's handoff job (owned by the feed glue, shared with the pane
+                // strip): its line, and whether it locks or offers to force.
+                let (st, job) = sf::handoff_view(session, pane);
                 sf_view::guard_popover_html(
                     &g,
                     session,
@@ -537,6 +535,7 @@ impl Chat {
                     &mcp_short,
                     self.guard_armed.get(),
                     st.as_ref().map(|(m, e)| (m.as_str(), *e)),
+                    job,
                     english(),
                 )
             } else {
@@ -564,39 +563,6 @@ impl Chat {
                 let (pane, rows) = self.target(&session);
                 self.paint_guard_chip(&session, &pane, &rows);
             }
-        }
-    }
-    fn guard_set_status(self: &Rc<Self>, msg: String, is_err: bool, clear_ms: Option<i32>) {
-        let old = self.guard_status_timer.replace(0);
-        if old != 0 {
-            let _ = invoke(&global("clearTimeout"), &[old.into()]);
-        }
-        self.guard_status.replace(Some((msg, is_err)));
-        let session = text(&global("activeTerm"));
-        if !session.is_empty() {
-            let (pane, rows) = self.target(&session);
-            self.paint_guard_chip(&session, &pane, &rows);
-        }
-        if let Some(ms) = clear_ms {
-            let me = self.clone();
-            let id = invoke(
-                &global("setTimeout"),
-                &[
-                    function(move |_| {
-                        me.guard_status_timer.set(0);
-                        me.guard_status.replace(None);
-                        let session = text(&global("activeTerm"));
-                        if !session.is_empty() {
-                            let (pane, rows) = me.target(&session);
-                            me.paint_guard_chip(&session, &pane, &rows);
-                        }
-                        Ok(JsValue::UNDEFINED)
-                    }),
-                    ms.into(),
-                ],
-            );
-            self.guard_status_timer
-                .set(id.ok().and_then(|v| v.as_f64()).unwrap_or(0.) as i32);
         }
     }
     fn guard_act(self: &Rc<Self>, action: &str, session: String, pane: String) {
@@ -634,102 +600,22 @@ impl Chat {
                     self.paint_guard_chip(&s, &p, &rows);
                 }
             }
-            "reopen" | "exit" | "confirm-close" => {
-                if self.guard_busy.get() || session.is_empty() {
+            // The feed glue owns these requests and the pane's job: the popover and the pane
+            // strip show the same step, and a late answer lands on the pane it left from.
+            "reopen" | "force" | "exit" | "confirm-close" => {
+                if session.is_empty() {
                     return;
                 }
                 self.guard_cancel_arm();
-                self.guard_busy.set(true);
-                let force_handoff = action == "reopen" && {
-                    let mut slot = self.guard_force_handoff.borrow_mut();
-                    let armed = slot.as_ref().is_some_and(|(ss, pp, exp)| {
-                        ss == &session && pp == &pane && js_sys::Date::now() < *exp
-                    });
-                    if armed {
-                        *slot = None;
-                    }
-                    armed
-                };
-                self.guard_set_status(
-                    t(
-                        if force_handoff {
-                            "Forzando handoff..."
-                        } else {
-                            "Ejecutando..."
-                        },
-                        if force_handoff {
-                            "Forcing handoff..."
-                        } else {
-                            "Running..."
-                        },
-                    ),
-                    false,
-                    None,
-                );
-                let me = self.clone();
-                let act = action.to_owned();
-                let session_for_resp = session.to_owned();
-                let pane_for_resp = pane.to_owned();
-                spawn_local(async move {
-                    let (path, payload, ok_es, ok_en, err_es, err_en) = match act.as_str() {
-                        "reopen" => (
-                            "/api/session/handoff-terminate",
-                            json!({"session": session, "pane": pane, "reopen": true, "force": force_handoff}),
-                            "Handoff guardado y sesión reiniciada limpia",
-                            "Handoff saved and fresh session started",
-                            "No se pudo completar el handoff",
-                            "Could not complete handoff",
-                        ),
-                        "exit" => (
-                            "/api/session/exit-pane",
-                            json!({"session": session, "pane": pane, "closeTerminal": false}),
-                            "Sesión terminada · terminal libre",
-                            "Session ended · terminal open",
-                            "No se pudo terminar la sesión",
-                            "Could not end session",
-                        ),
-                        _ => (
-                            "/api/session/exit-pane",
-                            json!({"session": session, "pane": pane, "closeTerminal": true}),
-                            "Sesión terminada y terminal cerrada",
-                            "Session ended and terminal closed",
-                            "No se pudo cerrar la terminal",
-                            "Could not close terminal",
-                        ),
-                    };
-                    let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
-                    let resp = request("POST", path, body).await;
-                    let status = resp
-                        .as_ref()
-                        .map(|r| number(&get(r, "status")))
-                        .unwrap_or(0.0);
-                    let ok = status == 200.0;
-                    me.guard_busy.set(false);
-                    if ok {
-                        *me.guard_force_handoff.borrow_mut() = None;
-                        let msg = t(ok_es, ok_en);
-                        me.guard_set_status(msg.clone(), false, Some(2800));
-                        toast(&msg);
-                        sf::refresh_now();
-                        me.tick(true);
-                    } else if act == "reopen" && status == 409.0 {
-                        *me.guard_force_handoff.borrow_mut() = Some((
-                            session_for_resp,
-                            pane_for_resp,
-                            js_sys::Date::now() + 12_000.0,
-                        ));
-                        let msg = t(
-                            "Proceso activo en curso · pulsa Handoff otra vez (12s) para forzar",
-                            "Active process running · click Handoff again (12s) to force",
-                        );
-                        me.guard_set_status(msg.clone(), true, Some(12_000));
-                        toast(&msg);
-                    } else {
-                        let err = sf::http_error_message(&resp, err_es, err_en);
-                        me.guard_set_status(err.clone(), true, Some(6000));
-                        toast(&err);
-                    }
-                });
+                match action {
+                    "reopen" => sf::handoff_start(&session, &pane, false),
+                    // Only on offer after a `busy_children` refusal for this pane.
+                    "force" => sf::handoff_start(&session, &pane, true),
+                    "exit" => sf::pane_exit(&session, &pane, false),
+                    _ => sf::pane_exit(&session, &pane, true),
+                }
+                let (p, rows) = self.target(&session);
+                self.paint_guard_chip(&session, &p, &rows);
             }
             _ => {}
         }
@@ -1755,6 +1641,11 @@ pub fn install() -> Result<(), JsValue> {
         if !gp_act.is_empty() {
             let session = text(&get(&data, "session"));
             let pane = text(&get(&data, "pane"));
+            // The job in error: the same handlers as the pane strip's buttons.
+            if let Some(action) = gp_act.strip_prefix("job-") {
+                sf::handoff_job_action(&session, &pane, action, &text(&get(&data, "job")));
+                return Ok(JsValue::UNDEFINED);
+            }
             me.guard_act(&gp_act, session, pane);
             return Ok(JsValue::UNDEFINED);
         }
@@ -1810,11 +1701,16 @@ pub fn install() -> Result<(), JsValue> {
                 let payload = json!({"session": session, "pane": close_pane, "closeTerminal": true});
                 let body = from_utf16_json(&payload).unwrap_or(JsValue::NULL);
                 let resp = request("POST", "/api/session/exit-pane", body).await;
-                let ok = resp.as_ref().is_ok_and(|r| number(&get(r, "status")) == 200.0);
-                if ok {
-                    toast("Split cerrado");
-                } else {
-                    toast("No se pudo cerrar el split");
+                // Done only when the body says `ok: true` (502 `agent_stuck`, 409
+                // `handoff_in_progress`): else the server's own words.
+                let (status, body) = match &resp {
+                    Ok(r) => (number(&get(r, "status")) as u16, to_utf16_json(&get(r, "body"))),
+                    Err(_) => (0, serde_json::Value::Null),
+                };
+                match comandos_web_view::handoff_job::exit_result(status, &body) {
+                    Ok(()) => toast("Split cerrado"),
+                    Err(cause) if cause.is_empty() => toast("No se pudo cerrar el split"),
+                    Err(cause) => utf16_toast(&format!("No se pudo cerrar el split: {cause}")),
                 }
                 sf::refresh_now();
                 me.tick(true);

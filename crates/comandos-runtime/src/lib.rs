@@ -33,6 +33,7 @@ pub mod pane_observe;
 pub mod pane_snapshot;
 pub mod pane_typing;
 pub mod platform;
+pub mod proc_tree;
 pub mod procs;
 pub mod providers;
 pub mod quick_terminal;

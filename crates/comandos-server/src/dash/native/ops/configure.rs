@@ -501,6 +501,9 @@ fn replay(previous: &Value, opkey: &str, request_id: &str) -> Result<(StatusCode
     Ok((code, Value::Object(body)))
 }
 
+/// El pane tiene un trabajo de handoff o de cierre sin terminar.
+const HANDOFF_BUSY: &str = "Hay un handoff en curso en este panel; espera a que termine";
+
 fn conflict(error: &str, opkey: Option<&str>) -> (StatusCode, Value) {
     let mut body = Map::new();
     body.insert("ok".into(), json!(false));
@@ -568,6 +571,11 @@ pub async fn session_configure(
     if let Some(answer) = previous {
         return Ok(answer);
     }
+    // Exclusión con el trabajo de handoff / «Terminar»: los dos teclean
+    // `/exit` y relanzan en el mismo pane.
+    if native.context_guard.handoff_jobs.active_in_pane(&pane) {
+        return Ok(conflict(HANDOFF_BUSY, Some(&opkey)));
+    }
     let identity = match target::pane_identity(native, &sess, &pane).await {
         Ok(identity) => identity,
         Err(target::TargetError::Value(text)) => return Ok(conflict(&text, Some(&opkey))),
@@ -604,6 +612,14 @@ pub async fn session_configure(
                 // La conexión va al hilo: abrirla allí podría fallar con la fila
                 // ya reclamada.
                 Ok(true) => {
+                    // El handoff pudo tomar el pane entre la comprobación de
+                    // arriba y este `claim`; él mira el diario después de
+                    // tomar su candado, así que uno de los dos cede siempre.
+                    if native.context_guard.handoff_jobs.active_in_pane(pane) {
+                        let result = json!({"ok": false, "error": HANDOFF_BUSY});
+                        let _ = with_store(&conn, opts, |s| s.stage(&id, "failed", None, Some(&result)));
+                        return Ok(Err(conflict(HANDOFF_BUSY, Some(&key))));
+                    }
                     if kind == Kind::Extensions {
                         use comandos_runtime::pane_extensions::{ExtensionStore, Fault as DraftFault};
                         let clock = || (opts.clock_seconds)();

@@ -7,13 +7,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
-import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
-import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../../ui/widgets/guard_health_pill.dart';
+import '../notifications/handoff_controller.dart';
+import '../notifications/handoff_job.dart';
+import '../notifications/handoff_progress_strip.dart';
 import 'pane_rows.dart';
 
 /// Tools whose pane header shows MCP/skills extensions (`ext_harness` on the web).
@@ -263,13 +264,14 @@ class PaneExtensionsSheet extends StatefulWidget {
 }
 
 class _PaneExtensionsSheetState extends State<PaneExtensionsSheet> {
-  String? _busyAction; // 'handoff' | 'exit' | 'exit_close'
   bool _confirmCloseArmed = false;
   Timer? _confirmResetTimer;
-  String? _feedbackText;
-  bool _feedbackError = false;
 
   GuardHealth get _guard => widget.guardHealth ?? widget.row.guardHealth;
+
+  // Handoff and exit belong to the handoff controller, keyed by this pane:
+  // the answer outlives this sheet and never lands on another pane.
+  HandoffController get _handoff => HandoffController.shared;
 
   @override
   void dispose() {
@@ -283,83 +285,56 @@ class _PaneExtensionsSheetState extends State<PaneExtensionsSheet> {
     if (_confirmCloseArmed) _confirmCloseArmed = false;
   }
 
-  ComandosApi? _resolveApi() => widget.api ?? sl.maybe<Connection>()?.api;
-
-  Future<void> _runGuardAction({
-    required String actionKey,
-    required String successMessage,
-    required Future<Map<String, Object?>> Function(ComandosApi api) run,
-  }) async {
-    if (_busyAction != null) return;
-    _disarmConfirm();
-    final ComandosApi? api = _resolveApi();
-    if (api == null || widget.session.isEmpty || widget.row.pane.isEmpty) {
-      setState(() {
-        _feedbackText = 'Sin conexión activa con el servidor para ejecutar esta acción.';
-        _feedbackError = true;
-      });
-      if (mounted) showWebToast(context, _feedbackText!, error: true);
-      return;
-    }
-    setState(() {
-      _busyAction = actionKey;
-      _feedbackText = null;
-      _feedbackError = false;
-    });
-    try {
-      final Map<String, Object?> res = await run(api);
-      if (!mounted) return;
-      if (res['ok'] == false) {
-        final String err = (res['error'] as String?)?.trim().isNotEmpty == true
-            ? res['error'] as String
-            : 'No se pudo completar la acción.';
-        setState(() {
-          _feedbackText = err;
-          _feedbackError = true;
-        });
-        showWebToast(context, err, error: true);
-        return;
-      }
-      setState(() {
-        _feedbackText = successMessage;
-        _feedbackError = false;
-      });
-      showWebToast(context, successMessage);
-      widget.onActionDone?.call();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _feedbackText = e.userMessage;
-        _feedbackError = true;
-      });
-      showWebToast(context, e.userMessage, error: true);
-    } catch (_) {
-      if (!mounted) return;
-      const String msg = 'Error inesperado al ejecutar la acción del Guard.';
-      setState(() {
-        _feedbackText = msg;
-        _feedbackError = true;
-      });
-      showWebToast(context, msg, error: true);
-    } finally {
-      if (mounted) setState(() => _busyAction = null);
+  Future<void> _runHandoff(HandoffJob? job) async {
+    if (job?.isActive ?? false) return;
+    setState(_disarmConfirm);
+    final HandoffStartResult r = await _handoff.start(
+      widget.session,
+      widget.row.pane,
+      reopen: true,
+      // Only ever true after a `busy_children` answer of this very pane.
+      force: job?.forceOffered ?? false,
+      api: widget.api,
+    );
+    if (!mounted) return;
+    switch (r) {
+      case HandoffAlreadyDone(job: final HandoffJob done):
+        showWebToast(context, done.detail.isEmpty ? 'Handoff listo' : done.detail);
+        widget.onActionDone?.call();
+      case HandoffStarted() || HandoffAttached():
+        widget.onActionDone?.call();
+      case HandoffBusyChildren(message: final String message) || HandoffRejected(message: final String message):
+        if (message.isNotEmpty) showWebToast(context, message, error: true);
     }
   }
 
-  void _onTapExitClose() {
-    if (_busyAction != null) return;
-    if (_confirmCloseArmed) {
-      unawaited(_runGuardAction(
-        actionKey: 'exit_close',
-        successMessage: 'Sesión terminada y terminal cerrada',
-        run: (ComandosApi api) => api.exitPane(
-          session: widget.session,
-          pane: widget.row.pane,
-          closeTerminal: true,
-        ),
-      ));
+  Future<void> _runExit(HandoffJob? job, {required bool closeTerminal}) async {
+    if (job?.isActive ?? false) return;
+    setState(_disarmConfirm);
+    final HandoffExitResult r = await _handoff.exitPane(
+      widget.session,
+      widget.row.pane,
+      closeTerminal: closeTerminal,
+      api: widget.api,
+    );
+    if (!mounted) return;
+    if (r.ok) {
+      showWebToast(context, closeTerminal ? 'Sesión terminada y terminal cerrada' : 'Sesión terminada · terminal libre');
+      widget.onActionDone?.call();
+    } else if (r.message.isNotEmpty) {
+      showWebToast(context, r.message, error: true);
+    }
+  }
+
+  void _onTapExitClose(HandoffJob? job) {
+    if (job?.isActive ?? false) return;
+    // The same reading the key shows: «Forzar» on offer hides this arming.
+    if (_confirmCloseArmed && !(job?.forceOffered ?? false)) {
+      unawaited(_runExit(job, closeTerminal: true));
       return;
     }
+    // One confirmation at a time: arming this one withdraws «Forzar».
+    _handoff.disarmForce(widget.session, widget.row.pane);
     setState(() => _confirmCloseArmed = true);
     _confirmResetTimer?.cancel();
     _confirmResetTimer = Timer(const Duration(seconds: 5), () {
@@ -372,7 +347,6 @@ class _PaneExtensionsSheetState extends State<PaneExtensionsSheet> {
     final GuardVisual v = GuardVisual.of(g);
     final int tokK = g.tokens ~/ 1000;
     final double ratio = (g.tokens / 350000.0).clamp(0.0, 1.0);
-    final bool busy = _busyAction != null;
 
     Widget metricRow({
       required IconData icon,
@@ -502,127 +476,100 @@ class _PaneExtensionsSheetState extends State<PaneExtensionsSheet> {
             ],
           ),
         ),
-        if (_feedbackText != null) ...<Widget>[
-          const SizedBox(height: 12),
-          Container(
-            key: const ValueKey<String>('guard-sheet-feedback'),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            decoration: BoxDecoration(
-              color: (_feedbackError ? Orbita.err : Orbita.done).withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(color: (_feedbackError ? Orbita.err : Orbita.done).withValues(alpha: 0.5)),
-            ),
-            child: Row(
+        // Only this part follows the pane's job: its progress strip, and the
+        // keys off while the job runs.
+        ValueListenableBuilder<HandoffJob?>(
+          valueListenable: _handoff.listenableFor(widget.session, widget.row.pane),
+          builder: (BuildContext _, HandoffJob? job, Widget? _) {
+            final bool busy = job?.isActive ?? false;
+            final bool force = job?.forceOffered ?? false;
+            // «Forzar» on offer and «cerrar» armed never show together.
+            final bool closeArmed = _confirmCloseArmed && !force;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Icon(
-                  _feedbackError ? Icons.error_outline_rounded : Icons.check_circle_outline,
-                  size: 16,
-                  color: _feedbackError ? Orbita.err : Orbita.done,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _feedbackText!,
-                    style: TextStyle(
-                      fontFamily: Orbita.sans,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: _feedbackError ? Orbita.err : Orbita.done,
+                if (job != null) ...<Widget>[
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    key: const ValueKey<String>('guard-sheet-feedback'),
+                    borderRadius: BorderRadius.circular(9),
+                    child: HandoffProgressStrip.of(
+                      _handoff,
+                      job,
+                      key: ValueKey<String>('handoff-strip:${job.key}'),
+                      forceHint: true,
                     ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                const Text(
+                  'ACCIONES DE SESIÓN',
+                  style: TextStyle(
+                    fontFamily: Orbita.sans,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: .6,
+                    color: Orbita.faint,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (extHarness(widget.row.agent)) ...<Widget>[
+                  WebButton(
+                    key: const ValueKey<String>('guard-sheet-handoff'),
+                    radius: 9,
+                    lip: 2,
+                    face: force ? Orbita.err : Orbita.brand,
+                    ink: Orbita.onBrand,
+                    onTap: busy ? null : () => unawaited(_runHandoff(job)),
+                    child: _actionButtonChild(
+                      label: busy && !job!.isExit
+                          ? 'Ejecutando handoff…'
+                          : (force ? 'Forzar handoff (toca de nuevo)' : 'Handoff y abrir sesión limpia'),
+                      icon: Icons.restart_alt_rounded,
+                      color: Orbita.onBrand,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                WebButton(
+                  key: const ValueKey<String>('guard-sheet-exit'),
+                  radius: 9,
+                  lip: 2,
+                  face: Orbita.panel2,
+                  ink: Orbita.text,
+                  onTap: busy ? null : () => unawaited(_runExit(job, closeTerminal: false)),
+                  child: _actionButtonChild(
+                    label: 'Terminar sesión',
+                    icon: Icons.power_settings_new_rounded,
+                    color: Orbita.text,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                WebButton(
+                  key: const ValueKey<String>('guard-sheet-exit-close'),
+                  radius: 9,
+                  lip: 2,
+                  face: closeArmed ? Orbita.err : Orbita.panel2,
+                  ink: closeArmed ? Orbita.bg : Orbita.err,
+                  onTap: busy ? null : () => _onTapExitClose(job),
+                  child: _actionButtonChild(
+                    label: closeArmed ? '¿Cerrar terminal? Confirmar' : 'Terminar sesión y cerrar terminal',
+                    icon: Icons.close_rounded,
+                    color: closeArmed ? Orbita.bg : Orbita.err,
                   ),
                 ),
               ],
-            ),
-          ),
-        ],
-        const SizedBox(height: 16),
-        const Text(
-          'ACCIONES DE SESIÓN',
-          style: TextStyle(
-            fontFamily: Orbita.sans,
-            fontSize: 11.5,
-            fontWeight: FontWeight.w700,
-            letterSpacing: .6,
-            color: Orbita.faint,
-          ),
-        ),
-        const SizedBox(height: 8),
-        if (extHarness(widget.row.agent)) ...<Widget>[
-          WebButton(
-            key: const ValueKey<String>('guard-sheet-handoff'),
-            radius: 9,
-            lip: 2,
-            face: Orbita.brand,
-            ink: Orbita.onBrand,
-            onTap: busy
-                ? null
-                : () => unawaited(_runGuardAction(
-                      actionKey: 'handoff',
-                      successMessage: 'Handoff guardado y sesión reiniciada limpia',
-                      run: (ComandosApi api) => api.handoffTerminate(
-                        session: widget.session,
-                        pane: widget.row.pane,
-                        reopen: true,
-                      ),
-                    )),
-            child: _actionButtonChild(
-              busy: _busyAction == 'handoff',
-              busyLabel: 'Ejecutando handoff…',
-              label: 'Handoff y abrir sesión limpia',
-              icon: Icons.restart_alt_rounded,
-              color: Orbita.onBrand,
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-        WebButton(
-          key: const ValueKey<String>('guard-sheet-exit'),
-          radius: 9,
-          lip: 2,
-          face: Orbita.panel2,
-          ink: Orbita.text,
-          onTap: busy
-              ? null
-              : () => unawaited(_runGuardAction(
-                    actionKey: 'exit',
-                    successMessage: 'Sesión terminada · terminal libre',
-                    run: (ComandosApi api) => api.exitPane(
-                      session: widget.session,
-                      pane: widget.row.pane,
-                      closeTerminal: false,
-                    ),
-                  )),
-          child: _actionButtonChild(
-            busy: _busyAction == 'exit',
-            busyLabel: 'Terminando sesión…',
-            label: 'Terminar sesión',
-            icon: Icons.power_settings_new_rounded,
-            color: Orbita.text,
-          ),
-        ),
-        const SizedBox(height: 8),
-        WebButton(
-          key: const ValueKey<String>('guard-sheet-exit-close'),
-          radius: 9,
-          lip: 2,
-          face: _confirmCloseArmed ? Orbita.err : Orbita.panel2,
-          ink: _confirmCloseArmed ? Orbita.bg : Orbita.err,
-          onTap: busy ? null : _onTapExitClose,
-          child: _actionButtonChild(
-            busy: _busyAction == 'exit_close',
-            busyLabel: 'Cerrando terminal…',
-            label: _confirmCloseArmed ? '¿Cerrar terminal? Confirmar' : 'Terminar sesión y cerrar terminal',
-            icon: Icons.close_rounded,
-            color: _confirmCloseArmed ? Orbita.bg : Orbita.err,
-          ),
+            );
+          },
         ),
       ],
     );
   }
 
+  /// The progress of a running job is the strip's to show: a key only says
+  /// what it does (no spinner animating for as long as the job runs).
   Widget _actionButtonChild({
-    required bool busy,
-    required String busyLabel,
     required String label,
     required IconData icon,
     required Color color,
@@ -631,18 +578,11 @@ class _PaneExtensionsSheetState extends State<PaneExtensionsSheet> {
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        if (busy)
-          SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(strokeWidth: 2, color: color),
-          )
-        else
-          Icon(icon, size: 15, color: color),
+        Icon(icon, size: 15, color: color),
         const SizedBox(width: 7),
         Flexible(
           child: Text(
-            busy ? busyLabel : label,
+            label,
             textAlign: TextAlign.center,
             style: TextStyle(
               fontFamily: Orbita.mono,

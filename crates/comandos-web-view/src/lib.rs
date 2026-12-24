@@ -54,6 +54,7 @@ pub mod utf16;
 pub mod news;
 
 pub mod command_sidebar;
+pub mod handoff_job;
 pub mod session_feed;
 pub mod index_page;
 

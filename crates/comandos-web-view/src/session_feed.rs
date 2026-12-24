@@ -310,6 +310,9 @@ pub struct Feed {
     pub sessions: Vec<Entry>,
     pub context_alerts: Vec<ContextAlert>,
     pub context_warnings: Vec<ContextAlert>,
+    /// Handoff/exit jobs by pane, running or just finished. An old server does not send
+    /// the field: empty.
+    pub handoff_jobs: Vec<crate::handoff_job::HandoffJob>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -464,6 +467,7 @@ pub fn parse(v: &Value) -> Option<Feed> {
         sessions,
         context_alerts,
         context_warnings,
+        handoff_jobs: crate::handoff_job::parse_list(v.get("handoffJobs")),
     })
 }
 
@@ -833,6 +837,21 @@ pub fn unified_guard_chip_html(
     )
 }
 
+/// What the pane's handoff job asks of the 2B popover.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PopoverJob {
+    /// A job is running on the pane (or its POST is out): Handoff, Terminar and Cerrar
+    /// are disabled.
+    pub locked: bool,
+    /// The server refused with `busy_children`: Handoff becomes «Forzar handoff».
+    pub force: bool,
+    /// The pane's job in error (its id; empty: none): the popover offers the same actions
+    /// as the pane strip, which it may cover on a phone.
+    pub error_job: String,
+    pub retry: bool,
+    pub force_close: bool,
+}
+
 /// Entrega 2 (2B Popover): detail panel opened by clicking the unified right-side chip.
 /// Shows Guard status (`sleep`, tokens `Xk/200k`, hook/hub) + emoji-free Terminar sesión (`/exit`)
 /// and Terminar sesión y cerrar terminal (2-click inline micro-confirm) + inline status feedback.
@@ -846,9 +865,11 @@ pub fn guard_popover_html(
     mcp_detail: &str,
     armed_close: bool,
     status_msg: Option<(&str, bool)>,
+    job: PopoverJob,
     en: bool,
 ) -> String {
     let st = g.severity();
+    let off = if job.locked { " disabled" } else { "" };
     let k = g.tokens / 1_000;
     let pct = g.pct_of_200k();
     let sleep_val = if g.sleep_active {
@@ -901,11 +922,21 @@ pub fn guard_popover_html(
             "0k"
         };
         let cls = if st != "ok" { "cv-pbtn pri" } else { "cv-pbtn" };
-        format!(
-            "<button type=\"button\" class=\"{cls}\" data-gp-action=\"reopen\" data-session=\"{}\" data-pane=\"{}\"><span>{lbl}</span><span class=\"cv-pbtn-sub\">{sub}</span></button>",
-            esc(session),
-            esc(pane),
-        )
+        if job.force && !job.locked {
+            let lbl = if en { "Force handoff" } else { "Forzar handoff" };
+            let sub = if en { "tasks running" } else { "hay tareas en curso" };
+            format!(
+                "<button type=\"button\" class=\"cv-pbtn dng\" data-gp-action=\"force\" data-session=\"{}\" data-pane=\"{}\"><span>{lbl}</span><span class=\"cv-pbtn-sub\">{sub}</span></button>",
+                esc(session),
+                esc(pane),
+            )
+        } else {
+            format!(
+                "<button type=\"button\" class=\"{cls}\" data-gp-action=\"reopen\" data-session=\"{}\" data-pane=\"{}\"{off}><span>{lbl}</span><span class=\"cv-pbtn-sub\">{sub}</span></button>",
+                esc(session),
+                esc(pane),
+            )
+        }
     } else {
         String::new()
     };
@@ -915,7 +946,7 @@ pub fn guard_popover_html(
         let cancel = if en { "Cancel" } else { "Cancelar" };
         format!(
             "<div class=\"cv-pop-confirm\">\
-             <button type=\"button\" class=\"cv-pbtn arm\" data-gp-action=\"confirm-close\" data-session=\"{}\" data-pane=\"{}\">{confirm}</button>\
+             <button type=\"button\" class=\"cv-pbtn arm\" data-gp-action=\"confirm-close\" data-session=\"{}\" data-pane=\"{}\"{off}>{confirm}</button>\
              <button type=\"button\" class=\"cv-pbtn\" data-gp-action=\"cancel-close\">{cancel}</button>\
              </div>",
             esc(session),
@@ -929,7 +960,7 @@ pub fn guard_popover_html(
         };
         let hint = if en { "2 clicks" } else { "2 clics" };
         format!(
-            "<button type=\"button\" class=\"cv-pbtn dng\" data-gp-action=\"arm-close\" data-session=\"{}\" data-pane=\"{}\"><span>{lbl}</span><span class=\"cv-pbtn-sub\">{hint}</span></button>",
+            "<button type=\"button\" class=\"cv-pbtn dng\" data-gp-action=\"arm-close\" data-session=\"{}\" data-pane=\"{}\"{off}><span>{lbl}</span><span class=\"cv-pbtn-sub\">{hint}</span></button>",
             esc(session),
             esc(pane),
         )
@@ -941,6 +972,29 @@ pub fn guard_popover_html(
             esc(msg)
         ),
         _ => String::new(),
+    };
+    // The job in error: Reintentar / Forzar cierre (only when offered) / Cerrar aviso.
+    let status_html = if job.error_job.is_empty() {
+        status_html
+    } else {
+        let act = |action: &str, cls: &str, es: &str, english: &str| {
+            format!(
+                "<button type=\"button\" class=\"cv-pbtn{cls}\" data-gp-action=\"{action}\" data-session=\"{}\" data-pane=\"{}\" data-job=\"{}\"{off}><span>{}</span></button>",
+                esc(session),
+                esc(pane),
+                esc(&job.error_job),
+                if en { english } else { es },
+            )
+        };
+        let mut acts = String::new();
+        if job.retry {
+            acts.push_str(&act("job-retry", " pri", "Reintentar", "Retry"));
+        }
+        if job.force_close {
+            acts.push_str(&act("job-force_close", " dng", "Forzar cierre", "Force close"));
+        }
+        acts.push_str(&act("job-dismiss", "", "Cerrar aviso", "Dismiss"));
+        format!("{status_html}<div class=\"cv-pop-acts\">{acts}</div>")
     };
     format!(
         "<div class=\"cv-guard-pop\" role=\"dialog\" aria-label=\"Guard\" data-cv-guard-dialog=\"1\">\
@@ -956,7 +1010,7 @@ pub fn guard_popover_html(
          <div class=\"cv-pop-acts\">\
            {handoff_btn}\
            {ext_btn}\
-           <button type=\"button\" class=\"cv-pbtn\" data-gp-action=\"exit\" data-session=\"{}\" data-pane=\"{}\"><span>{exit_lbl}</span><span class=\"cv-pbtn-sub\">/exit</span></button>\
+           <button type=\"button\" class=\"cv-pbtn\" data-gp-action=\"exit\" data-session=\"{}\" data-pane=\"{}\"{off}><span>{exit_lbl}</span><span class=\"cv-pbtn-sub\">/exit</span></button>\
            {close_row}\
          </div>\
          {status_html}\
@@ -1704,6 +1758,17 @@ mod tests {
         assert!(parse(&json!("<html>")).is_none());
         let blank = parse(&json!({"sessions":[{"session":"s","label":"  "}]})).unwrap();
         assert_eq!(blank.sessions[0].label, "s");
+        // `handoffJobs`: an old server does not send it (empty); a new one lists jobs by pane.
+        assert!(f.handoff_jobs.is_empty());
+        let with_jobs = parse(&json!({"sessions":[], "handoffJobs":[
+            {"id":"j1","kind":"handoff","session":"s","pane":"%4","phase":"saving",
+             "phases":["preparing","saving","closing","cleaning","done"],"step":2,"seq":3},
+            {"id":"broken"}
+        ]}))
+        .unwrap();
+        assert_eq!(with_jobs.handoff_jobs.len(), 1);
+        assert_eq!(with_jobs.handoff_jobs[0].key(), "s|%4");
+        assert!(parse(&json!({"sessions":[], "handoffJobs":null})).unwrap().handoff_jobs.is_empty());
     }
 
     #[test]
@@ -2081,7 +2146,26 @@ mod tests {
         assert!(chip.contains("<em>main</em>"));
         assert!(chip.contains("41/57 MCP"));
 
-        let pop = guard_popover_html(g, "demo", "%9", "claude", "main", "41/57 · 76 skills", false, Some(("Ejecutando...", false)), false);
+        let pop = guard_popover_html(g, "demo", "%9", "claude", "main", "41/57 · 76 skills", false, Some(("Ejecutando...", false)), PopoverJob::default(), false);
+        assert!(!pop.contains(" disabled"), "no job: every button works");
+        assert!(pop.contains("data-gp-action=\"reopen\""));
+        // A job on the pane: Handoff, Terminar and Cerrar are disabled and show its step.
+        let locked = guard_popover_html(g, "demo", "%9", "claude", "main", "", true, Some(("Handoff · paso 3 de 7 · Cerrando sesión anterior", false)), PopoverJob { locked: true, ..PopoverJob::default() }, false);
+        assert_eq!(locked.matches(" disabled>").count(), 3, "handoff, exit and confirm-close");
+        assert!(locked.contains("Handoff · paso 3 de 7 · Cerrando sesión anterior"));
+        let locked_idle = guard_popover_html(g, "demo", "%9", "claude", "main", "", false, None, PopoverJob { locked: true, force: true, ..PopoverJob::default() }, false);
+        assert_eq!(locked_idle.matches(" disabled>").count(), 3, "handoff, exit and arm-close");
+        assert!(!locked_idle.contains("data-gp-action=\"force\""), "never forced while a job runs");
+        // `busy_children`: Handoff becomes «Forzar handoff».
+        let force = guard_popover_html(g, "demo", "%9", "claude", "main", "", false, Some(("El agente tiene tareas activas: cargo", true)), PopoverJob { force: true, ..PopoverJob::default() }, false);
+        assert!(force.contains("data-gp-action=\"force\"") && force.contains("Forzar handoff"));
+        // A job in error: the popover carries the strip's actions (only the offered ones).
+        let failed = guard_popover_html(g, "demo", "%9", "claude", "main", "", false, Some(("Handoff · Error: no cerró", true)), PopoverJob { error_job: "j-1".into(), retry: true, ..PopoverJob::default() }, false);
+        assert!(failed.contains("data-gp-action=\"job-retry\"") && failed.contains("data-job=\"j-1\""));
+        assert!(failed.contains("data-gp-action=\"job-dismiss\"") && failed.contains(">Cerrar aviso<"));
+        assert!(!failed.contains("job-force_close"), "only when the server offers it");
+        assert!(!pop.contains("job-dismiss"));
+        assert!(!force.contains("data-gp-action=\"reopen\""));
         assert!(pop.contains("cv-guard-pop"));
         assert!(pop.contains("212k / 350k (61%)"));
         assert!(pop.contains("Terminar sesión"));

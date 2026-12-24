@@ -404,6 +404,20 @@ pub fn execute(
             }
         )
     };
+    // Foto de lo que cuelga del pane ANTES de cerrarlo: `kill-pane` solo
+    // manda SIGHUP y lo que lo ignore (o haya hecho `setsid`) quedaría
+    // huérfano.
+    let doomed = if action == "close" {
+        machine_string(&pane.raw["pane_pid"])
+            .and_then(|pid| pid.parse::<i64>().ok())
+            .filter(|pid| *pid > 1)
+            .map(|pid| {
+                crate::proc_tree::ProcTable::read(std::path::Path::new("/proc")).subtree(pid)
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let result = tmux(&[
         "if-shell",
         "-F",
@@ -416,6 +430,7 @@ pub fn execute(
     if result.returncode != 0 || result.stdout.contains("COMANDOS_PANE_CHANGED") {
         return Err(error("El panel cambió. La acción no se ha aplicado"));
     }
+    crate::proc_tree::reap_after_close(std::path::Path::new("/proc"), doomed);
     let after = inventory(&mut tmux, &mut identify, session, home)?;
     let mut response = json!({"ok":true,"panes":public(&after)});
     if action == "split" {

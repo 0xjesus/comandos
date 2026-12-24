@@ -5,8 +5,10 @@ import 'package:flutter/foundation.dart';
 import '../../core/api/api_client.dart';
 import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
+import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
 import '../../core/polling/poller.dart';
+import '../notifications/handoff_controller.dart';
 import 'sections.dart';
 
 /// Polls `/session-feed` every 2.5 s while visible (the web's `POLL_MS`). Keeps
@@ -70,6 +72,9 @@ class SessionsController extends ChangeNotifier {
     try {
       final SessionFeed fresh = await api.sessionFeed();
       _feed = _reuse(_feed, fresh);
+      // The handoff jobs go to their own per-pane listenables: a job moving
+      // never changes [_viewKey], so it notifies nobody here.
+      sl.maybe<HandoffController>()?.mergeFeed(fresh.handoffJobs);
       _error = null;
       _errors = 0;
       _connection.tokenRejected.value = false;
@@ -142,6 +147,7 @@ class SessionsController extends ChangeNotifier {
       ],
       contextAlerts: fresh.contextAlerts,
       contextWarnings: fresh.contextWarnings,
+      handoffJobs: fresh.handoffJobs,
     );
   }
 
@@ -196,6 +202,7 @@ class SessionsController extends ChangeNotifier {
       sessions: <SessionSummary>[...f.sessions]..[i] = next,
       contextAlerts: f.contextAlerts,
       contextWarnings: f.contextWarnings,
+      handoffJobs: f.handoffJobs,
     );
     unawaited(api.sessionSeen(session).then((_) {}, onError: (Object _) {}));
     final List<Object> shown = _viewKey();

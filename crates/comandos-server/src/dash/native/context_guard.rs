@@ -36,7 +36,7 @@ use comandos_runtime::{
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fs,
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -46,9 +46,12 @@ use std::{
 };
 use tokio::runtime::Handle;
 
+mod handoff_job;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextGuardRoute {
     HandoffTerminate,
+    HandoffStatus,
     ExitPane,
     ContextSnooze,
     ContextPrompt,
@@ -72,6 +75,11 @@ pub const ROUTES: &[Entry] = &[
         verb: Verb::Post,
         key: Key::Path("/api/session/handoff-terminate"),
         route: NativeRoute::ContextGuard(ContextGuardRoute::HandoffTerminate),
+    },
+    Entry {
+        verb: Verb::Get,
+        key: Key::Path("/api/session/handoff-status"),
+        route: NativeRoute::ContextGuard(ContextGuardRoute::HandoffStatus),
     },
     Entry {
         verb: Verb::Post,
@@ -314,6 +322,8 @@ impl PaneRecord {
 #[derive(Debug, Default)]
 pub struct ContextGuardState {
     inner: Mutex<GuardInner>,
+    /// Trabajos de handoff / cierre: como mucho uno por pane.
+    pub(crate) handoff_jobs: handoff_job::HandoffJobs,
 }
 
 #[derive(Debug, Clone)]
@@ -1548,6 +1558,15 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
             continue;
         }
         live.insert((session.to_owned(), pane.to_owned()));
+        // Sin alerta a media operación ni sobre la tarjeta de la sesión que
+        // un handoff acaba de cerrar (la caché tarda en ver la nueva).
+        if native
+            .context_guard
+            .handoff_jobs
+            .suppresses_alert(session, pane, item)
+        {
+            continue;
+        }
         let contract = context_monitor_for(registry, harness).unwrap_or_default();
         if !contract.popup_required {
             continue;
@@ -1571,6 +1590,29 @@ pub async fn evaluate_cards(native: &Native, items: &[Value], registry: &Value) 
         ));
     }
     native.context_guard.prune(&live);
+    // Los trabajos terminados se podan contra los panes que EXISTEN en tmux
+    // (no contra `live`, que solo trae panes con agente: un trabajo en error
+    // tras cerrar el agente debe seguir visible con su «Reintentar»). Solo se
+    // consulta a tmux cuando hay algún trabajo terminado.
+    let jobs = &native.context_guard.handoff_jobs;
+    if jobs.has_terminal() {
+        if let Ok(out) = opts
+            .tmux
+            .run(&["list-panes", "-a", "-F", "#{session_name}\t#{pane_id}"])
+            .await
+            && out.ok
+        {
+            let panes: BTreeSet<(String, String)> = out
+                .stdout
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .map(|(s, p)| (s.to_owned(), p.trim().to_owned()))
+                .collect();
+            jobs.prune(&panes);
+        }
+    } else {
+        jobs.sweep_stale();
+    }
 
     let measured: Vec<(String, String, String, String, String, u64, u64, u64, u64)> =
         tokio::task::spawn_blocking(move || {
@@ -1688,7 +1730,10 @@ pub fn start_monitor(native: &Arc<Native>, stop: Arc<Stop>) -> bool {
 
 pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Request) -> Answer {
     match route {
-        ContextGuardRoute::HandoffTerminate => handoff_terminate(native, request).await,
+        ContextGuardRoute::HandoffTerminate => {
+            handoff_job::handoff_terminate(native, request).await
+        }
+        ContextGuardRoute::HandoffStatus => handoff_job::handoff_status(native, request).await,
         ContextGuardRoute::ExitPane => exit_pane(native, request).await,
         ContextGuardRoute::ContextSnooze => context_snooze(native, request).await,
         ContextGuardRoute::ContextPrompt => context_prompt(native, request).await,
@@ -2195,31 +2240,6 @@ const HANDOFF_MAX_BYTES: usize = 6000;
 const HANDOFF_MAX_FILES: usize = 100;
 const HANDOFF_TTL_SECS: u64 = 30 * 24 * 3600;
 
-static HANDOFF_INFLIGHT: LazyLock<Mutex<HashSet<(String, String)>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
-
-struct HandoffInflightGuard {
-    key: (String, String),
-}
-
-impl HandoffInflightGuard {
-    fn acquire(session: &str, pane: &str) -> Option<Self> {
-        let key = (session.to_owned(), pane.to_owned());
-        let mut set = HANDOFF_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        if !set.insert(key.clone()) {
-            return None;
-        }
-        Some(Self { key })
-    }
-}
-
-impl Drop for HandoffInflightGuard {
-    fn drop(&mut self) {
-        let mut set = HANDOFF_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        set.remove(&self.key);
-    }
-}
-
 /// Safe environment variable names preserved across handoff reopen (accounts/config only).
 const PRESERVED_ENV_VARS: [&str; 6] = [
     "CLAUDE_CONFIG_DIR",
@@ -2289,7 +2309,69 @@ fn extract_preserved_flags(cmdline: &[String]) -> Vec<String> {
     out
 }
 
+/// Flags propios de cada motor además de los comunes. Codex nombra distinto
+/// el modelo y los permisos (`codex --help`: `-m`, `-p/--profile`, `-s/--sandbox`,
+/// `-a/--ask-for-approval`, `-c/--config`): sin ellos la sesión nueva saldría con
+/// otro modelo o con otros permisos. Los cortos solo valen para Codex (`claude -p`
+/// es «imprimir» y `-c` «continuar»).
+fn extract_preserved_flags_for(harness: &str, cmdline: &[String]) -> Vec<String> {
+    let mut out = extract_preserved_flags(cmdline);
+    if harness != "codex" {
+        return out;
+    }
+    const VALUE: [&str; 9] = [
+        "-m", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "-c", "--config",
+    ];
+    const LONG_EQ: [&str; 4] = ["--profile=", "--sandbox=", "--ask-for-approval=", "--config="];
+    const SWITCH: [&str; 3] = [
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--search",
+        "--oss",
+    ];
+    let mut i = 1usize;
+    while i < cmdline.len() {
+        let arg = cmdline[i].as_str();
+        if SWITCH.contains(&arg) {
+            out.push(arg.to_owned());
+        } else if VALUE.contains(&arg) {
+            if let Some(value) = cmdline.get(i + 1).filter(|v| !v.is_empty() && !v.starts_with('-')) {
+                out.push(arg.to_owned());
+                out.push(value.clone());
+                i += 2;
+                continue;
+            }
+        } else if LONG_EQ.iter().any(|p| arg.starts_with(p)) {
+            out.push(arg.to_owned());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Flags con valor separado que entiende todo motor (`--model opus`).
+const VALUED_FLAGS: [&str; 4] = ["--model", "--effort", "--permission-mode", "--mode"];
+/// Los de Codex (`codex --help`). Solo valen para Codex: `claude -p` es
+/// «imprimir» y `claude -c` «continuar».
+const CODEX_VALUED_FLAGS: [&str; 9] = [
+    "-m", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "-c", "--config",
+];
+
+/// Las formas (corta y larga) de un flag de Codex, para no repetir en el
+/// relanzado lo que el comando base ya trae.
+fn codex_flag_forms(key: &str) -> &'static [&'static str] {
+    match key {
+        "-m" | "--model" => &["-m", "--model"],
+        "-p" | "--profile" => &["-p", "--profile"],
+        "-s" | "--sandbox" => &["-s", "--sandbox"],
+        "-a" | "--ask-for-approval" => &["-a", "--ask-for-approval"],
+        _ => &[],
+    }
+}
+
 /// Combines preserved account env vars + safe flags + `fresh_reopen_command`.
+///
+/// Los flags con valor viajan como PARES (flag + valor): nunca se emite uno
+/// sin el otro. `-c`/`--config` de Codex son repetibles y no se deduplican.
 pub fn build_reopen_command_with_identity(
     harness: &str,
     fresh_cmd: &str,
@@ -2297,6 +2379,7 @@ pub fn build_reopen_command_with_identity(
     env_vars: &[(String, String)],
     flags: &[String],
 ) -> String {
+    let codex = harness == "codex";
     let mut base = fresh_cmd.trim().to_owned();
     let has_flag = |cmd: &str, key: &str| {
         let eq = format!("{key}=");
@@ -2304,15 +2387,25 @@ pub fn build_reopen_command_with_identity(
             .map(|t| t.trim_matches('\''))
             .any(|t| t == key || t.starts_with(&eq))
     };
+    // Ya está en el comando (con cualquiera de sus formas en Codex).
+    let present = |cmd: &str, key: &str| {
+        if codex && matches!(key, "-c" | "--config") {
+            return false;
+        }
+        let forms: &[&str] = if codex { codex_flag_forms(key) } else { &[] };
+        has_flag(cmd, key) || forms.iter().any(|form| has_flag(cmd, form))
+    };
+    let valued =
+        |flag: &str| VALUED_FLAGS.contains(&flag) || (codex && CODEX_VALUED_FLAGS.contains(&flag));
     let mut i = 0usize;
     while i < flags.len() {
         let flag = &flags[i];
-        if matches!(flag.as_str(), "--model" | "--effort" | "--permission-mode" | "--mode") {
+        if valued(flag) {
             if let Some(val) = flags.get(i + 1)
                 && !val.is_empty()
                 && !val.starts_with('-')
             {
-                if !has_flag(&base, flag) {
+                if !present(&base, flag) {
                     base.push(' ');
                     base.push_str(&shlex_quote(flag));
                     base.push(' ');
@@ -2327,7 +2420,7 @@ pub fn build_reopen_command_with_identity(
             continue;
         }
         let key = flag.split_once('=').map(|(k, _)| k).unwrap_or(flag.as_str());
-        if !has_flag(&base, key) {
+        if !present(&base, key) {
             base.push(' ');
             base.push_str(&shlex_quote(flag));
         }
@@ -2715,6 +2808,33 @@ fn prune_old_handoffs(dir: &Path) {
             let _ = fs::remove_file(&meta_sidecar);
         }
     }
+    // Sidecars sin `.md` (los `precompact-*` del hook y los de handoffs que el
+    // agente ya borró): misma caducidad y mismo tope, para que no crezcan sin fin.
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut orphans: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".meta.json") else {
+            continue;
+        };
+        if dir.join(format!("{stem}.md")).exists() {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            orphans.push((meta.modified().unwrap_or(UNIX_EPOCH), path));
+        }
+    }
+    orphans.sort_by(|a, b| b.0.cmp(&a.0));
+    for (idx, (mtime, path)) in orphans.into_iter().enumerate() {
+        if idx >= HANDOFF_MAX_FILES || mtime < cutoff {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 fn write_handoff_meta(
@@ -2920,7 +3040,9 @@ fn build_lightweight_env(opts: &NativeOptions, handle: Handle) -> Env {
     }
 }
 
-/// Finds a direct or descendant live child process of `pane_pid` (preferring a known agent).
+/// The first known agent process that is `pane_pid` or descends from it. Only used where
+/// `/proc` cannot be walked in one pass (macOS) and by the batch cleanups; the handoff job
+/// picks the shallowest foreground agent from a `proc_tree` snapshot instead.
 fn locate_pane_process(
     proc_root: &Path,
     pane_pid: i64,
@@ -2944,414 +3066,46 @@ fn locate_pane_process(
             cur = ppid;
         }
     }
-    // Fallback: any direct child of pane_pid (useful in tests with stub processes)
-    if let Ok(entries) = fs::read_dir(proc_root) {
-        for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            let Ok(pid) = name.parse::<i64>() else {
-                continue;
-            };
-            if pid <= 0 || pid == pane_pid {
-                continue;
-            }
-            if agent_procs::parent_pid(proc_root, pid) == pane_pid {
-                let started = agent_procs::process_start(proc_root, pid);
-                let cmdline = agent_procs::proc_cmdline(proc_root, pid);
-                let prog = cmdline
-                    .first()
-                    .and_then(|s| Path::new(s).file_name())
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("agent")
-                    .to_owned();
-                return Some((pid, prog, started));
-            }
-        }
-    }
+    // Sin agente reconocido no se devuelve nada: nunca se señala ni se
+    // teclea a un proceso ajeno (vim, ssh, una compilación).
     None
 }
 
-async fn handoff_terminate(native: &Arc<Native>, request: &Request) -> Answer {
-    let data = light::data(request)?;
-    let session = data
-        .get("session")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let pane = data
-        .get("pane")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let reopen = data
-        .get("reopen")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let force = data
-        .get("force")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let goal = data
-        .get("goal")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    if !py::is_session(&session) || py::is_pane(&pane) != Some(true) {
-        return reply(
-            StatusCode::BAD_REQUEST,
-            &json!({"ok": false, "error": "sesión y pane exactos requeridos"}),
-        );
-    }
-    if PROTECTED_EXIT_SESSIONS.contains(&session.as_str()) {
-        return reply(
-            StatusCode::FORBIDDEN,
-            &json!({"ok": false, "error": format!("sesión interna protegida: {session}")}),
-        );
-    }
-    let Some(_inflight_guard) = HandoffInflightGuard::acquire(&session, &pane) else {
-        return reply(
-            StatusCode::CONFLICT,
-            &json!({"ok": false, "error": "ya hay un handoff en curso en este panel"}),
-        );
-    };
-
-    // Verify pane belongs to session and fetch cwd + pane_pid.
-    let opts = native.options().clone();
-    let info_out = opts
+/// Todo lo que cuelga de los panes de `target` (`=sesión`), raíces incluidas:
+/// la foto que hay que tomar antes de un `kill-session`.
+pub(crate) async fn session_tree(
+    opts: &NativeOptions,
+    target: &str,
+) -> Vec<comandos_runtime::proc_tree::ProcRef> {
+    let Ok(out) = opts
         .tmux
-        .run(&[
-            "display-message",
-            "-p",
-            "-t",
-            &pane,
-            "#{session_name}\t#{pane_id}\t#{pane_current_path}\t#{pane_pid}",
-        ])
+        .run(&["list-panes", "-s", "-t", target, "-F", "#{pane_pid}"])
         .await
-        .map_err(|_| Fault::Error(HandlerError::Failure))?;
-    if !info_out.ok {
-        return reply(
-            StatusCode::NOT_FOUND,
-            &json!({"ok": false, "error": "pane no encontrado en tmux"}),
-        );
+    else {
+        return Vec::new();
+    };
+    if !out.ok {
+        return Vec::new();
     }
-    let parts: Vec<&str> = info_out.stdout.trim().split('\t').collect();
-    if parts.len() < 4 || parts[0] != session || parts[1] != pane {
-        return reply(
-            StatusCode::CONFLICT,
-            &json!({"ok": false, "error": "el pane ya no pertenece a esa sesión"}),
-        );
+    let roots: Vec<i64> = out
+        .stdout
+        .lines()
+        .filter_map(|line| line.trim().parse::<i64>().ok())
+        .filter(|pid| *pid > 1)
+        .collect();
+    if roots.is_empty() {
+        return Vec::new();
     }
-    let cwd = parts[2].to_owned();
-    let pane_pid: i64 = parts[3].parse().unwrap_or(0);
-    let now_ms = (opts.clock)();
-    let handle = Handle::current();
-    let session_c = session.clone();
-    let pane_c = pane.clone();
-
-    // Pull cached card for this pane (gives agentSessionId, transcriptPath, account even for 2nd+ handoffs).
-    let cached_card: Option<Map<String, Value>> = native
-        .states_cached()
-        .await
-        .ok()
-        .and_then(|states| {
-            states.items.iter().find_map(|item| {
-                let obj = item.as_object()?;
-                if obj.get("session").and_then(Value::as_str) == Some(session.as_str())
-                    && obj.get("pane").and_then(Value::as_str) == Some(pane.as_str())
-                {
-                    Some(obj.clone())
-                } else {
-                    None
-                }
-            })
-        });
-
-    enum HandoffOutcome {
-        Done {
-            handoff_id: String,
-            handoff_path: PathBuf,
-            closed: bool,
-            reopened: bool,
-        },
-        Busy {
-            children: Vec<String>,
-        },
-    }
-
-    let result = tokio::task::spawn_blocking(move || -> Result<HandoffOutcome, String> {
-        let env = build_lightweight_env(&opts, handle);
-        let found = if pane_pid > 0 {
-            locate_pane_process(&opts.proc_root, pane_pid, &env.registry)
-        } else {
-            None
-        };
-        let (agent_pid, harness, started) = match found {
-            Some((pid, h, st)) => (pid, h, st),
-            None => (0, "claude".to_owned(), String::new()),
-        };
-
-        // 0. Guard against killing in-flight builds/uploads unless force=true.
-        if !force && agent_pid > 0 {
-            let active_children = find_active_busy_children(&opts.proc_root, agent_pid);
-            if !active_children.is_empty() {
-                return Ok(HandoffOutcome::Busy {
-                    children: active_children,
-                });
-            }
-        }
-
-        // Preserve account env vars + model/effort/permission flags BEFORE terminating the old process.
-        let cmdline = if agent_pid > 0 {
-            agent_procs::proc_cmdline(&opts.proc_root, agent_pid)
-        } else {
-            Vec::new()
-        };
-        let preserved_env = read_preserved_env(&opts.proc_root, agent_pid);
-        let preserved_flags = extract_preserved_flags(&cmdline);
-
-        // Cascaded SID + transcript resolution (states_cached -> /proc/<pid>/fd -> /proc/<pid>/cmdline).
-        let mut sid = cached_card
-            .as_ref()
-            .and_then(|c| c.get("agentSessionId").and_then(Value::as_str))
-            .unwrap_or("")
-            .to_owned();
-        let mut transcript_path = cached_card
-            .as_ref()
-            .and_then(|c| c.get("transcriptPath").and_then(Value::as_str))
-            .filter(|p| !p.is_empty() && Path::new(p).is_file())
-            .unwrap_or("")
-            .to_owned();
-        let account = cached_card
-            .as_ref()
-            .and_then(|c| {
-                c.get("harnessAccount")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| c.get("account").and_then(Value::as_str))
-            })
-            .unwrap_or("");
-
-        if (sid.is_empty() || transcript_path.is_empty()) && agent_pid > 0 {
-            let (fd_sid, fd_tp) = discover_sid_from_proc_fds(&opts.proc_root, agent_pid, &harness);
-            if sid.is_empty() && !fd_sid.is_empty() {
-                sid = fd_sid;
-            }
-            if transcript_path.is_empty() && !fd_tp.is_empty() {
-                transcript_path = fd_tp;
-            }
-        }
-        if sid.is_empty() && !cmdline.is_empty() {
-            if harness == "claude" {
-                if let Some(s) = cmdline
-                    .windows(2)
-                    .find_map(|w| matches!(w[0].as_str(), "--resume" | "-r").then(|| w[1].clone()))
-                {
-                    sid = s;
-                }
-            } else if harness == "agy" {
-                sid = extract_agy_conversation_id(&cmdline).unwrap_or_default();
-            }
-        }
-        if transcript_path.is_empty() {
-            match harness.as_str() {
-                "claude" if !sid.is_empty() => {
-                    if let Some(tp) = find_claude_transcript(&opts.home, &cwd, account, &sid)
-                        && let Some(s) = tp.to_str()
-                    {
-                        transcript_path = s.to_owned();
-                    }
-                }
-                "agy" if !sid.is_empty() => {
-                    let tp = opts
-                        .home
-                        .join(".gemini/antigravity-cli/brain")
-                        .join(&sid)
-                        .join(".system_generated/logs/transcript.jsonl");
-                    if tp.is_file()
-                        && let Some(s) = tp.to_str()
-                    {
-                        transcript_path = s.to_owned();
-                    }
-                }
-                "codex" if !sid.is_empty() => {
-                    if let Some(tp) = find_codex_rollout(&opts.home, &sid)
-                        && let Some(s) = tp.to_str()
-                    {
-                        transcript_path = s.to_owned();
-                    }
-                }
-                _ => {
-                    if let Some(ref card) = cached_card
-                        && let Some(chat_sources::Source::File(p)) =
-                            chat_sources::locate(&opts.home, &opts.proc_root, card)
-                        && Path::new(&p).is_file()
-                    {
-                        transcript_path = p;
-                    }
-                }
-            }
-        }
-
-        // Capture git + clean terminal tail via pane_exit::capture_handoff (with empty sid so it never fails Unsure).
-        let raw_capture = pane_exit::capture_handoff(&env, &pane_c, &harness, &harness, &cwd, "", "")
-            .map_err(|_| "no se pudo capturar el handoff del pane".to_owned())?;
-
-        // Extract git block & visible terminal tail from raw_capture for Handoff v2 template.
-        let extract_fenced = |marker: &str| -> String {
-            raw_capture
-                .split(marker)
-                .nth(1)
-                .and_then(|rest| rest.split("```\n").nth(1))
-                .and_then(|body| body.split("\n```").next())
-                .unwrap_or("")
-                .to_owned()
-        };
-        let git_block = extract_fenced("## Estado git");
-        let term_tail = extract_fenced("## Últimos pasos visibles");
-
-        // Reserve filename / handoff_id first, then render Anchored Handoff v2 referencing that exact handoff_id.
-        let stub_path = write_handoff_file(&opts.hooks, &session_c, &pane_c, now_ms, "")
-            .map_err(|e| format!("no se pudo crear el archivo de handoff: {e}"))?;
-        let handoff_id = stub_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("handoff")
-            .to_owned();
-
-        let tp_opt = (!transcript_path.is_empty()).then(|| Path::new(transcript_path.as_str()));
-        let handoff_text = build_anchored_handoff_v2(
-            &handoff_id,
-            &harness,
-            &cwd,
-            goal.as_deref(),
-            &git_block,
-            &term_tail,
-            tp_opt,
-            &sid,
-        );
-        fs::write(&stub_path, handoff_text.as_bytes())
-            .map_err(|e| format!("no se pudo escribir el archivo de handoff: {e}"))?;
-        let _ = fs::set_permissions(&stub_path, fs::Permissions::from_mode(0o600));
-        write_handoff_meta(
-            &stub_path,
-            &handoff_id,
-            &harness,
-            &session_c,
-            &pane_c,
-            &cwd,
-            &sid,
-            &transcript_path,
-            now_ms,
-        );
-
-        // 2. Cleanly terminate the agent process (graceful /exit + SIGTERM verified on exact PID + start time,
-        // with verified SIGKILL fallback only after the handoff document is persisted on disk).
-        let closed = if agent_pid > 0 {
-            let graceful = matches!(
-                harness.as_str(),
-                "claude" | "acp" | "codex" | "grok" | "opencode" | "agy" | "omp" | "muse" | "gemini"
-            );
-            let exited = if graceful {
-                pane_exit::exit_current(&env, &pane_c, agent_pid, &harness, Some(&started))
-                    .unwrap_or(false)
-            } else {
-                pane_exit::stop_owned_startup(&env, agent_pid, &started).unwrap_or(false)
-            };
-            if exited {
-                true
-            } else {
-                pane_exit::force_kill_verified(&env, agent_pid, &started).unwrap_or(false)
-            }
-        } else {
-            true
-        };
-
-        // 3. Optionally reopen fresh 0k session preserving account, model, effort & permissions.
-        let mut reopened = false;
-        if reopen && closed {
-            let _ = pane_exit::restore_shell_tty(&env, &pane_c);
-            let target_harness = if matches!(
-                harness.as_str(),
-                "claude" | "codex" | "grok" | "opencode" | "agy" | "omp" | "muse" | "gemini" | "acp"
-            ) {
-                harness.as_str()
-            } else {
-                "claude"
-            };
-            let fresh_base = sessions::agent_fresh(&opts, target_harness)
-                .unwrap_or_else(|_| target_harness.to_owned());
-            let launch_cmd = build_reopen_command_with_identity(
-                target_harness,
-                &fresh_base,
-                &stub_path,
-                &preserved_env,
-                &preserved_flags,
-            );
-            if pane_exit::send_configuration_command(&env, &pane_c, &launch_cmd).is_ok() {
-                reopened = true;
-            }
-        }
-        Ok(HandoffOutcome::Done {
-            handoff_id,
-            handoff_path: stub_path,
-            closed,
-            reopened,
-        })
+    let proc_root = opts.proc_root.clone();
+    tokio::task::spawn_blocking(move || {
+        let table = comandos_runtime::proc_tree::ProcTable::read(&proc_root);
+        roots
+            .into_iter()
+            .flat_map(|root| table.subtree(root))
+            .collect()
     })
     .await
-    .map_err(|_| Fault::Error(HandlerError::Failure))?;
-
-    match result {
-        Ok(HandoffOutcome::Busy { children }) => reply(
-            StatusCode::CONFLICT,
-            &json!({
-                "ok": false,
-                "busy": true,
-                "activeChildren": children,
-                "error": format!(
-                    "Hay tareas activas en curso ({}). Espera a que terminen o reintenta con force: true.",
-                    children.join(", ")
-                ),
-            }),
-        ),
-        Ok(HandoffOutcome::Done {
-            handoff_id,
-            handoff_path,
-            closed,
-            reopened,
-        }) => {
-            let overall_ok = closed && (!reopen || reopened);
-            if closed {
-                native.context_guard.clear_pane(&session, &pane);
-            }
-            let status = if overall_ok {
-                StatusCode::OK
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            let mut body = json!({
-                "ok": overall_ok,
-                "handoffId": handoff_id,
-                "handoffPath": handoff_path.display().to_string(),
-                "closed": closed,
-                "reopened": reopened,
-            });
-            if !overall_ok {
-                body["error"] = json!(if !closed {
-                    "Handoff guardado, pero el agente no cerró a tiempo."
-                } else {
-                    "Handoff guardado y agente cerrado, pero no se pudo relanzar la sesión limpia."
-                });
-            }
-            reply(status, &body)
-        }
-        Err(message) => reply(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &json!({"ok": false, "error": message}),
-        ),
-    }
+    .unwrap_or_default()
 }
 
 /// Protected internal sessions that `POST /api/session/exit-pane` must never kill.
@@ -3386,88 +3140,24 @@ async fn exit_pane(native: &Arc<Native>, request: &Request) -> Answer {
     if !py::is_session(&session) || py::is_pane(&pane) != Some(true) {
         return reply(
             StatusCode::BAD_REQUEST,
-            &json!({"ok": false, "error": "sesión y pane exactos requeridos"}),
+            &json!({"ok": false, "error": "sesión y pane exactos requeridos", "code": "bad_request"}),
         );
     }
     if PROTECTED_EXIT_SESSIONS.contains(&session.as_str()) {
         return reply(
             StatusCode::BAD_REQUEST,
-            &json!({"ok": false, "error": "sesión interna protegida"}),
+            &json!({"ok": false, "error": "sesión interna protegida", "code": "protected_session"}),
         );
     }
 
-    let opts = native.options().clone();
-    let info_out = opts
-        .tmux
-        .run(&[
-            "display-message",
-            "-p",
-            "-t",
-            &pane,
-            "#{session_name}\t#{pane_id}\t#{pane_pid}",
-        ])
-        .await
-        .map_err(|_| Fault::Error(HandlerError::Failure))?;
-    if !info_out.ok {
-        return reply(
-            StatusCode::NOT_FOUND,
-            &json!({"ok": false, "error": "pane no encontrado en tmux"}),
-        );
-    }
-    let parts: Vec<&str> = info_out.stdout.trim().split('\t').collect();
-    if parts.len() < 3 || parts[0] != session || parts[1] != pane {
-        return reply(
-            StatusCode::CONFLICT,
-            &json!({"ok": false, "error": "el pane ya no pertenece a esa sesión"}),
-        );
-    }
-    let pane_pid: i64 = parts[2].parse().unwrap_or(0);
-    let handle = Handle::current();
-    let opts_bg = opts.clone();
-    let pane_bg = pane.clone();
-
-    let exited = tokio::task::spawn_blocking(move || -> bool {
-        let env = build_lightweight_env(&opts_bg, handle);
-        let found = if pane_pid > 0 {
-            locate_pane_process(&opts_bg.proc_root, pane_pid, &env.registry)
-        } else {
-            None
-        };
-        let exited = match found {
-            Some((agent_pid, _harness, started)) if agent_pid > 0 && !started.is_empty() => {
-                // Send clean /exit + Enter via tmux send-keys and wait up to 3s.
-                let _ = (env.tmux)(&["send-keys", "-t", &pane_bg, "Escape"]);
-                std::thread::sleep(Duration::from_millis(80));
-                let _ = (env.tmux)(&["send-keys", "-t", &pane_bg, "C-u"]);
-                std::thread::sleep(Duration::from_millis(80));
-                let _ = (env.tmux)(&["send-keys", "-t", &pane_bg, "-l", "--", "/exit"]);
-                let _ = (env.tmux)(&["send-keys", "-t", &pane_bg, "Enter"]);
-
-                let mut gone = false;
-                for _ in 0..30 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    if agent_procs::process_start(&opts_bg.proc_root, agent_pid) != started {
-                        gone = true;
-                        break;
-                    }
-                }
-                if gone {
-                    true
-                } else {
-                    // Fallback: verified SIGTERM strictly on that exact PID + start time.
-                    pane_exit::stop_owned_startup(&env, agent_pid, &started).unwrap_or(false)
-                }
-            }
-            _ => true,
-        };
-        if !close_terminal {
-            let _ = pane_exit::restore_shell_tty(&env, &pane_bg);
-        }
-        exited
-    })
-    .await
-    .map_err(|_| Fault::Error(HandlerError::Failure))?;
-
+    // El cierre corre como trabajo `exit`: comparte candado con el handoff,
+    // usa la salida propia de cada motor, verifica con SIGKILL y limpia el
+    // árbol del agente. Si no cerró, la respuesta lo dice (`ok: false`).
+    let job = match handoff_job::run_exit(native, &session, &pane, !close_terminal).await {
+        handoff_job::ExitOutcome::Done(job) => job,
+        handoff_job::ExitOutcome::Reply(answer) => return answer,
+    };
+    let exited = job.closed;
     native.context_guard.clear_pane(&session, &pane);
 
     if !close_terminal {
@@ -3478,27 +3168,82 @@ async fn exit_pane(native: &Arc<Native>, request: &Request) -> Answer {
                 "exited": exited,
                 "closedPane": false,
                 "closedTab": false,
+                "job": job.to_json(),
             }),
         );
     }
 
+    // Con `closeTerminal` el corredor ya cerró el pane (foto → `kill-pane` →
+    // limpieza del árbol) y, si era el último, la pestaña. El pane ya no
+    // existe: su trabajo tampoco.
+    native
+        .context_guard
+        .handoff_jobs
+        .dismiss(&session, &pane, None);
+
+    reply(
+        StatusCode::OK,
+        &json!({
+            "ok": true,
+            "exited": exited,
+            "closedPane": job.closed_pane,
+            "closedTab": job.closed_tab,
+            "leftoverProcesses": job.leftover,
+            "job": job.to_json(),
+        }),
+    )
+}
+
+/// Resultado de cerrar un pane con su árbol.
+pub(super) struct PaneClosed {
+    pub pane: bool,
+    pub tab: bool,
+    /// Procesos de la foto que siguen vivos tras la limpieza.
+    pub leftover: usize,
+}
+
+/// Cierra un pane cuyo agente ya salió: foto de lo que cuelga de él →
+/// (la pestaña, si es su último pane) → `kill-pane` → limpieza del árbol.
+/// La usan `exit-pane` con `closeTerminal` y el corredor del trabajo `exit`
+/// al terminar bien, también tras «Reintentar» / «Forzar cierre».
+/// `Err` solo si tmux no respondió.
+pub(super) async fn close_pane_and_tree(
+    native: &Arc<Native>,
+    session: &str,
+    pane: &str,
+) -> Result<PaneClosed, ()> {
+    let opts = native.options().clone();
     let target_sess = format!("={session}");
     let list_out = opts
         .tmux
-        .run(&["list-panes", "-t", &target_sess, "-F", "#{pane_id}"])
+        .run(&["list-panes", "-t", &target_sess, "-F", "#{pane_id}\t#{pane_pid}"])
         .await
-        .map_err(|_| Fault::Error(HandlerError::Failure))?;
-    let pane_ids: Vec<&str> = list_out
+        .map_err(|_| ())?;
+    let rows: Vec<(&str, i64)> = list_out
         .stdout
         .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with('%'))
+        .filter_map(|line| {
+            let (id, pid) = line.trim().split_once('\t')?;
+            id.starts_with('%').then(|| (id, pid.parse().unwrap_or(0)))
+        })
         .collect();
-    let sole_pane = pane_ids.len() <= 1;
+    let sole_pane = rows.len() <= 1;
+    let pane_pid = rows
+        .iter()
+        .find(|(id, _)| *id == pane)
+        .map(|(_, pid)| *pid)
+        .unwrap_or(0);
+
+    // Foto de lo que cuelga del pane ANTES de matarlo: `kill-pane` solo
+    // manda SIGHUP y lo que lo ignore quedaría huérfano.
+    let opts_tree = opts.clone();
+    let tree = tokio::task::spawn_blocking(move || handoff_job::pane_tree(&opts_tree, pane_pid))
+        .await
+        .unwrap_or_default();
 
     let closed_tab = if sole_pane {
         matches!(
-            super::tabs::tab_registry::close_app_tab(native, &session, false).await,
+            super::tabs::tab_registry::close_app_tab(native, session, false).await,
             Ok(None)
         )
     } else {
@@ -3507,20 +3252,24 @@ async fn exit_pane(native: &Arc<Native>, request: &Request) -> Answer {
 
     let kill_out = opts
         .tmux
-        .run(&["kill-pane", "-t", &pane])
+        .run(&["kill-pane", "-t", pane])
         .await
-        .map_err(|_| Fault::Error(HandlerError::Failure))?;
+        .map_err(|_| ())?;
     let closed_pane = kill_out.ok;
 
-    reply(
-        StatusCode::OK,
-        &json!({
-            "ok": true,
-            "exited": exited,
-            "closedPane": closed_pane,
-            "closedTab": closed_tab,
-        }),
-    )
+    let mut leftover = 0;
+    if closed_pane && !tree.is_empty() {
+        let opts_reap = opts.clone();
+        leftover =
+            tokio::task::spawn_blocking(move || handoff_job::reap_pane_tree(&opts_reap, &tree))
+                .await
+                .unwrap_or(0);
+    }
+    Ok(PaneClosed {
+        pane: closed_pane,
+        tab: closed_tab,
+        leftover,
+    })
 }
 
 /// Protected sessions that `POST /api/sessions/close-shell-only` must never close.
@@ -3573,8 +3322,11 @@ async fn close_shell_only(native: &Arc<Native>, request: &Request) -> Answer {
     let raw_stdout = list_out.stdout.clone();
     let opts_scan = opts.clone();
     let handle = Handle::current();
+    let guard_scan = native.context_guard.clone();
+    guard_scan.handoff_jobs.ensure_loaded(&opts.hooks);
     let candidates = tokio::task::spawn_blocking(move || -> Vec<(String, Vec<String>)> {
         let env = build_lightweight_env(&opts_scan, handle);
+        let table = comandos_runtime::proc_tree::ProcTable::read(&opts_scan.proc_root);
         let mut by_session: std::collections::BTreeMap<String, Vec<(String, i64, String)>> =
             std::collections::BTreeMap::new();
         for line in raw_stdout.lines() {
@@ -3599,6 +3351,11 @@ async fn close_shell_only(native: &Arc<Native>, request: &Request) -> Answer {
             if PROTECTED_SHELL_CLEANUP_SESSIONS.contains(&sess.as_str()) || panes.is_empty() {
                 continue;
             }
+            // Un handoff o un «Terminar» en curso en cualquiera de sus panes:
+            // la sesión no está vacía, está a media operación.
+            if guard_scan.handoff_jobs.active_in_session(&sess) {
+                continue;
+            }
             let all_plain_shells = panes.iter().all(|(_, pid, cmd)| {
                 if !is_shell_command(cmd) {
                     return false;
@@ -3606,6 +3363,18 @@ async fn close_shell_only(native: &Arc<Native>, request: &Request) -> Answer {
                 if *pid > 0 {
                     // Check BOTH registered AI agents and any live non-shell child process.
                     if locate_pane_process(&opts_scan.proc_root, *pid, &env.registry).is_some() {
+                        return false;
+                    }
+                    // Cualquier descendiente vivo del shell es trabajo del
+                    // usuario aunque el prompt esté al frente: un `vim`
+                    // suspendido, `pnpm dev &`, un `nohup`. Cerrar la sesión
+                    // los mataría con la limpieza del árbol.
+                    if table
+                        .subtree(*pid)
+                        .iter()
+                        .skip(1)
+                        .any(|proc_ref| !proc_ref.zombie())
+                    {
                         return false;
                     }
                     let fg = agent_procs::foreground_command(&opts_scan.proc_root, *pid, cmd);
@@ -3641,14 +3410,22 @@ async fn close_shell_only(native: &Arc<Native>, request: &Request) -> Answer {
     let mut closed = Vec::new();
     let mut failed = Vec::new();
     for (sess, panes) in candidates {
+        // Entre el escaneo y el cierre pudo empezar un handoff en la sesión.
+        if native.context_guard.handoff_jobs.active_in_session(&sess) {
+            continue;
+        }
         let _ = super::tabs::tab_registry::close_app_tab(native, &sess, false).await;
         let target = format!("={sess}");
+        let doomed = session_tree(&opts, &target).await;
         let killed = opts
             .tmux
             .run(&["kill-session", "-t", &target])
             .await
             .map(|o| o.ok)
             .unwrap_or(false);
+        if killed {
+            comandos_runtime::proc_tree::reap_after_close(&opts.proc_root, doomed);
+        }
         for pane in &panes {
             native.context_guard.clear_pane(&sess, pane);
         }
@@ -3735,6 +3512,11 @@ async fn cleanup_stale_ai(native: &Arc<Native>, request: &Request) -> Answer {
             .to_owned();
         if !py::is_session(&session) || py::is_pane(&pane) != Some(true) {
             skipped.push(json!({"session": session, "pane": pane, "reason": "destino inválido"}));
+            continue;
+        }
+        // Un handoff o un «Terminar» ya está tecleando en ese pane.
+        if native.context_guard.handoff_jobs.active_in_pane(&pane) {
+            skipped.push(json!({"session": session, "pane": pane, "reason": "handoff en curso"}));
             continue;
         }
         let info_out = opts
@@ -3840,7 +3622,7 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn test_post(target: &str, data: Value) -> Request {
+    pub(super) fn test_post(target: &str, data: Value) -> Request {
         Request {
             method: Method::POST,
             target: target.into(),
@@ -3876,7 +3658,25 @@ mod tests {
         }
     }
 
-    fn temp_dir(tag: &str) -> PathBuf {
+    /// Cierra el tmux privado de una prueba aunque un `assert!` falle a medias
+    /// (`kill-server` SIEMPRE con su `-S`; sin el socket da «no server running»).
+    struct TmuxGuard(PathBuf);
+    impl Drop for TmuxGuard {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("tmux")
+                .arg("-f")
+                .arg("/dev/null")
+                .arg("-S")
+                .arg(crate::dash::native::tmux::private_socket(&self.0))
+                .arg("kill-server")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+
+    pub(super) fn temp_dir(tag: &str) -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -4186,98 +3986,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn handoff_terminate_endpoint_with_private_tmux_saves_0600_kills_and_reopens() {
-        let dir = temp_dir("tmux");
-        let hooks = dir.join(".claude/hooks");
-        fs::create_dir_all(&hooks).unwrap();
-        // Configure a harmless fresh command so reopen never invokes a real LLM!
-        fs::write(
-            hooks.join("cc-notify.conf"),
-            "AGENT_FRESH_CLAUDE=\"echo REOPENED_OK\"\n",
-        )
-        .unwrap();
-        let tmux_dir = dir.join("tmux-sock");
-        fs::create_dir_all(&tmux_dir).unwrap();
-        let tmux = Tmux::private(&tmux_dir);
-
-        // Start an isolated private tmux session running a harmless shell + sleep 60 child.
-        let started = tmux
-            .run(&[
-                "new-session",
-                "-d",
-                "-s",
-                "test-ctx",
-                "-c",
-                dir.to_str().unwrap(),
-                "echo WORKING_CONTEXT_LINE; sleep 60; exec bash",
-            ])
-            .await;
-        let Ok(out) = started else {
-            let _ = fs::remove_dir_all(&dir);
-            return;
-        };
-        if !out.ok {
-            let _ = tmux.run(&["kill-server"]).await;
-            let _ = fs::remove_dir_all(&dir);
-            return;
-        }
-        // Let the child `sleep 60` spawn.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let pane_out = tmux
-            .run(&["list-panes", "-t", "=test-ctx", "-F", "#{pane_id}"])
-            .await
-            .unwrap();
-        let pane_id = pane_out
-            .stdout
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        assert!(pane_id.starts_with('%'), "pane_id={pane_id:?} stderr={:?}", pane_out.stderr);
-
-        let state_db = hooks.join("app-state.sqlite3");
-        let mut opts = NativeOptions::for_home(&dir, state_db);
-        opts.tmux = tmux.clone();
-        opts.repo_root = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
-        let native = Arc::new(Native::new(opts));
-
-        let req = test_post(
-            "/api/session/handoff-terminate",
-            json!({
-                "session": "test-ctx",
-                "pane": pane_id,
-                "reopen": true
-            }),
-        );
-        let reply = match answer(&native, ContextGuardRoute::HandoffTerminate, &req).await {
-            Ok(r) => r,
-            Err(_) => panic!("handoff-terminate failed"),
-        };
-        assert_eq!(reply.status, StatusCode::OK);
-        let body_bytes = match reply.body {
-            crate::ReplyBody::Bytes(b) => b,
-            _ => panic!("expected bytes body"),
-        };
-        let body: Value = serde_json::from_slice(&body_bytes).unwrap();
-        assert_eq!(body["ok"], true);
-        assert_eq!(body["closed"], true);
-        assert_eq!(body["reopened"], true);
-
-        let handoff_path = PathBuf::from(body["handoffPath"].as_str().unwrap());
-        assert!(handoff_path.is_file(), "handoff file must exist");
-        let mode = fs::metadata(&handoff_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "handoff file must have 0600 permissions");
-        let content = fs::read_to_string(&handoff_path).unwrap();
-        assert!(content.contains("# Handoff de ComandOS"));
-        assert!(content.contains("WORKING_CONTEXT_LINE"));
-
-        // Clean up private tmux server BEFORE deleting tempdir (per CLAUDE.md!)
-        native.shutdown().await;
-        let _ = tmux.run(&["kill-server"]).await;
-        let _ = fs::remove_dir_all(&dir);
-    }
+    // El flujo completo de `handoff-terminate` con tmux privado y un agente falso se
+    // prueba en `handoff_job::tests`.
 
     #[test]
     fn guard_health_classifies_tokens_sleep_and_has_zero_emojis() {
@@ -4368,6 +4078,7 @@ mod tests {
         let tmux_dir = dir.join("tmux-sock");
         fs::create_dir_all(&tmux_dir).unwrap();
         let tmux = Tmux::private(&tmux_dir);
+        let _tmux_guard = TmuxGuard(tmux_dir.clone());
 
         // Create isolated session with generous size so split-window always fits.
         let started = tmux
@@ -4739,6 +4450,7 @@ mod tests {
         let hooks = dir.join(".claude/hooks");
         fs::create_dir_all(&hooks).unwrap();
         let tmux = Tmux::private(&dir);
+        let _tmux_guard = TmuxGuard(dir.clone());
 
         // 1. Protected `local` session (shell only, must NEVER be closed)
         let _ = tmux
@@ -4763,11 +4475,47 @@ mod tests {
             ])
             .await
             .unwrap();
+        // 4. Shell al frente con un trabajo en segundo plano (`sleep 60 &`):
+        //    parece vacío, pero cerrar la sesión mataría ese trabajo.
+        let _ = tmux
+            .run(&["new-session", "-d", "-s", "term-bg", "-c", "/tmp", "sh"])
+            .await
+            .unwrap();
+        let _ = tmux
+            .run(&["send-keys", "-t", "=term-bg:", "sleep 60 &", "Enter"])
+            .await
+            .unwrap();
+        // 5. Shell vacío con un handoff en curso en su pane.
+        let _ = tmux
+            .run(&["new-session", "-d", "-s", "term-job", "-c", "/tmp", "sh"])
+            .await
+            .unwrap();
+        let mut background = Vec::new();
+        for _ in 0..100 {
+            let root = tmux
+                .run(&["list-panes", "-t", "=term-bg", "-F", "#{pane_pid}"])
+                .await
+                .unwrap()
+                .stdout
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0);
+            background = comandos_runtime::proc_tree::ProcTable::read(Path::new("/proc"))
+                .subtree(root)
+                .into_iter()
+                .filter(|p| p.comm == "sleep")
+                .collect();
+            if !background.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert_eq!(background.len(), 1, "the background job must be running");
         tokio::time::sleep(Duration::from_millis(120)).await;
 
         fs::write(
             hooks.join("app-tabs.json"),
-            r#"{"local":"local","term-empty":"Empty","term-busy":"Busy"}"#,
+            r#"{"local":"local","term-empty":"Empty","term-busy":"Busy","term-bg":"Bg","term-job":"Job"}"#,
         )
         .unwrap();
 
@@ -4776,6 +4524,17 @@ mod tests {
         opts.tmux = tmux.clone();
         opts.repo_root = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
         let native = Arc::new(Native::new(opts));
+        let job_pane = tmux
+            .run(&["list-panes", "-t", "=term-job", "-F", "#{pane_id}"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_owned();
+        let _job = native.context_guard.handoff_jobs.claim(
+            handoff_job::JobState::handoff("term-job", &job_pane, true, false, None),
+        );
+        assert!(native.context_guard.handoff_jobs.active_in_session("term-job"));
 
         // Dry run must report ONLY `term-empty`
         let dry_req = test_post("/api/sessions/close-shell-only", json!({"dryRun": true}));
@@ -4808,9 +4567,27 @@ mod tests {
         assert!(names.contains(&"local"), "local must stay alive: {names:?}");
         assert!(names.contains(&"term-busy"), "term-busy must stay alive: {names:?}");
         assert!(!names.contains(&"term-empty"), "term-empty must be closed: {names:?}");
+        assert!(
+            names.contains(&"term-bg"),
+            "a shell with a background job is not empty: {names:?}"
+        );
+        assert!(
+            comandos_runtime::proc_tree::alive(Path::new("/proc"), &background[0]),
+            "the background job must survive"
+        );
+        assert!(
+            names.contains(&"term-job"),
+            "a session with a handoff in progress must stay: {names:?}"
+        );
 
         native.shutdown().await;
         let _ = tmux.run(&["kill-server"]).await;
+        // El `sleep 60 &` de la prueba no debe quedar suelto.
+        let _ = comandos_runtime::proc_tree::reap(
+            Path::new("/proc"),
+            &background,
+            Duration::from_millis(300),
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

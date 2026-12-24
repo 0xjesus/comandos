@@ -11,6 +11,7 @@
 //! `tmux -S <ruta> <args>`: nunca el servidor del usuario.
 use crate::dash::{DashClient, HANDOFF_TIMEOUT, POST_TIMEOUT};
 use crate::markup::py_strip;
+use crate::notice::{Lang, Notice};
 use crate::stack::valid_pane;
 use serde_json::{Map, Value};
 use std::ffi::OsString;
@@ -217,6 +218,12 @@ impl Effects {
         self.dash.post_body(path, &body, timeout)
     }
 
+    /// POST cuyo resultado va en el cuerpo: estado y JSON, o `None` sin respuesta.
+    fn dash_reply(&self, path: &str, payload: &Value, timeout: Duration) -> Option<(u16, Value)> {
+        let body = comandos_core::json::response_dumps(payload).ok()?;
+        self.dash.post_reply(path, &body, timeout)
+    }
+
     /// `_pane_alive(pane)`: tmux 3.2a devuelve `rc=0` con destinos muertos,
     /// así que se compara la salida.
     fn pane_alive(&self, pane: &str) -> bool {
@@ -327,28 +334,128 @@ pub fn hub_approval_decide(fx: &Effects, id: &str, approve: bool) -> bool {
     ok
 }
 
-/// `POST /api/session/handoff-terminate` (`reopen: true|false`).
-pub fn handoff_terminate(fx: &Effects, target: &Target, reopen: bool) -> bool {
+/// Por qué el tablero no completó una acción: su `code` estable (vacío si no
+/// lo dio) y su texto literal (`error`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionFailure {
+    pub code: String,
+    pub message: String,
+}
+
+impl ActionFailure {
+    /// El único rechazo que puede repetirse con `force: true`: el agente tiene
+    /// tareas en curso. Cualquier otro (pane movido, sin agente, otra operación
+    /// en curso, agente atascado…) NUNCA se fuerza.
+    pub fn can_force(&self) -> bool {
+        self.code == "busy_children"
+    }
+}
+
+/// Resultado de `handoff-terminate` / `exit-pane`: hecho SOLO con un 2xx cuyo
+/// cuerpo dice `ok: true`. Un 502 `agent_stuck`, un 409 con su `code` o un 200
+/// con `ok: false` son fallos con la causa del servidor; sin respuesta (tablero
+/// caído o plazo vencido) no se da nada por hecho.
+pub fn action_result(reply: Option<(u16, Value)>) -> Result<(), ActionFailure> {
+    let Some((status, body)) = reply else {
+        return Err(ActionFailure {
+            code: "no_response".into(),
+            message: "El tablero no respondió a tiempo. La acción puede seguir en curso: revisa el pane antes de repetirla.".into(),
+        });
+    };
+    if (200..300).contains(&status) && body.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let field = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .map(py_strip)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let message = field("error");
+    Err(ActionFailure {
+        code: field("code"),
+        message: if message.is_empty() {
+            format!("El tablero respondió HTTP {status} sin indicar la causa.")
+        } else {
+            message
+        },
+    })
+}
+
+/// La acción del popup que falló (para el título del aviso de error).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailedAction {
+    Handoff,
+    ExitPane,
+}
+
+/// Tipo de aviso de una acción del popup que el tablero no completó: no se
+/// cierra solo ni lo suprime el foco, y no es un «te espera» (el barrido no lo toca).
+pub const ACTION_ERROR_KIND: &str = "action_error";
+
+/// El aviso que deja a la vista la causa literal cuando el handoff o el cierre
+/// pedidos desde un popup no se completaron (antes solo iba a stderr y el popup
+/// ya se había cerrado). No ofrece forzar: con `busy_children` dice dónde hacerlo.
+pub fn failure_notice(
+    target: &Target,
+    action: FailedAction,
+    failure: &ActionFailure,
+    lang: Lang,
+) -> Notice {
+    let title = match (action, lang) {
+        (FailedAction::Handoff, Lang::Es) => "Handoff no completado",
+        (FailedAction::Handoff, Lang::En) => "Handoff not completed",
+        (FailedAction::ExitPane, Lang::Es) => "No se pudo terminar la sesión",
+        (FailedAction::ExitPane, Lang::En) => "Could not end the session",
+    };
+    let hint = match (failure.can_force(), lang) {
+        (false, _) => "",
+        (true, Lang::Es) => "\n\nPulsa Handoff en el panel de ComandOS; si sigue habiendo tareas activas, ahí aparecerá Forzar.",
+        (true, Lang::En) => "\n\nPress Handoff in the ComandOS panel; if tasks are still running, Force will appear there.",
+    };
+    let full = format!("{}{hint}", failure.message);
+    Notice {
+        title: title.into(),
+        body: full.chars().take(400).collect(),
+        session: target.session.clone(),
+        kind: ACTION_ERROR_KIND.into(),
+        pane: target.pane.clone(),
+        full,
+        ..Notice::default()
+    }
+}
+
+/// `POST /api/session/handoff-terminate` (`reopen: true|false`), síncrono (sin
+/// `async`): espera el final. `Err` lleva la causa literal del servidor.
+pub fn handoff_terminate(fx: &Effects, target: &Target, reopen: bool) -> Result<(), ActionFailure> {
     if !valid_session(&target.session) || !valid_pane(&target.pane) {
         eprintln!(
             "comandos-notifyd: handoff_terminate rechazado: destino invalido session={:?} pane={:?}",
             target.session, target.pane
         );
-        return false;
+        return Err(ActionFailure {
+            code: "bad_request".into(),
+            message: "Destino inválido: el aviso no trae una sesión y un pane válidos.".into(),
+        });
     }
     let payload = serde_json::json!({
         "session": target.session,
         "pane": target.pane,
         "reopen": reopen,
     });
-    let ok = fx.dash_with_timeout("/api/session/handoff-terminate", &payload, HANDOFF_TIMEOUT);
-    if !ok {
+    let result = action_result(fx.dash_reply(
+        "/api/session/handoff-terminate",
+        &payload,
+        HANDOFF_TIMEOUT,
+    ));
+    if let Err(failure) = &result {
         eprintln!(
-            "comandos-notifyd: handoff_terminate fallo via HTTP para {}:{} (reopen={reopen})",
-            target.session, target.pane
+            "comandos-notifyd: handoff_terminate no se completó para {}:{} (reopen={reopen}, code={:?}): {}",
+            target.session, target.pane, failure.code, failure.message
         );
     }
-    ok
+    result
 }
 
 /// `POST /api/session/context-snooze` (`mode: "this_prompt"`, ignora SOLO este prompt).
@@ -375,28 +482,33 @@ pub fn context_snooze(fx: &Effects, target: &Target, _delta_tokens: u64) -> bool
     ok
 }
 
-/// `POST /api/session/exit-pane` (`closeTerminal: true|false`).
-pub fn exit_pane(fx: &Effects, target: &Target, close_terminal: bool) -> bool {
+/// `POST /api/session/exit-pane` (`closeTerminal: true|false`). Hecho solo si
+/// el cuerpo dice `ok: true` (502 `agent_stuck`, 409 `handoff_in_progress`).
+/// El servidor espera al agente y limpia sus procesos: mismo plazo que el handoff.
+pub fn exit_pane(fx: &Effects, target: &Target, close_terminal: bool) -> Result<(), ActionFailure> {
     if !valid_session(&target.session) || !valid_pane(&target.pane) {
         eprintln!(
             "comandos-notifyd: exit_pane rechazado: destino invalido session={:?} pane={:?}",
             target.session, target.pane
         );
-        return false;
+        return Err(ActionFailure {
+            code: "bad_request".into(),
+            message: "Destino inválido: el aviso no trae una sesión y un pane válidos.".into(),
+        });
     }
     let payload = serde_json::json!({
         "session": target.session,
         "pane": target.pane,
         "closeTerminal": close_terminal,
     });
-    let ok = fx.dash("/api/session/exit-pane", &payload);
-    if !ok {
+    let result = action_result(fx.dash_reply("/api/session/exit-pane", &payload, HANDOFF_TIMEOUT));
+    if let Err(failure) = &result {
         eprintln!(
-            "comandos-notifyd: exit_pane fallo via HTTP para {}:{} (closeTerminal={close_terminal})",
-            target.session, target.pane
+            "comandos-notifyd: exit_pane no se completó para {}:{} (closeTerminal={close_terminal}, code={:?}): {}",
+            target.session, target.pane, failure.code, failure.message
         );
     }
-    ok
+    result
 }
 
 /// Extrae el ID hexadecimal de ventana de `xprop -root _NET_ACTIVE_WINDOW`.
@@ -540,15 +652,16 @@ mod tests {
             session: "demo".into(),
             pane: "%7".into(),
         };
-        assert!(handoff_terminate(&fx, &target, true));
-        assert!(handoff_terminate(&fx, &target, false));
+        assert_eq!(handoff_terminate(&fx, &target, true), Ok(()));
+        assert_eq!(handoff_terminate(&fx, &target, false), Ok(()));
         assert!(context_snooze(&fx, &target, 50_000));
-        assert!(exit_pane(&fx, &target, false));
-        assert!(exit_pane(&fx, &target, true));
+        assert_eq!(exit_pane(&fx, &target, false), Ok(()));
+        assert_eq!(exit_pane(&fx, &target, true), Ok(()));
 
         let seen = server.join().unwrap();
         assert!(seen[0].starts_with("POST /api/session/handoff-terminate "));
         assert!(seen[0].contains("\"reopen\": true"));
+        assert!(!seen[0].contains("async") && !seen[0].contains("force"), "sync, never forced");
         assert!(seen[1].starts_with("POST /api/session/handoff-terminate "));
         assert!(seen[1].contains("\"reopen\": false"));
         assert!(seen[2].starts_with("POST /api/session/context-snooze "));
@@ -602,6 +715,149 @@ mod tests {
         assert!(should_suppress_popup("context_limit", true));
         assert!(!should_suppress_popup("context_limit", false));
         assert!(!should_suppress_popup("waiting", true));
+    }
+
+    #[test]
+    fn an_action_is_done_only_when_the_body_says_ok() {
+        use serde_json::json;
+        assert_eq!(action_result(Some((200, json!({"ok": true, "closed": true})))), Ok(()));
+        assert_eq!(action_result(Some((202, json!({"ok": true})))), Ok(()));
+        // El estado solo no basta: 200 con `ok: false`, sin `ok` o sin JSON no es «hecho».
+        for body in [json!({"ok": false, "error": "no cerró"}), json!({}), Value::Null] {
+            assert!(action_result(Some((200, body.clone()))).is_err(), "{body}");
+        }
+        // La causa literal y el código del servidor.
+        let stuck = action_result(Some((
+            502,
+            json!({"ok": false, "exited": false, "code": "agent_stuck", "error": "  El agente no cerró tras SIGKILL\n"}),
+        )))
+        .unwrap_err();
+        assert_eq!(stuck.code, "agent_stuck");
+        assert_eq!(stuck.message, "El agente no cerró tras SIGKILL");
+        // Sin causa: se dice el estado, nunca un mensaje vacío.
+        let bare = action_result(Some((409, json!({"ok": false})))).unwrap_err();
+        assert_eq!((bare.code.as_str(), bare.message.contains("HTTP 409")), ("", true));
+        // Sin respuesta (tablero caído o plazo vencido): tampoco se da por hecho.
+        let lost = action_result(None).unwrap_err();
+        assert_eq!(lost.code, "no_response");
+        assert!(!lost.can_force());
+    }
+
+    #[test]
+    fn force_is_only_for_busy_children() {
+        let failure = |code: &str| ActionFailure {
+            code: code.into(),
+            message: "x".into(),
+        };
+        assert!(failure("busy_children").can_force());
+        for code in [
+            "pane_moved",
+            "no_agent",
+            "agent_not_foreground",
+            "operation_in_progress",
+            "unknown_harness",
+            "handoff_in_progress",
+            "tmux_unavailable",
+            "agent_stuck",
+            "no_response",
+            "",
+        ] {
+            assert!(!failure(code).can_force(), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_failed_action_becomes_a_notice_with_the_literal_cause() {
+        let target = Target {
+            session: "term-r54".into(),
+            pane: "%127".into(),
+        };
+        let stuck = ActionFailure {
+            code: "agent_stuck".into(),
+            message: "El agente no cerró tras SIGKILL".into(),
+        };
+        let notice = failure_notice(&target, FailedAction::Handoff, &stuck, Lang::Es);
+        assert_eq!(notice.title, "Handoff no completado");
+        assert_eq!(notice.body, "El agente no cerró tras SIGKILL");
+        assert_eq!(notice.full, notice.body);
+        assert_eq!((notice.session.as_str(), notice.pane.as_str()), ("term-r54", "%127"));
+        assert_eq!(notice.kind, ACTION_ERROR_KIND);
+        // Se pinta siempre (el foco no lo suprime) y el barrido de «te espera» no lo cierra.
+        assert!(!should_suppress_popup(&notice.kind, true));
+        assert_ne!(notice.kind, "waiting");
+        // `busy_children`: no se fuerza desde el popup; se dice dónde.
+        let busy = ActionFailure {
+            code: "busy_children".into(),
+            message: "El agente tiene tareas activas: cargo build".into(),
+        };
+        let notice = failure_notice(&target, FailedAction::Handoff, &busy, Lang::Es);
+        assert!(notice.full.starts_with("El agente tiene tareas activas: cargo build"));
+        assert!(notice.full.contains("Pulsa Handoff en el panel de ComandOS; si sigue habiendo tareas activas, ahí aparecerá Forzar."));
+        assert!(!failure_notice(&target, FailedAction::Handoff, &stuck, Lang::En).full.contains("Force"));
+        assert_eq!(
+            failure_notice(&target, FailedAction::ExitPane, &stuck, Lang::Es).title,
+            "No se pudo terminar la sesión"
+        );
+        // Un texto largo queda entero en `full`; el cuerpo se recorta por carácter.
+        let long = ActionFailure {
+            code: String::new(),
+            message: "ñ".repeat(900),
+        };
+        let notice = failure_notice(&target, FailedAction::Handoff, &long, Lang::Es);
+        assert_eq!(notice.body.chars().count(), 400);
+        assert_eq!(notice.full.chars().count(), 900);
+    }
+
+    #[test]
+    fn a_refused_handoff_or_exit_is_reported_not_assumed() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let replies: [(u16, &str); 4] = [
+            (409, r#"{"ok":false,"error":"No hay un agente reconocido en el pane","code":"no_agent"}"#),
+            (409, r#"{"ok":false,"error":"El agente tiene tareas activas: cargo","code":"busy_children","busy":true,"activeChildren":["cargo"]}"#),
+            (502, r#"{"ok":false,"exited":false,"code":"agent_stuck","error":"El agente no cerró"}"#),
+            (200, r#"{"ok":false,"error":"no se pudo relanzar","code":"launch_failed"}"#),
+        ];
+        let server = std::thread::spawn(move || {
+            for (status, body) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).unwrap();
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let fx = Effects {
+            dash: DashClient::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+            tmux: TmuxRunner::system(),
+            wmctrl: "wmctrl".into(),
+        };
+        let target = Target {
+            session: "demo".into(),
+            pane: "%7".into(),
+        };
+        let no_agent = handoff_terminate(&fx, &target, true).unwrap_err();
+        assert_eq!(no_agent.code, "no_agent");
+        assert_eq!(no_agent.message, "No hay un agente reconocido en el pane");
+        assert!(!no_agent.can_force());
+        assert!(handoff_terminate(&fx, &target, true).unwrap_err().can_force());
+        let stuck = exit_pane(&fx, &target, true).unwrap_err();
+        assert_eq!((stuck.code.as_str(), stuck.message.as_str()), ("agent_stuck", "El agente no cerró"));
+        // Un 200 con `ok: false` (respuesta síncrona de un handoff fallido) tampoco es «hecho».
+        assert_eq!(handoff_terminate(&fx, &target, true).unwrap_err().code, "launch_failed");
+        server.join().unwrap();
+        // Destino inválido: ni siquiera se llama al tablero.
+        let bad = Target {
+            session: "demo".into(),
+            pane: "7".into(),
+        };
+        assert_eq!(handoff_terminate(&fx, &bad, true).unwrap_err().code, "bad_request");
+        assert_eq!(exit_pane(&fx, &bad, false).unwrap_err().code, "bad_request");
     }
 
     #[test]

@@ -363,6 +363,7 @@ class SessionFeed {
     required this.sessions,
     this.contextAlerts = const <ContextLimitAlert>[],
     this.contextWarnings = const <ContextLimitAlert>[],
+    this.handoffJobs = const <Map<String, Object?>>[],
   });
 
   /// Server clock, seconds since epoch. Relative times use it, not the phone's.
@@ -370,6 +371,11 @@ class SessionFeed {
   final List<SessionSummary> sessions;
   final List<ContextLimitAlert> contextAlerts;
   final List<ContextLimitAlert> contextWarnings;
+
+  /// `handoffJobs[]` as sent: the running handoff / exit jobs and the ones
+  /// that just ended. Empty for a desktop that does not send it. The handoff
+  /// controller reads them; nothing here draws from them.
+  final List<Map<String, Object?>> handoffJobs;
 
   static SessionFeed? tryParse(Object? json) {
     final Map<String, Object?>? m = asMap(json);
@@ -388,6 +394,7 @@ class SessionFeed {
         for (final Map<String, Object?> w in readMapList(m, 'contextWarnings'))
           if (ContextLimitAlert.tryParse(w) case final ContextLimitAlert cw) cw,
       ],
+      handoffJobs: readMapList(m, 'handoffJobs'),
     );
   }
 }

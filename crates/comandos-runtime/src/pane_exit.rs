@@ -132,6 +132,22 @@ pub fn exit_current(
     Ok(start(env, pid) != started || kill(pid, None).is_err())
 }
 
+/// `exit_current`, pero si tmux falla (no se pudo teclear la salida) el
+/// agente recibe `SIGTERM` en su pid exacto antes de que el llamador pase a
+/// `SIGKILL`: así puede guardar su estado. `true` si ya no está.
+pub fn exit_current_or_term(
+    env: &Env,
+    pane: &str,
+    pid: i64,
+    from_harness: &str,
+    expected_start: &str,
+) -> bool {
+    match exit_current(env, pane, pid, from_harness, Some(expected_start)) {
+        Ok(gone) => gone,
+        Err(_) => stop_owned_startup(env, pid, expected_start).unwrap_or(false),
+    }
+}
+
 /// Last-resort `SIGKILL` strictly verified against `(pid, expected_start)` after
 /// graceful exit + `SIGTERM` already failed and the handoff document is safely persisted.
 pub fn force_kill_verified(env: &Env, pid: i64, expected_start: &str) -> Result<bool, String> {

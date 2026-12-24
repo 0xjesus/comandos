@@ -117,7 +117,20 @@ fn open_action(effects: Effects) -> popup::OpenAction {
     })
 }
 
-fn handoff_action(effects: Effects) -> popup::HandoffAction {
+/// La acción no se completó: el popup que la pidió ya se cerró, así que la causa
+/// literal vuelve como aviso propio (antes solo iba a stderr y el handoff se daba
+/// por hecho). Se pinta en el hilo de GTK; `idle_add_once` acepta otros hilos.
+fn report_failure(
+    target: &Target,
+    action: actions::FailedAction,
+    failure: &actions::ActionFailure,
+    lang: Lang,
+) {
+    let notice = actions::failure_notice(target, action, failure, lang);
+    glib::idle_add_once(move || popup::show(notice));
+}
+
+fn handoff_action(effects: Effects, lang: Lang) -> popup::HandoffAction {
     Box::new(move |session: &str, pane: &str, reopen: bool| {
         let effects = effects.clone();
         let target = Target {
@@ -125,17 +138,14 @@ fn handoff_action(effects: Effects) -> popup::HandoffAction {
             pane: pane.to_string(),
         };
         actions::in_background("notifyd-handoff", move || {
-            if !actions::handoff_terminate(&effects, &target, reopen) {
-                eprintln!(
-                    "comandos-notifyd: on_handoff no pudo completarse para {}:{}",
-                    target.session, target.pane
-                );
+            if let Err(failure) = actions::handoff_terminate(&effects, &target, reopen) {
+                report_failure(&target, actions::FailedAction::Handoff, &failure, lang);
             }
         });
     })
 }
 
-fn exit_pane_action(effects: Effects) -> popup::ExitPaneAction {
+fn exit_pane_action(effects: Effects, lang: Lang) -> popup::ExitPaneAction {
     Box::new(move |session: &str, pane: &str, close_terminal: bool| {
         let effects = effects.clone();
         let target = Target {
@@ -143,11 +153,8 @@ fn exit_pane_action(effects: Effects) -> popup::ExitPaneAction {
             pane: pane.to_string(),
         };
         actions::in_background("notifyd-exit-pane", move || {
-            if !actions::exit_pane(&effects, &target, close_terminal) {
-                eprintln!(
-                    "comandos-notifyd: on_exit_pane no pudo completarse para {}:{}",
-                    target.session, target.pane
-                );
+            if let Err(failure) = actions::exit_pane(&effects, &target, close_terminal) {
+                report_failure(&target, actions::FailedAction::ExitPane, &failure, lang);
             }
         });
     })
@@ -289,8 +296,8 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
             prefs: Arc::clone(&cache),
             prefs_source: source.clone(),
             on_open: open_action(fx.clone()),
-            on_handoff: handoff_action(fx.clone()),
-            on_exit_pane: exit_pane_action(fx.clone()),
+            on_handoff: handoff_action(fx.clone(), lang),
+            on_exit_pane: exit_pane_action(fx.clone(), lang),
             on_snooze: snooze_action(fx.clone()),
             on_hub_approval: hub_approval_action(fx),
         },

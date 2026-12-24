@@ -2135,6 +2135,23 @@ body.app.chat-on #term-area.on~#cv-head{display:flex}
 #cc-pane-guard-host .cc-pg-btn.arm{background:#f85149;border-color:#f85149;color:#0a0d13;font-weight:800}
 #cc-pane-guard-host .cc-pg-status{padding:5px 8px;border-radius:7px;background:var(--panel);border:1px solid var(--line2);font:600 11.5px var(--mono);color:#3fb950}
 #cc-pane-guard-host .cc-pg-status.err{border-color:rgba(248,81,73,.55);background:rgba(248,81,73,.14);color:#ff9a9a}
+/* Trabajo de handoff: franja de progreso por pane (pasos de job.phases; solo tokens del tema) */
+#cc-pane-guard-host .cc-hj{position:relative;z-index:1;max-height:60%;overflow-y:auto;background:var(--panel);border-bottom-color:var(--line2);color:var(--text)}
+#cc-pane-guard-host .cc-hj.err{border-bottom-color:var(--err);background:color-mix(in srgb,var(--err) 12%,var(--panel))}
+#cc-pane-guard-host .cc-hj.done{border-bottom-color:var(--ok)}
+#cc-pane-guard-host .cc-hj.warn{border-bottom-color:var(--warn)}
+#cc-pane-guard-host .cc-hj-steps{display:inline-flex;align-items:center;gap:3px;flex:none}
+#cc-pane-guard-host .cc-hj-steps i{width:14px;height:4px;border-radius:2px;background:color-mix(in srgb,var(--dim) 35%,transparent)}
+#cc-pane-guard-host .cc-hj-steps i.ok{background:var(--ok)}
+#cc-pane-guard-host .cc-hj-steps i.on{background:var(--brand);animation:cv-pulse .8s ease-in-out infinite alternate}
+#cc-pane-guard-host .cc-hj-steps i.bad{background:var(--err)}
+#cc-pane-guard-host .cc-hj-note{font:500 11.5px/1.35 var(--sans);color:var(--dim);overflow-wrap:anywhere}
+#cc-pane-guard-host .cc-hj-note.warn{color:var(--warn);font-weight:600}
+#cc-pane-guard-host .cc-hj .cc-pg-btn.dng{color:var(--err);border-color:var(--err);background:color-mix(in srgb,var(--err) 10%,transparent)}
+#cc-pane-guard-host .cc-hj .cc-pg-status{overflow-wrap:anywhere;white-space:normal;color:var(--ok)}
+#cc-pane-guard-host .cc-hj .cc-pg-status.err{color:var(--err);border-color:var(--err);background:var(--panel2)}
+@media (prefers-reduced-motion:reduce){#cc-pane-guard-host .cc-hj-steps i.on{animation:none}}
+#cc-pane-guard-host .cc-pg-btn:disabled,#cv-head .cv-pbtn:disabled{opacity:.5;cursor:default;pointer-events:none}
 #cv-dock .cv-panes{gap:6px;padding:8px 8px 2px}
 #cv-dock .cv-pane{min-height:34px;padding:0 10px;gap:7px;border-radius:11px;justify-content:center}
 #cv-dock .cv-pane b{display:grid;place-items:center;min-width:17px;height:17px;padding:0 3px;border-radius:5px;background:var(--line);font:700 10px var(--mono);color:var(--dim)}

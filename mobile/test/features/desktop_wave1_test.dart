@@ -26,6 +26,7 @@ import 'package:comandos_mobile/features/desktop/desktop_shell.dart';
 import 'package:comandos_mobile/features/desktop/native_terminal_pane.dart';
 import 'package:comandos_mobile/features/desktop/quick_switcher_dialog.dart';
 import 'package:comandos_mobile/features/desktop/snippets_dialog.dart';
+import 'package:comandos_mobile/features/notifications/handoff_controller.dart';
 import 'package:comandos_mobile/features/notifications/pane_guard.dart';
 import 'package:comandos_mobile/features/shell/shell_controller.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
@@ -179,16 +180,29 @@ void main() {
     expect(find.text('HTTP'), findsOneWidget);
   });
 
-  testWidgets('ContextGuardBanner expands danger veil and arms double-click force on HTTP 409',
+  testWidgets('ContextGuardBanner expands danger veil and arms double-click force only on HTTP 409 busy_children',
       (WidgetTester tester) async {
     sl.reset();
     final List<bool> forceFlags = <bool>[];
+    // What a 409 without force says: only `busy_children` may be forced.
+    String conflict = 'pane_moved';
     final MockClient client = MockClient((http.Request req) async {
       final Map<String, Object?> m = jsonDecode(req.body) as Map<String, Object?>;
+      expect(m['async'], isTrue, reason: 'the banner asks for the job, not for a blocking answer');
       final bool force = m['force'] == true;
       forceFlags.add(force);
       if (!force) {
-        return http.Response(jsonEncode(const <String, Object?>{'error': 'working'}), 409);
+        return http.Response(
+          jsonEncode(<String, Object?>{
+            'ok': false,
+            'code': conflict,
+            'error': conflict == 'busy_children' ? 'Hay tareas activas en el pane' : 'El pane ya no es de esa sesion',
+            if (conflict == 'busy_children') 'busy': true,
+            if (conflict == 'busy_children') 'activeChildren': const <String>['cargo build (4242)'],
+          }),
+          409,
+          headers: const <String, String>{'content-type': 'application/json; charset=utf-8'},
+        );
       }
       return http.Response(jsonEncode(const <String, Object?>{'ok': true}), 200);
     });
@@ -234,16 +248,34 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsOneWidget);
 
-    // 1st click -> 409 arms force
+    // A 409 that is not `busy_children` (H1): its cause shows as the server
+    // wrote it and nothing offers «Forzar»; the next click is a plain retry.
     await tester.tap(find.byKey(const ValueKey<String>('desktop-guard-veil-handoff')));
     await tester.pumpAndSettle();
     expect(forceFlags, <bool>[false]);
+    expect(find.text('El pane ya no es de esa sesion'), findsOneWidget);
+    expect(find.textContaining('Forzar'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-guard-veil-handoff')));
+    await tester.pumpAndSettle();
+    expect(forceFlags, <bool>[false, false], reason: 'a foreign 409 never arms force');
+    expect(find.textContaining('Forzar'), findsNothing);
+
+    // 409 `busy_children` -> arms force, names the cause and the tasks
+    conflict = 'busy_children';
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-guard-veil-handoff')));
+    await tester.pumpAndSettle();
+    expect(forceFlags, <bool>[false, false, false]);
     expect(find.textContaining('Forzar Handoff'), findsWidgets);
+    expect(find.text('Hay tareas activas en el pane'), findsOneWidget);
+    expect(find.textContaining('cargo build (4242)'), findsOneWidget);
 
     // 2nd click -> force: true succeeds
     await tester.tap(find.byKey(const ValueKey<String>('desktop-guard-veil-handoff')));
     await tester.pumpAndSettle();
-    expect(forceFlags, <bool>[false, true]);
+    expect(forceFlags, <bool>[false, false, false, true]);
+    expect(find.textContaining('Forzar'), findsNothing);
+    expect(tester.takeException(), isNull);
+    HandoffController.shared.dispose();
     sl.reset();
   });
 

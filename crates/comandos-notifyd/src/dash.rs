@@ -9,10 +9,13 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Plazo de `dash_get` (1,5 s), POST rápido (5 s) y handoff (45 s).
+/// Plazo de `dash_get` (1,5 s), POST rápido (5 s) y handoff (75 s).
 pub const GET_TIMEOUT: Duration = Duration::from_millis(1500);
 pub const POST_TIMEOUT: Duration = Duration::from_secs(5);
-pub const HANDOFF_TIMEOUT: Duration = Duration::from_secs(45);
+/// El popup llama a `handoff-terminate` sin `async` y espera el final: el
+/// servidor puede tardar ~64 s en el peor caso (guardar, cerrar, limpiar,
+/// relanzar), así que el cliente espera algo más antes de darlo por perdido.
+pub const HANDOFF_TIMEOUT: Duration = Duration::from_secs(75);
 /// Vida de la caché del tema y de `notif_pos`.
 pub const THEME_TTL: Duration = Duration::from_secs(30);
 pub const NOTIF_POS_TTL: Duration = Duration::from_secs(5);
@@ -102,6 +105,21 @@ impl DashClient {
         // repetiría (`urlopen` vuelve en cuanto tiene las cabeceras).
         self.exchange(request.as_bytes(), timeout, Body::Skip)
             .is_some_and(|(status, _)| status < 400)
+    }
+
+    /// POST de un cuerpo JSON ya serializado que devuelve estado Y cuerpo, para
+    /// las acciones cuyo resultado va en el cuerpo (`ok`, `code`, `error`): el
+    /// estado HTTP solo no dice si un handoff terminó. Un cuerpo que no es
+    /// JSON se entrega como `Null`. `None` si no hubo respuesta en el plazo.
+    pub fn post_reply(&self, path: &str, body: &str, timeout: Duration) -> Option<(u16, Value)> {
+        let request = format!(
+            "POST {path} HTTP/1.0\r\nHost: {}:{}\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nContent-Length: {}\r\n\r\n{body}",
+            self.host,
+            self.port,
+            body.len()
+        );
+        let (status, raw) = self.exchange(request.as_bytes(), timeout, Body::Read)?;
+        Some((status, serde_json::from_slice(&raw).unwrap_or(Value::Null)))
     }
 }
 

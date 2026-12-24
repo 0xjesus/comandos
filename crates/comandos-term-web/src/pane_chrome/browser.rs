@@ -1539,13 +1539,18 @@ pub fn attach() -> Result<(), JsValue> {
             let btn_after = b.clone();
             spawn_local(async move {
                 let body = json!({"session": sess, "pane": pane_id, "closeTerminal": true});
-                let ok = fetch(tok, "/api/session/exit-pane", Some(body), None, None)
-                    .await
-                    .is_ok_and(|v| v["ok"] == true);
-                if !ok {
+                // `check`: a non-2xx answer or `ok: false` comes back as the server's `error`.
+                let fallback = "No se pudo cerrar el pane";
+                let reply = fetch(tok, "/api/session/exit-pane", Some(body), Some(fallback), None).await;
+                if let Some(cause) = super::exit_failure(&reply, fallback) {
                     let _ = btn_after.remove_attribute("disabled");
                     let _ = btn_after.class_list().remove_1("armed");
                     btn_after.set_text_content(Some("×"));
+                    // The cause, as the server wrote it: on the button and as a dashboard toast.
+                    let _ = btn_after.set_attribute("title", &cause);
+                    if let Ok(Some(p)) = w().parent() {
+                        let _ = call(p.as_ref(), "toast", &[cause.into(), true.into()]);
+                    }
                 }
                 refresh(&st);
             });

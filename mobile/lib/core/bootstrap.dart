@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:path_provider/path_provider.dart';
 
 import '../features/car/car_mode.dart';
+import '../features/notifications/handoff_controller.dart';
 import '../features/notifications/notifications_hook.dart';
 import '../features/projects/project_icons.dart';
 import '../features/voice/voice.dart';
@@ -53,14 +54,26 @@ Future<void> _bootstrap() async {
   outbox.setHost(connection.server?.displayHost);
   connection.addListener(() => outbox.setHost(connection.server?.displayHost));
 
+  // Owner of every handoff / exit request and of its per-pane state. Its
+  // status timer only exists while a job runs and the app is visible.
+  final HandoffController handoff = HandoffController(
+    () => connection.api,
+    visibility: sl.maybe<AppVisibility>(),
+  );
+  // Another desktop's panes are not this one's.
+  connection.addListener(handoff.reset);
+
   final ConnectivityWatch connectivity = ConnectivityWatch(onRegained: outbox.nudge);
   if (!desktop) connectivity.start();
 
+  // A surface drawn before this finished may have made one of its own.
+  sl.maybe<HandoffController>()?.dispose();
   sl
     ..register<Connection>(connection)
     ..register<Outbox>(outbox)
     ..register<DraftStore>(drafts)
     ..register<ConnectivityWatch>(connectivity)
+    ..register<HandoffController>(handoff)
     // Polled only while the shell is on screen (it calls setVisible).
     ..register<ProjectIcons>(ProjectIcons(() => connection.api, disk: FileProjectIconDisk()));
 
