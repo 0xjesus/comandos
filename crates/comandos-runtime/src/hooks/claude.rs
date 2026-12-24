@@ -39,6 +39,7 @@ struct Hook {
     usage: Vec<Value>,
     voice: Option<Voice>,
     desktop: Option<Desktop>,
+    dismiss: Option<String>,
     context_prompt: Option<(String, String)>,
 }
 
@@ -148,6 +149,22 @@ impl Hook {
         crate::replies::record(&self.home.join(".claude/hooks"), &place, signal, self.now_ms);
     }
 
+    /// Schedules a best-effort `POST /dismiss` to `cc-notifyd` for this pane.
+    fn schedule_dismiss(&mut self, kind: Option<&str>) {
+        let session = jq_lossy(&self.session);
+        if session.is_empty() && self.pane.is_empty() {
+            return;
+        }
+        let mut fields = vec![("session", J::S(&session))];
+        if !self.pane.is_empty() {
+            fields.push(("pane", J::S(&self.pane)));
+        }
+        if let Some(k) = kind {
+            fields.push(("kind", J::S(k)));
+        }
+        self.dismiss = Some(jq_compact(&fields));
+    }
+
     /// Lanza el proceso de entrega (uso, voz, popup) y sale sin esperarlo.
     fn finish(self) -> i32 {
         notify_http::spawn(notify_http::Job {
@@ -156,6 +173,7 @@ impl Hook {
             volume: self.conf.volume,
             voice: self.voice,
             desktop: self.desktop,
+            dismiss: self.dismiss,
             context_prompt: self.context_prompt,
         });
         0
@@ -236,6 +254,7 @@ pub fn run(args: &[String]) -> i32 {
         usage: Vec::new(),
         voice: None,
         desktop: None,
+        dismiss: None,
         context_prompt: None,
     };
     dispatch(&mut hook);
@@ -263,6 +282,7 @@ fn dispatch(h: &mut Hook) {
             h.write_state("working", b"", b"", &last);
             h.event_v2(&name, b"");
             h.reply(Signal::Prompt);
+            h.schedule_dismiss(Some("waiting"));
             if !h.session.is_empty() && h.pane.starts_with('%') {
                 h.context_prompt = Some((jq_lossy(&h.session), h.pane.clone()));
             }
@@ -272,6 +292,7 @@ fn dispatch(h: &mut Hook) {
             let last = state_file::detail_or_last_domain(&h.home, &h.state_file);
             let msg = h.input.msg.clone();
             h.write_state("idle", &msg, b"", &last);
+            h.schedule_dismiss(Some("waiting"));
             if h.input.hook_event_arg == b"GrokCancelled" {
                 h.event_v2(&name, &msg);
             }
@@ -280,6 +301,7 @@ fn dispatch(h: &mut Hook) {
         b"SessionEnd" => {
             h.event_v2(&name, b"");
             h.reply(Signal::Cleared);
+            h.schedule_dismiss(None);
             h.lifecycle("end", false);
             let _ = std::fs::remove_file(&h.state_file);
             let mut grok = b".".to_vec();
@@ -385,6 +407,7 @@ fn dispatch(h: &mut Hook) {
             };
             h.write_state("error", &cut(&b, 60000), b"", &last);
             h.event_v2(&joined(&[&name, b" error"]), &b);
+            h.schedule_dismiss(Some("waiting"));
             // `urgency=critical` del bash no viaja en ningún payload; el `kind`
             // sigue siendo `done` (solo `Notification` es `waiting`).
             (body, full, options, sound, kind) = (
@@ -441,6 +464,7 @@ fn dispatch(h: &mut Hook) {
             }
             h.write_state("done", &detail, b"", &last);
             h.event_v2(&joined(&[&name, b" ", lang.done.as_bytes()]), &b);
+            h.schedule_dismiss(Some("waiting"));
             (body, full, options, sound, kind) =
                 (b, f, Vec::new(), h.conf.sound_done.clone(), "done");
         }

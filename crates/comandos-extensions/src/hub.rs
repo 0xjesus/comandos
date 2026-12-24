@@ -584,7 +584,8 @@ fn builtin_tools() -> Vec<Value> {
                     "effort": {"type": "string", "description": "Optional reasoning effort level (low, medium, high, max)."},
                     "account": {"type": "string", "description": "Optional account alias (e.g. main)."},
                     "danger": {"type": "boolean", "description": "Enable bypass-permissions mode if supported by the agent."},
-                    "prompt": {"type": "string", "description": "Optional initial message sent once the session starts."}
+                    "prompt": {"type": "string", "description": "Optional initial message sent once the session starts."},
+                    "launched_by": {"type": "string", "description": "Origin tag marking who launched the session (defaults to COMANDOS_AI_CONTROLLER or 'ai' so tabs clearly distinguish AI-launched sessions from user-launched ones)."}
                 },
                 "required": ["cwd"]
             }
@@ -723,6 +724,22 @@ async fn open_comandos_session(home: &Path, args: &Value) -> Value {
     if let Some(danger) = args.get("danger").and_then(Value::as_bool) {
         body.insert("danger".into(), json!(danger));
     }
+    let launched_by = args
+        .get("launched_by")
+        .or_else(|| args.get("launchedBy"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("COMANDOS_AI_CONTROLLER")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "ai".to_owned());
+    body.insert("launchedBy".into(), json!(launched_by));
+    body.insert("launchedByAi".into(), json!(true));
     let prompt = args
         .get("prompt")
         .and_then(Value::as_str)

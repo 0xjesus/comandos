@@ -1,7 +1,7 @@
 //! Opt-in terminal routes and authenticated WebSocket application handler.
 use super::{
     attach::valid_session,
-    bridge::{BridgeLimits, Source, run_bridge},
+    bridge::{ApprovalKeyCallback, BridgeLimits, Source, run_bridge_with_dismiss},
 };
 use crate::{
     HandlerError, Reply, WsAdmission, WsHandler, WsRoute,
@@ -201,7 +201,29 @@ pub fn ws_route(state: Arc<DashState>) -> WsRoute {
             if !state.term_control.enabled() {
                 let _ = stop.send(true);
             }
-            let bridge = run_bridge(socket, dialect, init, source, BridgeLimits::default(), rx);
+            let on_approval_key: Option<ApprovalKeyCallback> = state.native.clone().map(|native| {
+                let cb: ApprovalKeyCallback = Arc::new(move |sess: String| {
+                    let native = Arc::clone(&native);
+                    if let Ok(body) = comandos_core::json::response_dumps(&serde_json::json!({
+                        "session": sess,
+                        "kind": "waiting",
+                    })) {
+                        tokio::spawn(async move {
+                            native.options().notifyd.dismiss(body).await;
+                        });
+                    }
+                });
+                cb
+            });
+            let bridge = run_bridge_with_dismiss(
+                socket,
+                dialect,
+                init,
+                source,
+                BridgeLimits::default(),
+                rx,
+                on_approval_key,
+            );
             tokio::pin!(bridge);
             let mut stopping = false;
             loop {

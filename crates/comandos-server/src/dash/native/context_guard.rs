@@ -1519,14 +1519,31 @@ pub fn blocking_popups_enabled() -> bool {
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
+/// Dismisses any floating `waiting` popup in `cc-notifyd` for `(session, pane)`.
+pub async fn dismiss_waiting_popup(native: &Native, session: &str, pane: &str) {
+    if session.is_empty() && pane.is_empty() {
+        return;
+    }
+    let payload = json!({
+        "session": session,
+        "pane": pane,
+        "kind": "waiting",
+    });
+    if let Ok(serialized) = response_dumps(&payload) {
+        native.options().notifyd.dismiss(serialized).await;
+    }
+}
+
 /// Handles a newly submitted user prompt for `(session, pane)` (from Web/APK `/send`,
 /// `/session/message`, or terminal hook `POST /api/session/context-prompt`).
-/// Re-emits a fresh `context_limit` alert immediately if blocking popups are enabled and `>= 200k`.
+/// Dismisses any open `waiting` popup for that pane and re-emits a fresh `context_limit`
+/// alert immediately if blocking popups are enabled and `>= 200k`.
 pub async fn on_user_prompt_event(
     native: &Native,
     session: &str,
     pane: &str,
 ) -> Vec<ContextLimitAlert> {
+    dismiss_waiting_popup(native, session, pane).await;
     let alerts = native.context_guard.on_user_prompt(session, pane);
     if blocking_popups_enabled() {
         for alert in &alerts {
@@ -1741,7 +1758,7 @@ pub async fn answer(native: &Arc<Native>, route: ContextGuardRoute, request: &Re
         ContextGuardRoute::CleanupStaleAi => cleanup_stale_ai(native, request).await,
         ContextGuardRoute::HubApprovalRequest => hub_approval_request(native, request).await,
         ContextGuardRoute::HubApprovalStatus => hub_approval_status(request).await,
-        ContextGuardRoute::HubApprovalDecide => hub_approval_decide(request).await,
+        ContextGuardRoute::HubApprovalDecide => hub_approval_decide(native, request).await,
         ContextGuardRoute::SystemHealth => super::system_health::get_health().await,
         ContextGuardRoute::RunDoctor => super::system_health::run_doctor().await,
         ContextGuardRoute::AiControl => ai_control(native, request).await,
@@ -1828,6 +1845,7 @@ struct PendingHubApproval {
     preview: String,
     session: String,
     pane: String,
+    notice_event_id: Option<String>,
     status: String, // "pending" | "approved" | "denied"
     expires_at_secs: u64,
 }
@@ -2000,6 +2018,7 @@ async fn hub_approval_request(native: &Arc<Native>, request: &Request) -> Answer
                 preview: body.clone(),
                 session: session.clone(),
                 pane: pane.clone(),
+                notice_event_id: None,
                 status: "pending".into(),
                 expires_at_secs: now.saturating_add(ttl_secs),
             },
@@ -2008,7 +2027,7 @@ async fn hub_approval_request(native: &Arc<Native>, request: &Request) -> Answer
 
     // Record in app-state (for Mobile / Web notices) + push actionable popup to cc-notifyd.
     let project_label = format!("MCP · {server}");
-    let _ = pane_models::notice_emit_for_pane(
+    let notice_event_id = pane_models::notice_emit_for_pane(
         native,
         "hub_approval",
         &title,
@@ -2019,6 +2038,12 @@ async fn hub_approval_request(native: &Arc<Native>, request: &Request) -> Answer
         Some(&id),
     )
     .await;
+    if let Some(eid) = notice_event_id {
+        let mut map = HUB_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(&id) {
+            entry.notice_event_id = Some(eid);
+        }
+    }
     let payload = json!({
         "title": title,
         "body": body,
@@ -2087,7 +2112,7 @@ async fn hub_approval_status(request: &Request) -> Answer {
 
 /// `POST /api/hub/approval-decide` (`{ id, decision: "approve" | "deny" }`):
 /// Invoked by 1-click user action in `cc-notifyd`, Web, or Mobile.
-async fn hub_approval_decide(request: &Request) -> Answer {
+async fn hub_approval_decide(native: &Native, request: &Request) -> Answer {
     let data = light::data(request)?;
     let id = data
         .get("id")
@@ -2106,49 +2131,205 @@ async fn hub_approval_decide(request: &Request) -> Answer {
         );
     }
     let now = now_epoch_secs();
-    let mut map = HUB_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
-    prune_expired_approvals(&mut map, now);
-    let Some(entry) = map.get_mut(id) else {
-        return reply(
-            StatusCode::NOT_FOUND,
-            &json!({"ok": false, "error": "solicitud no encontrada o expirada"}),
-        );
-    };
-    if entry.status != "pending" {
-        return reply(
-            StatusCode::OK,
-            &json!({"ok": true, "id": entry.id, "status": entry.status}),
-        );
+    enum Outcome {
+        NotFound {
+            id: String,
+        },
+        AlreadyDecided {
+            id: String,
+            session: String,
+            pane: String,
+            notice_event_id: Option<String>,
+            status: String,
+        },
+        Expired {
+            id: String,
+            server: String,
+            tool: String,
+            session: String,
+            pane: String,
+            notice_event_id: Option<String>,
+        },
+        Decided {
+            id: String,
+            server: String,
+            tool: String,
+            session: String,
+            pane: String,
+            notice_event_id: Option<String>,
+            status: String,
+        },
     }
-    if now >= entry.expires_at_secs {
-        entry.status = "denied".into();
-        return reply(
-            StatusCode::GONE,
-            &json!({"ok": false, "id": entry.id, "status": "expired"}),
-        );
-    }
-    entry.status = if decision == "approve" {
-        "approved".into()
-    } else {
-        "denied".into()
+    let outcome = {
+        let mut map = HUB_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+        prune_expired_approvals(&mut map, now);
+        match map.get_mut(id) {
+            None => Outcome::NotFound { id: id.to_owned() },
+            Some(entry) if entry.status != "pending" => Outcome::AlreadyDecided {
+                id: entry.id.clone(),
+                session: entry.session.clone(),
+                pane: entry.pane.clone(),
+                notice_event_id: entry.notice_event_id.clone(),
+                status: entry.status.clone(),
+            },
+            Some(entry) if now >= entry.expires_at_secs => {
+                entry.status = "denied".into();
+                Outcome::Expired {
+                    id: entry.id.clone(),
+                    server: entry.server.clone(),
+                    tool: entry.tool.clone(),
+                    session: entry.session.clone(),
+                    pane: entry.pane.clone(),
+                    notice_event_id: entry.notice_event_id.clone(),
+                }
+            }
+            Some(entry) => {
+                entry.status = if decision == "approve" {
+                    "approved".into()
+                } else {
+                    "denied".into()
+                };
+                push_hub_history(json!({
+                    "id": entry.id,
+                    "server": entry.server,
+                    "tool": entry.tool,
+                    "status": entry.status,
+                    "decidedAtSecs": now,
+                }));
+                Outcome::Decided {
+                    id: entry.id.clone(),
+                    server: entry.server.clone(),
+                    tool: entry.tool.clone(),
+                    session: entry.session.clone(),
+                    pane: entry.pane.clone(),
+                    notice_event_id: entry.notice_event_id.clone(),
+                    status: entry.status.clone(),
+                }
+            }
+        }
     };
-    push_hub_history(json!({
-        "id": entry.id,
-        "server": entry.server,
-        "tool": entry.tool,
-        "status": entry.status,
-        "decidedAtSecs": now,
-    }));
-    reply(
-        StatusCode::OK,
-        &json!({
-            "ok": true,
-            "id": entry.id,
-            "server": entry.server,
-            "tool": entry.tool,
-            "status": entry.status,
-        }),
-    )
+    let dismiss_popup = |event_id: &str, session: &str, pane: &str| {
+        let payload = json!({
+            "eventId": event_id,
+            "session": session,
+            "pane": pane,
+            "kind": "hub_approval",
+        });
+        response_dumps(&payload).ok()
+    };
+    let mark_notice_read = |notice_event_id: Option<String>| async move {
+        let Some(eid) = notice_event_id.filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let now_ms = (native.options().clock)();
+        let _ = native
+            .with_state(move |b| -> Result<(), String> {
+                let _ = comandos_store::notifications::mark_read(
+                    &b.conn,
+                    &[Value::String(eid)],
+                    now_ms,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await;
+    };
+    match outcome {
+        Outcome::NotFound { id } => {
+            if let Some(body) = dismiss_popup(&id, "", "") {
+                native.options().notifyd.dismiss(body).await;
+            }
+            reply(
+                StatusCode::NOT_FOUND,
+                &json!({"ok": false, "error": "solicitud no encontrada o expirada"}),
+            )
+        }
+        Outcome::AlreadyDecided {
+            id,
+            session,
+            pane,
+            notice_event_id,
+            status,
+        } => {
+            if let Some(body) = dismiss_popup(&id, &session, &pane) {
+                native.options().notifyd.dismiss(body).await;
+            }
+            mark_notice_read(notice_event_id).await;
+            reply(StatusCode::OK, &json!({"ok": true, "id": id, "status": status}))
+        }
+        Outcome::Expired {
+            id,
+            server,
+            tool,
+            session,
+            pane,
+            notice_event_id,
+        } => {
+            if let Some(body) = dismiss_popup(&id, &session, &pane) {
+                native.options().notifyd.dismiss(body).await;
+            }
+            mark_notice_read(notice_event_id).await;
+            if !session.is_empty() || !pane.is_empty() {
+                let project_label = format!("MCP · {server}");
+                let _ = pane_models::notice_emit_for_pane(
+                    native,
+                    "prompt_accepted",
+                    &format!("MCP expired: {server}/{tool}"),
+                    "",
+                    Some(&project_label),
+                    (!session.is_empty()).then_some(session.as_str()),
+                    (!pane.is_empty()).then_some(pane.as_str()),
+                    Some(&format!("{id}:expired")),
+                )
+                .await;
+            }
+            reply(
+                StatusCode::GONE,
+                &json!({"ok": false, "id": id, "status": "expired"}),
+            )
+        }
+        Outcome::Decided {
+            id,
+            server,
+            tool,
+            session,
+            pane,
+            notice_event_id,
+            status,
+        } => {
+            // Immediately close any floating popup in cc-notifyd, mark the original
+            // hub_approval notice read, and emit `prompt_accepted` so mobile/web
+            // pending approval notices and badges clear immediately too.
+            if let Some(body) = dismiss_popup(&id, &session, &pane) {
+                native.options().notifyd.dismiss(body).await;
+            }
+            mark_notice_read(notice_event_id).await;
+            if !session.is_empty() || !pane.is_empty() {
+                let project_label = format!("MCP · {server}");
+                let _ = pane_models::notice_emit_for_pane(
+                    native,
+                    "prompt_accepted",
+                    &format!("MCP {status}: {server}/{tool}"),
+                    "",
+                    Some(&project_label),
+                    (!session.is_empty()).then_some(session.as_str()),
+                    (!pane.is_empty()).then_some(pane.as_str()),
+                    Some(&format!("{id}:resolved")),
+                )
+                .await;
+            }
+            reply(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "id": id,
+                    "server": server,
+                    "tool": tool,
+                    "status": status,
+                }),
+            )
+        }
+    }
 }
 
 async fn context_snooze(native: &Native, request: &Request) -> Answer {

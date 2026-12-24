@@ -195,6 +195,9 @@ class SessionsController extends ChangeNotifier {
       ask: e.ask,
       workSince: e.workSince,
       guardHealth: e.guardHealth,
+      aiControl: e.aiControl,
+      launchedBy: e.launchedBy,
+      launchedByAi: e.launchedByAi,
       paneList: e.paneList,
     );
     _feed = SessionFeed(

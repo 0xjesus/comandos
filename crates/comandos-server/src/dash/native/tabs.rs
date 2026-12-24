@@ -144,12 +144,22 @@ async fn run(native: &Native, route: TabsRoute, data: &Map<String, Value>) -> An
         _ => None,
     };
     let (label, kind, host, cwd) = texts.unwrap_or_default();
+    let launched_by = launched_by_from(data);
     let answered = match route {
-        TabsRoute::Register => register(native, sess, &label, &kind, &host, &cwd).await,
+        TabsRoute::Register => {
+            register(native, sess, &label, &kind, &host, &cwd, launched_by.as_deref()).await
+        }
         TabsRoute::Metadata => {
-            match tab_registry::write_tab_metadata(native, sess, &kind, &host, &cwd)
-                .await
-                .map_err(|e| e.into_fault(path))?
+            match tab_registry::write_tab_metadata_with_launcher(
+                native,
+                sess,
+                &kind,
+                &host,
+                &cwd,
+                launched_by.as_deref(),
+            )
+            .await
+            .map_err(|e| e.into_fault(path))?
             {
                 None => reply(
                     StatusCode::BAD_REQUEST,
@@ -189,6 +199,27 @@ fn text_or(value: Option<&Value>, fallback: &str) -> Result<String, Fault> {
     }
 }
 
+fn launched_by_from(data: &Map<String, Value>) -> Option<String> {
+    for key in ["launchedBy", "launched_by"] {
+        if let Some(raw) = data.get(key).and_then(Value::as_str) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if matches!(trimmed.to_ascii_lowercase().as_str(), "user" | "human") {
+                return None;
+            }
+            return Some(trimmed.chars().take(48).collect());
+        }
+    }
+    if data.get("launchedByAi").and_then(Value::as_bool) == Some(true)
+        || data.get("launched_by_ai").and_then(Value::as_bool) == Some(true)
+    {
+        return Some("ai".to_owned());
+    }
+    None
+}
+
 /// POST `/tab-register` (9503). El `SESSION_RE.match` repetido de la rama no
 /// puede fallar (el preámbulo ya lo hizo).
 async fn register(
@@ -198,6 +229,7 @@ async fn register(
     kind: &str,
     host: &str,
     cwd: &str,
+    launched_by: Option<&str>,
 ) -> Answer {
     let target = format!("={sess}");
     let out = native
@@ -213,9 +245,17 @@ async fn register(
         );
     }
     let label = py::take_chars(label, 80);
-    tab_registry::register_app_tab(native, sess, Some(&label), kind, host, cwd)
-        .await
-        .map_err(|e| e.into_fault(TabsRoute::Register.path()))?;
+    tab_registry::register_app_tab_with_launcher(
+        native,
+        sess,
+        Some(&label),
+        kind,
+        host,
+        cwd,
+        launched_by,
+    )
+    .await
+    .map_err(|e| e.into_fault(TabsRoute::Register.path()))?;
     reply(StatusCode::OK, &json!({"ok": true}))
 }
 

@@ -4,7 +4,27 @@
 use super::attach::{AttachCommand, TmuxTarget, supports_active_pane, valid_session};
 use comandos_term::proto::{self, ClientMsg, Dialect, Init, ProtoError};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Callback fired (throttled) when a user sends an approval/submit keystroke
+/// directly in an attached terminal session, so floating `waiting` popups close.
+pub type ApprovalKeyCallback = Arc<dyn Fn(String) + Send + Sync>;
+
+/// Returns true only for single-key terminal approval/submit inputs (never
+/// ANSI mouse/arrow escape sequences or multi-byte pasted text).
+pub(crate) fn is_terminal_approval_key(bytes: &[u8]) -> bool {
+    matches!(bytes, b"\r" | b"\n" | b"\r\n" | b"\x1b" | b"\x03")
+        || (bytes.len() == 1
+            && matches!(
+                bytes[0],
+                b' ' | b'y' | b'Y' | b'n' | b'N' | b'1'..=b'9'
+            ))
+}
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::watch,
@@ -243,11 +263,26 @@ where
 /// prioridad (arg de tty); en v1 se usa init.session cuando no hay arg.
 pub async fn run_bridge<S>(
     socket: S,
+    dialect: Dialect,
+    init: Init,
+    source: Source,
+    limits: BridgeLimits,
+    shutdown: watch::Receiver<bool>,
+) -> io::Result<BridgeStats>
+where
+    S: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
+{
+    run_bridge_with_dismiss(socket, dialect, init, source, limits, shutdown, None).await
+}
+
+pub async fn run_bridge_with_dismiss<S>(
+    socket: S,
     _dialect: Dialect,
     mut init: Init,
     source: Source,
     limits: BridgeLimits,
     mut shutdown: watch::Receiver<bool>,
+    on_approval_key: Option<ApprovalKeyCallback>,
 ) -> io::Result<BridgeStats>
 where
     S: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
@@ -345,8 +380,16 @@ where
             child = Some(spawned);
             let (read, write) = master.into_split();
             pty = Some(read);
-            let mut input_writer =
-                InputWriter::start(write, command.command.is_some() || !command.tail.is_empty());
+            let attached_session = match &command.command {
+                Some(AttachCommand::Attach { session, .. }) => Some(session.clone()),
+                _ => None,
+            };
+            let mut input_writer = InputWriter::start(
+                write,
+                command.command.is_some() || !command.tail.is_empty(),
+                attached_session,
+                on_approval_key,
+            );
             input_writer.skip_lf = command.skip_lf;
             if !command.tail.is_empty() {
                 let permit = input_writer
@@ -512,7 +555,12 @@ pub(crate) fn fits_shared_window(cols: u16, rows: u16) -> bool {
     cols >= 20 && rows >= 5
 }
 impl InputWriter {
-    fn start(mut pty: pty_process::OwnedWritePty, wait_ready: bool) -> Self {
+    fn start(
+        mut pty: pty_process::OwnedWritePty,
+        wait_ready: bool,
+        session: Option<String>,
+        on_approval_key: Option<ApprovalKeyCallback>,
+    ) -> Self {
         let (ready, ready_rx) = tokio::sync::oneshot::channel();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<QueuedInput>(256);
         let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(proto::MAX_INPUT));
@@ -524,9 +572,24 @@ impl InputWriter {
             // tmux client even when rows and columns did not change: the page sends its
             // size when it is seen again and takes the window back from the desktop.
             let mut flip = false;
+            let mut last_dismiss: Option<Instant> = None;
             while let Some(queued) = rx.recv().await {
                 match queued.msg {
-                    ClientMsg::Input(bytes) => pty.write_all(&bytes).await?,
+                    ClientMsg::Input(bytes) => {
+                        let approval_key = is_terminal_approval_key(&bytes);
+                        pty.write_all(&bytes).await?;
+                        if approval_key
+                            && let (Some(cb), Some(sess)) = (&on_approval_key, &session)
+                        {
+                            let now = Instant::now();
+                            if last_dismiss
+                                .is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(500))
+                            {
+                                last_dismiss = Some(now);
+                                cb(sess.clone());
+                            }
+                        }
+                    }
                     ClientMsg::Resize { cols, rows } if fits_shared_window(cols, rows) => {
                         flip = !flip;
                         pty.resize(pty_process::Size::new_with_pixel(rows, cols, u16::from(flip), 0))
@@ -629,7 +692,7 @@ async fn input(
 }
 #[cfg(test)]
 mod tests {
-    use super::fits_shared_window;
+    use super::{fits_shared_window, is_terminal_approval_key};
     #[test]
     fn a_collapsed_page_never_sizes_the_shared_window() {
         assert!(!fits_shared_window(2, 1), "xterm fit on a hidden frame");
@@ -637,5 +700,38 @@ mod tests {
         assert!(!fits_shared_window(120, 4));
         assert!(fits_shared_window(20, 5));
         assert!(fits_shared_window(41, 20), "a phone still takes the window");
+    }
+
+    #[test]
+    fn terminal_approval_key_matches_single_keys_and_ignores_ansi_sequences() {
+        for key in [
+            &b"\r"[..],
+            b"\n",
+            b"\r\n",
+            b"\x1b",
+            b"\x03",
+            b" ",
+            b"y",
+            b"Y",
+            b"n",
+            b"N",
+            b"1",
+            b"9",
+        ] {
+            assert!(is_terminal_approval_key(key), "expected match for {key:?}");
+        }
+        for non_key in [
+            &b""[..],
+            b"\x1b[A",
+            b"\x1b[<64;10;20M",
+            b"yes",
+            b"a",
+            b"hello world\r",
+        ] {
+            assert!(
+                !is_terminal_approval_key(non_key),
+                "expected no match for {non_key:?}"
+            );
+        }
     }
 }

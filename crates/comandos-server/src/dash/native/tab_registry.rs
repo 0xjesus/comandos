@@ -277,13 +277,20 @@ fn metadata_from(data: Value) -> Result<Map<String, Value>, RegistryError> {
         {
             item.insert("cwd".into(), json!(cwd));
         }
+        if let Some(Value::String(launched_by)) = value.get("launchedBy") {
+            let trimmed = launched_by.trim();
+            if !trimmed.is_empty() {
+                let clipped: String = trimmed.chars().take(48).collect();
+                item.insert("launchedBy".into(), json!(clipped));
+            }
+        }
         out.insert(sess, Value::Object(item));
     }
     Ok(out)
 }
 
-/// `{"kind": kind}` + `host` si no vacío + `cwd` si es absoluto.
-fn meta_item(kind: &str, host: &str, cwd: &str) -> Value {
+/// `{"kind": kind}` + `host` si no vacío + `cwd` si es absoluto + `launchedBy` si lo lanzó una IA.
+fn meta_item(kind: &str, host: &str, cwd: &str, launched_by: Option<&str>) -> Value {
     let mut item = Map::new();
     item.insert("kind".into(), json!(kind));
     if !host.is_empty() {
@@ -292,6 +299,10 @@ fn meta_item(kind: &str, host: &str, cwd: &str) -> Value {
     // `cwd and os.path.isabs(cwd)`.
     if cwd.starts_with('/') {
         item.insert("cwd".into(), json!(cwd));
+    }
+    if let Some(launcher) = launched_by.map(str::trim).filter(|s| !s.is_empty()) {
+        let clipped: String = launcher.chars().take(48).collect();
+        item.insert("launchedBy".into(), json!(clipped));
     }
     Value::Object(item)
 }
@@ -305,21 +316,48 @@ pub async fn write_tab_metadata(
     host: &str,
     cwd: &str,
 ) -> Result<Option<Value>, RegistryError> {
+    write_tab_metadata_with_launcher(native, sess, kind, host, cwd, None).await
+}
+
+/// Same as [`write_tab_metadata`], optionally tagging `launchedBy` (e.g. `"ai"`).
+pub async fn write_tab_metadata_with_launcher(
+    native: &Native,
+    sess: &str,
+    kind: &str,
+    host: &str,
+    cwd: &str,
+    launched_by: Option<&str>,
+) -> Result<Option<Value>, RegistryError> {
     if !py::is_session(sess) || !TAB_KINDS.contains(&kind) {
         return Ok(None);
     }
     let opts = native.options().clone();
-    let item = meta_item(kind, host, cwd);
-    let (sess, written) = (sess.to_owned(), item.clone());
+    let item = meta_item(kind, host, cwd, launched_by);
+    let has_explicit_launcher = launched_by.map(str::trim).is_some_and(|s| !s.is_empty());
+    let (sess, mut written) = (sess.to_owned(), item);
     let guard = Arc::clone(meta_lock()).lock_owned().await;
-    with_document(opts.clone(), TABS_META_FILE, move |doc, access| {
+    let saved_item = with_document(opts.clone(), TABS_META_FILE, move |doc, access| {
         let _guard = guard;
         let mut metadata = read_metadata_domain(&opts, Some(access))?;
+        if !has_explicit_launcher
+            && let Some(prev_launcher) = metadata
+                .get(&sess)
+                .and_then(|v| v.get("launchedBy"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(48).collect::<String>())
+            && let Some(obj) = written.as_object_mut()
+        {
+            obj.insert("launchedBy".into(), json!(prev_launcher));
+        }
+        let out = written.clone();
         metadata.insert(sess, written);
-        write_document(doc, access, &Value::Object(metadata))
+        write_document(doc, access, &Value::Object(metadata))?;
+        Ok(out)
     })
     .await?;
-    Ok(Some(item))
+    Ok(Some(saved_item))
 }
 
 /// `remove_tab_metadata(sess)` (5289): escribe solo si la clave estaba.
@@ -435,6 +473,19 @@ pub async fn register_app_tab(
     host: &str,
     cwd: &str,
 ) -> Result<(), RegistryError> {
+    register_app_tab_with_launcher(native, sess, label, kind, host, cwd, None).await
+}
+
+/// Same as [`register_app_tab`], optionally recording `launchedBy` in tab metadata.
+pub async fn register_app_tab_with_launcher(
+    native: &Native,
+    sess: &str,
+    label: Option<&str>,
+    kind: &str,
+    host: &str,
+    cwd: &str,
+    launched_by: Option<&str>,
+) -> Result<(), RegistryError> {
     if sess == "local" {
         return Ok(());
     }
@@ -466,7 +517,7 @@ pub async fn register_app_tab(
     })
     .await?;
     let mut meta = match derived {
-        None => write_tab_metadata(native, sess, kind, host, cwd).await?,
+        None => write_tab_metadata_with_launcher(native, sess, kind, host, cwd, launched_by).await?,
         Some(found) => Some(found),
     };
     if let Some(found) = meta.clone() {
@@ -475,7 +526,8 @@ pub async fn register_app_tab(
         let saved =
             blocking(move || Ok(read_metadata_domain(&meta_opts, None)?.contains_key(&owned)))
                 .await?;
-        if !saved {
+        let wants_launcher_write = launched_by.map(str::trim).is_some_and(|s| !s.is_empty());
+        if !saved || wants_launcher_write {
             let text = |key: &str| {
                 found
                     .get(key)
@@ -483,8 +535,15 @@ pub async fn register_app_tab(
                     .unwrap_or("")
                     .to_owned()
             };
-            meta = write_tab_metadata(native, sess, &text("kind"), &text("host"), &text("cwd"))
-                .await?;
+            meta = write_tab_metadata_with_launcher(
+                native,
+                sess,
+                &text("kind"),
+                &text("host"),
+                &text("cwd"),
+                launched_by,
+            )
+            .await?;
         }
     }
     let mut event = Map::new();

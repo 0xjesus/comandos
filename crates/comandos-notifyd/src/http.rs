@@ -30,12 +30,73 @@ fn error_body(code: u16, message: &str, status: &str, explain: &str) -> String {
     )
 }
 
+/// Request payload accepted by `POST /dismiss` to close already-resolved popups
+/// (e.g. when a user approves a MCP hub request or permission prompt inside the
+/// conversation instead of clicking the floating popup).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DismissRequest {
+    pub event_id: String,
+    pub session: String,
+    pub pane: String,
+    pub kind: String,
+}
+
+impl DismissRequest {
+    pub fn from_payload(payload: &Value) -> Option<Self> {
+        let obj = payload.as_object()?;
+        let field = |key: &str| {
+            obj.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .chars()
+                .take(160)
+                .collect::<String>()
+        };
+        Some(Self {
+            event_id: field("eventId"),
+            session: field("session"),
+            pane: field("pane"),
+            kind: field("kind"),
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.event_id.is_empty()
+            && self.session.is_empty()
+            && self.pane.is_empty()
+            && self.kind.is_empty()
+    }
+}
+
+/// Incoming HTTP event accepted by `comandos-notifyd`.
+#[derive(Clone, Debug)]
+pub enum HttpEvent {
+    Notify(Notice),
+    Dismiss(DismissRequest),
+}
+
 /// Atiende conexiones para siempre, como `serve_forever`: un error de `accept`
 /// (p. ej. `EMFILE` con muchas conexiones colgadas o `ECONNABORTED`) se anota
 /// y el bucle sigue. Cada aviso aceptado se envía por `sink` (el hilo de GTK,
 /// o la salida de `--headless`). Si este hilo terminara, quien lo lanzó lo
 /// detecta porque `sink` se suelta y sale con error.
 pub fn serve(listener: TcpListener, sink: Sender<Notice>, hooks: PathBuf) {
+    let (tx, rx) = std::sync::mpsc::channel::<HttpEvent>();
+    std::thread::spawn(move || {
+        for ev in rx {
+            if let HttpEvent::Notify(n) = ev
+                && sink.send(n).is_err()
+            {
+                break;
+            }
+        }
+    });
+    serve_events(listener, tx, hooks);
+}
+
+/// Like [`serve`], forwarding both `POST /notify` and `POST /dismiss`.
+pub fn serve_events(listener: TcpListener, sink: Sender<HttpEvent>, hooks: PathBuf) {
     let conf = hooks.join("cc-notify.conf");
     accept_loop(
         || Some(listener.accept()),
@@ -44,7 +105,7 @@ pub fn serve(listener: TcpListener, sink: Sender<Notice>, hooks: PathBuf) {
             let conf = conf.clone();
             let spawned = std::thread::Builder::new()
                 .name("notifyd-http".into())
-                .spawn(move || handle(stream, peer, &sink, &conf));
+                .spawn(move || handle_event(stream, peer, &sink, &conf));
             if let Err(err) = spawned {
                 eprintln!("comandos-notifyd: no se pudo atender una conexión: {err}");
             }
@@ -77,10 +138,10 @@ where
     }
 }
 
-fn handle(stream: TcpStream, peer: IpAddr, sink: &Sender<Notice>, conf: &Path) {
+fn handle_event(stream: TcpStream, peer: IpAddr, sink: &Sender<HttpEvent>, conf: &Path) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let mut reader = BufReader::new(&stream);
-    let reply = respond(&mut reader, peer, sink, conf);
+    let reply = respond_event(&mut reader, peer, sink, conf);
     let mut writer = &stream;
     if let Some(bytes) = reply {
         let _ = writer.write_all(&bytes);
@@ -161,12 +222,10 @@ impl Request {
     }
 }
 
-/// `handle_one_request` + `parse_request` + `do_POST`. `None`: la conexión se
-/// cierra sin responder (petición vacía o excepción no capturada en el Python).
-fn respond<R: BufRead>(
+fn respond_event<R: BufRead>(
     reader: &mut R,
     peer: IpAddr,
-    sink: &Sender<Notice>,
+    sink: &Sender<HttpEvent>,
     conf: &Path,
 ) -> Option<Vec<u8>> {
     let mut request = Request {
@@ -252,7 +311,7 @@ fn do_post<R: BufRead>(
     peer: IpAddr,
     path: &str,
     headers: &Headers,
-    sink: &Sender<Notice>,
+    sink: &Sender<HttpEvent>,
     conf: &Path,
 ) -> Option<Vec<u8>> {
     // Solo loopback y sin Origin cross-site: cc-notify.sh (curl, sin Origin)
@@ -264,7 +323,7 @@ fn do_post<R: BufRead>(
     if !origin.is_empty() && !origin_allowed(origin) {
         return Some(request.status(403));
     }
-    if path != "/notify" {
+    if path != "/notify" && path != "/dismiss" {
         return Some(request.status(404));
     }
     let Some(length) = py_int(headers.get("Content-Length").unwrap_or("0")) else {
@@ -286,6 +345,15 @@ fn do_post<R: BufRead>(
     let Some(payload) = payload else {
         return Some(request.status(400));
     };
+    if path == "/dismiss" {
+        let Some(req) = DismissRequest::from_payload(&payload) else {
+            return Some(request.status(400));
+        };
+        if !req.is_empty() {
+            let _ = sink.send(HttpEvent::Dismiss(req));
+        }
+        return Some(request.json(br#"{"ok": true}"#));
+    }
     // Popups flotantes: SOLO si se piden (POPUPS=1). Por defecto los avisos
     // viven dentro del tablero (pila superior derecha + campana).
     if conf_value(conf, "POPUPS", "0") != "1" {
@@ -297,7 +365,7 @@ fn do_post<R: BufRead>(
         eprintln!("comandos-notifyd: cuerpo JSON que no es un objeto; conexión cerrada");
         return None;
     };
-    let _ = sink.send(notice);
+    let _ = sink.send(HttpEvent::Notify(notice));
     Some(request.json(br#"{"ok": true}"#))
 }
 
@@ -704,5 +772,41 @@ mod tests {
         );
         let big = vec![b' '; 200_001];
         assert_eq!(read_body(&mut &big[..], -5).unwrap(), None);
+    }
+
+    #[test]
+    fn post_dismiss_forwards_event_and_enforces_loopback_origin_guard() {
+        let (tx, rx) = std::sync::mpsc::channel::<HttpEvent>();
+        let conf = Path::new("/nonexistent/cc-notify.conf");
+        let payload = br#"{"eventId":"ha-42","session":"demo","pane":"%7","kind":"hub_approval"}"#;
+        let raw = format!(
+            "POST /dismiss HTTP/1.1\r\nHost: 127.0.0.1:4778\r\nContent-Length: {}\r\n\r\n{}",
+            payload.len(),
+            std::str::from_utf8(payload).unwrap()
+        );
+        let mut reader = io::Cursor::new(raw.as_bytes());
+        let resp = respond_event(&mut reader, IpAddr::V4(Ipv4Addr::LOCALHOST), &tx, conf).unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        assert!(text.starts_with("HTTP/1.0 200 OK"), "{text}");
+        match rx.try_recv().unwrap() {
+            HttpEvent::Dismiss(req) => {
+                assert_eq!(req.event_id, "ha-42");
+                assert_eq!(req.session, "demo");
+                assert_eq!(req.pane, "%7");
+                assert_eq!(req.kind, "hub_approval");
+            }
+            other => panic!("expected Dismiss, got {other:?}"),
+        }
+
+        // Cross-site Origin is rejected with 403.
+        let evil = format!(
+            "POST /dismiss HTTP/1.1\r\nHost: 127.0.0.1:4778\r\nOrigin: https://evil.example\r\nContent-Length: {}\r\n\r\n{}",
+            payload.len(),
+            std::str::from_utf8(payload).unwrap()
+        );
+        let mut reader2 = io::Cursor::new(evil.as_bytes());
+        let resp2 = respond_event(&mut reader2, IpAddr::V4(Ipv4Addr::LOCALHOST), &tx, conf).unwrap();
+        assert!(String::from_utf8_lossy(&resp2).starts_with("HTTP/1.0 403"));
+        assert!(rx.try_recv().is_err());
     }
 }

@@ -465,6 +465,30 @@ class TabChip extends StatelessWidget {
                           style: nameStyle,
                         ),
                       ),
+                      if (tab.launchedByAi) ...<Widget>[
+                        const SizedBox(width: 5),
+                        Container(
+                          key: ValueKey<String>('mobile-tab-ai-origin-${tab.session}'),
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: (ask ? Orbita.onBrand : Orbita.brand).withValues(alpha: ask ? 0.22 : 0.16),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: (ask ? Orbita.onBrand : Orbita.brand).withValues(alpha: 0.65),
+                            ),
+                          ),
+                          child: Text(
+                            'IA',
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                              height: 1.1,
+                              color: ask ? Orbita.onBrand : Orbita.brand,
+                            ),
+                          ),
+                        ),
+                      ],
                       if (logo != null) ...<Widget>[
                         const SizedBox(width: 6),
                         logo,

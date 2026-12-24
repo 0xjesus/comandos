@@ -710,10 +710,23 @@ async fn tabs(native: &Native) -> Answer {
     }
     let labels = tab_labels_domain(home, hooks)?;
     let favorites = favorites_set(&read_prefs_domain(home, hooks)?)?;
+    let tab_meta = super::tabs::tab_registry::read_metadata_domain(native.options(), None).unwrap_or_default();
     for (sess, label) in ordered_tab_keys(&labels, &favorites) {
         if live.contains(sess) && !HIDDEN_SESSIONS.contains(&sess.as_str()) {
             seen.insert(sess.clone());
-            out.push(json!({"session": sess, "label": label}));
+            let mut row = json!({"session": sess, "label": label});
+            if let Some(launcher) = tab_meta
+                .get(sess)
+                .and_then(|m| m.get("launchedBy"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !matches!(s.to_ascii_lowercase().as_str(), "user" | "human"))
+                && let Some(obj) = row.as_object_mut()
+            {
+                obj.insert("launchedBy".into(), json!(launcher));
+                obj.insert("launchedByAi".into(), json!(true));
+            }
+            out.push(row);
         }
     }
     // Auto-surface live tmux sessions spawned by agents outside app-tabs.json
@@ -753,7 +766,7 @@ async fn tabs(native: &Native) -> Answer {
                 } else {
                     sess.as_str()
                 };
-                out.push(json!({"session": sess, "label": label}));
+                out.push(json!({"session": sess, "label": label, "launchedBy": "ai", "launchedByAi": true}));
             }
         }
     }

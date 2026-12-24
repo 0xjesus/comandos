@@ -196,6 +196,8 @@ class SessionSummary {
     this.workSince,
     this.guardHealth = const GuardHealth(),
     this.aiControl,
+    this.launchedBy,
+    this.launchedByAi = false,
     this.paneList = const <PaneSummary>[],
   });
 
@@ -223,7 +225,17 @@ class SessionSummary {
   final double? workSince;
   final GuardHealth guardHealth;
   final AiControlInfo? aiControl;
+  final String? launchedBy;
+  final bool launchedByAi;
   final List<PaneSummary> paneList;
+
+  String get aiOriginTooltip {
+    final String? who = launchedBy?.trim();
+    if (who == null || who.isEmpty || who.toLowerCase() == 'ai') {
+      return 'Sesión lanzada por IA';
+    }
+    return 'Sesión lanzada por IA ($who)';
+  }
 
   /// "claude · opus-5", or whichever part is known.
   String get agentModel =>
@@ -233,12 +245,19 @@ class SessionSummary {
   String get signature =>
       '$label\u0001${state.name}\u0001$unread\u0001${ts.floor()}\u0001$agent\u0001$model'
       '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince\u0001$accountLabel'
-      '\u0001${guardHealth.signature}\u0001${aiControl?.signature ?? ''}';
+      '\u0001${guardHealth.signature}\u0001${aiControl?.signature ?? ''}'
+      '\u0001${launchedByAi ? (launchedBy ?? 'ai') : ''}';
 
   static SessionSummary? tryParse(Map<String, Object?> m) {
     final String session = readString(m, 'session');
     if (session.isEmpty) return null;
     final String label = readString(m, 'label');
+    final String? rawLauncher = readStringOrNull(m, 'launchedBy')?.trim();
+    final bool launchedByAi = readBool(m, 'launchedByAi') ||
+        (rawLauncher != null &&
+            rawLauncher.isNotEmpty &&
+            rawLauncher.toLowerCase() != 'user' &&
+            rawLauncher.toLowerCase() != 'human');
     return SessionSummary(
       session: session,
       label: label.isEmpty ? session : label,
@@ -257,6 +276,8 @@ class SessionSummary {
       workSince: readDoubleOrNull(m, 'workSince'),
       guardHealth: GuardHealth.tryParse(m['guardHealth']),
       aiControl: AiControlInfo.tryParse(m['aiControl']),
+      launchedBy: launchedByAi ? (rawLauncher != null && rawLauncher.isNotEmpty ? rawLauncher : 'ai') : null,
+      launchedByAi: launchedByAi,
       paneList: <PaneSummary>[
         for (final Map<String, Object?> p in readMapList(m, 'paneList'))
           if (PaneSummary.tryParse(p) case final PaneSummary ps) ps,

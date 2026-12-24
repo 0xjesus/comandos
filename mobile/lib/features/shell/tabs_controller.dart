@@ -9,7 +9,13 @@ import '../../core/polling/poller.dart';
 /// One `.apptab` chip of `#tabbar`.
 @immutable
 class TabEntry {
-  const TabEntry({required this.session, required this.label, this.closable = true});
+  const TabEntry({
+    required this.session,
+    required this.label,
+    this.closable = true,
+    this.launchedBy,
+    this.launchedByAi = false,
+  });
 
   final String session;
   final String label;
@@ -17,12 +23,31 @@ class TabEntry {
   /// `⌂ local` cannot be closed.
   final bool closable;
 
-  @override
-  bool operator ==(Object other) =>
-      other is TabEntry && other.session == session && other.label == label && other.closable == closable;
+  /// Optional launcher identifier when spawned by an AI agent (e.g. `ai`, `claude`).
+  final String? launchedBy;
+
+  /// `true` when this session was launched by an AI rather than by the user.
+  final bool launchedByAi;
+
+  String get aiOriginTooltip {
+    final String? who = launchedBy?.trim();
+    if (who != null && who.isNotEmpty && who.toLowerCase() != 'ai' && who.toLowerCase() != 'ia') {
+      return 'Lanzada por IA ($who)';
+    }
+    return 'Lanzada por IA';
+  }
 
   @override
-  int get hashCode => Object.hash(session, label, closable);
+  bool operator ==(Object other) =>
+      other is TabEntry &&
+      other.session == session &&
+      other.label == label &&
+      other.closable == closable &&
+      other.launchedBy == launchedBy &&
+      other.launchedByAi == launchedByAi;
+
+  @override
+  int get hashCode => Object.hash(session, label, closable, launchedBy, launchedByAi);
 }
 
 /// The desktop's tabs, in the web's order: `GET /tabs` (the desktop order),
@@ -107,10 +132,19 @@ class TabsController extends ChangeNotifier {
       final Object? s = t['session'];
       if (s is! String || s.isEmpty || !seen.add(s)) continue;
       final Object? l = t['label'];
+      final Object? rawLauncher = t['launchedBy'];
+      final String? launchedBy =
+          rawLauncher is String && rawLauncher.trim().isNotEmpty ? rawLauncher.trim() : null;
+      final bool launchedByAi = t['launchedByAi'] == true ||
+          (launchedBy != null &&
+              launchedBy.toLowerCase() != 'user' &&
+              launchedBy.toLowerCase() != 'human');
       all.add(TabEntry(
         session: s,
         label: l is String && l.trim().isNotEmpty ? l : s,
         closable: s != 'local' && t['closable'] != false,
+        launchedBy: launchedByAi ? (launchedBy ?? 'ai') : null,
+        launchedByAi: launchedByAi,
       ));
     }
     int rank(TabEntry t) => t.session == 'local' ? 0 : (favs.contains(t.session) ? 1 : 2);

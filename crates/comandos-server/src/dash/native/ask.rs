@@ -1335,7 +1335,23 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     .await;
     native.typing.locks.release(pane);
     match result {
-        Ok(settled) => reply(StatusCode::OK, &json!({"ok": true, "settled": settled})),
+        Ok(settled) => {
+            if !fill {
+                super::context_guard::dismiss_waiting_popup(native, session, pane).await;
+                let _ = super::usage::pane_models::notice_emit_for_pane(
+                    native,
+                    "prompt_accepted",
+                    "Respuesta enviada",
+                    "",
+                    None,
+                    (!session.is_empty()).then_some(session),
+                    (!pane.is_empty()).then_some(pane),
+                    None,
+                )
+                .await;
+            }
+            reply(StatusCode::OK, &json!({"ok": true, "settled": settled}))
+        }
         Err(why) => error(StatusCode::CONFLICT, why),
     }
 }

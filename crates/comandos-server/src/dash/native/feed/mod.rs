@@ -644,6 +644,7 @@ async fn feed(native: &Native) -> Answer {
     super::context_guard::poll_if_due(native).await;
     let now_u64 = now.max(0.0) as u64;
     let health_map = native.context_guard.health_snapshot(now_u64);
+    let tab_meta = super::tabs::tab_registry::read_metadata_domain(native.options(), None).unwrap_or_default();
     let mut body = feed_json(now, &drafts, &seen);
     if let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut) {
         for sess_val in sessions.iter_mut() {
@@ -657,6 +658,16 @@ async fn feed(native: &Native) -> Answer {
                 .to_owned();
             if let Some(ai_ctrl) = native.context_guard.active_ai_control_json(&sname, now_u64) {
                 sobj.insert("aiControl".into(), ai_ctrl);
+            }
+            if let Some(launcher) = tab_meta
+                .get(&sname)
+                .and_then(|m| m.get("launchedBy"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !matches!(s.to_ascii_lowercase().as_str(), "user" | "human"))
+            {
+                sobj.insert("launchedBy".into(), json!(launcher));
+                sobj.insert("launchedByAi".into(), json!(true));
             }
             if health_map.is_empty() {
                 continue;

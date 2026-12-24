@@ -167,4 +167,29 @@ void main() {
     expect(feed.contextWarnings.single.severity, 'warn');
     expect(feed.contextWarnings.single.isHighOrCritical, isFalse);
   });
+
+  test('parses launchedBy and launchedByAi on SessionSummary', () {
+    final SessionFeed feed = SessionFeed.tryParse(jsonDecode('''
+{"now": 2000.0,
+ "sessions": [
+   {"session":"ai-s","label":"Worker","state":"working","unread":false,"ts":1999.0,"launchedBy":"claude","launchedByAi":true},
+   {"session":"auto-s","label":"Auto","state":"working","unread":false,"ts":1998.0,"launchedByAi":true},
+   {"session":"user-s","label":"Mine","state":"idle","unread":false,"ts":1997.0,"launchedBy":"user"},
+   {"session":"plain-s","label":"Plain","state":"idle","unread":false,"ts":1996.0}
+ ]}
+'''))!;
+    expect(feed.sessions[0].launchedByAi, isTrue);
+    expect(feed.sessions[0].launchedBy, 'claude');
+    expect(feed.sessions[0].aiOriginTooltip, 'Sesión lanzada por IA (claude)');
+
+    expect(feed.sessions[1].launchedByAi, isTrue);
+    expect(feed.sessions[1].launchedBy, 'ai');
+    expect(feed.sessions[1].aiOriginTooltip, 'Sesión lanzada por IA');
+
+    expect(feed.sessions[2].launchedByAi, isFalse);
+    expect(feed.sessions[2].launchedBy, isNull);
+
+    expect(feed.sessions[3].launchedByAi, isFalse);
+    expect(feed.sessions[3].launchedBy, isNull);
+  });
 }

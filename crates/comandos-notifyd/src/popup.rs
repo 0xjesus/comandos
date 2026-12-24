@@ -9,6 +9,7 @@
 //! se cierra con `hide()` + `close()` (el `delete-event` por omisión lo
 //! destruye en la siguiente vuelta del bucle; se ve igual: desaparece al acto).
 use crate::dash::{POST_TIMEOUT, PrefsCache, PrefsSource};
+use crate::http::DismissRequest;
 use crate::markup::{Block, LabelText};
 use crate::model::{
     ARROW_CLOSED, ARROW_OPEN, CLOSE_GLYPH, ICON_FALLBACK, ICON_SIZE, PopupModel, Text,
@@ -92,6 +93,7 @@ struct PopupState {
 struct Popup {
     id: u64,
     key: String,
+    event_id: String,
     meta: PopupMeta,
     window: gtk::Window,
     state: Rc<PopupState>,
@@ -152,6 +154,70 @@ pub fn has_waiting() -> bool {
             .is_ok_and(|s| s.popups.iter().any(|p| p.meta.kind == "waiting"));
     });
     out
+}
+
+/// Returns event IDs of all open `hub_approval` popups so the sweeper can close
+/// any approval already decided or expired on the server.
+pub fn pending_hub_approval_ids() -> Vec<String> {
+    let mut out = Vec::new();
+    with_stack(|shared| {
+        if let Ok(stack) = shared.try_borrow() {
+            for p in &stack.popups {
+                if p.meta.kind == "hub_approval" && !p.event_id.is_empty() {
+                    out.push(p.event_id.clone());
+                }
+            }
+        }
+    });
+    out
+}
+
+/// Closes open popups matching `req` (`eventId`, or `(session, pane?, kind?)`)
+/// without invoking user-denial callbacks (used when approved/resolved in chat).
+pub fn dismiss(req: &DismissRequest) {
+    // Require at least one concrete target (`eventId`, `session`, or `pane`)
+    // so a `kind`-only payload can never sweep popups across unrelated sessions.
+    if req.event_id.is_empty() && req.session.is_empty() && req.pane.is_empty() {
+        return;
+    }
+    with_stack(|shared| {
+        let ids: Vec<u64> = match shared.try_borrow() {
+            Ok(stack) => stack
+                .popups
+                .iter()
+                .filter(|p| {
+                    if !req.kind.is_empty() && p.meta.kind != req.kind {
+                        return false;
+                    }
+                    if !req.event_id.is_empty() {
+                        return p.event_id == req.event_id
+                            || p.key == format!("hub|{}", req.event_id);
+                    }
+                    if !req.session.is_empty() {
+                        if p.meta.session != req.session {
+                            return false;
+                        }
+                        if !req.pane.is_empty()
+                            && !p.meta.pane.is_empty()
+                            && p.meta.pane != req.pane
+                        {
+                            return false;
+                        }
+                        return true;
+                    }
+                    if !req.pane.is_empty() {
+                        return p.meta.pane == req.pane;
+                    }
+                    false
+                })
+                .map(|p| p.id)
+                .collect(),
+            Err(_) => return,
+        };
+        for id in ids {
+            close_popup(shared, id);
+        }
+    });
 }
 
 /// `_close_stale(state)`: cierra los «te espera» que `/state` ya no respalda.
@@ -1354,6 +1420,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         stack.popups.push(Popup {
             id,
             key: model.key.clone(),
+            event_id: model.event_id.clone(),
             meta: PopupMeta {
                 kind: model.kind.clone(),
                 session: model.session.clone(),

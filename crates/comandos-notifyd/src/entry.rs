@@ -1,8 +1,8 @@
 //! Binario `comandos-notifyd`: `POST 127.0.0.1:<puerto>/notify` y los popups.
 use crate::actions::{self, Effects, Target, TmuxRunner};
 use crate::dash::{CheckoutFiles, DashClient, PrefsCache, PrefsSource, resolve_repo_root};
-use crate::http::serve;
-use crate::notice::{Lang, Notice, ui_lang};
+use crate::http::{DismissRequest, HttpEvent, serve_events};
+use crate::notice::{Lang, ui_lang};
 use crate::popup::{self, Context};
 use crate::position::load_anchor;
 use crate::sweep;
@@ -192,16 +192,50 @@ fn hub_approval_action(effects: Effects) -> popup::HubApprovalAction {
     })
 }
 
-/// Lanza el barrido de «te espera»: pregunta a la pila por el canal del hilo
-/// de GTK y le devuelve `/state` con `idle_add_once`.
+/// Lanza el barrido de «te espera» y `hub_approval`: pregunta a la pila por el
+/// canal del hilo de GTK y cierra cualquier popup ya resuelto en el servidor.
 fn start_sweep(dash: DashClient) {
     let spawned = std::thread::Builder::new()
         .name("notifyd-sweep".into())
         .spawn(move || {
+            let dash_hub = dash.clone();
             sweep::run(
                 &dash,
                 |every| {
                     std::thread::sleep(every);
+                    // Safety net: sweep hub_approval popups resolved externally
+                    // (e.g. via chat, CLI `cc-approve`, or TTL expiration).
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    glib::idle_add_once(move || {
+                        let _ = tx.send(popup::pending_hub_approval_ids());
+                    });
+                    if let Ok(hub_ids) = rx.recv_timeout(sweep::SWEEP_EVERY) {
+                        for aid in hub_ids {
+                            let path = format!("/api/hub/approval-status?id={aid}");
+                            let resolved = dash_hub
+                                .get_json(&path, sweep::STATE_TIMEOUT)
+                                .and_then(|v| {
+                                    match v.get("status").and_then(|s| s.as_str()) {
+                                        Some("pending") => Some(false),
+                                        Some(_) => Some(true),
+                                        None if v.get("ok").and_then(|b| b.as_bool()) == Some(false) => {
+                                            Some(true)
+                                        }
+                                        None => None,
+                                    }
+                                })
+                                .unwrap_or(false);
+                            if resolved {
+                                let req = DismissRequest {
+                                    event_id: aid,
+                                    session: String::new(),
+                                    pane: String::new(),
+                                    kind: "hub_approval".into(),
+                                };
+                                glib::idle_add_once(move || popup::dismiss(&req));
+                            }
+                        }
+                    }
                     true
                 },
                 || {
@@ -233,14 +267,14 @@ fn listen(port: u16) -> Option<TcpListener> {
     }
 }
 
-/// Arranca el hilo del servidor; los avisos aceptados salen por el canal.
-fn start_server(listener: TcpListener, hooks: PathBuf) -> Option<mpsc::Receiver<Notice>> {
-    let (sink, notices) = mpsc::channel::<Notice>();
+/// Arranca el hilo del servidor; los eventos aceptados (`/notify`, `/dismiss`) salen por el canal.
+fn start_server(listener: TcpListener, hooks: PathBuf) -> Option<mpsc::Receiver<HttpEvent>> {
+    let (sink, events) = mpsc::channel::<HttpEvent>();
     let server = std::thread::Builder::new()
         .name("notifyd-accept".into())
-        .spawn(move || serve(listener, sink, hooks));
+        .spawn(move || serve_events(listener, sink, hooks));
     match server {
-        Ok(_) => Some(notices),
+        Ok(_) => Some(events),
         Err(err) => {
             eprintln!("comandos-notifyd: no se pudo arrancar el servidor: {err}");
             None
@@ -249,15 +283,27 @@ fn start_server(listener: TcpListener, hooks: PathBuf) -> Option<mpsc::Receiver<
 }
 
 fn run_headless(listener: TcpListener, port: u16, hooks: PathBuf) -> ExitCode {
-    let Some(notices) = start_server(listener, hooks) else {
+    let Some(events) = start_server(listener, hooks) else {
         return ExitCode::FAILURE;
     };
     println!("comandos-notifyd listo en 127.0.0.1:{port} (popups propios v3)");
     // Sin pantalla (solo pruebas): cada aviso aceptado es una línea JSON.
-    for notice in notices {
-        match serde_json::to_string(&notice.fields()) {
-            Ok(line) => println!("{line}"),
-            Err(err) => eprintln!("comandos-notifyd: aviso sin serializar: {err}"),
+    for ev in events {
+        match ev {
+            HttpEvent::Notify(notice) => match serde_json::to_string(&notice.fields()) {
+                Ok(line) => println!("{line}"),
+                Err(err) => eprintln!("comandos-notifyd: aviso sin serializar: {err}"),
+            },
+            HttpEvent::Dismiss(req) => {
+                let line = serde_json::json!({
+                    "dismiss": true,
+                    "eventId": req.event_id,
+                    "session": req.session,
+                    "pane": req.pane,
+                    "kind": req.kind,
+                });
+                println!("{line}");
+            }
         }
     }
     // El canal solo se cierra si el hilo del servidor terminó: sin él no hay
@@ -303,7 +349,7 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
         },
         load_anchor(&pos_file),
     );
-    let Some(notices) = start_server(listener, options.hooks.clone()) else {
+    let Some(events) = start_server(listener, options.hooks.clone()) else {
         return ExitCode::FAILURE;
     };
     // Puente al hilo de GTK: `/prefs` se refresca aquí (bloquea) y el popup se
@@ -311,23 +357,33 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
     let forwarder = std::thread::Builder::new()
         .name("notifyd-forward".into())
         .spawn(move || {
-            for notice in notices {
-                source.refresh(&cache);
-                // La consulta a X11 solo corre para los avisos que el foco
-                // puede suprimir; para el resto vale «sin foco» y se pintan.
-                let comandos_focused =
-                    actions::focus_suppressible_notice(&notice.kind, &notice.session)
-                        && actions::focus_for(&notice.kind, actions::is_comandos_desktop_focused);
-                if actions::should_suppress_popup(&notice.kind, comandos_focused) {
-                    // Solo se omite el popup: el aviso ya quedó registrado por
-                    // quien lo mandó y la app enfocada lo lleva por dentro.
-                    eprintln!(
-                        "comandos-notifyd: popup `{}` suprimido para {}:{} (ComandOS enfocado)",
-                        notice.kind, notice.session, notice.pane
-                    );
-                    continue;
+            for ev in events {
+                match ev {
+                    HttpEvent::Dismiss(req) => {
+                        glib::idle_add_once(move || popup::dismiss(&req));
+                    }
+                    HttpEvent::Notify(notice) => {
+                        source.refresh(&cache);
+                        // La consulta a X11 solo corre para los avisos que el foco
+                        // puede suprimir; para el resto vale «sin foco» y se pintan.
+                        let comandos_focused =
+                            actions::focus_suppressible_notice(&notice.kind, &notice.session)
+                                && actions::focus_for(
+                                    &notice.kind,
+                                    actions::is_comandos_desktop_focused,
+                                );
+                        if actions::should_suppress_popup(&notice.kind, comandos_focused) {
+                            // Solo se omite el popup: el aviso ya quedó registrado por
+                            // quien lo mandó y la app enfocada lo lleva por dentro.
+                            eprintln!(
+                                "comandos-notifyd: popup `{}` suprimido para {}:{} (ComandOS enfocado)",
+                                notice.kind, notice.session, notice.pane
+                            );
+                            continue;
+                        }
+                        glib::idle_add_once(move || popup::show_with_focus(notice, comandos_focused));
+                    }
                 }
-                glib::idle_add_once(move || popup::show_with_focus(notice, comandos_focused));
             }
             eprintln!("comandos-notifyd: el servidor HTTP terminó; se sale");
             glib::idle_add_once(gtk::main_quit);

@@ -54,6 +54,9 @@ pub struct Job {
     pub volume: u32,
     pub voice: Option<Voice>,
     pub desktop: Option<Desktop>,
+    /// Fire-and-forget `POST /dismiss` payload to `cc-notifyd` when a waiting
+    /// or approval state is resolved inside the conversation/terminal.
+    pub dismiss: Option<String>,
     /// Notificación ligera `POST /api/session/context-prompt` al tablero local
     /// cuando el usuario envía un prompt desde terminal (best-effort, sin bloquear).
     pub context_prompt: Option<(String, String)>,
@@ -69,9 +72,15 @@ pub fn spawn(job: Job) {
         volume,
         voice,
         desktop,
+        dismiss,
         context_prompt,
     } = job;
-    if usage.is_empty() && voice.is_none() && desktop.is_none() && context_prompt.is_none() {
+    if usage.is_empty()
+        && voice.is_none()
+        && desktop.is_none()
+        && dismiss.is_none()
+        && context_prompt.is_none()
+    {
         return;
     }
     let job = json!({
@@ -85,6 +94,7 @@ pub fn spawn(job: Job) {
             "sound": v.sound.as_deref().map(b64),
         })),
         "desktop": desktop.map(|d| json!({"payload": d.payload, "osa": b64(&d.osa_script)})),
+        "dismiss": dismiss,
         "contextPrompt": context_prompt.map(|(session, pane)| json!({"session": session, "pane": pane})),
     });
     let Some(exe) = worker_exe() else {
@@ -125,10 +135,22 @@ pub fn worker_main() -> i32 {
     let volume = job["volume"].as_u64().unwrap_or(60).min(100) as u32;
     let voice = job["voice"].clone();
     let desktop = job["desktop"].clone();
+    let dismiss = job["dismiss"].as_str().map(str::to_owned);
     let home = PathBuf::from(OsString::from_vec(unb64(&job["home"]).unwrap_or_default()));
     let usage = job["usage"].as_array().cloned().unwrap_or_default();
     let ctx_prompt = job["contextPrompt"].clone();
     let usage_thread = std::thread::spawn(move || super::usage_hook::apply(&home, &usage));
+    let dismiss_thread = std::thread::spawn(move || {
+        if let Some(payload) = dismiss
+            && !payload.is_empty()
+        {
+            let base =
+                std::env::var("COMANDOS_NOTIFYD_URL").unwrap_or_else(|_| DEFAULT_NOTIFYD.into());
+            if !base.is_empty() {
+                let _ = post_path(&base, "/dismiss", payload, Duration::from_secs(1));
+            }
+        }
+    });
     let ctx_thread = std::thread::spawn(move || {
         if let (Some(session), Some(pane)) = (
             ctx_prompt.get("session").and_then(Value::as_str),
@@ -160,6 +182,7 @@ pub fn worker_main() -> i32 {
             );
         }
     }
+    let _ = dismiss_thread.join();
     let _ = ctx_thread.join();
     let _ = voice_thread.join();
     let _ = usage_thread.join();

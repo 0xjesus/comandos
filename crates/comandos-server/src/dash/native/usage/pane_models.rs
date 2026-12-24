@@ -63,9 +63,14 @@ pub trait NotifyPost: Send + Sync + 'static {
             true
         })
     }
+
+    /// Fire-and-forget `POST /dismiss` to close already-resolved popups in cc-notifyd.
+    fn dismiss(&self, _body: String) -> NotifyFuture {
+        Box::pin(async {})
+    }
 }
 
-/// Cliente HTTP/1 de hyper hacia cc-notifyd: `POST /notify` con
+/// Cliente HTTP/1 de hyper hacia cc-notifyd: `POST /notify` / `POST /dismiss` con
 /// `Content-Type: application/json`, todo bajo un plazo de 2 s; la respuesta
 /// no se lee (el Python tampoco la lee).
 #[derive(Debug, Clone, Copy)]
@@ -85,23 +90,34 @@ impl NotifyPost for HyperNotify {
     fn post(&self, body: String) -> NotifyFuture {
         let addr = self.addr;
         Box::pin(async move {
-            let _ = tokio::time::timeout(NOTIFY_PLAZO, send_notify(addr, body)).await;
+            let _ = tokio::time::timeout(NOTIFY_PLAZO, send_notify_path(addr, "/notify", body)).await;
         })
     }
 
     fn post_checked(&self, body: String, timeout: Duration) -> BoxFuture<'static, bool> {
         let addr = self.addr;
         Box::pin(async move {
-            tokio::time::timeout(timeout, send_notify(addr, body))
+            tokio::time::timeout(timeout, send_notify_path(addr, "/notify", body))
                 .await
                 .ok()
                 .flatten()
                 .is_some_and(|status| status.is_success())
         })
     }
+
+    fn dismiss(&self, body: String) -> NotifyFuture {
+        let addr = self.addr;
+        Box::pin(async move {
+            let _ = tokio::time::timeout(NOTIFY_PLAZO, send_notify_path(addr, "/dismiss", body)).await;
+        })
+    }
 }
 
-async fn send_notify(addr: SocketAddr, body: String) -> Option<hyper::StatusCode> {
+async fn send_notify_path(
+    addr: SocketAddr,
+    path: &'static str,
+    body: String,
+) -> Option<hyper::StatusCode> {
     use bytes::Bytes;
     use http_body_util::Full;
     use hyper_util::rt::TokioIo;
@@ -109,7 +125,7 @@ async fn send_notify(addr: SocketAddr, body: String) -> Option<hyper::StatusCode
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .ok()?;
-    let request = hyper::Request::post("/notify")
+    let request = hyper::Request::post(path)
         .header(hyper::header::HOST, addr.to_string())
         .header(hyper::header::CONTENT_TYPE, "application/json")
         .body(Full::new(Bytes::from(body)))

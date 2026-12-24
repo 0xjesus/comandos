@@ -352,6 +352,13 @@ async fn send(
             .set_ai_control(&pt.sess, &pt.pane, controller, true, now, 1800);
     }
     let _ = super::context_guard::on_user_prompt_event(native, &pt.sess, &pt.pane).await;
+    if let Ok(body) = comandos_core::json::response_dumps(&json!({
+        "session": pt.sess,
+        "pane": pt.pane,
+        "kind": "waiting",
+    })) {
+        native.options().notifyd.dismiss(body).await;
+    }
     ok_reply()
 }
 
@@ -504,6 +511,16 @@ async fn key(
             StatusCode::INTERNAL_SERVER_ERROR,
             &stderr_or(&typed, "tmux fallo"),
         );
+    }
+    if matches!(
+        key,
+        "Enter" | "Escape" | "C-c" | "Space" | "y" | "Y" | "n" | "N" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+    ) && let Ok(body) = comandos_core::json::response_dumps(&json!({
+        "session": pt.sess,
+        "pane": pt.pane,
+        "kind": "waiting",
+    })) {
+        native.options().notifyd.dismiss(body).await;
     }
     ok_reply()
 }

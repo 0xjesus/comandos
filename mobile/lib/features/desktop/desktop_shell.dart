@@ -1842,6 +1842,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
     };
     return <String>[
       tab.label,
+      if (tab.launchedByAi) tab.aiOriginTooltip,
       if (agent.isNotEmpty && !model.toLowerCase().contains(agent.toLowerCase())) agent,
       if (model.isNotEmpty) model,
       if (account.isNotEmpty) account,
@@ -2689,9 +2690,19 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                                   // Before the slot, never under it or under ×.
                                   AiControlBadge(
                                     key: ValueKey<String>('desktop-tab-ai-control-${widget.tab.session}'),
-                                    tooltip: widget.aiControl!.tooltip,
+                                    tooltip: widget.tab.launchedByAi
+                                        ? '${widget.tab.aiOriginTooltip} · ${widget.aiControl!.tooltip}'
+                                        : widget.aiControl!.tooltip,
                                     onBrandSurface: waiting,
-                                    iconOnly: true,
+                                    iconOnly: false,
+                                  ),
+                                ] else if (widget.tab.launchedByAi) ...<Widget>[
+                                  const SizedBox(width: 5),
+                                  AiControlBadge(
+                                    key: ValueKey<String>('desktop-tab-ai-origin-${widget.tab.session}'),
+                                    tooltip: widget.tab.aiOriginTooltip,
+                                    onBrandSurface: waiting,
+                                    iconOnly: false,
                                   ),
                                 ],
                                 // The slot's room, whatever it holds.

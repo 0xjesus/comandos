@@ -929,7 +929,15 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                                     const SizedBox(width: 4),
                                     AiControlBadge(
                                       key: ValueKey<String>('desktop-row-ai-control-${e.session}'),
-                                      tooltip: e.aiControl!.tooltip,
+                                      tooltip: e.launchedByAi
+                                          ? '${e.aiOriginTooltip} · ${e.aiControl!.tooltip}'
+                                          : e.aiControl!.tooltip,
+                                    ),
+                                  ] else if (e.launchedByAi) ...<Widget>[
+                                    const SizedBox(width: 4),
+                                    AiControlBadge(
+                                      key: ValueKey<String>('desktop-row-ai-origin-${e.session}'),
+                                      tooltip: e.aiOriginTooltip,
                                     ),
                                   ],
                                   if (ask) ...<Widget>[

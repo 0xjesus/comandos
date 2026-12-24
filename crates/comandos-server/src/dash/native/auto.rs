@@ -692,6 +692,8 @@ pub async fn new_session(native: &Arc<Native>, request: &Request) -> Answer {
     data.insert("effort".into(), json!(EFFORT));
     data.insert("harnessAccount".into(), json!(best));
     data.insert("cwd".into(), json!(dir_text));
+    data.insert("launchedBy".into(), json!("modo-auto"));
+    data.insert("launchedByAi".into(), json!(true));
     let danger = wants_danger(&body);
     if danger {
         data.insert("danger".into(), json!(true));
