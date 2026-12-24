@@ -12,6 +12,7 @@ pub mod mobile;
 pub mod next;
 pub mod pane_model;
 pub mod raise;
+pub mod schema;
 pub mod snapshot;
 pub mod state;
 pub mod web;

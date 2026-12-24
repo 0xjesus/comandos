@@ -27,6 +27,7 @@ pub mod dashboard_access;
 
 pub mod malloc_tuning;
 pub mod repo;
+pub mod schema;
 pub mod text;
 pub mod usage_state;
 pub mod usage_board;

@@ -49,13 +49,14 @@ fn main() {
         Command::Acp(args) => comandos_cli::acp::main(&args),
         Command::Mobile(args) => comandos_cli::mobile::main(&args),
         Command::Codex(args) => comandos_cli::codex::main(&args),
+        Command::Schema(args) => comandos_cli::schema::main(&args),
         Command::Version => {
             println!("comandos {}", env!("CARGO_PKG_VERSION"));
             0
         }
         Command::Help => {
             println!(
-                "uso: comandos <ext|extension-session|hook|events|install|dash|browser|web|webterm|webterm-attach|state|keys|x|raise|winstart|next|pane-model|snapshot|agents|doctor|acp|mobile|codex|--version>"
+                "uso: comandos <ext|extension-session|hook|events|install|dash|browser|web|webterm|webterm-attach|state|keys|x|raise|winstart|next|pane-model|snapshot|agents|doctor|acp|mobile|codex|schema|--version>"
             );
             0
         }

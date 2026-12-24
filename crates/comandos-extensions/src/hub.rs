@@ -63,6 +63,12 @@ pub const SEND_TO_SESSION_TOOL: &str = "send_to_session";
 pub const SEND_TO_SESSION_TOOL_LEGACY: &str = "enviar_a_sesion";
 pub const READ_SESSION_TOOL: &str = "read_session";
 pub const READ_SESSION_TOOL_LEGACY: &str = "leer_sesion";
+pub const FOCUS_SESSION_TOOL: &str = "focus_session";
+pub const FOCUS_SESSION_TOOL_LEGACY: &str = "enfocar_sesion";
+pub const CLOSE_TAB_TOOL: &str = "close_tab";
+pub const CLOSE_TAB_TOOL_LEGACY: &str = "cerrar_pestana";
+pub const SEND_KEY_TOOL: &str = "send_key";
+pub const SEND_KEY_TOOL_LEGACY: &str = "enviar_tecla";
 pub const DEFAULT_APPROVAL_TTL_SECS: u64 = 120;
 pub const DEFAULT_APPROVAL_USES: u64 = 1;
 
@@ -544,82 +550,7 @@ fn dash_http_config(home: &Path) -> (String, Option<String>) {
 }
 
 fn builtin_tools() -> Vec<Value> {
-    vec![
-        json!({
-            "name": QUERY_HANDOFF_TOOL,
-            "title": "Query previous session (handoff)",
-            "description": "Searches and extracts verified excerpts (<=4.8 KB / ~1.2k tokens) from a previous session transcript by handoff_id without loading the full JSONL into context. Includes post-match revision turns to avoid stale data.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "handoff_id": {"type": "string", "description": "Handoff ID (without the .md extension)."},
-                    "question": {"type": "string", "description": "Question or keywords to search in the previous session."},
-                    "max_turns": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum matching turns to return (default: 6)."}
-                },
-                "required": ["handoff_id", "question"]
-            }
-        }),
-        json!({
-            "name": LIST_SESSIONS_TOOL,
-            "title": "List ComandOS sessions",
-            "description": "Lists tabs visible in the ComandOS tab bar and sessions with live agents (session, label, pane, agent, status, cwd).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "include_dead": {"type": "boolean", "description": "Include historical dead sessions (default: false)."}
-                }
-            }
-        }),
-        json!({
-            "name": OPEN_SESSION_TOOL,
-            "title": "Open visible session in ComandOS",
-            "description": "Creates a new session in ComandOS via POST /session-new (automatically registered in Web, Desktop and Mobile tab bars) with working directory cwd, optional agent (claude, agy, codex, gemini, opencode, shell) and optional initial prompt.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "cwd": {"type": "string", "description": "Absolute path of the working directory."},
-                    "agent": {"type": "string", "description": "Agent to launch: claude, agy, codex, gemini, opencode, shell (default: claude)."},
-                    "label": {"type": "string", "description": "Optional visible tab label (defaults to folder name)."},
-                    "model": {"type": "string", "description": "Optional agent model."},
-                    "effort": {"type": "string", "description": "Optional reasoning effort level (low, medium, high, max)."},
-                    "account": {"type": "string", "description": "Optional account alias (e.g. main)."},
-                    "danger": {"type": "boolean", "description": "Enable bypass-permissions mode if supported by the agent."},
-                    "prompt": {"type": "string", "description": "Optional initial message sent once the session starts."},
-                    "launched_by": {"type": "string", "description": "Origin tag marking who launched the session (defaults to COMANDOS_AI_CONTROLLER or 'ai' so tabs clearly distinguish AI-launched sessions from user-launched ones)."}
-                },
-                "required": ["cwd"]
-            }
-        }),
-        json!({
-            "name": SEND_TO_SESSION_TOOL,
-            "title": "Send message or command to a ComandOS session",
-            "description": "Sends text and Enter (or pastes text only when paste_only=true) to an existing ComandOS session/pane.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "session": {"type": "string", "description": "ComandOS tmux session name (e.g. term-r12345)."},
-                    "pane": {"type": "string", "description": "Optional pane ID (e.g. %42)."},
-                    "text": {"type": "string", "description": "Text or command to send."},
-                    "paste_only": {"type": "boolean", "description": "If true, uses /paste without pressing Enter (default: false)."}
-                },
-                "required": ["session", "text"]
-            }
-        }),
-        json!({
-            "name": READ_SESSION_TOOL,
-            "title": "Read status and recent output of a ComandOS session",
-            "description": "Reads the live status and recent visible lines of a ComandOS session/pane (bounded to <=6 KB to protect context tokens).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "session": {"type": "string", "description": "ComandOS tmux session name."},
-                    "pane": {"type": "string", "description": "Optional pane ID (e.g. %42)."},
-                    "lines": {"type": "integer", "minimum": 10, "maximum": 200, "description": "Recent lines to capture (default: 80)."}
-                },
-                "required": ["session"]
-            }
-        }),
-    ]
+    comandos_core::schema::mcp_tools()
 }
 
 fn valid_session_token(raw: &str) -> bool {
@@ -972,6 +903,180 @@ async fn read_comandos_session(home: &Path, args: &Value) -> Value {
         "state": state_summary,
         "output": output_text,
     }))
+}
+
+async fn focus_comandos_session(home: &Path, args: &Value) -> Value {
+    let session = args
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !valid_session_token(session) {
+        return tool_error("Invalid or empty session parameter.");
+    }
+    let pane = args
+        .get("pane")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(p) = pane
+        && !valid_pane_token(p)
+    {
+        return tool_error("Invalid pane parameter (expected %N format).");
+    }
+    let mut body = Map::new();
+    body.insert("session".into(), json!(session));
+    if let Some(p) = pane {
+        body.insert("pane".into(), json!(p));
+    }
+    let (dash_base, token) = dash_http_config(home);
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(6))
+        .build()
+    else {
+        return tool_error("Failed to initialize HTTP client for cc-dash.");
+    };
+    let mut req = client
+        .post(format!("{dash_base}/focus"))
+        .json(&Value::Object(body));
+    if let Some(ref tok) = token {
+        req = req.header("X-Comandos-Token", tok);
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => text_result(&json!({
+            "ok": true,
+            "session": session,
+            "pane": pane,
+        })),
+        Ok(r) => {
+            let status = r.status();
+            let err_body: Value = r.json().await.unwrap_or_else(|_| json!({}));
+            let msg = err_body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Failed to focus session");
+            tool_error(&format!("POST /focus failed (HTTP {status}): {msg}"))
+        }
+        Err(e) => tool_error(&format!("Failed to connect to cc-dash ({dash_base}): {e}")),
+    }
+}
+
+async fn close_comandos_tab(home: &Path, args: &Value) -> Value {
+    let session = args
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !valid_session_token(session) {
+        return tool_error("Invalid or empty session parameter.");
+    }
+    let mut body = Map::new();
+    body.insert("session".into(), json!(session));
+    if let Some(ephemeral) = args.get("ephemeral").and_then(Value::as_bool) {
+        body.insert("ephemeral".into(), json!(ephemeral));
+    }
+    let (dash_base, token) = dash_http_config(home);
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(6))
+        .build()
+    else {
+        return tool_error("Failed to initialize HTTP client for cc-dash.");
+    };
+    let mut req = client
+        .post(format!("{dash_base}/tab-close"))
+        .json(&Value::Object(body));
+    if let Some(ref tok) = token {
+        req = req.header("X-Comandos-Token", tok);
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => text_result(&json!({
+            "ok": true,
+            "session": session,
+        })),
+        Ok(r) => {
+            let status = r.status();
+            let err_body: Value = r.json().await.unwrap_or_else(|_| json!({}));
+            let msg = err_body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Failed to close tab");
+            tool_error(&format!("POST /tab-close failed (HTTP {status}): {msg}"))
+        }
+        Err(e) => tool_error(&format!("Failed to connect to cc-dash ({dash_base}): {e}")),
+    }
+}
+
+async fn send_key_to_comandos_session(home: &Path, args: &Value) -> Value {
+    let session = args
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !valid_session_token(session) {
+        return tool_error("Invalid or empty session parameter.");
+    }
+    let pane = args
+        .get("pane")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(p) = pane
+        && !valid_pane_token(p)
+    {
+        return tool_error("Invalid pane parameter (expected %N format).");
+    }
+    let key = args
+        .get("key")
+        .or_else(|| args.get("tecla"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !comandos_core::schema::is_allowed_key(key) {
+        return tool_error(&format!(
+            "Invalid key '{key}'. Allowed keys: {}.",
+            comandos_core::schema::ALLOWED_KEYS.join(", ")
+        ));
+    }
+    let mut body = Map::new();
+    body.insert("session".into(), json!(session));
+    body.insert("key".into(), json!(key));
+    if let Some(p) = pane {
+        body.insert("pane".into(), json!(p));
+    }
+    let (dash_base, token) = dash_http_config(home);
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(6))
+        .build()
+    else {
+        return tool_error("Failed to initialize HTTP client for cc-dash.");
+    };
+    let mut req = client
+        .post(format!("{dash_base}/key"))
+        .json(&Value::Object(body));
+    if let Some(ref tok) = token {
+        req = req.header("X-Comandos-Token", tok);
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => text_result(&json!({
+            "ok": true,
+            "session": session,
+            "pane": pane,
+            "key": key,
+        })),
+        Ok(r) => {
+            let status = r.status();
+            let err_body: Value = r.json().await.unwrap_or_else(|_| json!({}));
+            let msg = err_body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Failed to send key");
+            tool_error(&format!("POST /key failed (HTTP {status}): {msg}"))
+        }
+        Err(e) => tool_error(&format!("Failed to connect to cc-dash ({dash_base}): {e}")),
+    }
 }
 
 #[derive(Clone)]
@@ -2186,9 +2291,10 @@ impl Hub {
 
     async fn instructions(self: &Arc<Self>) -> String {
         self.load_disk().await;
+        let builtin = comandos_core::schema::compact_instructions(SEARCH, CALL);
         let servers = self.servers().unwrap_or_default();
         let header = format!(
-            "ComandOS provides on-demand access to {} MCP servers without preloading their tools into context. Call {SEARCH} with keywords (and optionally server), then call {CALL} with server, tool, and arguments matching the returned inputSchema.\nServers:",
+            "{builtin}\n\nExternal MCP servers ({} available on demand via {SEARCH} + {CALL}):",
             servers.len()
         );
         let mut entries: Vec<(String, String)> = {
@@ -2235,7 +2341,7 @@ impl Hub {
         let mut text = header.clone();
         let mut shown = 0;
         for (name, _) in &entries {
-            if text.len() + name.len() + 40 > INSTRUCTIONS {
+            if text.len() + name.len() + 65 > INSTRUCTIONS {
                 break;
             }
             text.push_str("\n- ");
@@ -2300,7 +2406,8 @@ impl Hub {
             list.push(json!({
                 "server": NAME,
                 "tools": builtin_tools().len(),
-                "description": "Built-in ComandOS tools: list, open, send to, and read visible tab-bar sessions, plus query previous handoff sessions."
+                "schema_resource": comandos_core::schema::RESOURCE_INDEX_URI,
+                "description": "Built-in ComandOS actions: list, open, focus, close, send to, press keys in, and read visible sessions, plus query previous handoff sessions."
             }));
             list.sort_by(|a, b| a["server"].as_str().cmp(&b["server"].as_str()));
             return text_result(
@@ -2311,7 +2418,9 @@ impl Hub {
             .iter()
             .filter(|(name, _)| server.as_ref().is_none_or(|s| s == *name))
             .collect();
-        self.ensure(&targets).await;
+        if !targets.is_empty() {
+            self.ensure(&targets).await;
+        }
         let mut unavailable = Vec::new();
         let mut listings = Vec::new();
         if server.is_none() || server.as_deref() == Some(NAME) {
@@ -2392,16 +2501,31 @@ impl Hub {
                     let title = fold(tool["title"].as_str().unwrap_or(""));
                     let description = fold(tool["description"].as_str().unwrap_or(""));
                     let description_words = words(&description);
+                    let builtin_spec = (server == NAME)
+                        .then(|| comandos_core::schema::find_action(name))
+                        .flatten();
+                    let alias_words: Vec<String> = builtin_spec
+                        .map(|spec| spec.aliases.iter().flat_map(|a| words(a)).collect())
+                        .unwrap_or_default();
                     let mut matched = 0;
                     let mut score = 0;
                     for token in &tokens {
                         let mut hit = 0;
-                        if name_words.contains(token) {
+                        if name_words.contains(token) || alias_words.contains(token) {
                             hit += 6;
                         } else if folded_name.contains(token.as_str())
                             || title.contains(token.as_str())
                         {
                             hit += 4;
+                        }
+                        if let Some(spec) = builtin_spec {
+                            if spec.keywords.iter().any(|kw| *kw == token.as_str()) {
+                                hit += 5;
+                            } else if token.len() > 2
+                                && spec.keywords.iter().any(|kw| kw.starts_with(token.as_str()))
+                            {
+                                hit += 3;
+                            }
                         }
                         if server_words.contains(token) {
                             hit += 3;
@@ -2418,7 +2542,16 @@ impl Hub {
                             score += hit;
                         }
                     }
-                    if folded_name == exact || format!("{folded_server} {folded_name}") == exact {
+                    let exact_alias = builtin_spec.is_some_and(|spec| {
+                        spec.aliases.iter().any(|al| {
+                            let fal = fold(al);
+                            fal == exact || format!("{folded_server} {fal}") == exact
+                        })
+                    });
+                    if folded_name == exact
+                        || format!("{folded_server} {folded_name}") == exact
+                        || exact_alias
+                    {
                         matched += 1;
                         score += 50;
                     }
@@ -2499,28 +2632,33 @@ impl Hub {
             Some(_) => return tool_error("arguments must be a JSON object."),
         };
         if server == NAME {
-            return match tool {
-                QUERY_HANDOFF_TOOL | QUERY_HANDOFF_TOOL_LEGACY => {
+            let canonical = comandos_core::schema::find_action(tool)
+                .map(|a| a.name)
+                .unwrap_or(tool);
+            return match canonical {
+                QUERY_HANDOFF_TOOL => {
                     let home = self.home.clone();
                     tokio::task::spawn_blocking(move || query_previous_session(&home, &arguments))
                         .await
                         .unwrap_or_else(|_| tool_error("Failed querying previous session."))
                 }
-                LIST_SESSIONS_TOOL | LIST_SESSIONS_TOOL_LEGACY => {
-                    list_comandos_sessions(&self.home, &arguments).await
+                LIST_SESSIONS_TOOL => list_comandos_sessions(&self.home, &arguments).await,
+                OPEN_SESSION_TOOL => open_comandos_session(&self.home, &arguments).await,
+                SEND_TO_SESSION_TOOL => send_to_comandos_session(&self.home, &arguments).await,
+                READ_SESSION_TOOL => read_comandos_session(&self.home, &arguments).await,
+                FOCUS_SESSION_TOOL => focus_comandos_session(&self.home, &arguments).await,
+                CLOSE_TAB_TOOL => close_comandos_tab(&self.home, &arguments).await,
+                SEND_KEY_TOOL => send_key_to_comandos_session(&self.home, &arguments).await,
+                _ => {
+                    let available = comandos_core::schema::actions()
+                        .iter()
+                        .map(|a| a.name)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tool_error(&format!(
+                        "Unknown built-in tool on {NAME}: {tool}. Available: {available}."
+                    ))
                 }
-                OPEN_SESSION_TOOL | OPEN_SESSION_TOOL_LEGACY => {
-                    open_comandos_session(&self.home, &arguments).await
-                }
-                SEND_TO_SESSION_TOOL | SEND_TO_SESSION_TOOL_LEGACY => {
-                    send_to_comandos_session(&self.home, &arguments).await
-                }
-                READ_SESSION_TOOL | READ_SESSION_TOOL_LEGACY => {
-                    read_comandos_session(&self.home, &arguments).await
-                }
-                _ => tool_error(&format!(
-                    "Unknown built-in tool on {NAME}: {tool}. Available: {LIST_SESSIONS_TOOL}, {OPEN_SESSION_TOOL}, {SEND_TO_SESSION_TOOL}, {READ_SESSION_TOOL}, {QUERY_HANDOFF_TOOL}."
-                )),
             };
         }
         match self.servers() {
@@ -2615,7 +2753,10 @@ async fn respond(hub: Arc<Hub>, request: Value) -> Value {
             let version = normalize::negotiated_version(&params["protocolVersion"]).to_owned();
             json!({"jsonrpc":"2.0","id":id,"result":{
                 "protocolVersion":version,
-                "capabilities":{"tools":{"listChanged":false}},
+                "capabilities":{
+                    "tools":{"listChanged":false},
+                    "resources":{"subscribe":false,"listChanged":false}
+                },
                 "serverInfo":{"name":NAME,"title":"ComandOS","version":env!("CARGO_PKG_VERSION")},
                 "instructions":hub.instructions().await,
             }})
@@ -2708,8 +2849,15 @@ pub async fn serve(home: &Path, catalog: &Path) -> Result<()> {
                     match method.as_str() {
                         "ping"=>Some(json!({"jsonrpc":"2.0","id":id,"result":{}})),
                         "tools/list"=>Some(json!({"jsonrpc":"2.0","id":id,"result":{"tools":tool_definitions()}})),
-                        "resources/list"=>Some(json!({"jsonrpc":"2.0","id":id,"result":{"resources":[]}})),
-                        "resources/templates/list"=>Some(json!({"jsonrpc":"2.0","id":id,"result":{"resourceTemplates":[]}})),
+                        "resources/list"=>Some(json!({"jsonrpc":"2.0","id":id,"result":{"resources":comandos_core::schema::mcp_resources()}})),
+                        "resources/templates/list"=>Some(json!({"jsonrpc":"2.0","id":id,"result":{"resourceTemplates":comandos_core::schema::mcp_resource_templates()}})),
+                        "resources/read"=>{
+                            let uri=request["params"]["uri"].as_str().unwrap_or("");
+                            match comandos_core::schema::read_resource(uri) {
+                                Some(content)=>Some(json!({"jsonrpc":"2.0","id":id,"result":{"contents":[content]}})),
+                                None=>Some(error(id,-32602,&format!("Unknown resource URI: {uri}. Available: {} or {}.",comandos_core::schema::RESOURCE_INDEX_URI,comandos_core::schema::RESOURCE_ACTION_TEMPLATE))),
+                            }
+                        }
                         "prompts/list"=>Some(json!({"jsonrpc":"2.0","id":id,"result":{"prompts":[]}})),
                         "initialize"|"tools/call" if running.contains_key(&key) || running.len()>=MAX_INFLIGHT => Some(error(id,-32000,"Request limit reached")),
                         "initialize"|"tools/call"=>None,

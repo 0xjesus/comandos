@@ -763,3 +763,185 @@ fn legacy_spanish_tool_names_and_params_remain_supported_as_aliases() {
         assert!(gone(pid), "child {pid} must die with the hub");
     }
 }
+
+#[test]
+fn comandos_schema_is_in_instructions_resources_and_bilingual_search() {
+    let fixture = Fixture::new();
+    let mut hub = fixture.hub();
+    let init = hub.initialize();
+
+    // 1. Layer 0: instructions include compact ComandOS built-ins within 2048-byte budget
+    //    and declare resources capability.
+    assert!(init["capabilities"]["resources"].is_object());
+    let instructions = init["instructions"].as_str().unwrap();
+    assert!(instructions.len() < 2048, "{instructions}");
+    for expected in [
+        "open_session(cwd",
+        "list_sessions(",
+        "focus_session(",
+        "close_tab(",
+        "send_key(",
+        "comandos://schema",
+    ] {
+        assert!(
+            instructions.contains(expected),
+            "missing '{expected}' in instructions:\n{instructions}"
+        );
+    }
+
+    // 2. Layer 1: MCP resources list, templates, and read (index, action, alias, invalid/traversal).
+    let list_res = hub.request("resources/list", json!({}))["result"]["resources"].clone();
+    let uris: Vec<&str> = list_res
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["uri"].as_str())
+        .collect();
+    assert!(uris.contains(&"comandos://schema"));
+    assert!(uris.contains(&"comandos://schema/open_session"));
+
+    let tmpl = hub.request("resources/templates/list", json!({}))["result"]["resourceTemplates"]
+        .clone();
+    assert_eq!(tmpl[0]["uriTemplate"], "comandos://schema/{action}");
+
+    let idx_read = hub.request("resources/read", json!({"uri": "comandos://schema"}));
+    let idx_text = idx_read["result"]["contents"][0]["text"].as_str().unwrap();
+    let idx_doc: Value = serde_json::from_str(idx_text).unwrap();
+    assert_eq!(idx_doc["server"], "comandos");
+    assert_eq!(idx_doc["total"], comandos_core::schema::actions().len());
+
+    let alias_read =
+        hub.request("resources/read", json!({"uri": "comandos://schema/abrir_sesion"}));
+    let alias_doc: Value = serde_json::from_str(
+        alias_read["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(alias_doc["name"], "open_session");
+
+    let bad_uri = hub.request(
+        "resources/read",
+        json!({"uri": "comandos://schema/../etc/passwd"}),
+    );
+    assert_eq!(bad_uri["error"]["code"], -32602);
+
+    // 3. Bilingual Spanish search on server="comandos" finds actions immediately
+    //    without waking up any external server.
+    let spanish_open = hub.call(
+        "search_tools",
+        json!({"server": "comandos", "query": "lanza una sesión"}),
+    );
+    assert!(spanish_open.get("isError").is_none(), "{spanish_open}");
+    let doc: Value =
+        serde_json::from_str(spanish_open["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(doc["tools"][0]["tool"], "open_session");
+
+    let spanish_close = hub.call(
+        "search_tools",
+        json!({"server": "comandos", "query": "cerrar pestaña"}),
+    );
+    let doc: Value =
+        serde_json::from_str(spanish_close["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(doc["tools"][0]["tool"], "close_tab");
+
+    let spanish_key = hub.call(
+        "search_tools",
+        json!({"server": "comandos", "query": "enviar tecla"}),
+    );
+    let doc: Value =
+        serde_json::from_str(spanish_key["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(doc["tools"][0]["tool"], "send_key");
+
+    assert!(
+        fixture.starts("alpha").is_empty() && fixture.starts("beta").is_empty(),
+        "searching server=comandos must never wake external MCP servers"
+    );
+
+    assert!(hub.close().success());
+}
+
+#[test]
+fn builtin_tab_focus_close_and_send_key_and_aliases_work() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dash_thread = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first = req.lines().next().unwrap_or("");
+            let (status_line, body) = if first.starts_with("POST /focus ") {
+                ("200 OK", r#"{"ok":true}"#)
+            } else if first.starts_with("POST /tab-close ") {
+                ("200 OK", r#"{"ok":true}"#)
+            } else if first.starts_with("POST /key ") && req.contains(r#""session":"busy-sess""#) {
+                ("409 Conflict", r#"{"error":"pane busy"}"#)
+            } else if first.starts_with("POST /key ") {
+                ("200 OK", r#"{"ok":true}"#)
+            } else {
+                ("404 Not Found", r#"{"error":"unexpected"}"#)
+            };
+            let resp = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let dash_url = format!("http://127.0.0.1:{port}");
+    let mut hub = fixture.hub_with_env(&[("COMANDOS_DASH_URL", &dash_url)]);
+    hub.initialize();
+
+    let focused = hub.call(
+        "call_tool",
+        json!({"server": "comandos", "tool": "enfocar_sesion", "arguments": {"session": "term-r1", "pane": "%2"}}),
+    );
+    assert!(focused.get("isError").is_none(), "{focused}");
+
+    let closed = hub.call(
+        "call_tool",
+        json!({"server": "comandos", "tool": "cerrar_pestana", "arguments": {"session": "term-r1"}}),
+    );
+    assert!(closed.get("isError").is_none(), "{closed}");
+
+    let keyed = hub.call(
+        "call_tool",
+        json!({"server": "comandos", "tool": "enviar_tecla", "arguments": {"session": "term-r1", "key": "Enter"}}),
+    );
+    assert!(keyed.get("isError").is_none(), "{keyed}");
+
+    let busy = hub.call(
+        "call_tool",
+        json!({"server": "comandos", "tool": "send_key", "arguments": {"session": "busy-sess", "key": "Escape"}}),
+    );
+    assert_eq!(busy["isError"], true);
+    assert!(
+        busy["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("409")
+    );
+
+    // Invalid key rejected locally before hitting cc-dash.
+    let bad_key = hub.call(
+        "call_tool",
+        json!({"server": "comandos", "tool": "send_key", "arguments": {"session": "term-r1", "key": "Ctrl+Alt+Del"}}),
+    );
+    assert_eq!(bad_key["isError"], true);
+    assert!(
+        bad_key["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid key")
+    );
+
+    dash_thread.join().unwrap();
+    assert!(hub.close().success());
+}
