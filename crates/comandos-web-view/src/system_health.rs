@@ -475,6 +475,109 @@ pub fn render(data: &Value, running: bool, en: bool) -> String {
                     }
                 }
             }
+
+            @let sa = data.get("skillsAudit").unwrap_or(&Value::Null);
+            @let sa_totals = sa.get("totals").unwrap_or(&Value::Null);
+            @let sa_verdict = str_at(sa, &["verdict"]);
+            @let sa_vcls = match sa_verdict {
+                "VERDE" => "sh-badge ok",
+                "AMARILLO" => "sh-badge warn",
+                "ROJO" => "sh-badge err",
+                _ => "sh-badge",
+            };
+            @let sa_collisions = sa.get("topCollisions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+            @let sa_demotions = sa.get("demotionCandidates").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+            @let sa_pending = sa.get("pendingCandidates").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+            @let sa_sync = sa.get("syncIssues").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+            @let sa_spec = sa.get("specIssues").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+            section class="sh-card" {
+                header class="sh-card-h" {
+                    div {
+                        h4 { (if en { "Skills Fleet Auditor" } else { "Auditor de Skills" }) }
+                        p class="sh-sub" {
+                            (if en {
+                                "Header budget, TF-IDF trigger collisions, agy/claude/codex sync, 60d usage & candidates"
+                            } else {
+                                "Presupuesto de header, colisiones TF-IDF, sincronía agy/claude/codex, uso 60d y candidatas"
+                            })
+                        }
+                    }
+                    span class=(sa_vcls) { (if sa_verdict.is_empty() { "N/A" } else { sa_verdict }) }
+                }
+                @if sa.is_null() {
+                    div class="sh-empty" {
+                        (if en { "No skills audit snapshot yet. Click Run doctor or run `comandos skills-audit --write`." } else { "Sin snapshot de auditoría aún. Usa Ejecutar doctor o `comandos skills-audit --write`." })
+                    }
+                } @else {
+                    div class="sh-kpis" {
+                        div class="sh-kpi" {
+                            span class="sh-kl" { (if en { "Canonical" } else { "Canónicas" }) }
+                            b class="sh-kv" { (u64_at(sa_totals, &["canonical"])) }
+                        }
+                        div class="sh-kpi" {
+                            span class="sh-kl" { "Header / 16k" }
+                            b class="sh-kv" { (format!("{}/{} ({:.0}%)", u64_at(sa_totals, &["maxProviderHeaderChars"]), u64_at(sa_totals, &["budgetChars"]), f64_at(sa_totals, &["budgetPct"]))) }
+                        }
+                        div class="sh-kpi" {
+                            span class="sh-kl" { (if en { "Collisions" } else { "Colisiones" }) }
+                            b class="sh-kv" { (format!("{} hi / {}", u64_at(sa_totals, &["highCollisions"]), u64_at(sa_totals, &["collisions"]))) }
+                        }
+                        div class="sh-kpi" {
+                            span class="sh-kl" { (if en { "Broken / Sync" } else { "Rotos / Sync" }) }
+                            b class="sh-kv" { (format!("{} / {}", u64_at(sa_totals, &["brokenSymlinks"]), u64_at(sa_totals, &["syncWarns"]))) }
+                        }
+                        div class="sh-kpi" {
+                            span class="sh-kl" { (if en { "Demote" } else { "A manual" }) }
+                            b class="sh-kv" { (u64_at(sa_totals, &["demotionCandidates"])) }
+                        }
+                        div class="sh-kpi" {
+                            span class="sh-kl" { (if en { "Queued" } else { "Propuestas" }) }
+                            b class="sh-kv" { (u64_at(sa_totals, &["pendingCandidates"])) }
+                        }
+                    }
+                    @if !sa_pending.is_empty() {
+                        div class="sh-sec-t" { (if en { "Pending skill candidates" } else { "Propuestas de nuevas skills" }) }
+                        ul class="sh-events" {
+                            @for c in sa_pending.iter().take(6) {
+                                li {
+                                    span class="mono" { (str_at(c, &["id"])) }
+                                    " · " (str_at(c, &["summary"]))
+                                }
+                            }
+                        }
+                    }
+                    @if !sa_collisions.is_empty() {
+                        div class="sh-sec-t" { (if en { "Top trigger collisions (TF-IDF)" } else { "Colisiones de trigger (TF-IDF)" }) }
+                        ul class="sh-issues" {
+                            @for col in sa_collisions.iter().take(6) {
+                                li {
+                                    span class="mono" { (format!("{} ↔ {}", str_at(col, &["a"]), str_at(col, &["b"]))) }
+                                    " " span class="sh-dim" { (format!("({:.2})", f64_at(col, &["score"]))) }
+                                }
+                            }
+                        }
+                    }
+                    @if !sa_sync.is_empty() || !sa_spec.is_empty() {
+                        div class="sh-sec-t" { (if en { "Spec & sync findings" } else { "Hallazgos de spec y sincronía" }) }
+                        ul class="sh-issues" {
+                            @for iss in sa_sync.iter().take(5) {
+                                li { span class="mono" { (format!("[{}] {}", str_at(iss, &["provider"]), str_at(iss, &["skill"]))) } " · " (str_at(iss, &["detail"])) }
+                            }
+                            @for iss in sa_spec.iter().take(5) {
+                                li { span class="mono" { (str_at(iss, &["skill"])) } " · " (str_at(iss, &["detail"])) }
+                            }
+                        }
+                    }
+                    @if !sa_demotions.is_empty() {
+                        div class="sh-sec-t" { (if en { "Candidates for manual / project-local" } else { "Candidatas a manual / por proyecto" }) }
+                        div class="sh-chips" {
+                            @for d in sa_demotions.iter().take(10) {
+                                span class="sh-chip" { (format!("{} ({}c)", str_at(d, &["skill"]), u64_at(d, &["headerChars"]))) }
+                            }
+                        }
+                    }
+                }
+            }
         }
     };
     markup.into_string()
@@ -526,6 +629,18 @@ mod tests {
                 "last7d": { "runs": 3, "ok_pct": 66.7, "tokens_total": 121990 },
                 "last30d": { "runs": 3, "ok_pct": 66.7, "tokens_total": 121990 },
                 "history": [{ "ts": "2026-12-22T02:33:22+00:00", "kind": "committee_dual_ai", "ok": true, "verdict": "VERDE", "tokens_in": 120000, "tokens_out": 1500, "models": "Dual-AI" }]
+            },
+            "skillsAudit": {
+                "ok": false,
+                "verdict": "AMARILLO",
+                "totals": {
+                    "canonical": 93, "maxProviderHeaderChars": 14200, "budgetChars": 16000, "budgetPct": 89.0,
+                    "brokenSymlinks": 0, "syncWarns": 1, "collisions": 3, "highCollisions": 1,
+                    "demotionCandidates": 8, "pendingCandidates": 1
+                },
+                "topCollisions": [{ "a": "skill-a", "b": "skill-b", "score": 0.62, "severity": "high" }],
+                "pendingCandidates": [{ "id": "sc-20261224-abc123", "summary": "<img src=x onerror=alert(1)>" }],
+                "demotionCandidates": [{ "skill": "legacy-one", "headerChars": 210 }]
             }
         });
         let html = render(&data, false, false);
@@ -535,7 +650,10 @@ mod tests {
         assert!(html.contains("Guards &amp; Handoff v2"));
         assert!(html.contains("Guarda 1-Clic MCP"));
         assert!(html.contains("Auditores Dual-IA"));
+        assert!(html.contains("Auditor de Skills"));
+        assert!(html.contains("skill-a ↔ skill-b"));
         assert!(html.contains("VERDE"));
         assert!(!html.contains("<script>"));
+        assert!(!html.contains("<img src=x"));
     }
 }

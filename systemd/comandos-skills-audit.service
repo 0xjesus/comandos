@@ -1,0 +1,10 @@
+[Unit]
+Description=ComandOS — daily deterministic skills fleet audit (0 LLM tokens)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/comandos skills-audit --write
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=2min

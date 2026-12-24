@@ -283,6 +283,7 @@ pub mod tokenizer;
 pub mod catalog;
 pub mod config;
 pub mod skills;
+pub mod skills_audit;
 
 pub mod check;
 pub mod doctor;

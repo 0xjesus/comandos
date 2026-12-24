@@ -227,6 +227,8 @@ fn build_payload(force_refresh: bool) -> Value {
         .and_then(|h| h.get("last_run").cloned())
         .unwrap_or(Value::Null);
 
+    let skills_audit = comandos_extensions::skills_audit::load_or_run(&home, force_refresh);
+
     json!({
         "ok": true,
         "generatedAtSecs": now_secs,
@@ -249,7 +251,8 @@ fn build_payload(force_refresh: bool) -> Value {
             "last30d": last_30d,
             "lastRun": last_run,
             "history": read_quality_history(&home, 20),
-        }
+        },
+        "skillsAudit": skills_audit,
     })
 }
 

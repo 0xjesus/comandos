@@ -1,0 +1,11 @@
+[Unit]
+Description=ComandOS — run daily skills fleet audit at 08:30
+
+[Timer]
+OnCalendar=*-*-* 08:30:00
+Persistent=true
+RandomizedDelaySec=10min
+Unit=comandos-skills-audit.service
+
+[Install]
+WantedBy=timers.target

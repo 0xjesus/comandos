@@ -220,6 +220,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     final Map<String, Object?> guards = asMap(data['guards']) ?? const <String, Object?>{};
     final Map<String, Object?> hub = asMap(data['hubApproval']) ?? const <String, Object?>{};
     final Map<String, Object?> auditors = asMap(data['auditors']) ?? const <String, Object?>{};
+    final Map<String, Object?> skillsAudit = asMap(data['skillsAudit']) ?? const <String, Object?>{};
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -247,6 +248,8 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                   _buildCard4McpGuard(pal, hub),
                   const SizedBox(height: 12),
                   _buildCard5Auditors(pal, auditors),
+                  const SizedBox(height: 12),
+                  _buildCard6SkillsAudit(pal, skillsAudit),
                 ],
               ),
               // Línea superpuesta: refrescar no mueve ni borra el contenido.
@@ -813,6 +816,142 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                 ),
               );
             }),
+      ],
+    );
+  }
+
+  Widget _buildCard6SkillsAudit(DesktopPalette pal, Map<String, Object?> sa) {
+    final Map<String, Object?> totals = asMap(sa['totals']) ?? const <String, Object?>{};
+    final String verdict = readString(sa, 'verdict', 'N/A');
+    final bool isOk = verdict == 'VERDE';
+    final bool isWarn = verdict == 'AMARILLO';
+    final List<Map<String, Object?>> collisions = readMapList(sa, 'topCollisions');
+    final List<Map<String, Object?>> syncIssues = readMapList(sa, 'syncIssues');
+    final List<Map<String, Object?>> specIssues = readMapList(sa, 'specIssues');
+    final List<Map<String, Object?>> demotions = readMapList(sa, 'demotionCandidates');
+    final List<Map<String, Object?>> pending = readMapList(sa, 'pendingCandidates');
+
+    return _cardShell(
+      pal,
+      key: const ValueKey<String>('health-card-skills-audit'),
+      title: 'Auditor de Skills',
+      subtitle: 'Presupuesto de header, colisiones TF-IDF, sincronía agy/claude/codex, uso 60d y candidatas',
+      trailing: _badge(pal, verdict, ok: isOk, warn: isWarn),
+      children: <Widget>[
+        if (sa.isEmpty)
+          Text(
+            'Sin snapshot aún. Ejecuta el doctor o `comandos skills-audit --write`.',
+            style: TextStyle(fontSize: 11, color: pal.faint),
+          )
+        else ...<Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _kpiBox(pal, 'Canónicas', '${readInt(totals, 'canonical')}'),
+              _kpiBox(
+                pal,
+                'Header / 16k',
+                '${readInt(totals, 'maxProviderHeaderChars')}/${readInt(totals, 'budgetChars', 16000)} (${readDouble(totals, 'budgetPct').toStringAsFixed(0)}%)',
+              ),
+              _kpiBox(
+                pal,
+                'Colisiones',
+                '${readInt(totals, 'highCollisions')} hi / ${readInt(totals, 'collisions')}',
+              ),
+              _kpiBox(
+                pal,
+                'Rotos / Sync',
+                '${readInt(totals, 'brokenSymlinks')} / ${readInt(totals, 'syncWarns')}',
+              ),
+              _kpiBox(pal, 'A manual', '${readInt(totals, 'demotionCandidates')}'),
+              _kpiBox(pal, 'Propuestas', '${readInt(totals, 'pendingCandidates')}'),
+            ],
+          ),
+          if (pending.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Text('Propuestas de nuevas skills', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+            const SizedBox(height: 4),
+            for (final Map<String, Object?> c in pending.take(6))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  '• ${readString(c, 'id')} — ${readString(c, 'summary')}',
+                  style: TextStyle(fontSize: 11, color: pal.text),
+                ),
+              ),
+          ],
+          if (collisions.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Text('Colisiones de trigger (TF-IDF)', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+            const SizedBox(height: 4),
+            for (final Map<String, Object?> col in collisions.take(6))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '${readString(col, 'a')} ↔ ${readString(col, 'b')}',
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
+                      ),
+                    ),
+                    _badge(
+                      pal,
+                      readDouble(col, 'score').toStringAsFixed(2),
+                      ok: false,
+                      warn: readString(col, 'severity') != 'high',
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (syncIssues.isNotEmpty || specIssues.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Text('Hallazgos de spec y sincronía', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+            const SizedBox(height: 4),
+            for (final Map<String, Object?> iss in syncIssues.take(5))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  '• [${readString(iss, 'provider')}] ${readString(iss, 'skill')}: ${readString(iss, 'detail')}',
+                  style: TextStyle(fontSize: 11, color: pal.text),
+                ),
+              ),
+            for (final Map<String, Object?> iss in specIssues.take(5))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  '• ${readString(iss, 'skill')}: ${readString(iss, 'detail')}',
+                  style: TextStyle(fontSize: 11, color: pal.text),
+                ),
+              ),
+          ],
+          if (demotions.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Text('Candidatas a manual / por proyecto (uso 60d = 0)', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final Map<String, Object?> d in demotions.take(10))
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: pal.panel,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: pal.line),
+                    ),
+                    child: Text(
+                      '${readString(d, 'skill')} (${readInt(d, 'headerChars')}c)',
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
       ],
     );
   }

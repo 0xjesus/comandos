@@ -13,6 +13,7 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 comandos-core = { path = "../comandos-core" }
 comandos-store = { path = "../comandos-store" }
 comandos-runtime = { path = "../comandos-runtime" }
+comandos-extensions = { path = "../comandos-extensions" }
 rusqlite.workspace = true
 serde_json.workspace = true
 # `datetime.now(ZONE)` de la terminal rápida (`quick_terminal::Options`) y zona

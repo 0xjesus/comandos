@@ -50,13 +50,27 @@ fn main() {
         Command::Mobile(args) => comandos_cli::mobile::main(&args),
         Command::Codex(args) => comandos_cli::codex::main(&args),
         Command::Schema(args) => comandos_cli::schema::main(&args),
+        Command::SkillsAudit(args) => {
+            let home = comandos_extensions::home_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            comandos_extensions::skills_audit::cli_skills_audit(&home, &args).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                2
+            })
+        }
+        Command::SkillCandidate(args) => {
+            let home = comandos_extensions::home_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            comandos_extensions::skills_audit::cli_skill_candidate(&home, &args).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                2
+            })
+        }
         Command::Version => {
             println!("comandos {}", env!("CARGO_PKG_VERSION"));
             0
         }
         Command::Help => {
             println!(
-                "uso: comandos <ext|extension-session|hook|events|install|dash|browser|web|webterm|webterm-attach|state|keys|x|raise|winstart|next|pane-model|snapshot|agents|doctor|acp|mobile|codex|schema|--version>"
+                "uso: comandos <ext|extension-session|hook|events|install|dash|browser|web|webterm|webterm-attach|state|keys|x|raise|winstart|next|pane-model|snapshot|agents|doctor|acp|mobile|codex|schema|skills-audit|skill-candidate|--version>"
             );
             0
         }

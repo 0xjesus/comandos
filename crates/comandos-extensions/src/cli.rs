@@ -110,9 +110,19 @@ pub fn run(args: Vec<String>) -> Result<i32> {
                 crate::tokenizer::count_command(&home)?;
                 return Ok(0);
             }
+            Some("skills-audit") => {
+                let rest: Vec<String> = args.collect();
+                let home = home.map(Ok).unwrap_or_else(home_dir)?;
+                return crate::skills_audit::cli_skills_audit(&home, &rest);
+            }
+            Some("skill-candidate") => {
+                let rest: Vec<String> = args.collect();
+                let home = home.map(Ok).unwrap_or_else(home_dir)?;
+                return crate::skills_audit::cli_skill_candidate(&home, &rest);
+            }
             _ => {
                 return Err(
-                    "Usage: comandos-extensions [--home PATH] [--catalog PATH] {import|sync|status|count|check [NAME...]|serve NAME|hub|broker|approve SERVER [TTL_SECS] [USES]|doctor [PROVIDER|--all]}".into(),
+                    "Usage: comandos-extensions [--home PATH] [--catalog PATH] {import|sync|status|count|check [NAME...]|serve NAME|hub|broker|approve SERVER [TTL_SECS] [USES]|doctor [PROVIDER|--all]|skills-audit [--json] [--write]|skill-candidate {add|list|dismiss}}".into(),
                 );
             }
         }
