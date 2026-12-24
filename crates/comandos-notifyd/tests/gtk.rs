@@ -110,6 +110,7 @@ fn install(hooks: &Path, opened: Rc<RefCell<Vec<(String, String)>>>) {
             on_exit_pane: Box::new(|_, _, _| {}),
             on_snooze: Box::new(|_, _, _| {}),
             on_hub_approval: Box::new(|_, _| {}),
+            on_skill_proposal: Box::new(|_, _| {}),
         },
         None,
     );

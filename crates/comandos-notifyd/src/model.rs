@@ -31,6 +31,9 @@ pub enum Text {
     HubApprovalTag,
     ApproveOnce,
     DenyAction,
+    SkillProposalTag,
+    ForgeSkill,
+    DismissSkill,
     ActionErrorTag,
 }
 
@@ -74,6 +77,9 @@ pub fn tr(text: Text, lang: Lang) -> &'static str {
         Text::HubApprovalTag => ("requiere aprobación", "needs approval"),
         Text::ApproveOnce => ("Aprobar 1 vez", "Approve once"),
         Text::DenyAction => ("Rechazar", "Deny"),
+        Text::SkillProposalTag => ("nueva skill propuesta", "new skill proposal"),
+        Text::ForgeSkill => ("Forjar skill", "Forge skill"),
+        Text::DismissSkill => ("Descartar", "Dismiss"),
         Text::ActionErrorTag => ("acción no completada", "action not completed"),
     };
     match lang {
@@ -130,6 +136,7 @@ pub struct PopupModel {
     pub waiting: bool,
     pub context_limit: bool,
     pub hub_approval: bool,
+    pub skill_proposal: bool,
     /// `false` en `context_limit`: sin botón `×`, sin Escape, excluido de «Cerrar todas».
     pub show_close_button: bool,
     pub title: String,
@@ -172,6 +179,8 @@ pub struct PopupModel {
     pub ignore_prompt_tip: &'static str,
     pub approve_once_label: &'static str,
     pub deny_action_label: &'static str,
+    pub forge_skill_label: &'static str,
+    pub dismiss_skill_label: &'static str,
     /// Los «listo» se cierran solos a los 10 s; los «te espera» y «sesión cara», no.
     pub auto_close: bool,
 }
@@ -211,6 +220,7 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
     let waiting = notice.kind == "waiting";
     let context_limit = notice.kind == "context_limit";
     let hub_approval = notice.kind == "hub_approval";
+    let skill_proposal = notice.kind == "skill_proposal";
     // Un handoff o cierre pedido desde un popup que el tablero no completó: la causa
     // queda a la vista hasta que se cierre a mano (no es «listo» ni se cierra solo).
     let action_error = notice.kind == crate::actions::ACTION_ERROR_KIND;
@@ -249,6 +259,8 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
     PopupModel {
         key: if hub_approval && !notice.event_id.is_empty() {
             format!("hub|{}", notice.event_id)
+        } else if skill_proposal && !notice.event_id.is_empty() {
+            format!("skill|{}", notice.event_id)
         } else {
             popup_key(&notice.session, &pane)
         },
@@ -258,6 +270,7 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         waiting,
         context_limit,
         hub_approval,
+        skill_proposal,
         show_close_button: !context_limit,
         title: strip_context_emojis(&notice.title),
         event_id: notice.event_id.clone(),
@@ -280,6 +293,8 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
                 Text::ActionErrorTag
             } else if hub_approval {
                 Text::HubApprovalTag
+            } else if skill_proposal {
+                Text::SkillProposalTag
             } else if context_limit {
                 Text::ContextLimitTag
             } else if waiting {
@@ -310,7 +325,9 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         ignore_prompt_tip: tr(Text::IgnoreThisPromptTip, lang),
         approve_once_label: tr(Text::ApproveOnce, lang),
         deny_action_label: tr(Text::DenyAction, lang),
-        auto_close: !waiting && !context_limit && !hub_approval && !action_error,
+        forge_skill_label: tr(Text::ForgeSkill, lang),
+        dismiss_skill_label: tr(Text::DismissSkill, lang),
+        auto_close: !waiting && !context_limit && !hub_approval && !skill_proposal && !action_error,
     }
 }
 

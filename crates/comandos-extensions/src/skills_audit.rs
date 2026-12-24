@@ -1606,8 +1606,49 @@ pub fn cli_skills_audit(home: &Path, args: &[String]) -> Result<i32> {
     })
 }
 
+/// Best-effort fire-and-forget popup to local `cc-notifyd` (`127.0.0.1:4778/notify`).
+/// Never fails the caller if `cc-notifyd` is unavailable.
+pub fn notify_skill_proposal(candidate_id: &str, summary: &str, repo: &str, evidence: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let notifyd_url = std::env::var("COMANDOS_NOTIFYD_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:4778".to_owned());
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_millis(400))
+        .timeout(Duration::from_millis(1500))
+        .build()
+    else {
+        return;
+    };
+    let mut detail = summary.to_owned();
+    if !repo.is_empty() {
+        detail.push_str(&format!("\nRepo: {repo}"));
+    }
+    if !evidence.is_empty() {
+        detail.push_str(&format!("\nEvidencia: {evidence}"));
+    }
+    let payload = json!({
+        "title": "Nueva skill reutilizable detectada",
+        "body": summary,
+        "full": detail,
+        "session": "",
+        "pane": "",
+        "kind": "skill_proposal",
+        "project": "Skill Forge · ComandOS",
+        "options": "",
+        "eventId": candidate_id,
+    });
+    let _ = client
+        .post(format!("{}/notify", notifyd_url.trim_end_matches('/')))
+        .json(&payload)
+        .send();
+}
+
 pub fn cli_skill_candidate(home: &Path, args: &[String]) -> Result<i32> {
-    let usage = "Usage:\n  comandos skill-candidate add \"<summary>\" [--repo PATH] [--evidence TEXT]\n  comandos skill-candidate list [--json]\n  comandos skill-candidate dismiss <id> [--reason TEXT]";
+    let usage = "Usage:\n  comandos skill-candidate add \"<summary>\" [--repo PATH] [--evidence TEXT] [--no-popup]\n  comandos skill-candidate list [--json]\n  comandos skill-candidate dismiss <id> [--reason TEXT]";
     let Some(sub) = args.first().map(String::as_str) else {
         println!("{usage}");
         return Ok(0);
@@ -1621,6 +1662,7 @@ pub fn cli_skill_candidate(home: &Path, args: &[String]) -> Result<i32> {
             let mut summary_parts: Vec<&str> = Vec::new();
             let mut repo: Option<String> = None;
             let mut evidence: Option<String> = None;
+            let mut send_popup = true;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -1631,6 +1673,9 @@ pub fn cli_skill_candidate(home: &Path, args: &[String]) -> Result<i32> {
                     "--evidence" => {
                         i += 1;
                         evidence = args.get(i).cloned();
+                    }
+                    "--no-popup" => {
+                        send_popup = false;
                     }
                     flag if flag.starts_with('-') => {
                         return Err(format!("Unknown flag: {flag}\n{usage}"));
@@ -1646,11 +1691,17 @@ pub fn cli_skill_candidate(home: &Path, args: &[String]) -> Result<i32> {
                     .map(|p| p.to_string_lossy().to_string())
             });
             let rec = add_candidate(home, &summary, repo_val.as_deref(), evidence.as_deref())?;
-            println!(
-                "Queued skill candidate {} — {}",
-                rec["id"].as_str().unwrap_or(""),
-                rec["summary"].as_str().unwrap_or("")
-            );
+            let id = rec["id"].as_str().unwrap_or("");
+            let sum = rec["summary"].as_str().unwrap_or("");
+            if send_popup {
+                notify_skill_proposal(
+                    id,
+                    sum,
+                    repo_val.as_deref().unwrap_or(""),
+                    evidence.as_deref().unwrap_or(""),
+                );
+            }
+            println!("Queued skill candidate {id} — {sum}");
             Ok(0)
         }
         "list" => {

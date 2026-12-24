@@ -334,6 +334,28 @@ pub fn hub_approval_decide(fx: &Effects, id: &str, approve: bool) -> bool {
     ok
 }
 
+/// `POST /api/system-health/skill-candidate/{forge|dismiss}` (`{ id }`):
+/// 1-click user action on a `skill_proposal` popup to launch the Skill Forger
+/// with the smartest available model or permanently dismiss the proposal.
+pub fn skill_proposal_decide(fx: &Effects, id: &str, forge: bool) -> bool {
+    if id.trim().is_empty() {
+        return false;
+    }
+    let route = if forge {
+        "/api/system-health/skill-candidate/forge"
+    } else {
+        "/api/system-health/skill-candidate/dismiss"
+    };
+    let payload = serde_json::json!({ "id": id.trim() });
+    let ok = fx.dash(route, &payload);
+    if !ok {
+        eprintln!(
+            "comandos-notifyd: skill_proposal_decide fallo via HTTP en {route} para id={id:?}"
+        );
+    }
+    ok
+}
+
 /// Por qué el tablero no completó una acción: su `code` estable (vacío si no
 /// lo dio) y su texto literal (`error`).
 #[derive(Clone, Debug, PartialEq, Eq)]

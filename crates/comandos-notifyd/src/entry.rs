@@ -192,6 +192,20 @@ fn hub_approval_action(effects: Effects) -> popup::HubApprovalAction {
     })
 }
 
+fn skill_proposal_action(effects: Effects) -> popup::SkillProposalAction {
+    Box::new(move |candidate_id: &str, forge: bool| {
+        let effects = effects.clone();
+        let id = candidate_id.to_string();
+        actions::in_background("notifyd-skill-proposal", move || {
+            if !actions::skill_proposal_decide(&effects, &id, forge) {
+                eprintln!(
+                    "comandos-notifyd: on_skill_proposal no pudo completarse para id={id:?}"
+                );
+            }
+        });
+    })
+}
+
 /// Lanza el barrido de «te espera» y `hub_approval`: pregunta a la pila por el
 /// canal del hilo de GTK y cierra cualquier popup ya resuelto en el servidor.
 fn start_sweep(dash: DashClient) {
@@ -345,7 +359,8 @@ fn run_gtk(options: Options, lang: Lang, listener: TcpListener, port: u16) -> Ex
             on_handoff: handoff_action(fx.clone(), lang),
             on_exit_pane: exit_pane_action(fx.clone(), lang),
             on_snooze: snooze_action(fx.clone()),
-            on_hub_approval: hub_approval_action(fx),
+            on_hub_approval: hub_approval_action(fx.clone()),
+            on_skill_proposal: skill_proposal_action(fx),
         },
         load_anchor(&pos_file),
     );

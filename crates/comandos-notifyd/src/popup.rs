@@ -44,6 +44,8 @@ pub type ExitPaneAction = Box<dyn Fn(&str, &str, bool)>;
 pub type SnoozeAction = Box<dyn Fn(&str, &str, u64)>;
 /// Acción «Aprobar 1 vez» / «Rechazar» para guarda del hub MCP (`approval_id`, `approve`).
 pub type HubApprovalAction = Box<dyn Fn(&str, bool)>;
+/// Acción «Forjar skill» / «Descartar» para propuestas de skills (`candidate_id`, `forge`).
+pub type SkillProposalAction = Box<dyn Fn(&str, bool)>;
 
 /// Lo que los popups necesitan del resto del proceso.
 pub struct Context {
@@ -61,6 +63,7 @@ pub struct Context {
     pub on_exit_pane: ExitPaneAction,
     pub on_snooze: SnoozeAction,
     pub on_hub_approval: HubApprovalAction,
+    pub on_skill_proposal: SkillProposalAction,
 }
 
 /// Arrastre en curso (`win._dragging`).
@@ -668,6 +671,15 @@ fn hub_approval_and_close(id: u64, approval_id: String, approve: bool) {
     });
 }
 
+fn skill_proposal_and_close(id: u64, candidate_id: String, forge: bool) {
+    with_stack(|shared| {
+        if let Ok(stack) = shared.try_borrow() {
+            (stack.ctx.on_skill_proposal)(&candidate_id, forge);
+        }
+        close_popup(shared, id);
+    });
+}
+
 fn close_by_id(id: u64) {
     with_stack(|shared| close_popup(shared, id));
 }
@@ -755,7 +767,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     let model = popup_model(notice, lang, &tokens);
     let state = Rc::new(PopupState::default());
     state.expanded.set(false);
-    state.detail.set(expanded || model.context_limit || model.hub_approval);
+    state.detail.set(expanded || model.context_limit || model.hub_approval || model.skill_proposal);
 
     let popup_width = if model.context_limit {
         CONTEXT_LIMIT_WIDTH
@@ -778,7 +790,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     // Franja de cabecera tintada por estado: la meta-info vive ARRIBA, separada del texto.
     let hd = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     hd.style_context().add_class("hd");
-    if model.waiting || model.context_limit || model.hub_approval {
+    if model.waiting || model.context_limit || model.hub_approval || model.skill_proposal {
         hd.style_context().add_class("waiting");
     }
     let hdi = gtk::Box::new(gtk::Orientation::Horizontal, 9);
@@ -922,7 +934,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         });
         tools.pack_start(&toggle_all, false, false, 0);
     }
-    if !(model.hub_approval && model.session.is_empty()) {
+    if !((model.hub_approval || model.skill_proposal) && model.session.is_empty()) {
         let open = gtk::Button::with_label(model.open_label);
         open.style_context().add_class("btn");
         open.style_context().add_class("primary");
@@ -996,6 +1008,56 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
 
         appr_box.pack_start(&btn_row, false, false, 0);
         content.pack_start(&appr_box, false, false, 0);
+    }
+    if model.skill_proposal && !model.event_id.is_empty() {
+        let skill_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        skill_box.set_margin_top(6);
+
+        let title_lbl = gtk::Label::new(Some(&model.title));
+        title_lbl.set_xalign(0.0);
+        title_lbl.set_line_wrap(true);
+        title_lbl.style_context().add_class("ctx-title");
+        skill_box.pack_start(&title_lbl, false, false, 0);
+
+        let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let forge_btn = gtk::Button::with_label(model.forge_skill_label);
+        forge_btn.style_context().add_class("btn");
+        forge_btn.style_context().add_class("primary");
+        let pinned_forge = gtk::CssProvider::new();
+        if pinned_forge
+            .load_from_data(open_button_css(&tokens).as_bytes())
+            .is_ok()
+        {
+            forge_btn
+                .style_context()
+                .add_provider(&pinned_forge, gtk::STYLE_PROVIDER_PRIORITY_USER);
+            if let Some(child) = forge_btn.child() {
+                child
+                    .style_context()
+                    .add_provider(&pinned_forge, gtk::STYLE_PROVIDER_PRIORITY_USER);
+            }
+        }
+        {
+            let cid = model.event_id.clone();
+            forge_btn.connect_clicked(move |_| {
+                skill_proposal_and_close(id, cid.clone(), true);
+            });
+        }
+        btn_row.pack_start(&forge_btn, true, true, 0);
+
+        let dismiss_btn = gtk::Button::with_label(model.dismiss_skill_label);
+        dismiss_btn.style_context().add_class("btn");
+        dismiss_btn.style_context().add_class("ctx-danger-btn");
+        {
+            let cid = model.event_id.clone();
+            dismiss_btn.connect_clicked(move |_| {
+                skill_proposal_and_close(id, cid.clone(), false);
+            });
+        }
+        btn_row.pack_start(&dismiss_btn, true, true, 0);
+
+        skill_box.pack_start(&btn_row, false, false, 0);
+        content.pack_start(&skill_box, false, false, 0);
     }
     if model.context_limit {
         let ctx_actions = gtk::Box::new(gtk::Orientation::Vertical, 7);
@@ -1388,8 +1450,8 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     win.add(&overlay);
     win.set_opacity(0.0);
     win.show_all();
-    // Mantener arriba los avisos accionables (`context_limit` y `hub_approval`) sin robar foco.
-    if model.context_limit || model.hub_approval {
+    // Mantener arriba los avisos accionables (`context_limit`, `hub_approval` y `skill_proposal`) sin robar foco.
+    if model.context_limit || model.hub_approval || model.skill_proposal {
         win.set_keep_above(true);
     }
     if !state.detail.get() {
