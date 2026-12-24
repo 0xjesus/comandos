@@ -144,6 +144,9 @@ pub const API_GET: &[&str] = &[
     // Endpoints nativos `/api/...` (salud, aprobaciones MCP) y media local de chat.
     "/api/",
     "/chat/media",
+    // Ruta nativa sin heredado: los comandos `/` del agente de un pane (nombres de
+    // skills, cuenta y carpeta de la persona).
+    "/commands/slash",
     // La llave de la voz de la app de Android: nunca sin token desde fuera.
     "/voice/",
 ];

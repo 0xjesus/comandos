@@ -8,7 +8,16 @@ fn main() {
         let screen = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         println!("== {path}");
         let Some(m) = ask::parse(&screen) else {
-            println!("   nada");
+            // Sin menú legible: la tarjeta «raw» si la pantalla espera algo, o nada.
+            match ask::card_of_screen(&screen, "claude") {
+                serde_json::Value::Null => println!("   nada"),
+                card => {
+                    println!("   [raw] {}", card["question"].as_str().unwrap_or(""));
+                    for l in card["panel"].as_array().into_iter().flatten() {
+                        println!("   | {}", l.as_str().unwrap_or(""));
+                    }
+                }
+            }
             continue;
         };
         let kind = match (m.opened, m.across) {

@@ -22,9 +22,22 @@ enum ChatRole {
 /// One transcript entry. Only `r`, `t` and `id` are used; the server's HTML
 /// (`h`) is ignored on purpose.
 class ChatMessage {
-  ChatMessage(this.role, this.text, {this.id = ''}) : hash = Object.hash(role, text);
+  ChatMessage(this.role, this.text, {this.id = '', this.cmdName, this.cmdArgs = '', this.kind = ''})
+      : hash = Object.hash(role, text, cmdName, kind);
 
   final ChatRole role;
+
+  /// A slash command the person sent (`cmd.n`: «/compact»); null for a plain
+  /// message. [text] is then «/compact args».
+  final String? cmdName;
+
+  /// What followed the command (`cmd.a`; empty: nothing).
+  final String cmdArgs;
+
+  /// `k`: «cmdout» for what a slash command printed; empty otherwise.
+  final String kind;
+
+  bool get isCommandOutput => kind == 'cmdout';
 
   /// Raw markdown (the server clips a huge one with "…").
   final String text;
@@ -39,12 +52,23 @@ class ChatMessage {
   /// object lives (objects are reused across polls when content is equal).
   Object? renderCache;
 
-  bool sameAs(ChatMessage o) => hash == o.hash && role == o.role && text == o.text;
+  bool sameAs(ChatMessage o) =>
+      hash == o.hash && role == o.role && text == o.text && cmdName == o.cmdName && kind == o.kind;
 
   static ChatMessage? tryParse(Map<String, Object?> m) {
     final ChatRole? role = ChatRole.parse(readString(m, 'r'));
     if (role == null) return null;
-    return ChatMessage(role, readString(m, 't'), id: readString(m, 'id'));
+    final Map<String, Object?>? cmd = asMap(m['cmd']);
+    final String name = cmd == null ? '' : readString(cmd, 'n');
+    final bool command = role == ChatRole.user && name.length > 1 && name.startsWith('/');
+    return ChatMessage(
+      role,
+      readString(m, 't'),
+      id: readString(m, 'id'),
+      cmdName: command ? name : null,
+      cmdArgs: command ? readString(cmd!, 'a') : '',
+      kind: readString(m, 'k'),
+    );
   }
 }
 
@@ -95,6 +119,7 @@ class TranscriptResponse {
     this.agent,
     this.age,
     this.ask,
+    this.askPresent = true,
     this.hubApproval,
     this.hasMore = false,
     this.oldestCursor,
@@ -110,6 +135,11 @@ class TranscriptResponse {
   /// Seconds since the transcript file changed.
   final int? age;
   final AskPrompt? ask;
+
+  /// The answer carried the `ask` key. Without it the desktop could not read
+  /// the pane this time: what was shown stays. With it and null, the pane was
+  /// read and nothing waits there.
+  final bool askPresent;
   final HubApproval? hubApproval;
 
   /// Older messages exist above this window, and [oldestCursor] reads them
@@ -129,6 +159,7 @@ class TranscriptResponse {
       agent: readStringOrNull(m, 'agent'),
       age: age is num ? age.toInt() : null,
       ask: AskPrompt.tryParse(m['ask']),
+      askPresent: m.containsKey('ask'),
       hubApproval: HubApproval.tryParse(m['hubApproval']),
       hasMore: readBool(m, 'hasMore'),
       oldestCursor: readStringOrNull(m, 'oldestCursor'),

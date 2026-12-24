@@ -15,6 +15,9 @@ import 'api_errors.dart';
 import 'api_response.dart';
 import 'json_decode.dart';
 
+/// `/chat/answer` typed the keys but the menu did not move (`settled: false`).
+const String kAnswerNotSettled = 'No se confirmó, inténtalo de nuevo';
+
 /// Per-request time budgets.
 class ApiTimeouts {
   static const Duration connect = Duration(seconds: 6);
@@ -289,20 +292,43 @@ class ComandosApi {
     required int row,
     String? text,
     bool fill = false,
+    bool? checked,
   }) async {
     final ApiResponse r = await request('POST', '/chat/answer', body: <String, Object?>{
       'session': session,
       'pane': ?pane,
       'sig': sig,
       'row': row,
+      // A tick box: what the person saw when they tapped it, so two devices
+      // do not undo each other (the desktop refuses when it no longer holds).
+      'checked': ?checked,
       if (fill) ...<String, Object?>{'text': text ?? '', 'fill': true}
       else if (text != null && text.trim().isNotEmpty) 'text': text.trim(),
     });
-    if (r.ok) return null;
+    // `settled: false`: the keys went, but the menu is still as it was.
+    if (r.ok) return r.map['settled'] == false ? kAnswerNotSettled : null;
     final Object? why = r.map['error'];
     if (r.status == 401) throw const UnauthorizedException();
     if (r.status == 404 && !(why is String && why.contains('pane'))) throw NotFoundException(code: r.code);
     return why is String && why.isNotEmpty ? why : 'No se pudo responder.';
+  }
+
+  /// `GET /commands/slash`: the slash commands of the agent in [pane] (its
+  /// built-ins and the person's skills), or null fields with `unchanged` when
+  /// [etag] is still current. The raw map: `SlashCatalog` reads it.
+  Future<Map<String, Object?>> slashCommands({
+    required String session,
+    String? pane,
+    String etag = '',
+    bool refresh = false,
+  }) async {
+    final ApiResponse r = await requestOk('GET', '/commands/slash', query: <String, String>{
+      'session': session,
+      if (pane != null && pane.isNotEmpty) 'pane': pane,
+      if (etag.isNotEmpty) 'etag': etag,
+      if (refresh) 'refresh': '1',
+    });
+    return r.map;
   }
 
   /// Answers a permission menu like the web client: the digit, then Enter

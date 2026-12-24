@@ -41,6 +41,7 @@ pub mod sessions;
 pub mod settings;
 pub mod snippets;
 pub mod sidebar;
+pub mod slash_catalog;
 mod chat_sources;
 mod project_icons;
 pub mod ssh;
@@ -127,6 +128,8 @@ pub enum NativeRoute {
     Stt,
     /// `/chat/answer`: responde el menú que espera un agente (solo nativa).
     ChatAnswer,
+    /// `/commands/slash`: los comandos `/` del agente de un pane (solo nativa).
+    SlashCatalog,
     AutoSession,
     AutoNew,
     /// `/replies`: respuestas y permisos de los hooks para el teléfono (solo nativa).
@@ -216,6 +219,7 @@ impl NativeRoute {
             | NativeRoute::Tts
             | NativeRoute::Stt
             | NativeRoute::ChatAnswer
+            | NativeRoute::SlashCatalog
             | NativeRoute::AutoSession
             | NativeRoute::AutoNew
             | NativeRoute::Replies
@@ -357,6 +361,7 @@ const TABLES: &[&[Entry]] = &[
     auto::ROUTES,
     replies::ROUTES,
     context_guard::ROUTES,
+    slash_catalog::ROUTES,
     // Cortes de la 2f. `residue` va la última: sus prefijos no deben tapar
     // ninguna entrada exacta.
     tabs::ROUTES,
@@ -375,7 +380,7 @@ const TABLES: &[&[Entry]] = &[
 /// Cuántas tablas de `TABLES` son de la base (2b–2e): las primeras, antes de
 /// las de los cortes de la 2f. Quien añada una tabla de base lo sube aquí.
 #[cfg(test)]
-const BASE_TABLES: usize = 26;
+const BASE_TABLES: usize = 27;
 
 pub fn route(method: &Method, target: &str) -> Option<NativeRoute> {
     if *method == Method::GET
@@ -772,6 +777,10 @@ pub struct Native {
     pub(crate) journal: lanes::Lane<lanes::JournalBackend>,
     /// Caché por `requestId` y candados de `POST /pane/type`.
     pub(crate) typing: Arc<typing::TypingState>,
+    /// Lo que la cascada de preguntas recuerda entre sondeos (`ask::detect`).
+    pub(crate) asks: ask::AskState,
+    /// Los catálogos de comandos `/` en memoria (`/commands/slash`).
+    pub(crate) slash: slash_catalog::SlashState,
     /// Recibos de `/session/message` (sus candados son los de `typing`).
     pub(crate) messages: Arc<message::MessageState>,
     /// GET `/state`: caché de 1,2 s, vuelo único y cachés de los lectores.
@@ -824,6 +833,8 @@ impl Native {
             resources: Arc::default(),
             notice_feed: notices::RevisionFeed::default(),
             typing: Arc::default(),
+            asks: ask::AskState::default(),
+            slash: slash_catalog::SlashState::default(),
             messages: Arc::default(),
             states: states::Engine::default(),
             feed: feed::FeedState::default(),
@@ -1108,6 +1119,7 @@ impl Native {
             NativeRoute::Tts => tts::answer(self, request).await,
             NativeRoute::Stt => stt::answer(self, request).await,
             NativeRoute::ChatAnswer => ask::answer(self, request).await,
+            NativeRoute::SlashCatalog => slash_catalog::answer(self, request).await,
             NativeRoute::AutoSession => auto::session(self, request).await,
             NativeRoute::AutoNew => auto::new_session(self, request).await,
             NativeRoute::Replies => replies::answer(self, request).await,
@@ -1230,7 +1242,7 @@ mod scaffold_tests {
         // la apaga) y toda entrada de las tablas de la 2f, a su corte. La lista
         // explícita cubre las tablas de ambos carriles (2f-1 y 2f-3/2f-4); el
         // recuento debe igualar `TABLES.len()`.
-        let base: [&[Entry]; 26] = [
+        let base: [&[Entry]; 27] = [
             light::ROUTES,
             events::ROUTES,
             notices::ROUTES,
@@ -1257,6 +1269,7 @@ mod scaffold_tests {
             auto::ROUTES,
             replies::ROUTES,
             context_guard::ROUTES,
+            slash_catalog::ROUTES,
         ];
         let cuts: [&[Entry]; 11] = [
             tabs::ROUTES,

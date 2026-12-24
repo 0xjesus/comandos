@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+                                  Select model                                     esc
+
+                                  Search
+
+                                  GPT OSS 120B
+                                  GPT OSS 20B
+                                  Qwen3-Coder 30B-A3B Instruct
+                                  GLM-4.5-Air
+                                  Qwen3 30B-A3B Instruct 2507
+                       ┃          Qwen3 Coder Flash
+                       ┃  Ask     Gemini 2.5 Flash-Lite
+                       ┃        ● Qwen3 Coder 480B A35B
+                       ┃  Buil    Qwen3 235B A22B Instruct 2507
+                       ╹▀▀▀▀▀▀    Voxtral Small 24B 2507                                  ▀▀▀▀▀▀▀▀
+                                  Uncensored                                              commands
+                                  Morph V3 Fast
+                                  Morph V3 Large
+                                  DeepSeek R1T2 Chimera
+
+                                  Connect provider ctrl+a  Favorite ctrl+f
+
+
+
+
+
+
+
+  /tmp/work/opencode  ⊙ 1 MCP /status                               1.19.6
+

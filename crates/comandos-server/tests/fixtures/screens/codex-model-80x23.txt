@@ -1,0 +1,23 @@
+
+  >_ OpenAI Codex (v0.180.0)
+     /tmp/work/codex
+
+• Unrecognized command '/zzqx'. Type "/" for a list of supported commands.
+
+• Unrecognized command '/zzqx'. Type "/" for a list of supported commands.
+
+
+
+
+
+
+
+
+
+  Select Model and Effort
+
+
+› 1. GPT-6 Luna    Fast and affordable model for easier tasks.
+  2. GPT-5.6 Luna  Legacy fast model for simpler tasks.
+
+  enter select · esc back

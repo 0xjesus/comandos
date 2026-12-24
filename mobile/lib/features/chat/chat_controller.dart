@@ -73,6 +73,16 @@ class ChatController extends ChangeNotifier {
   int? _age;
   int _ageAtMs = 0;
   AskPrompt? _ask;
+
+  /// Answers in a row that came without the `ask` key while a card shows.
+  int _askMissing = 0;
+
+  /// An answer came back unconfirmed: the card is not kept through a poll
+  /// that could not read the pane.
+  bool _askStale = false;
+
+  /// How many of those keep the card (about 6 s) before it is let go.
+  static const int askKeepPolls = 3;
   HubApproval? _hubApproval;
   String? _agent;
   bool _loaded = false;
@@ -89,6 +99,11 @@ class ChatController extends ChangeNotifier {
 
   /// Bumps when the message list changed (for stick-to-bottom logic).
   final ValueNotifier<int> listVersion = ValueNotifier<int>(0);
+
+  /// Bumps with every change the conversation paints (messages, working,
+  /// errors, paging, a question opening or closing); not when only the open
+  /// question's look changes.
+  final ValueNotifier<int> feedRev = ValueNotifier<int>(0);
 
   String? get pane => _pane;
   /// Everything kept of the conversation, oldest first: the older messages
@@ -177,6 +192,7 @@ class ChatController extends ChangeNotifier {
     _gaps = 0;
     _loaded = false;
     _ask = null;
+    _askMissing = 0;
     _hubApproval = null;
     _agent = null;
     _age = null;
@@ -209,6 +225,7 @@ class ChatController extends ChangeNotifier {
       return const Duration(seconds: 3);
     } on NotFoundException {
       _gone = true;
+      _ask = null;
       _error = const NotFoundException(message: 'Esta sesión ya no existe en tu equipo.');
       _poller.stop();
       notifyListeners();
@@ -239,8 +256,22 @@ class ChatController extends ChangeNotifier {
       _ageAtMs = DateTime.now().millisecondsSinceEpoch;
     }
     final String? oldAsk = _ask?.look;
-    _ask = r.ask;
-    if (oldAsk != _ask?.look) notify = true;
+    if (r.askPresent) {
+      // The pane was read: what it says is the truth (null clears the card).
+      _askMissing = 0;
+      _askStale = false;
+      _ask = r.ask;
+    } else if (_ask != null && (_askStale || ++_askMissing >= askKeepPolls)) {
+      // The desktop could not read the pane this time: the card stays, but
+      // not for ever (the pane may be gone for good).
+      _askMissing = 0;
+      _ask = null;
+    }
+    // The card is drawn out of the feed: a change of its look alone (the
+    // cursor moved, a tick) repaints the card, not the conversation. The feed
+    // only cares whether there is a question at all.
+    final bool askLook = oldAsk != _ask?.look;
+    if (askLook && (oldAsk == null) != (_ask == null)) notify = true;
     final String? oldHub = _hubApproval?.id;
     _hubApproval = r.hubApproval;
     if (oldHub != _hubApproval?.id) notify = true;
@@ -290,7 +321,20 @@ class ChatController extends ChangeNotifier {
       _lastWorking = working;
       notify = true;
     }
-    if (notify) notifyListeners();
+    if (notify) {
+      notifyListeners();
+    } else if (askLook && !_disposed) {
+      super.notifyListeners();
+    }
+  }
+
+  /// Every notification but a change of the question's look alone bumps
+  /// [feedRev]: what the conversation's list listens to.
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    feedRev.value++;
+    super.notifyListeners();
   }
 
   /// Brings the page of messages above the oldest one kept. One request at a
@@ -377,11 +421,25 @@ class ChatController extends ChangeNotifier {
     if (shown.sig.isNotEmpty && option.row >= 0) {
       try {
         final String? why =
-            await api.answerRow(session: session, pane: pane, sig: shown.sig, row: option.row, text: text);
+            await api.answerRow(
+          session: session,
+          pane: pane,
+          sig: shown.sig,
+          row: option.row,
+          text: text,
+          checked: shown.multi ? option.checked : null,
+        );
         if (gen != _gen) return why;
         // A tick in a multiple choice leaves the menu open: the card stays and
         // the next refresh shows the tick.
-        if (why == null && !staysOpen(shown, option)) _ask = null;
+        if (why == null && !staysOpen(shown, option)) {
+          _ask = null;
+          _askMissing = 0;
+        }
+        // Not confirmed: what the card shows may no longer be what the pane
+        // asks. The next poll decides; a poll that cannot read the pane does
+        // not keep this card.
+        if (why != null) _askStale = true;
         notifyListeners();
         poke();
         return why;
@@ -467,6 +525,7 @@ class ChatController extends ChangeNotifier {
     _disposed = true;
     _poller.stop();
     listVersion.dispose();
+    feedRev.dispose();
     // Drop the cache of a closed chat right away.
     _history.reset();
     super.dispose();

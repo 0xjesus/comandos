@@ -135,7 +135,7 @@ const catalog = JSON.parse(fs.readFileSync(process.cwd() + '/tests/fixtures/comm
   root.input('.cs-search', 'claude fable');
   assert.equal(sb.state.q, 'claude fable');
   const hitsCF = root.querySelectorAll('.cmd').filter(r => !r.hasAttribute('hidden')).map(r => r.dataset.cmd);
-  assert.deepEqual(hitsCF, ['claude --model ', '/claude-api', '/model ']);
+  assert.deepEqual(hitsCF, ['claude --model ', '/model ']);   // /claude-api ya no nombra modelos en su descripción (Claude 2.1.358)
   root.input('.cs-search', 'model ');
   assert.equal(sb.state.q, 'model ');
   assert.equal(root.querySelector('.cs-search').value, 'model ');

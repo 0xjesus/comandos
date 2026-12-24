@@ -59,6 +59,205 @@ pub const MAX_CHARS: usize = 200_000;
 /// Pausa entre el pegado y el Enter: la TUI termina de procesar el pegado.
 const ENTER_PAUSE: Duration = Duration::from_millis(200);
 
+/// Cómo llega un comando `/` a la TUI de un agente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Pegado entre corchetes y Enter, como cualquier mensaje.
+    Paste,
+    /// Tecleado (`send-keys -l`): la TUI lo ve entrar letra a letra, como cuando
+    /// la persona lo escribe, y Enter va solo si la línea de entrada lo muestra.
+    Type,
+    /// Tecleado, con más espera antes del Enter: la TUI solo corre el comando que
+    /// su propio menú tiene elegido, y tarda en filtrarlo.
+    Menu,
+}
+
+impl Delivery {
+    pub fn name(self) -> &'static str {
+        match self {
+            Delivery::Paste => "paste",
+            Delivery::Type => "type",
+            Delivery::Menu => "menu",
+        }
+    }
+}
+
+/// La entrega de los comandos `/` por agente (el campo `delivery` de
+/// `/commands/slash`), según la matriz con las CLIs reales (23-dic-2026): pegar y
+/// teclear dan lo mismo en Claude, Codex, AGY y Grok. OpenCode solo corre un
+/// comando de su TUI con su propio menú abierto en esa fila; pegado y con Enter a
+/// ciegas, el texto se iría al modelo como un mensaje.
+pub const SLASH_DELIVERY: &[(&str, Delivery)] = &[
+    ("claude", Delivery::Paste),
+    ("codex", Delivery::Paste),
+    ("agy", Delivery::Paste),
+    ("opencode", Delivery::Menu),
+    ("grok", Delivery::Paste),
+];
+
+pub fn slash_delivery(agent: &str) -> Delivery {
+    SLASH_DELIVERY.iter().find(|(a, _)| *a == agent).map_or(Delivery::Paste, |(_, d)| *d)
+}
+
+/// El comando de un mensaje que es solo un comando `/`: una línea que empieza por
+/// `/nombre` (el nombre, sin los argumentos). `/ruta/de/archivo` o un texto de
+/// varias líneas no lo son.
+pub fn slash_token(text: &str) -> Option<&str> {
+    if text.contains('\n') {
+        return None;
+    }
+    let token = text.split(' ').next()?;
+    super::slash_catalog::valid_name(token).then_some(token)
+}
+
+/// La entrega de [`text`] en [`pane`]. Fuera del pegado de siempre solo va un
+/// comando `/` que el catálogo del agente de ese pane conoce y cuya fila de
+/// [`SLASH_DELIVERY`] lo pide; por el menú de la TUI, solo un integrado sin
+/// argumentos (con argumento el menú de OpenCode se cierra). Un mensaje que no
+/// empieza por `/` no mira ni un proceso.
+async fn delivery_for(native: &Arc<Native>, pane: &str, text: &str) -> Delivery {
+    let Some(token) = slash_token(text) else {
+        return Delivery::Paste;
+    };
+    let Ok(Some(info)) = native.slash.agent(native, pane, false).await else {
+        return Delivery::Paste;
+    };
+    match slash_delivery(&info.agent) {
+        Delivery::Menu if text.trim_end() == token && super::slash_catalog::plain_builtin(native, &info, token).await => Delivery::Menu,
+        Delivery::Type if super::slash_catalog::knows(native, &info, token).await => Delivery::Type,
+        _ => Delivery::Paste,
+    }
+}
+
+/// Cómo terminó [`type_line`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    /// Tecleado (y enviado con Enter, si se pidió).
+    Done,
+    /// tmux lo rechazó: nada llegó al pane.
+    Refused(String),
+    /// tmux no respondió: no se sabe si llegó.
+    Unsure,
+    /// Se tecleó pero la pantalla no lo mostró a tiempo: no se pulsó Enter. Con
+    /// `true`, lo tecleado se borró de la línea de entrada.
+    Unseen(bool),
+    /// Se tecleó y se ve, pero el Enter falló.
+    NoEnter,
+}
+
+/// Qué debe mostrar la pantalla antes del Enter de [`type_line`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// El texto, en la línea del cursor (la de entrada): que esté en otra parte
+    /// de la pantalla (una respuesta anterior) no dice que se tecleó.
+    InputLine,
+    /// El menú de comandos de OpenCode con ese comando en su primera fila (la
+    /// resaltada) y la línea de entrada con ese mismo texto.
+    OpencodeMenu,
+}
+
+/// El menú de comandos de OpenCode: `(primera fila, línea de entrada)`. Sus filas
+/// son `┃ /nombre   Descripción ┃` y debajo va la entrada, `┃  /nombre`. `None`
+/// cuando la pantalla no tiene las dos (menú cerrado, «No matching items»).
+pub fn opencode_menu(screen: &str) -> Option<(&str, &str)> {
+    let mut first = None;
+    let mut input = None;
+    for line in screen.lines() {
+        let Some(inner) = line.trim().strip_prefix('┃') else {
+            continue;
+        };
+        let inner = inner.strip_suffix('┃').unwrap_or(inner).trim();
+        let name = inner.split(' ').next().unwrap_or("");
+        if !super::slash_catalog::valid_name(name) {
+            continue;
+        }
+        let rest = &inner[name.len()..];
+        if rest.is_empty() {
+            // La más baja: la entrada va debajo del menú.
+            input = Some(name);
+        } else if rest.starts_with("  ") && first.is_none() {
+            first = Some(name);
+        }
+    }
+    first.zip(input)
+}
+
+/// Cada cuánto se mira la pantalla esperando ver lo tecleado.
+const SEEN_EVERY: Duration = Duration::from_millis(100);
+
+async fn seen(tmux: &super::tmux::Tmux, pane: &str, text: &str, how: Seen) -> bool {
+    let Ok(screen) = tmux.run(&["capture-pane", "-p", "-t", pane]).await else {
+        return false;
+    };
+    if !screen.ok {
+        return false;
+    }
+    match how {
+        Seen::OpencodeMenu => opencode_menu(&screen.stdout) == Some((text, text)),
+        Seen::InputLine => {
+            let Ok(at) = tmux.run(&["display-message", "-p", "-t", pane, "#{cursor_y}"]).await else {
+                return false;
+            };
+            let Ok(row) = at.stdout.trim().parse::<usize>() else {
+                return false;
+            };
+            // El final basta: una línea larga se parte, y la entrada lleva su marca delante.
+            let tail: Vec<char> = text.trim_end().chars().collect();
+            let tail: String = tail[tail.len().saturating_sub(32)..].iter().collect();
+            !tail.is_empty() && screen.stdout.lines().nth(row).is_some_and(|line| line.contains(&tail))
+        }
+    }
+}
+
+/// Teclea [`text`] (una línea) en [`pane`] con `send-keys -l` y, con [`submit`],
+/// pulsa Enter solo cuando la pantalla muestra lo que [`how`] pide, mirándola
+/// hasta [`wait`]. Si no llega a verse (un menú que se comió letras, otra cosa con
+/// el foco, el menú de la TUI que no abrió) el Enter no va. Con [`Seen::OpencodeMenu`]
+/// lo tecleado se borra (`C-u`) si la línea de entrada tiene justo ese texto: ahí
+/// un Enter posterior de la persona lo mandaría al modelo.
+pub async fn type_line(tmux: &super::tmux::Tmux, pane: &str, text: &str, submit: bool, how: Seen, wait: Duration) -> Typed {
+    match tmux.run(&["send-keys", "-t", pane, "-l", "--", text]).await {
+        Ok(out) if out.ok => {}
+        Ok(out) => return Typed::Refused(stderr_or(&out, "send-keys falló")),
+        Err(_) => return Typed::Unsure,
+    }
+    if !submit {
+        return Typed::Done;
+    }
+    let watch = async {
+        loop {
+            tokio::time::sleep(SEEN_EVERY).await;
+            if seen(tmux, pane, text, how).await {
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(wait, watch).await.is_err() {
+        let mut erased = false;
+        if how == Seen::OpencodeMenu
+            && let Ok(screen) = tmux.run(&["capture-pane", "-p", "-t", pane]).await
+            && screen.ok
+            && opencode_input(&screen.stdout) == Some(text)
+        {
+            erased = tmux.run(&["send-keys", "-t", pane, "C-u"]).await.is_ok_and(|o| o.ok);
+        }
+        return Typed::Unseen(erased);
+    }
+    match tmux.run(&["send-keys", "-t", pane, "Enter"]).await {
+        Ok(out) if out.ok => Typed::Done,
+        _ => Typed::NoEnter,
+    }
+}
+
+/// La línea de entrada de OpenCode cuando es solo un comando (`┃  /nombre`).
+fn opencode_input(screen: &str) -> Option<&str> {
+    screen.lines().rev().find_map(|line| {
+        let inner = line.trim().strip_prefix('┃')?;
+        let inner = inner.strip_suffix('┃').unwrap_or(inner).trim();
+        (super::slash_catalog::valid_name(inner)).then_some(inner)
+    })
+}
+
 /// ¿Es esta petición de la ruta? (también con el conjunto nativo apagado).
 pub fn claims(method: &Method, target: &str) -> bool {
     (*method == Method::POST || *method == Method::GET) && path_of(target) == PATH
@@ -455,20 +654,10 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
     // puede reintentarse cuando la persona haya respondido el permiso. Una
     // pregunta del agente con «Type something» sí recibe el texto: va en esa
     // fila, como cuando se teclea en la terminal.
-    let mut free = false;
-    if let Ok(screen) = native.options().tmux.run(&["capture-pane", "-p", "-t", &pane]).await
-        && screen.ok
-        && super::chat::ask(&screen.stdout).is_some()
-    {
-        free = message.submit && !message.text.trim().is_empty() && super::ask::free_row(&screen.stdout).is_some();
-        if !free {
-            return rejected(
-                StatusCode::CONFLICT,
-                "prompt_open",
-                "La sesión tiene un menú o permiso abierto; respóndelo o ciérralo con Esc antes de enviar.",
-            );
-        }
-    }
+    // La misma lectura que la tarjeta del chat (`ask::read`): un menú más alto que
+    // el pane también cuenta. Y lo que ningún lector entendió pero espera (la
+    // tarjeta `raw` o la del transcript): ahí tampoco se pega.
+    // Se mira CON el candado del pane: entre mirar y pegar nadie más teclea.
     if !native.typing.locks.acquire(&pane) {
         // Quizá es el mismo id, que otra petición está entregando.
         if let Some(receipt) = native.messages.find(&message.id) {
@@ -484,6 +673,27 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
         native: native.clone(),
         pane: pane.clone(),
     };
+    let mut free = false;
+    if let Some(reading) = super::ask::read(&native.options().tmux, &pane).await {
+        let blocked = match &reading.menu {
+            Some(menu) => {
+                free = message.submit && !message.text.trim().is_empty() && super::ask::free_row_of(menu).is_some();
+                !free
+            }
+            None => {
+                super::ask::waits_unread(&reading.visible)
+                    || (native.asks.unread(&pane) && super::ask::marks(&reading.visible).keys)
+            }
+        };
+        if blocked {
+            drop(guard);
+            return rejected(
+                StatusCode::CONFLICT,
+                "prompt_open",
+                "La sesión tiene un menú o permiso abierto; respóndelo o ciérralo con Esc antes de enviar.",
+            );
+        }
+    }
     let accepted = Receipt {
         id: message.id.clone(),
         print,
@@ -491,6 +701,7 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
         body: json!({"ok": true, "status": "delivering", "clientMessageId": message.id, "pane": pane}),
     };
     let id = message.id.clone();
+    let delivery = if free { Delivery::Paste } else { delivery_for(native, &pane, &message.text).await };
     if let Some(existing) = native.messages.claim(accepted) {
         drop(guard);
         if existing.print != fingerprint(&message.text) {
@@ -511,6 +722,8 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
                 let (status, state, body) =
                     if free {
                         deliver_free(&native, &message, &pt.sess, &pane, in_mode).await
+                    } else if delivery != Delivery::Paste {
+                        deliver_typed(&native, &message, &pt.sess, &pane, in_mode, delivery).await
                     } else {
                         deliver(&native, &message, &pt.sess, &pane, in_mode).await
                     };
@@ -578,6 +791,75 @@ async fn deliver_free(native: &Native, message: &Message, sess: &str, pane: &str
         ),
     }
 }
+
+/// Un comando `/` tecleado en vez de pegado ([`Delivery::Type`] y `Menu`), con el
+/// mismo recibo que [`deliver`].
+async fn deliver_typed(
+    native: &Native,
+    message: &Message,
+    sess: &str,
+    pane: &str,
+    in_mode: bool,
+    delivery: Delivery,
+) -> (StatusCode, Option<&'static str>, Value) {
+    let opts = native.options();
+    if in_mode {
+        let _ = opts.tmux.run(&["send-keys", "-X", "-t", pane, "cancel"]).await;
+    }
+    // El menú de una TUI tarda en abrir y filtrar (OpenCode, ~200 ms): se le espera
+    // mirando la pantalla, nunca con un tiempo fijo.
+    let (how, wait) = match delivery {
+        Delivery::Menu => (Seen::OpencodeMenu, MENU_WAIT),
+        _ => (Seen::InputLine, ENTER_PAUSE * 5),
+    };
+    let text = if delivery == Delivery::Menu { message.text.trim_end() } else { message.text.as_str() };
+    let uncertain = |code: &str, error: &str| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Some("uncertain"),
+            Value::Object(uncertain_body(&message.id, code, error, pane)),
+        )
+    };
+    match type_line(&opts.tmux, pane, text, message.submit, how, wait).await {
+        Typed::Done => (
+            StatusCode::OK,
+            Some("delivered"),
+            json!({
+                "ok": true,
+                "clientMessageId": message.id,
+                "status": "delivered",
+                "duplicate": false,
+                "session": sess,
+                "pane": pane,
+                "submitted": message.submit,
+                "delivery": delivery.name(),
+                "deliveredAtMs": (opts.clock)(),
+                "chars": message.text.chars().count(),
+            }),
+        ),
+        Typed::Refused(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            None,
+            json!({"ok": false, "clientMessageId": message.id, "status": "rejected", "code": "tmux_failed", "error": error}),
+        ),
+        Typed::Unsure => uncertain("uncertain", "tmux no confirmó el tecleo; revisa la sesión antes de reenviar."),
+        Typed::Unseen(true) => uncertain(
+            "not_run",
+            "La sesión no mostró ese comando en su menú: no se envió y se borró de la línea de entrada.",
+        ),
+        Typed::Unseen(false) => uncertain(
+            "partial",
+            "El comando se tecleó pero la sesión no lo muestra; no se pulsó Enter. Revisa la sesión antes de reenviar.",
+        ),
+        Typed::NoEnter => uncertain(
+            "partial",
+            "El comando se tecleó pero no se pudo enviar el Enter; revisa la sesión antes de reenviar.",
+        ),
+    }
+}
+
+/// Cuánto se espera a que el menú de la TUI muestre el comando.
+const MENU_WAIT: Duration = Duration::from_millis(1500);
 
 /// `(estado HTTP, recibo final o None si no quedó nada pegado, cuerpo)`.
 async fn deliver(
@@ -739,6 +1021,49 @@ mod tests {
         broken.load(&path);
         assert!(broken.book().list.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_lone_slash_command_is_a_slash_token() {
+        assert_eq!(slash_token("/compact"), Some("/compact"));
+        assert_eq!(slash_token("/model opus  "), Some("/model"));
+        assert_eq!(slash_token("/0x-edge-cases revisa el diff"), Some("/0x-edge-cases"));
+        assert_eq!(slash_token("/fd:frontend-design"), Some("/fd:frontend-design"));
+        for not in ["/home/x/archivo", "/tmp/a b", "hola /compact", " /compact", "/", "//x", "/compact\nsigue", "/ñ", "compact"] {
+            assert_eq!(slash_token(not), None, "{not}");
+        }
+        // Solo OpenCode va por su menú; un agente sin fila se pega.
+        for (agent, delivery) in SLASH_DELIVERY {
+            assert_eq!(*delivery == Delivery::Menu, *agent == "opencode", "{agent}");
+        }
+        assert_eq!(slash_delivery("muse"), Delivery::Paste);
+        assert_eq!((Delivery::Paste.name(), Delivery::Type.name(), Delivery::Menu.name()), ("paste", "type", "menu"));
+    }
+
+    /// La captura real de OpenCode 1.19.6 con `/help` tecleado y su menú abierto.
+    const OPENCODE_HELP: &str = include_str!("../../../tests/fixtures/screens/opencode-paste-help-noenter-120x40.txt");
+
+    #[test]
+    fn opencode_runs_a_command_only_with_its_menu_on_that_row() {
+        assert_eq!(opencode_menu(OPENCODE_HELP), Some(("/help", "/help")));
+        assert_eq!(opencode_input(OPENCODE_HELP), Some("/help"));
+        // Varias filas (el filtro es difuso): cuenta la primera, la resaltada.
+        let fuzzy = "  ┃ /help      Help            ┃\n  ┃ /themes    Switch theme    ┃\n  ┃\n  ┃  /he\n  ┃\n";
+        assert_eq!(opencode_menu(fuzzy), Some(("/help", "/he")));
+        let other_first = "  ┃ /models    Switch model  ┃\n  ┃ /model     x  ┃\n  ┃  /model\n";
+        assert_eq!(opencode_menu(other_first), Some(("/models", "/model")), "not the row the text names: no Enter");
+        // Menú cerrado (un argumento lo cierra), sin coincidencias, u otra pantalla.
+        for closed in [
+            "  ┃  /rename prueba uno\n",
+            "  ┃ No matching items       ┃\n  ┃  /zzqx\n",
+            "  ┃ /help      Help   ┃\n  ┃  hola /help\n",
+            include_str!("../../../tests/fixtures/screens/opencode-help-120x40.txt"),
+            include_str!("../../../tests/fixtures/screens/opencode-models-120x40.txt"),
+            include_str!("../../../tests/fixtures/screens/claude-menu-he-paste-120x40.txt"),
+            "",
+        ] {
+            assert_eq!(opencode_menu(closed), None, "{closed}");
+        }
     }
 
     #[test]

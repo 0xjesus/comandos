@@ -56,10 +56,12 @@ class AskOption {
   /// «Type something»: what is typed in it on the screen (empty: nothing yet).
   final String value;
 
+  static final RegExp _numbered = RegExp(r'^[1-9][0-9]?$');
+
   static AskOption? tryParse(Map<String, Object?> m, {int row = -1}) {
     final String key = readString(m, 'key');
     final AskKind kind = AskKind.named(readString(m, 'kind'));
-    final bool numbered = RegExp(r'^[1-9][0-9]?$').hasMatch(key);
+    final bool numbered = _numbered.hasMatch(key);
     if (!numbered && !(key.isEmpty && kind == AskKind.submit)) return null;
     final Object? d = m['desc'];
     final Object? c = m['checked'];
@@ -87,6 +89,10 @@ class AskPrompt {
     this.sig = '',
     this.opened = false,
     this.panel = const <String>[],
+    this.source = 'screen',
+    this.answerable = true,
+    this.questionFull = '',
+    this.engine = '',
   });
 
   final String question;
@@ -112,8 +118,36 @@ class AskPrompt {
   /// the card draws it and the key row works it. Empty when there are rows.
   final List<String> panel;
 
+  /// Where the server read it: `screen` (the pane as it shows), `scrollback`
+  /// (the pane and what scrolled off above it), `transcript` (the agent's
+  /// pending question, when the screen could not be read) or `raw` (the screen
+  /// as it is, when nothing else read it).
+  final String source;
+
+  /// False when the rows cannot be answered from here (a `raw` cut, a
+  /// several-question form read from the transcript): the card shows it and
+  /// the key row works the terminal.
+  final bool answerable;
+
+  /// The whole question when the screen only kept its last line (empty: none).
+  final String questionFull;
+
+  /// The agent of the pane (`claude`, `agy`…), when the server says.
+  final String engine;
+
+  /// The screen as it is, with nothing to tap: worked with the key row.
+  bool get raw => source == 'raw';
+
+  /// Read from the agent's transcript: its numbered rows are answered from
+  /// here, but «Other» and any typed answer only in the terminal (the
+  /// desktop refuses `text` and `fill` for this card).
+  bool get freeInTerminal => source == 'transcript';
+
   /// Something to show without rows to tap.
   bool get onlyPanel => options.isEmpty && panel.isNotEmpty;
+
+  /// The question to read: whole when the server has it.
+  String get questionShown => questionFull.trim().isNotEmpty ? questionFull.trim() : question;
 
   /// The rows a voice can name: numbered, and not free text.
   List<AskOption> get choices =>
@@ -124,9 +158,39 @@ class AskPrompt {
       ? sig
       : '$question\u0001${detail.join('\n')}\u0001${options.map((AskOption o) => '${o.key}:${o.label}').join('|')}';
 
-  /// What the card shows: the menu and where its cursor is (a panel worked
-  /// with the key row redraws as its cursor moves).
-  String get look => '$signature:${options.indexWhere((AskOption o) => o.highlighted)}';
+  /// What the card shows: the menu, where its cursor is, every tick of a
+  /// multiple choice and what «Type something» holds (a panel worked with the
+  /// key row redraws as its cursor moves). The server's [sig] ignores the
+  /// cursor and the ticks, so those are added here: a tick on the row the
+  /// cursor already is on must repaint the card.
+  String get look {
+    final StringBuffer b = StringBuffer(signature)
+      ..write(':')
+      ..write(options.indexWhere((AskOption o) => o.highlighted))
+      ..write(answerable ? '' : '!')
+      // What is being approved (the command, the plan): two permissions with
+      // the same question and rows are not the same card.
+      ..write('|')
+      ..write(Object.hashAll(detail))
+      ..write('|')
+      ..write(questionFull.hashCode);
+    for (final AskOption o in options) {
+      final bool? c = o.checked;
+      if (c != null) b.write(c ? '+' : '-');
+      if (o.kind == AskKind.free) {
+        b
+          ..write('~')
+          ..write(o.value)
+          ..write('~');
+      }
+    }
+    if (options.isEmpty && panel.isNotEmpty) {
+      b
+        ..write('#')
+        ..write(Object.hashAll(panel));
+    }
+    return b.toString();
+  }
 
   static AskPrompt? tryParse(Object? json) {
     final Map<String, Object?>? m = asMap(json);
@@ -138,13 +202,19 @@ class AskPrompt {
     ];
     final Object? p = m['panel'];
     final List<String> panel = p is List ? <String>[for (final Object? s in p) if (s is String) s] : const <String>[];
+    final String question = readString(m, 'question');
+    final String questionFull = readString(m, 'questionFull');
+    final bool answerable = readBool(m, 'answerable', true);
     if (options.where((AskOption o) => o.key.isNotEmpty).isEmpty) {
-      if (panel.isEmpty) return null;
+      // Nothing to tap: worth a card only with a panel to show, or when the
+      // server says it cannot be answered here and still has the question.
+      final bool readOnly = !answerable && (question.trim().isNotEmpty || questionFull.trim().isNotEmpty);
+      if (panel.isEmpty && !readOnly) return null;
       options.clear();
     }
     final Object? d = m['detail'];
     return AskPrompt(
-      question: readString(m, 'question'),
+      question: question,
       detail: d is List ? <String>[for (final Object? s in d) if (s is String) s] : const <String>[],
       options: options,
       tabs: <(String, bool)>[
@@ -154,6 +224,10 @@ class AskPrompt {
       sig: readString(m, 'sig'),
       opened: readBool(m, 'opened'),
       panel: panel,
+      source: readString(m, 'source', 'screen'),
+      answerable: answerable,
+      questionFull: questionFull,
+      engine: readString(m, 'engine'),
     );
   }
 }

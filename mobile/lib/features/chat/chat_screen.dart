@@ -45,6 +45,24 @@ class _ChatScreenState extends State<ChatScreen> {
           title: widget.label ?? widget.session,
           terminal: false,
           onPrev: () => Navigator.of(context).maybePop(),
+          // «Ver en Terminal» on a question that is answered there: the same
+          // session's terminal over this chat; back returns to it.
+          onOpenTerminal: () => Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (BuildContext _) => Scaffold(
+                backgroundColor: Orbita.bg,
+                resizeToAvoidBottomInset: false,
+                body: SafeArea(
+                  bottom: false,
+                  child: SessionView(
+                    session: widget.session,
+                    title: widget.label ?? widget.session,
+                    terminal: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

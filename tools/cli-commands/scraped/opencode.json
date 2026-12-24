@@ -1,7 +1,7 @@
 {
  "cli": "opencode",
- "version": "1.18.33",
- "scrapedAt": "2026-09-30",
+ "version": "1.19.6",
+ "scrapedAt": "2026-12-23",
  "from": "menú / del propio CLI (tmux privado)",
  "commands": [
   [
@@ -71,6 +71,10 @@
   [
    "themes",
    "Switch theme"
+  ],
+  [
+   "update",
+   "Update OpenCode"
   ]
  ]
 }

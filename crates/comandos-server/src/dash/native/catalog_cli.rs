@@ -167,6 +167,20 @@ struct OpencodeCache {
     unsure_at: Option<f64>,
 }
 
+/// The installed version of [`cli`] as `/commands/catalog` last probed it, if it
+/// did and nobody is probing now: `/commands/slash` never runs a CLI for it.
+pub(super) fn probed_version(native: &Native, cli: &str) -> Option<String> {
+    let cache = native.cli.catalog.try_lock().ok()?;
+    cache
+        .derived
+        .as_ref()?
+        .versions
+        .get(cli)?
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
 pub async fn answer(native: &Arc<Native>, route: CliRoute, request: &Request) -> Answer {
     match route {
         CliRoute::Catalog => catalog(native, request).await,

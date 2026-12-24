@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+                                Help                                           esc/enter
+
+                                Press ctrl+p to see all available actions and commands
+                                in any context.
+
+
+                                                                                   ok
+
+
+                       ┃
+                       ┃  Ask anything… "What is the tech stack of this project?"
+                       ┃
+                       ┃  Build · Qwen3 Coder 480B A35B OpenRouter
+                       ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                                                                       tab agents  ctrl+p commands
+
+
+
+
+
+
+
+
+
+
+
+
+  /tmp/work/opencode  ⊙ 1 MCP /status                               1.19.6
+

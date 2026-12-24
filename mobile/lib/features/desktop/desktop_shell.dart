@@ -191,8 +191,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     if (route != null) AppNavigator.routes.subscribe(this, route);
   }
 
+  /// Sessions whose chat shows something to answer right now.
+  final Set<String> _chatAsking = <String>{};
+  final ValueNotifier<int> _chatAskingRev = ValueNotifier<int>(0);
+
   @override
   void dispose() {
+    _chatAskingRev.dispose();
     AppNavigator.routes.unsubscribe(this);
     _appVisible.removeListener(_syncVisible);
     _shell.removeListener(_onShell);
@@ -1732,18 +1737,36 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       onPrev: _catchUp.on ? () => _stepCatchUp(-1) : () => _stepTab(-1),
       onNext: _catchUp.on ? () => _stepCatchUp(1) : () => _stepTab(1),
       onDone: _catchUp.on ? () => _stepCatchUp(1) : null,
+      onOpenTerminal: () => _setMode(chat: false),
+      // A question read from the transcript or the raw screen, or a pending
+      // approval, does not put the pane in the «ask» state: the chat says so.
+      onAsking: (bool asking) {
+        if (!mounted) return;
+        if (asking ? _chatAsking.add(session) : _chatAsking.remove(session)) _chatAskingRev.value++;
+      },
     );
 
     // Always wrapped and keyed by session only: an alert coming, folding or
     // going away must not remount the chat (reload, lost scroll and focus).
-    final Widget guardedChat = ContextGuardBanner(
-      key: ValueKey<String>('desktop-guard:$session'),
-      info: guardInfo,
-      onActionDone: () {
-        _feed.poke();
-        _tabs.poke();
-      },
+    final bool paneAsks = activePaneSummary?.state == SessionState.ask;
+    // Its own listener: the chat reporting a question folds the veil without
+    // rebuilding the shell (nor the chat, which is the builder's child).
+    final Widget guardedChat = ValueListenableBuilder<int>(
+      valueListenable: _chatAskingRev,
       child: chatView,
+      builder: (BuildContext _, int _, Widget? chat) => ContextGuardBanner(
+        key: ValueKey<String>('desktop-guard:$session'),
+        info: guardInfo,
+        // The person is being asked something (the pane's state says so, or
+        // the chat shows a question or an approval): the question is over the
+        // composer, and an urgent veil must not open over it by itself.
+        holdFolded: paneAsks || _chatAsking.contains(session),
+        onActionDone: () {
+          _feed.poke();
+          _tabs.poke();
+        },
+        child: chat!,
+      ),
     );
 
     return Column(

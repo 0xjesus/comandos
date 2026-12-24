@@ -142,7 +142,8 @@ async fn a_dead_pane_or_session_is_rejected_and_nothing_is_typed() {
     }
     let long = format!(
         r#"{{"clientMessageId":"x","session":"s1","text":"{}"}}"#,
-        "y".repeat(20_001)
+        // `message::MAX_CHARS` + 1 (el tope subió de 20 000 a 200 000).
+        "y".repeat(200_001)
     );
     assert_eq!(post(front.port, &long).await.0, 422);
     assert_eq!(lookup(front.port, "a%20b").await.0, 400);
@@ -215,4 +216,42 @@ async fn an_open_permission_prompt_refuses_the_message() {
     assert_eq!(read(&out), "", "nothing was typed into the prompt");
     assert_eq!(lookup(front.port, "p1").await.0, 404, "no receipt: same id can retry");
     front.stop().await;
+}
+
+/// La entrega tecleada de un comando `/` (`Delivery::Type`): hoy ninguna fila de
+/// `SLASH_DELIVERY` la pide, así que se prueba su núcleo contra el pane `cat`.
+#[tokio::test]
+async fn a_typed_slash_command_is_entered_only_when_the_screen_shows_it() {
+    use comandos_server::dash::native::message::{Seen, Typed, type_line};
+    if !tmux_available() {
+        return;
+    }
+    let home = TestHome::new("msg-typed");
+    let out = sink_session(&home);
+    // `%1` no hace eco y ya muestra el comando más arriba (una respuesta anterior):
+    // que el texto esté en pantalla no dice que se tecleó en la línea de entrada.
+    run_tmux(&home, &["respawn-pane", "-k", "-t", "%1", &format!("printf '/compact\\n'; stty -echo; cat > {}", out[1].display())]);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let tmux = home.options().tmux;
+    let (line, wait) = (Seen::InputLine, Duration::from_millis(800));
+    // Sin enviar: queda en la línea de entrada.
+    assert_eq!(type_line(&tmux, "%0", "/model ", false, line, wait).await, Typed::Done);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(read(&out[0]), "");
+    assert!(screen(&home, "%0").contains("/model"), "{}", screen(&home, "%0"));
+    // Con Enter: lo que ya estaba y lo nuevo llegan como una línea, tal cual
+    // (ni corchetes de pegado ni teclas interpretadas: `-l` y `--`).
+    assert_eq!(type_line(&tmux, "%0", "-opus; Enter C-c 'x' ñ", true, line, wait).await, Typed::Done);
+    assert_eq!(wait_for(&out[0], "/model -opus; Enter C-c 'x' ñ\n").await, "/model -opus; Enter C-c 'x' ñ\n");
+    // Lo tecleado no aparece en la línea del cursor: no se pulsa Enter.
+    assert!(screen(&home, "%1").contains("/compact"));
+    assert_eq!(type_line(&tmux, "%1", "/compact", true, line, wait).await, Typed::Unseen(false));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(read(&out[1]), "", "no Enter: nothing was submitted");
+    // Un pane que no es OpenCode nunca muestra su menú: ni Enter ni borrado.
+    assert_eq!(type_line(&tmux, "%0", "/help", true, Seen::OpencodeMenu, wait).await, Typed::Unseen(false));
+    // Un pane que no existe: nada llegó a ninguna parte.
+    assert!(matches!(type_line(&tmux, "%99", "/compact", true, line, wait).await, Typed::Refused(_)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(read(&out[0]), "/model -opus; Enter C-c 'x' ñ\n");
 }

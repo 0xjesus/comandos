@@ -1,0 +1,40 @@
+
+> /help
+  ⎿  Exited /help command
+
+⚠ Sign-in update needed
+  ⎿  Your sign-in is missing permissions that are now required, so some requests may fail. Run /logout to sign in
+     again.
+
+> /help
+  ⎿  Exited /help command
+
+> /rename
+  ⎿  Conversation renamed to: prueba uno dos
+
+> /rename
+  ⎿  Conversation renamed to: prueba tres  cuatro
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Switch Model
+
+  Search:
+          ────────────────────
+
+> Gemini Neon       (current)
+  Gemini Carbon
+  Gemini Helium
+  Gemini Hydrogen
+  Orchestrator
+  Claude Opus 5.5
+  Claude Sonnet 5.5
+
+  Effort  ◂      ●━━━━━━━━━━●━━━━━━━━━━◉──────────○      ▸
+                low      medium      high       xhigh
+            Deeper reasoning for complex problems — slower but stronger
+
+Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back
+
+                                                                                               auto · Gemini Neon · high

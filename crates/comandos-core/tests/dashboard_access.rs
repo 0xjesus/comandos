@@ -208,6 +208,8 @@ fn native_only_gets_require_the_token_remotely() {
         "/usage/board",
         "/credits/openrouter",
         "/replies?after=0&wait=25",
+        "/commands/slash?session=s&pane=%250",
+        "/commands/slash",
     ] {
         let remote = [("Host", "x.ts.net"), ("X-Forwarded-For", "100.64.0.9")];
         let req = policy::Request {

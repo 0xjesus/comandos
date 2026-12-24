@@ -737,7 +737,7 @@ void main() {
       };
       await pumpView(tester);
       expect(find.text('Do you want to proceed?'), findsOneWidget);
-      expect(find.text('Responde primero el permiso de arriba'), findsOneWidget);
+      expect(find.text('Responde primero la pregunta de arriba'), findsOneWidget);
 
       // The prompt on the desktop changes before the tap lands: nothing is typed.
       ask = <String, Object?>{

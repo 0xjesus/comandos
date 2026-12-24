@@ -7,11 +7,20 @@
 //! does: it reads the screen again, checks it is the same menu ([`signature`]), moves
 //! the cursor with ↑/↓ to the chosen row (typing the text first for «Type something»)
 //! and presses Enter. Every client (web, desktop, phone) answers through it.
+//!
+//! The card of a pane is found by [`detect`] (`ask/cascade.rs`), the one reading for
+//! `/chat/transcript`, `/chat/answer` and the guard of `/session/message` ([`read`]):
+//! the screen, then the screen with tmux's history above when the menu's first rows
+//! scrolled off, then the question Claude Code left unanswered in its transcript,
+//! then the screen as it is («raw») when it waits and no reader understood it.
 use super::{Answer, Entry, Key, Native, NativeRoute, Verb, reply, target};
 use crate::Request;
 use http::StatusCode;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
+
+mod cascade;
+pub use cascade::{AskState, Pending, card_of_screen, detect, pending_in, pending_of_file, waits_unread};
 
 pub const ROUTES: &[Entry] = &[Entry {
     verb: Verb::Post,
@@ -75,6 +84,9 @@ pub struct Menu {
     /// A panel no row reader understands, as its screen shows it: the clients draw
     /// it and the key row works it. Empty when there are rows.
     pub panel: Vec<String>,
+    /// The rows are lines beside a cursor, not numbered on screen ([`listed`]): a
+    /// line read as a row may not be one, so the cursor is read again before Enter.
+    pub listed: bool,
 }
 
 impl Menu {
@@ -592,7 +604,7 @@ fn numbered(screen: &str) -> Option<Menu> {
         question = "Revisa tus respuestas".to_owned();
         detail = above;
     }
-    Some(Menu { question, detail, tabs, rows, across: false, opened: false, panel: Vec::new() })
+    Some(Menu { question, detail, tabs, rows, across: false, opened: false, panel: Vec::new(), listed: false })
 }
 
 /// Lines a panel may show at most when no row reader fits it.
@@ -670,7 +682,7 @@ fn opened(screen: &str) -> Option<Menu> {
         let cut = panel.iter().filter(|l| !l.trim().is_empty()).map(|l| indent(l)).min().unwrap_or(0);
         let mut panel: Vec<String> = panel.iter().map(|l| l.chars().skip(cut).collect()).take(MAX_PANEL).collect();
         panel.push(screen_line(lines[foot]).to_owned());
-        Menu { question: String::new(), detail: Vec::new(), tabs: Vec::new(), rows: Vec::new(), across: false, opened: true, panel }
+        Menu { question: String::new(), detail: Vec::new(), tabs: Vec::new(), rows: Vec::new(), across: false, opened: true, panel, listed: false }
     });
     if menu.question.is_empty() {
         menu.question = title;
@@ -728,7 +740,7 @@ fn listed(body: &[&str]) -> Option<Menu> {
         .collect();
     let question = above.first().cloned().unwrap_or_default();
     let detail = above.iter().skip(1).take(MAX_DETAIL).cloned().collect();
-    Some(Menu { question, detail, tabs: Vec::new(), rows, across: false, opened: true, panel: Vec::new() })
+    Some(Menu { question, detail, tabs: Vec::new(), rows, across: false, opened: true, panel: Vec::new(), listed: true })
 }
 
 /// A list with no border (Antigravity's folder trust check): the `>` row and its
@@ -803,7 +815,7 @@ fn slider(body: &[&str]) -> Option<Menu> {
         .collect();
     let question = body[..bar].iter().map(|l| screen_line(l)).find(|t| !t.is_empty()).unwrap_or("").to_owned();
     let detail = Some(beside.join(" · ")).filter(|t| !t.is_empty()).into_iter().collect();
-    Some(Menu { question, detail, tabs: Vec::new(), rows, across: true, opened: true, panel: Vec::new() })
+    Some(Menu { question, detail, tabs: Vec::new(), rows, across: true, opened: true, panel: Vec::new(), listed: false })
 }
 
 /// Identity of a menu: what it asks and offers, not where the cursor is nor what is
@@ -820,12 +832,33 @@ pub fn signature(m: &Menu) -> String {
         text.push('\u{2}');
         text.push_str(l);
     }
+    // What a permission is about (its command) is written above the question, and
+    // the tabs say which of several questions this is: two permissions in a row
+    // have the same question and rows, and the card of the first must not answer
+    // the second. A panel the person opened says there what its dial shows now
+    // (`Effort: high`), which moves as they adjust it: not part of what it is.
+    if !m.opened {
+        for d in m.detail.iter().filter(|d| steady(d)) {
+            text.push('\u{3}');
+            text.push_str(d.trim());
+        }
+        for (label, _) in &m.tabs {
+            text.push('\u{4}');
+            text.push_str(label);
+        }
+    }
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
+}
+
+/// A line of context that stays as it is while the menu waits: an agent's status
+/// line (`… (12s · esc to interrupt)`) counts the seconds.
+fn steady(line: &str) -> bool {
+    !line.to_lowercase().contains("to interrupt")
 }
 
 /// The menu as the clients draw it (`ask` of `/chat/transcript`).
@@ -892,6 +925,94 @@ fn error(status: StatusCode, message: &str) -> Answer {
     reply(status, &json!({"ok": false, "error": message}))
 }
 
+/// Where a menu was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// On the visible screen.
+    Screen,
+    /// Its first rows had scrolled off the top: the screen with tmux's history above.
+    Scrollback,
+}
+
+impl Level {
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Screen => "screen",
+            Level::Scrollback => "scrollback",
+        }
+    }
+}
+
+/// What a pane shows now, read once: every reader of the same moment (the card of
+/// `/chat/transcript`, the guard of `/session/message`, `/chat/answer`) reads it
+/// the same way, so a menu has the same [`signature`] for all of them.
+#[derive(Debug, Clone)]
+pub struct Reading {
+    pub menu: Option<Menu>,
+    pub level: Level,
+    /// The visible screen.
+    pub visible: String,
+    /// The screen with the history above it, when it had to be read.
+    pub deep: Option<String>,
+}
+
+/// Lines of history read above the screen at most.
+const MAX_DEEP: usize = 200;
+
+/// What of a numbered menu is on [`screen`], whoever reads it: numbered rows, a
+/// cursor on one of them, and a menu's key line (`Enter to select`, `Esc to
+/// cancel`; never the working line nor the mode line, which are always there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Marks {
+    pub rows: bool,
+    pub cursor: bool,
+    pub keys: bool,
+}
+
+pub(super) fn marks(screen: &str) -> Marks {
+    let mut found = Marks { rows: false, cursor: false, keys: false };
+    for line in screen.lines() {
+        if let Some((here, _, _)) = option_line(line) {
+            found.rows = true;
+            found.cursor |= here;
+        }
+        found.keys |= panel_hint(line);
+    }
+    found
+}
+
+impl Marks {
+    /// A numbered menu whose first rows may have scrolled off the top. A numbered
+    /// list in an answer has no cursor and no key line: it costs no second capture.
+    fn cut_above(self) -> bool {
+        self.rows && (self.cursor || self.keys)
+    }
+
+    /// A menu is open there, read or not: its rows, its cursor and its key line.
+    pub(super) fn open(self) -> bool {
+        self.rows && self.cursor && self.keys
+    }
+}
+
+/// Reads [`pane`]: its screen and, when a menu there looks cut at the top (taller
+/// than the pane), the history above it. `None` when tmux did not answer: nothing
+/// is known, which is not «nothing waits».
+pub async fn read(tmux: &super::tmux::Tmux, pane: &str) -> Option<Reading> {
+    let visible = tmux.run(&["capture-pane", "-p", "-t", pane]).await.ok().filter(|o| o.ok)?.stdout;
+    if let Some(menu) = parse(&visible) {
+        return Some(Reading { menu: Some(menu), level: Level::Screen, visible, deep: None });
+    }
+    if !marks(&visible).cut_above() {
+        return Some(Reading { menu: None, level: Level::Screen, visible, deep: None });
+    }
+    let above = (visible.lines().count().max(20) * 3).min(MAX_DEEP);
+    let start = format!("-{above}");
+    let deep = tmux.run(&["capture-pane", "-p", "-t", pane, "-S", &start]).await.ok().filter(|o| o.ok).map(|o| o.stdout);
+    let menu = deep.as_deref().and_then(parse);
+    let level = if menu.is_some() { Level::Scrollback } else { Level::Screen };
+    Some(Reading { menu, level, visible, deep })
+}
+
 /// Moves the cursor of [`menu`] (read from [`pane`] just now) to [`row`] and, on a
 /// «Type something» row with [`text`], replaces what is typed there with it. Enter
 /// goes last when [`enter`]: it picks the row, or ticks it and moves on in a
@@ -902,8 +1023,10 @@ async fn drive(tmux: &super::tmux::Tmux, pane: &str, menu: &Menu, row: usize, te
     };
     let wanted = menu.rows[row].label.clone();
     let free = menu.rows[row].kind == Kind::Free;
-    // A panel's cursor may skip a line read as a row (a note in `/config`): the
-    // screen is read again after each move and Enter goes only on the chosen row.
+    // A panel's cursor may skip a line read as a row (a note in `/config`), and a
+    // list without numbers may count a description as one: the screen is read again
+    // after each move and Enter goes only on the chosen row.
+    let reread = menu.opened || menu.listed;
     for _ in 0..4 {
         if keys.is_empty() {
             break;
@@ -914,11 +1037,13 @@ async fn drive(tmux: &super::tmux::Tmux, pane: &str, menu: &Menu, row: usize, te
             return Err("tmux no pudo mover la selección");
         }
         tokio::time::sleep(Duration::from_millis(120)).await;
-        if !menu.opened {
+        if !reread {
             break;
         }
-        let now = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map_err(|_| "No pude leer el pane")?;
-        let Some(seen) = parse(&now.stdout) else {
+        let Some(now) = read(tmux, pane).await else {
+            return Err("No pude leer el pane");
+        };
+        let Some(seen) = now.menu else {
             return Err("El menú se cerró; no respondí");
         };
         let Some(target) = seen.rows.iter().position(|r| r.label == wanted) else {
@@ -946,15 +1071,66 @@ async fn drive(tmux: &super::tmux::Tmux, pane: &str, menu: &Menu, row: usize, te
     }
     // Multiple-choice checkbox rows (AGY & Claude Code `space to toggle`) toggle with Space;
     // Submit rows, single-choice options, and free-text entries confirm with Enter.
-    let confirm_key = if menu.rows[row].checked.is_some() && menu.rows[row].kind == Kind::Option {
-        "Space"
-    } else {
-        "Enter"
-    };
+    let confirm_key = if toggles(menu, row) { "Space" } else { "Enter" };
     if enter && !tmux.run(&["send-keys", "-t", pane, confirm_key]).await.is_ok_and(|o| o.ok) {
         return Err("tmux no pudo confirmar");
     }
     Ok(())
+}
+
+/// Picking [`row`] ticks a checkbox (the menu stays open) instead of answering.
+fn toggles(menu: &Menu, row: usize) -> bool {
+    menu.rows.get(row).is_some_and(|r| r.checked.is_some() && r.kind == Kind::Option)
+}
+
+/// How long the screen is watched for the answer to show, and how often.
+const SETTLE_TRIES: usize = 8;
+const SETTLE_EVERY: Duration = Duration::from_millis(150);
+/// All of it at most: each capture may take as long as tmux's own limit.
+const SETTLE_DEADLINE: Duration = Duration::from_millis(2500);
+
+/// Did the keys do what they were sent for? The menu closed or became another
+/// (the next question, the review tab), or the row's tick changed. A panel the
+/// person opened may stay as it is after Enter: it is not watched. Closed or
+/// another means two captures in a row saying the same: one taken in the middle
+/// of a redraw shows no menu, or half of one.
+async fn settled(tmux: &super::tmux::Tmux, pane: &str, before: &Menu, row: usize) -> bool {
+    if before.opened {
+        return true;
+    }
+    let watch = async {
+        let sig = signature(before);
+        let tick = toggles(before, row).then(|| before.rows[row].checked);
+        // What the capture before this one showed in the menu's place: nothing
+        // (`None`) or another menu (its signature).
+        let mut seen: Option<Option<String>> = None;
+        for _ in 0..SETTLE_TRIES {
+            tokio::time::sleep(SETTLE_EVERY).await;
+            let Some(now) = read(tmux, pane).await else {
+                seen = None;
+                continue;
+            };
+            let state = match &now.menu {
+                None => None,
+                Some(menu) if signature(menu) == sig => {
+                    if let Some(was) = tick
+                        && menu.rows.get(row).is_some_and(|r| r.checked != was)
+                    {
+                        return true;
+                    }
+                    seen = None;
+                    continue;
+                }
+                Some(menu) => Some(signature(menu)),
+            };
+            if seen.as_ref() == Some(&state) {
+                return true;
+            }
+            seen = Some(state);
+        }
+        false
+    };
+    tokio::time::timeout(SETTLE_DEADLINE, watch).await.unwrap_or(false)
 }
 
 /// One line for «Type something»: newlines would press Enter in the menu.
@@ -962,32 +1138,102 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A question the agent asks with a «Type something» row, open in [`screen`]: the
-/// menu and that row. Permissions and panels the person opened have none.
-pub fn free_row(screen: &str) -> Option<(Menu, usize)> {
-    let menu = parse(screen)?;
+/// A question the agent asks with a «Type something» row, open in [`menu`]: that
+/// row. Permissions and panels the person opened have none.
+pub fn free_row_of(menu: &Menu) -> Option<usize> {
     if menu.opened {
         return None;
     }
-    let row = menu.rows.iter().position(|r| r.kind == Kind::Free)?;
+    menu.rows.iter().position(|r| r.kind == Kind::Free)
+}
+
+/// [`free_row_of`] for a screen: the menu and that row.
+pub fn free_row(screen: &str) -> Option<(Menu, usize)> {
+    let menu = parse(screen)?;
+    let row = free_row_of(&menu)?;
     Some((menu, row))
 }
 
 /// Text sent to [`pane`] while it shows a question with a «Type something» row
-/// ([`free_row`]): it answers on that row, as typing into the terminal does, and
+/// ([`free_row_of`]): it answers on that row, as typing into the terminal does, and
 /// Enter confirms it. The caller holds the pane's typing lock.
 pub async fn answer_free(tmux: &super::tmux::Tmux, pane: &str, text: &str) -> Result<(), &'static str> {
-    let screen = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map_err(|_| "No pude leer el pane")?;
-    let Some((menu, row)) = free_row(&screen.stdout) else {
+    let reading = read(tmux, pane).await.ok_or("No pude leer el pane")?;
+    let Some((menu, row)) = reading.menu.and_then(|m| free_row_of(&m).map(|row| (m, row))) else {
         return Err("Ya no hay una pregunta abierta");
     };
     let text = one_line(text);
     drive(tmux, pane, &menu, row, Some(&text), true).await
 }
 
-/// POST `/chat/answer` `{session, pane, sig, row, text?, fill?}`. With `fill` the
+/// Pause between the digit and Enter on a question read from the transcript.
+const DIGIT_PAUSE: Duration = Duration::from_millis(250);
+
+/// A question whose menu the screen reader could not read (the card came from the
+/// transcript, [`cascade`]): row [`row`] is answered with its digit and Enter, as
+/// the clients did before `/chat/answer`. Only while a menu's key line is still on
+/// screen ([`Marks::keys`]): a digit and Enter on the agent's prompt would be sent as a message.
+///
+/// Enter is not sent blind: the screen is read again after the digit. A menu that
+/// answers on the digit alone has closed by then, and what shows next (the agent's
+/// prompt, or a permission that Enter would accept) must not get that Enter.
+async fn drive_digit(tmux: &super::tmux::Tmux, pane: &str, row: usize, label: &str) -> Result<bool, &'static str> {
+    let now = read(tmux, pane).await.ok_or("No pude leer el pane")?;
+    // The card may be seconds old: another dialog can have opened since. The
+    // option the person chose must still be written on the screen.
+    if now.menu.is_some() || !marks(&now.visible).keys || !shows(&now.visible, label) {
+        return Err("Ya no hay una pregunta abierta; no respondí");
+    }
+    let digit = (row + 1).to_string();
+    if !tmux.run(&["send-keys", "-t", pane, &digit]).await.is_ok_and(|o| o.ok) {
+        return Err("tmux no pudo elegir la opción");
+    }
+    tokio::time::sleep(DIGIT_PAUSE).await;
+    // Unreadable now is «not known»: Enter stays unsent and the client keeps the card.
+    let Some(after) = read(tmux, pane).await else {
+        return Ok(false);
+    };
+    if after.menu.is_some() {
+        // Another question took its place (one this reader can read): answered.
+        return Ok(true);
+    }
+    if !marks(&after.visible).keys || !shows(&after.visible, label) {
+        // The digit alone answered it (or what waits now is something else: no
+        // Enter for it).
+        return Ok(true);
+    }
+    if !tmux.run(&["send-keys", "-t", pane, "Enter"]).await.is_ok_and(|o| o.ok) {
+        return Err("tmux no pudo confirmar");
+    }
+    let watch = async {
+        let mut gone = false;
+        for _ in 0..SETTLE_TRIES {
+            tokio::time::sleep(SETTLE_EVERY).await;
+            let closed = read(tmux, pane).await.is_some_and(|r| r.menu.is_none() && !marks(&r.visible).keys);
+            if closed && gone {
+                return true;
+            }
+            gone = closed;
+        }
+        false
+    };
+    Ok(tokio::time::timeout(SETTLE_DEADLINE, watch).await.unwrap_or(false))
+}
+
+/// Is [`label`] (an option of a card) written on [`screen`]? Its start is enough:
+/// a long one wraps.
+fn shows(screen: &str, label: &str) -> bool {
+    let want: String = one_line(label).chars().take(24).collect();
+    !want.is_empty() && one_line(screen).contains(want.trim_end())
+}
+
+/// POST `/chat/answer` `{session, pane, sig, row, text?, fill?, checked?}`. With
+/// `checked` (what the person saw in that checkbox) a box that changed since is
+/// not toggled back. With `fill` the
 /// text only fills the «Type something» row (no Enter): the terminal shows it as
-/// it is written on the card.
+/// it is written on the card. The answer says `settled`: the keys were sent and
+/// the screen shows it (the menu closed, moved on, or the row is ticked); `false`
+/// when it still looks the same, so the client keeps the card.
 pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     let Some(body) = request.data.as_ref().and_then(Value::as_object) else {
         return error(StatusCode::BAD_REQUEST, "Se esperaba {session, pane, sig, row}");
@@ -999,6 +1245,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         return error(StatusCode::BAD_REQUEST, "Falta la opción");
     };
     let fill = body.get("fill").and_then(Value::as_bool).unwrap_or(false);
+    let checked = body.get("checked").and_then(Value::as_bool);
     let raw = body.get("text").and_then(Value::as_str);
     if raw.is_some_and(|t| t.chars().count() > MAX_TEXT || t.chars().any(|c| c.is_control() && c != '\n')) {
         return error(StatusCode::BAD_REQUEST, "Texto no válido");
@@ -1029,13 +1276,27 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         {
             let _ = tmux.run(&["send-keys", "-X", "-t", pane, "cancel"]).await;
         }
-        let screen = tmux.run(&["capture-pane", "-p", "-t", pane]).await.map_err(|_| "No pude leer el pane")?;
-        let Some(menu) = parse(&screen.stdout) else {
-            return Err("Ya no hay una pregunta abierta; no respondí");
+        let reading = read(tmux, pane).await.ok_or("No pude leer el pane")?;
+        let menu = match reading.menu {
+            Some(menu) if signature(&menu) == sig => menu,
+            seen => {
+                // The card was drawn from the transcript: the screen reader has no
+                // menu to move a cursor in, the digit answers.
+                if let Some(labels) = native.asks.transcript_rows(pane, sig) {
+                    if text.is_some() || fill {
+                        return Err("Esa respuesta se escribe en la terminal");
+                    }
+                    let Some(label) = labels.get(row) else {
+                        return Err("Esa opción se responde en la terminal");
+                    };
+                    return drive_digit(tmux, pane, row, label).await;
+                }
+                return Err(match seen {
+                    Some(_) => "La pregunta cambió; no respondí",
+                    None => "Ya no hay una pregunta abierta; no respondí",
+                });
+            }
         };
-        if signature(&menu) != sig {
-            return Err("La pregunta cambió; no respondí");
-        }
         // Synthetic Submit row appended by `to_json` for multi-select menus without a Submit row
         // (e.g. AGY `space to toggle · enter to confirm`): confirm directly with Enter.
         let virtual_submit =
@@ -1044,7 +1305,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             if !tmux.run(&["send-keys", "-t", pane, "Enter"]).await.is_ok_and(|o| o.ok) {
                 return Err("tmux no pudo confirmar");
             }
-            return Ok(());
+            return Ok(settled(tmux, pane, &menu, row).await);
         }
         if row >= menu.rows.len() {
             return Err("Esa opción ya no está; no respondí");
@@ -1060,12 +1321,21 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         if fill && !free {
             return Err("Esa opción no lleva texto");
         }
-        drive(tmux, pane, &menu, row, text.as_deref(), !fill).await
+        // Another device ticked it meanwhile: Space would untick it.
+        if let Some(seen) = checked
+            && toggles(&menu, row)
+            && menu.rows[row].checked != Some(seen)
+        {
+            return Err("Esa casilla ya cambió; no respondí");
+        }
+        drive(tmux, pane, &menu, row, text.as_deref(), !fill).await?;
+        // Filling sends no Enter: there is nothing to wait for.
+        Ok(fill || settled(tmux, pane, &menu, row).await)
     }
     .await;
     native.typing.locks.release(pane);
     match result {
-        Ok(()) => reply(StatusCode::OK, &json!({"ok": true})),
+        Ok(settled) => reply(StatusCode::OK, &json!({"ok": true, "settled": settled})),
         Err(why) => error(StatusCode::CONFLICT, why),
     }
 }
@@ -1533,6 +1803,90 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         assert!(parse("❯ 2. algo\n  3. otro").is_none(), "not numbered from 1");
         assert!(parse("╭────╮\n│ > hola │\n╰────╯").is_none());
         assert_ne!(signature(&m), signature(&codex));
+    }
+
+    #[test]
+    fn the_signature_tells_two_permissions_apart_and_holds_while_the_menu_is_the_same() {
+        let perm = |command: &str, cursor: usize| {
+            let mark = |n: usize| if n == cursor { "❯" } else { " " };
+            format!("Bash command\n\n  {command}\n  Limpia la carpeta\n\nDo you want to proceed?\n{} 1. Yes\n{} 2. Yes, and don't ask again\n{} 3. No\n\nEsc to cancel\n", mark(1), mark(2), mark(3))
+        };
+        let first = parse(&perm("rm -rf build", 1)).unwrap();
+        let second = parse(&perm("git push --force origin main", 1)).unwrap();
+        assert_eq!((first.question.as_str(), first.rows.len()), (second.question.as_str(), second.rows.len()));
+        assert_ne!(signature(&first), signature(&second), "the card of one must not approve the other");
+        // The same permission with the cursor elsewhere, or redrawn with other spacing.
+        assert_eq!(signature(&parse(&perm("rm -rf build", 3)).unwrap()), signature(&first));
+        // An agent's status line above it counts the seconds: not part of what is asked.
+        let timed = |secs: u32| format!("✻ Pensando… ({secs}s · esc to interrupt)\n{}", perm("rm -rf build", 1));
+        let (a, b) = (parse(&timed(3)).unwrap(), parse(&timed(47)).unwrap());
+        assert!(a.detail.iter().any(|d| d.contains("to interrupt")), "{:?}", a.detail);
+        assert_eq!(signature(&a), signature(&b));
+        // Which of several questions it is: their tabs.
+        let other_tabs = MULTI.replace("☐ Extras", "☐ Sonidos");
+        assert_ne!(signature(&parse(&other_tabs).unwrap()), signature(&parse(MULTI).unwrap()));
+        let answered = MULTI.replace("☐ Extras", "☒ Extras");
+        assert_eq!(signature(&parse(&answered).unwrap()), signature(&parse(MULTI).unwrap()), "a tab's mark is not its name");
+    }
+
+    /// Real screens of the CLIs (23-dic-2026, `tests/fixtures/screens`): what the
+    /// reader does with each today. A change here is a change of behaviour.
+    #[test]
+    fn real_screens_of_each_cli_read_as_they_do_today() {
+        macro_rules! screen {
+            ($name:literal) => {
+                include_str!(concat!("../../../tests/fixtures/screens/", $name, ".txt"))
+            };
+        }
+        let rows = |m: &Menu| m.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        // Antigravity's folder trust check: an ASCII `>` cursor, no numbers.
+        let trust = parse(screen!("agy-trust-120x40")).expect("agy trust");
+        assert_eq!(trust.question, "Do you trust the contents of this project?");
+        assert_eq!(rows(&trust), ["Yes, I trust this folder", "No, exit"]);
+        assert_eq!((trust.cursor(), trust.opened), (Some(0), false));
+        // `/model` of Claude Code and Codex, wide and narrow: a panel the person opened.
+        for (name, title, first, cursor, count) in [
+            ("claude-model-120x40", "Select model", "Default (recommended) · Opus 5.6 · For complex work and everyday tasks", 1, 5),
+            ("claude-model-80x23", "Select model", "Default (recommended) · Opus 5.6 · For complex work and everyday tasks", 1, 5),
+            ("codex-model-120x40", "Select Model and Effort", "GPT-6 Luna · Fast and affordable model for easier tasks.", 0, 2),
+            ("codex-model-80x23", "Select Model and Effort", "GPT-6 Luna · Fast and affordable model for easier tasks.", 0, 2),
+        ] {
+            let text = match name {
+                "claude-model-120x40" => screen!("claude-model-120x40"),
+                "claude-model-80x23" => screen!("claude-model-80x23"),
+                "codex-model-120x40" => screen!("codex-model-120x40"),
+                _ => screen!("codex-model-80x23"),
+            };
+            let m = parse(text).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!((m.question.as_str(), m.opened, m.cursor()), (title, true, Some(cursor)), "{name}");
+            assert_eq!((m.rows[0].label.as_str(), m.rows.len()), (first, count), "{name}: {:?}", rows(&m));
+            // Moving its dial is the same panel.
+            assert_eq!(signature(&m), signature(&Menu { detail: vec!["Effort: max · ←/→".into()], ..m.clone() }), "{name}");
+        }
+        // `/model` of Antigravity has no numbers; the narrow one shows fewer rows.
+        let wide = parse(screen!("agy-model-120x40")).expect("agy model");
+        assert_eq!((wide.question.as_str(), wide.opened, wide.cursor()), ("Switch Model", true, Some(0)));
+        assert_eq!(rows(&wide)[..2], ["Gemini Neon · (current)", "Gemini Carbon"]);
+        let narrow = parse(screen!("agy-model-80x23")).expect("agy model 80");
+        assert_eq!((narrow.question.as_str(), narrow.rows.len() < wide.rows.len()), ("Switch Model", true));
+        // Not read today, neither as a menu nor as a `raw` card (no numbered rows,
+        // or no cursor a reader knows): Grok's trust check (`y`/`n` keys), Codex's
+        // «Recap» notice (`›` rows over its input box), OpenCode's `/models` and
+        // its help. The chat shows no card for them: they are answered in the terminal.
+        for (name, text) in [
+            ("grok-trust", screen!("grok-trust-120x40")),
+            ("codex-recap", screen!("codex-recap-popup-120x40")),
+            ("opencode-models", screen!("opencode-models-120x40")),
+            ("opencode-help", screen!("opencode-help-120x40")),
+        ] {
+            assert!(parse(text).is_none(), "{name}");
+            assert_eq!(card_of_screen(text, ""), Value::Null, "{name}");
+        }
+        // A slash menu while the person types is not a question.
+        for text in [screen!("claude-menu-he-paste-120x40"), screen!("opencode-paste-help-noenter-120x40")] {
+            assert!(parse(text).is_none());
+            assert_eq!(card_of_screen(text, ""), Value::Null);
+        }
     }
 
     #[test]

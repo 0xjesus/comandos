@@ -12,6 +12,13 @@
 //! Every message carries `id`; both answers carry `hasMore` and `oldestCursor`
 //! (the `before` of the page above, `null` at the start of the conversation).
 //! `html:false` leaves `h` out of the live window for clients that draw `t`.
+//!
+//! A slash command the person ran is a `u` message with `cmd: {n, a}` (its name and
+//! arguments) and what it printed a `t` message with `k: "cmdout"`.
+//!
+//! The live window says what the agent waits on in `ask` (`ask::detect`), also when
+//! `unchanged`: the card, `null` when the screen was read and nothing waits, and no
+//! key at all when the screen could not be read (the client keeps what it has).
 use super::{Answer, Entry, Key, Native, NativeRoute, Verb, chat_sources::{self, Source}, reply};
 use crate::Request;
 use comandos_runtime::{
@@ -69,10 +76,51 @@ fn paths() -> &'static PathCache {
     static CACHE: OnceLock<PathCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
+/// Two requests at a time inspect processes and read transcripts (megabytes of
+/// them when one is new to a client); the others wait their turn.
 fn gate() -> Arc<tokio::sync::Semaphore> {
     static GATE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
     GATE.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(2)))
         .clone()
+}
+/// How long a request waits for its turn before it is told «busy». A poll that
+/// finds nothing new takes milliseconds, so several open chats (a split, the
+/// phone and the desktop) all get through; only reads that pile up are refused.
+const GATE_WAIT: Duration = Duration::from_millis(1500);
+
+/// The question Claude Code has open at the end of each transcript, kept with the
+/// token it was read at: an unchanged transcript costs no read.
+/// Path → (token, what waits there), with the paths oldest first.
+type PendingCache = Mutex<(HashMap<String, (String, Option<Arc<super::ask::Pending>>)>, VecDeque<String>)>;
+const PENDING_CACHE_CAP: usize = 128;
+fn pending_cache() -> &'static PendingCache {
+    static CACHE: OnceLock<PendingCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// [`super::ask::pending_of_file`] of the transcript at [`path`] while its token is
+/// [`token`]. Blocks on the first read of a token.
+fn pending_at(path: &str, token: &str) -> Option<Arc<super::ask::Pending>> {
+    if let Ok(cache) = pending_cache().lock()
+        && let Some((at, found)) = cache.0.get(path)
+        && at == token
+    {
+        return found.clone();
+    }
+    let found = super::ask::pending_of_file(path).map(Arc::new);
+    if let Ok(mut cache) = pending_cache().lock() {
+        let (map, order) = &mut *cache;
+        if map.insert(path.to_owned(), (token.to_owned(), found.clone())).is_none() {
+            order.push_back(path.to_owned());
+            // The oldest goes, one at a time: the rest keep answering from memory.
+            while order.len() > PENDING_CACHE_CAP {
+                if let Some(old) = order.pop_front() {
+                    map.remove(&old);
+                }
+            }
+        }
+    }
+    found
 }
 fn error(status: StatusCode, message: &str) -> Answer {
     reply(status, &json!({"error":message}))
@@ -152,6 +200,94 @@ pub(super) struct Line {
     pub role: &'static str,
     pub text: String,
     pub at: String,
+    /// `""`, or what sets it apart from the others of its role: [`CMD`] (a slash
+    /// command the person ran) or [`CMDOUT`] (what the command printed).
+    pub kind: &'static str,
+}
+
+/// A slash command the person ran (`/model opus`): a `u` line whose text is the
+/// command as it was typed.
+pub(super) const CMD: &str = "cmd";
+/// What a slash command printed: a `t` line of its own, never joined to tool calls.
+pub(super) const CMDOUT: &str = "cmdout";
+/// The roles [`record_lines`] gives those two (a line's role says how it groups).
+const ROLE_CMD: &str = "u/";
+const ROLE_CMDOUT: &str = "t/";
+/// What a command printed, as much as a card shows.
+const MAX_CMDOUT: usize = 2000;
+
+/// The line of a role as [`record_lines`] names it.
+fn line_of(role: &'static str, text: String, at: String) -> Line {
+    match role {
+        ROLE_CMD => Line { role: "u", text, at, kind: CMD },
+        ROLE_CMDOUT => Line { role: "t", text, at, kind: CMDOUT },
+        role => Line { role, text, at, kind: "" },
+    }
+}
+
+fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let from = text.find(&open)? + open.len();
+    let to = text[from..].find(&format!("</{tag}>"))? + from;
+    Some(&text[from..to])
+}
+
+/// Claude Code writes a slash command as
+/// `<command-name>/x</command-name> <command-message>x</command-message>
+/// <command-args>a b</command-args>` (in either order): `/x a b`, as it was typed.
+/// `None` when the record is not one, or names something that is not a command.
+pub(super) fn slash_command(text: &str) -> Option<String> {
+    let t = text.trim_start();
+    if !(t.starts_with("<command-name>") || t.starts_with("<command-message>")) {
+        return None;
+    }
+    let name = between(t, "command-name")?.trim();
+    let name = if name.starts_with('/') { name.to_owned() } else { format!("/{name}") };
+    let word = &name[1..];
+    let fits = !word.is_empty()
+        && word.chars().count() <= 64
+        && word.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'));
+    if !fits {
+        return None;
+    }
+    let args = between(t, "command-args").map(|a| a.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    Some(if args.is_empty() { name } else { format!("{name} {args}") })
+}
+
+/// `<local-command-stdout>…</local-command-stdout>` (or `stderr`): what the command
+/// printed, without the colours of the terminal, at most [`MAX_CMDOUT`] characters.
+/// `None` when it is not one or printed nothing.
+pub(super) fn command_output(text: &str) -> Option<String> {
+    let t = text.trim_start();
+    let body = ["local-command-stdout", "local-command-stderr"].iter().find_map(|tag| t.starts_with(&format!("<{tag}>")).then(|| between(t, tag)).flatten())?;
+    // `ESC [ … letter`: colours and cursor moves are not text.
+    let mut plain = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '\n' || c == '\t' || !c.is_control() {
+            plain.push(c);
+        }
+    }
+    let plain = plain.trim();
+    if plain.is_empty() || plain == "(no content)" {
+        return None;
+    }
+    Some(match plain.char_indices().nth(MAX_CMDOUT) {
+        Some((i, _)) => format!("{}…", &plain[..i]),
+        None => plain.to_owned(),
+    })
 }
 
 /// One message of the chat. `id` is `<source key>:<at of its first line>`: stable
@@ -161,6 +297,28 @@ pub struct Message {
     pub role: &'static str,
     pub text: String,
     pub id: String,
+    /// [`Line::kind`] of its first line.
+    pub kind: &'static str,
+}
+
+impl Message {
+    /// The message on the wire: `{r, t, id}`, `h` with [`html`], and what its kind
+    /// adds: `cmd: {n, a}` (the command and its arguments) or `k: "cmdout"`.
+    pub fn to_json(&self, html: bool) -> Value {
+        let mut row = match html {
+            true => json!({"r": self.role, "h": bubble(self.role, &self.text), "t": self.text, "id": self.id}),
+            false => json!({"r": self.role, "t": self.text, "id": self.id}),
+        };
+        match self.kind {
+            CMD => {
+                let (name, args) = self.text.split_once(' ').unwrap_or((self.text.as_str(), ""));
+                row["cmd"] = json!({"n": name, "a": args});
+            }
+            CMDOUT => row["k"] = Value::String(CMDOUT.to_owned()),
+            _ => {}
+        }
+        row
+    }
 }
 
 /// A window of the conversation, oldest first. `more`: there is something older;
@@ -183,19 +341,25 @@ pub(super) trait Backward {
     fn resume(&self) -> String;
 }
 
+/// A tool line that goes with the ones beside it (what a command printed does not).
+fn joins(line: &Line) -> bool {
+    line.role == "t" && line.kind.is_empty()
+}
+
 /// Lines into messages: consecutive tool lines are one message, named after the first.
 pub(super) fn group(key: &str, lines: impl Iterator<Item = Line>) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::new();
     for line in lines {
-        if line.role == "t"
+        if joins(&line)
             && let Some(last) = out.last_mut()
             && last.role == "t"
+            && last.kind.is_empty()
         {
             last.text.push('\n');
             last.text.push_str(&line.text);
             continue;
         }
-        out.push(Message { role: line.role, text: line.text, id: format!("{key}:{}", line.at) });
+        out.push(Message { role: line.role, text: line.text, id: format!("{key}:{}", line.at), kind: line.kind });
     }
     out
 }
@@ -212,13 +376,15 @@ pub(super) fn collect(key: &str, limit: usize, reader: &mut dyn Backward) -> Pag
         let mut last = "";
         let mut first = "";
         for line in chunks.iter().rev().flatten() {
-            if line.role != "t" || last != "t" {
+            // What a command printed is a message of its own, like any other role.
+            let role = if joins(line) { "t" } else if line.role == "t" { "t/" } else { line.role };
+            if role != "t" || last != "t" {
                 count += 1;
             }
             if first.is_empty() {
-                first = line.role;
+                first = role;
             }
-            last = line.role;
+            last = role;
         }
         // One more than `limit`, or a first message that cannot be a cut group.
         if count > limit || (count == limit && first != "t") {
@@ -234,7 +400,7 @@ pub(super) fn collect(key: &str, limit: usize, reader: &mut dyn Backward) -> Pag
     let mut more = !whole;
     // Its first lines may be older than what was read. Kept only when it is all
     // there is (megabytes of tool calls and nothing else): better than an empty chat.
-    if !whole && messages.len() > 1 && messages[0].role == "t" {
+    if !whole && messages.len() > 1 && messages[0].role == "t" && messages[0].kind.is_empty() {
         messages.remove(0);
     }
     if messages.len() > limit {
@@ -349,14 +515,29 @@ fn record_lines(record: &Value, emit: &mut dyn FnMut(u32, &'static str, String))
         Some("assistant") => "a",
         _ => return,
     };
+    // What the person ran with a slash and what it printed: said as such, where
+    // the rest of Claude Code's `<tags>` stay out ([`noise`]).
+    fn say(emit: &mut dyn FnMut(u32, &'static str, String), role: &'static str, part: u32, text: &str) {
+        if role == "u"
+            && let Some(command) = slash_command(text)
+        {
+            emit(part, ROLE_CMD, command);
+        } else if role == "u"
+            && let Some(printed) = command_output(text)
+        {
+            emit(part, ROLE_CMDOUT, printed);
+        } else if !noise(text) {
+            emit(part, role, clip(text));
+        }
+    }
     match &record["message"]["content"] {
-        Value::String(text) if !noise(text) => emit(0, role, clip(text)),
+        Value::String(text) => say(emit, role, 0, text),
         Value::Array(parts) => {
             for (i, part) in parts.iter().enumerate() {
                 match part["type"].as_str() {
                     Some("text") => {
-                        if let Some(text) = part["text"].as_str().filter(|t| !noise(t)) {
-                            emit(i as u32, role, clip(text));
+                        if let Some(text) = part["text"].as_str() {
+                            say(emit, role, i as u32, text);
                         }
                     }
                     Some(kind) if kind == tool_part => emit(
@@ -389,7 +570,7 @@ fn file_lines(records: &[u8], base: u64, stop: Option<(u64, u32)>) -> Vec<Line> 
         };
         record_lines(&record, &mut |part, role, text| {
             if stop.is_none_or(|stop| (at, part) < stop) {
-                out.push(Line { role, text, at: format!("{at}.{part}") });
+                out.push(line_of(role, text, format!("{at}.{part}")));
             }
         });
     }
@@ -825,7 +1006,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     let paging = before.is_some();
     // The pane the phone chose among a split; empty or gone falls back to the old order.
     let wanted = body.get("pane").and_then(Value::as_str).unwrap_or("").to_owned();
-    let Ok(_permit) = gate().try_acquire_owned() else {
+    let Ok(Ok(permit)) = tokio::time::timeout(GATE_WAIT, gate().acquire_owned()).await else {
         return error(StatusCode::TOO_MANY_REQUESTS, "Chat busy");
     };
     // Every pane is listed so tmux's fuzzy target matching cannot pick another session.
@@ -861,7 +1042,8 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         panes.retain(|p| p.1 == wanted);
     }
     let home = native.options().home.clone();
-    let result = tokio::task::spawn_blocking(move || -> Value {
+    type Pending = Option<Arc<super::ask::Pending>>;
+    let (result, pending) = tokio::task::spawn_blocking(move || -> (Value, Pending) {
         let now = Instant::now();
         let mut found = None;
         // A live agent that has no transcript yet (a new session nobody wrote to).
@@ -914,7 +1096,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         }
         if before.is_some() && found.is_none() {
             // Nothing to page: no agent here, or one that has not written yet.
-            return json!({"ok":true,"messages":[],"hasMore":false,"oldestCursor":null});
+            return (json!({"ok":true,"messages":[],"hasMore":false,"oldestCursor":null}), None);
         }
         if found.is_none()
             && let Some((pane, agent)) = fresh
@@ -922,24 +1104,17 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             // An empty chat to write in, not «a terminal without an agent». No age:
             // nothing is working yet.
             if since == FRESH {
-                return json!({"ok":true,"unchanged":true,"token":FRESH,"pane":pane,"age":null});
+                return (json!({"ok":true,"unchanged":true,"token":FRESH,"pane":pane,"age":null,"engine":agent}), None);
             }
-            return json!({"ok":true,"agent":agent,"pane":pane,"token":FRESH,"age":null,"messages":[],"hasMore":false,"oldestCursor":null});
+            return (json!({"ok":true,"agent":agent,"engine":agent,"pane":pane,"token":FRESH,"age":null,"messages":[],"hasMore":false,"oldestCursor":null}), None);
         }
         let Some((pane, path, agent)) = found else {
             let pane = (panes.len() == 1).then(|| panes[0].1.clone());
-            return json!({"ok":true,"agent":null,"pane":pane,"messages":[]});
+            return (json!({"ok":true,"agent":null,"pane":pane,"messages":[]}), None);
         };
         let source = Source::from_key(&path);
         let rows = |page: Page| -> (Vec<Value>, bool, Option<String>) {
-            let messages = page
-                .messages
-                .into_iter()
-                .map(|m| match html {
-                    true => json!({"r":m.role,"h":bubble(m.role, &m.text),"t":m.text,"id":m.id}),
-                    false => json!({"r":m.role,"t":m.text,"id":m.id}),
-                })
-                .collect();
+            let messages = page.messages.iter().map(|m| m.to_json(html)).collect();
             (messages, page.more, page.cursor)
         };
         if let Some(before) = &before {
@@ -949,17 +1124,23 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                 Source::Agy(db) => chat_sources::agy_page(db, Some(before), limit),
             };
             let Some(page) = page else {
-                return json!({"ok":false,"invalidCursor":true});
+                return (json!({"ok":false,"invalidCursor":true}), None);
             };
             let (messages, more, oldest) = rows(page);
-            return json!({"ok":true,"agent":agent,"pane":pane,"messages":messages,"hasMore":more,"oldestCursor":oldest});
+            return (json!({"ok":true,"agent":agent,"pane":pane,"messages":messages,"hasMore":more,"oldestCursor":oldest}), None);
         }
         // Seconds since the conversation last moved; clients show «working» while it is fresh.
         let Some((token, age)) = source.stamp() else {
-            return json!({"ok":true,"agent":null,"messages":[]});
+            return (json!({"ok":true,"agent":null,"messages":[]}), None);
+        };
+        // Claude Code says in its transcript what it asked and nobody answered yet:
+        // the card when its menu cannot be read off the screen (`ask::detect`).
+        let pending = match &source {
+            Source::File(path) if agent == "claude" => pending_at(path, &token),
+            _ => None,
         };
         if token == since {
-            return json!({"ok":true,"unchanged":true,"token":token,"pane":pane,"age":age});
+            return (json!({"ok":true,"unchanged":true,"token":token,"pane":pane,"age":age,"engine":agent}), pending);
         }
         let page = match &source {
             Source::File(path) => file_window(&home, path, limit),
@@ -967,10 +1148,12 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             Source::Agy(db) => chat_sources::agy_page(db, None, limit).unwrap_or_default(),
         };
         let (messages, more, oldest) = rows(page);
-        json!({"ok":true,"agent":agent,"pane":pane,"token":token,"age":age,"messages":messages,"hasMore":more,"oldestCursor":oldest})
+        (json!({"ok":true,"agent":agent,"engine":agent,"pane":pane,"token":token,"age":age,"messages":messages,"hasMore":more,"oldestCursor":oldest}), pending)
     })
     .await
     .map_err(|_| super::Fault::Error(crate::HandlerError::Failure))?;
+    // The turn was for the processes and the files: reading the screen is light.
+    drop(permit);
     let mut result = result;
     if paging {
         return match result["invalidCursor"] == true {
@@ -978,12 +1161,14 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             false => reply(StatusCode::OK, &result),
         };
     }
-    // What the agent waits on, from its visible screen (read-only, no time formats).
+    // What the agent waits on (`ask::detect`, read-only). `ask` is left out when the
+    // screen could not be read: nothing is known, and the client keeps the card it
+    // has; `null` says the screen was read and nothing waits.
+    let engine = result.as_object_mut().and_then(|o| o.remove("engine")).and_then(|e| e.as_str().map(str::to_owned)).unwrap_or_default();
     if let Some(pane) = result["pane"].as_str().filter(|p| p.starts_with('%')).map(str::to_owned)
-        && let Ok(screen) = native.options().tmux.run(&["capture-pane", "-p", "-t", &pane]).await
-        && screen.ok
+        && let Some(card) = super::ask::detect(native, &pane, &engine, pending.as_deref()).await
     {
-        result["ask"] = ask(&screen.stdout).unwrap_or(Value::Null);
+        result["ask"] = card;
     }
     let resolved_pane = result["pane"].as_str().unwrap_or(wanted.as_str());
     result["hubApproval"] =
@@ -1231,6 +1416,61 @@ mod tests {
         );
     }
     #[test]
+    fn a_slash_command_and_what_it_printed_are_said_as_such() {
+        use super::{command_output, file_lines, group, slash_command};
+        // As Claude Code writes them (both orders of the tags, with and without arguments).
+        assert_eq!(slash_command("<command-name>/effort</command-name>\n <command-message>effort</command-message>\n <command-args></command-args>").as_deref(), Some("/effort"));
+        assert_eq!(slash_command("<command-message>model</command-message>\n<command-name>/model</command-name>\n<command-args>opus\n  1m </command-args>").as_deref(), Some("/model opus 1m"));
+        assert_eq!(slash_command("<command-name>fd:lint</command-name>").as_deref(), Some("/fd:lint"));
+        for not in ["", "hola <command-name>/x</command-name>", "<command-name>/x", "<command-name></command-name>", "<command-name>/a b</command-name>", "<command-name>/../x</command-name>", "<system-reminder>x</system-reminder>"] {
+            assert_eq!(slash_command(not), None, "{not}");
+        }
+        assert_eq!(command_output("<local-command-stdout>\u{1b}[2mSet effort to\u{1b}[22m high\u{7}\n</local-command-stdout>").as_deref(), Some("Set effort to high"));
+        assert_eq!(command_output("<local-command-stderr>no existe</local-command-stderr>").as_deref(), Some("no existe"));
+        for nothing in ["<local-command-stdout></local-command-stdout>", "<local-command-stdout> \n </local-command-stdout>", "<local-command-stdout>(no content)</local-command-stdout>", "<local-command-stdout>sin cierre", "salida suelta"] {
+            assert_eq!(command_output(nothing), None, "{nothing}");
+        }
+        let long = command_output(&format!("<local-command-stdout>{}</local-command-stdout>", "ñ".repeat(super::MAX_CMDOUT * 3))).unwrap();
+        assert!(long.chars().count() <= super::MAX_CMDOUT + 1, "{}", long.chars().count());
+        let rows = [
+            r#"{"type":"user","message":{"content":"<command-name>/effort</command-name>\n <command-message>effort</command-message>\n <command-args>high</command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>Set effort level to high</local-command-stdout>"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-caveat>Caveat: no respondas</local-command-caveat>"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"<command-name>/compact</command-name>"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/a.rs"}}]}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>Compactado</local-command-stdout>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"pwd"}}]}}"#,
+            // The assistant quoting the tags is text, not a command.
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"<command-name>/x</command-name>"}]}}"#,
+        ]
+        .join("\n");
+        let got = group("k", file_lines(rows.as_bytes(), 0, None).into_iter());
+        let seen: Vec<(&str, &str, &str)> = got.iter().map(|m| (m.role, m.kind, m.text.as_str())).collect();
+        assert_eq!(
+            seen,
+            [
+                ("u", "cmd", "/effort high"),
+                ("t", "cmdout", "Set effort level to high"),
+                ("u", "cmd", "/compact"),
+                // What a command printed is its own message: the tool lines around it do not swallow it.
+                ("t", "", "Bash · ls\nRead · /a.rs"),
+                ("t", "cmdout", "Compactado"),
+                ("t", "", "Bash · pwd"),
+            ]
+        );
+        let ids: std::collections::HashSet<&str> = got.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids.len(), got.len(), "each has its own id");
+        let wire = got[0].to_json(false);
+        assert_eq!(wire, serde_json::json!({"r": "u", "t": "/effort high", "id": got[0].id, "cmd": {"n": "/effort", "a": "high"}}));
+        assert_eq!(got[2].to_json(false)["cmd"], serde_json::json!({"n": "/compact", "a": ""}));
+        let out = got[1].to_json(true);
+        assert_eq!((out["k"].as_str(), out["r"].as_str(), out.get("cmd")), (Some("cmdout"), Some("t"), None));
+        assert!(out["h"].is_string());
+        let plain = got[3].to_json(false);
+        assert_eq!((plain.get("k"), plain.get("cmd")), (None, None), "a plain message is as before");
+    }
+    #[test]
     fn screenshots_do_not_shrink_the_window_to_one_answer() {
         // Five turns, then the agent takes screenshots: each tool result is ~1 MB.
         let mut rows: Vec<String> = Vec::new();
@@ -1443,7 +1683,7 @@ mod tests {
     impl Backward for Fake {
         fn older(&mut self) -> Option<Vec<Line>> {
             let chunk = self.chunks.pop()?;
-            Some(chunk.into_iter().map(|(role, at)| Line { role, text: format!("{role}{at}"), at: format!("{at}.0") }).collect())
+            Some(chunk.into_iter().map(|(role, at)| Line { role, text: format!("{role}{at}"), at: format!("{at}.0"), kind: "" }).collect())
         }
         fn at_start(&self) -> bool {
             self.start && self.chunks.is_empty()
@@ -1464,7 +1704,7 @@ mod tests {
         // The same lines with the start of the conversation read: the group is whole.
         let mut whole = Fake { chunks: vec![vec![("t", 10), ("t", 11), ("a", 12), ("t", 13)]], start: true };
         let page = collect("k", 80, &mut whole);
-        assert_eq!(page.messages[0], Message { role: "t", text: "t10\nt11".into(), id: "k:10.0".into() });
+        assert_eq!(page.messages[0], Message { role: "t", text: "t10\nt11".into(), id: "k:10.0".into(), kind: "" });
         assert!(!page.more);
         // Enough messages read: nothing older is asked for, and the cut is on a whole message.
         let mut enough = Fake { chunks: vec![vec![("u", 1)], vec![("t", 2), ("a", 3), ("t", 4), ("t", 5), ("u", 6)]], start: true };

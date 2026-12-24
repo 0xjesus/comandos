@@ -1,4 +1,5 @@
 import 'package:comandos_mobile/core/models/ask_prompt.dart';
+import 'package:comandos_mobile/core/models/transcript.dart';
 import 'package:comandos_mobile/features/chat/ask_card.dart';
 import 'package:comandos_mobile/features/chat/chat_media.dart';
 import 'package:comandos_mobile/features/chat/code_tokens.dart';
@@ -322,6 +323,145 @@ return <Card ok={true} />;
       // Both web and file links are clean clickable text spans (no inline copy buttons)
       expect(find.byKey(const ValueKey<String>('link-copy-https://example.com/docs')), findsNothing);
       expect(find.byKey(const ValueKey<String>('link-copy-crates/comandos-core/src/chat_markdown.rs:42')), findsNothing);
+    });
+  });
+
+  group('ask on the wire (Ola 2)', () {
+    Map<String, Object?> menu({bool? first, String value = '', int on = 0}) => <String, Object?>{
+          'question': 'Qué incluyo?',
+          'sig': 's1',
+          'multi': true,
+          'options': <Object?>[
+            <String, Object?>{'key': '1', 'label': 'Pruebas', 'on': on == 0, 'checked': ?first},
+            <String, Object?>{'key': '2', 'label': 'Docs', 'on': on == 1, 'checked': false},
+            <String, Object?>{'key': '3', 'label': 'Type something', 'kind': 'free', 'value': value},
+          ],
+        };
+
+    test('look changes with a tick and with the free text, not only with the cursor', () {
+      final AskPrompt a = AskPrompt.tryParse(menu(first: false))!;
+      final AskPrompt ticked = AskPrompt.tryParse(menu(first: true))!;
+      final AskPrompt typed = AskPrompt.tryParse(menu(first: false, value: 'hola'))!;
+      final AskPrompt moved = AskPrompt.tryParse(menu(first: false, on: 1))!;
+      expect(ticked.signature, a.signature, reason: 'the same menu');
+      expect(ticked.look, isNot(a.look));
+      expect(typed.look, isNot(a.look));
+      expect(moved.look, isNot(a.look));
+      expect(AskPrompt.tryParse(menu(first: false))!.look, a.look, reason: 'equal menus look equal');
+    });
+
+    test('look tells apart two permissions that differ only in what they approve', () {
+      Map<String, Object?> permission(String command, {String full = ''}) => <String, Object?>{
+            'question': 'Do you want to proceed?',
+            'questionFull': full,
+            'detail': <Object?>['Bash command', command],
+            'sig': 'same',
+            'options': <Object?>[
+              <String, Object?>{'key': '1', 'label': 'Yes', 'on': true},
+              <String, Object?>{'key': '2', 'label': 'No'},
+            ],
+          };
+      final AskPrompt a = AskPrompt.tryParse(permission('git status'))!;
+      expect(AskPrompt.tryParse(permission('rm -rf build'))!.look, isNot(a.look));
+      expect(AskPrompt.tryParse(permission('git status', full: 'Otro texto'))!.look, isNot(a.look));
+      expect(AskPrompt.tryParse(permission('git status'))!.look, a.look);
+      expect(AskPrompt.tryParse(<String, Object?>{...permission('x'), 'source': 'transcript'})!.freeInTerminal, isTrue);
+      expect(a.freeInTerminal, isFalse);
+    });
+
+    test('defaults: a card from an older desktop is a screen card that can be answered', () {
+      final AskPrompt a = AskPrompt.tryParse(menu(first: false))!;
+      expect(a.source, 'screen');
+      expect(a.answerable, isTrue);
+      expect(a.raw, isFalse);
+      expect(a.questionShown, 'Qué incluyo?');
+      expect(a.engine, '');
+    });
+
+    test('questionFull is what is read; a blank one falls back to the short question', () {
+      final AskPrompt full = AskPrompt.tryParse(<String, Object?>{
+        ...menu(first: false),
+        'question': 'Qué incluyo…',
+        'questionFull': 'Qué incluyo en la entrega de esta semana?',
+        'source': 'transcript',
+        'engine': 'claude',
+      })!;
+      expect(full.questionShown, 'Qué incluyo en la entrega de esta semana?');
+      expect(full.source, 'transcript');
+      expect(full.engine, 'claude');
+      expect(AskPrompt.tryParse(<String, Object?>{...menu(), 'questionFull': '   '})!.questionShown, 'Qué incluyo?');
+    });
+
+    test('the raw screen is a card without rows; without rows and without text it is none', () {
+      final AskPrompt? raw = AskPrompt.tryParse(<String, Object?>{
+        'question': 'La IA espera una respuesta',
+        'source': 'raw',
+        'answerable': false,
+        'sig': 'h1',
+        'options': <Object?>[],
+        'panel': <Object?>['Overwrite? [y/N]'],
+      });
+      expect(raw, isNotNull);
+      expect(raw!.raw, isTrue);
+      expect(raw.answerable, isFalse);
+      expect(raw.options, isEmpty);
+      final AskPrompt? other = AskPrompt.tryParse(<String, Object?>{
+        'question': 'La IA espera una respuesta',
+        'source': 'raw',
+        'answerable': false,
+        'sig': 'h2',
+        'options': <Object?>[],
+        'panel': <Object?>['Overwrite everything? [y/N]'],
+      });
+      expect(other!.look, isNot(raw.look), reason: 'another screen repaints');
+      expect(
+        AskPrompt.tryParse(<String, Object?>{'question': '', 'options': <Object?>[], 'answerable': false}),
+        isNull,
+      );
+      expect(AskPrompt.tryParse(<String, Object?>{'question': 'Seguir?', 'options': <Object?>[]}), isNull,
+          reason: 'answerable and nothing to answer with: not a card');
+    });
+
+    test('a transcript answer says whether it read the screen', () {
+      TranscriptResponse parse(Map<String, Object?> extra) => TranscriptResponse.tryParse(<String, Object?>{
+            'ok': true,
+            'agent': 'claude',
+            'pane': '%1',
+            'token': 't',
+            'messages': <Object?>[],
+            ...extra,
+          })!;
+      expect(parse(<String, Object?>{}).askPresent, isFalse);
+      expect(parse(<String, Object?>{'ask': null}).askPresent, isTrue);
+      expect(parse(<String, Object?>{'ask': null}).ask, isNull);
+      expect(parse(<String, Object?>{'ask': menu(first: true)}).ask?.sig, 's1');
+    });
+
+    test('a sent slash command and what it printed', () {
+      final ChatMessage cmd = ChatMessage.tryParse(<String, Object?>{
+        'r': 'u',
+        't': '/model fable',
+        'id': 'm1',
+        'cmd': <String, Object?>{'n': '/model', 'a': 'fable'},
+      })!;
+      expect(cmd.cmdName, '/model');
+      expect(cmd.cmdArgs, 'fable');
+      final ChatMessage plain = ChatMessage.tryParse(<String, Object?>{'r': 'u', 't': '/model fable', 'id': 'm1'})!;
+      expect(plain.cmdName, isNull);
+      expect(cmd.sameAs(plain), isFalse, reason: 'the pill arrives: the row repaints');
+      // Only the person's own message is a command, and only a slash name.
+      expect(
+        ChatMessage.tryParse(<String, Object?>{'r': 'a', 't': 'x', 'cmd': <String, Object?>{'n': '/model'}})!.cmdName,
+        isNull,
+      );
+      expect(
+        ChatMessage.tryParse(<String, Object?>{'r': 'u', 't': 'x', 'cmd': <String, Object?>{'n': 'model'}})!.cmdName,
+        isNull,
+      );
+      expect(ChatMessage.tryParse(<String, Object?>{'r': 'u', 't': 'x', 'cmd': 'roto'})!.cmdName, isNull);
+      final ChatMessage out = ChatMessage.tryParse(<String, Object?>{'r': 't', 't': 'Set model', 'k': 'cmdout'})!;
+      expect(out.isCommandOutput, isTrue);
+      expect(ChatMessage.tryParse(<String, Object?>{'r': 't', 't': 'Bash · ls'})!.isCommandOutput, isFalse);
     });
   });
 }

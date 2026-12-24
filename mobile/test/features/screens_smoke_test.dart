@@ -87,12 +87,16 @@ void main() {
                 <String, Object?>{'r': 'a', 't': 'Listo. **Todo** bien con `cargo`.\n\n```\ncode\n```'},
                 <String, Object?>{'r': 't', 't': 'Bash · ls\nRead · /a.rs'},
               ],
-              if (askOpen)
-                'ask': <String, Object?>{
-                  'question': '¿Seguir?',
-                  'detail': <Object?>['Bash command'],
-                  'options': <Object?>[<String, Object?>{'key': '1', 'label': 'Sí', 'on': true}],
-                },
+              // As the server answers: the key is always there when the screen
+              // was read, null when nothing is asked (a missing key means «could
+              // not read the screen», and the chat then keeps the card it had).
+              'ask': askOpen
+                  ? <String, Object?>{
+                      'question': '¿Seguir?',
+                      'detail': <Object?>['Bash command'],
+                      'options': <Object?>[<String, Object?>{'key': '1', 'label': 'Sí', 'on': true}],
+                    }
+                  : null,
             },
           );
         case '/session-seen':
@@ -171,7 +175,7 @@ void main() {
     final Finder composer = find.byType(TextField).last;
     await tester.enterText(composer, 'hola agente');
     await tester.pump();
-    expect(find.text('Responde primero el permiso de arriba'), findsOneWidget);
+    expect(find.text('Responde primero la pregunta de arriba'), findsOneWidget);
     await tester.tap(find.byTooltip('Enviar; vacío envía Enter'));
     await tester.pump();
     expect(posted, isEmpty, reason: 'refused while the prompt is open');
@@ -186,7 +190,7 @@ void main() {
     await tester.pump();
     await tester.pumpAndSettle();
     expect(find.byTooltip('1. Sí'), findsNothing);
-    expect(find.text('Responde primero el permiso de arriba'), findsNothing);
+    expect(find.text('Responde primero la pregunta de arriba'), findsNothing);
     expect(posted, isEmpty);
     await tester.runAsync(() async {
       await tester.tap(find.byTooltip('Enviar; vacío envía Enter'));

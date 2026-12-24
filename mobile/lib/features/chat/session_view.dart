@@ -4,11 +4,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show RenderSliverMultiBoxAdaptor, ScrollDirection, SelectedContent, SliverMultiBoxAdaptorParentData;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 
 import '../../app_navigator.dart';
 import '../../core/api/api_client.dart';
 import '../../core/api/api_errors.dart';
+import '../../core/commands/slash_catalog.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/ask_prompt.dart';
@@ -30,7 +32,7 @@ import '../notifications/pane_guard.dart';
 import '../usage/usage_logos.dart';
 import '../voice/chat_voice.dart';
 import '../webpanel/terminal_pane.dart';
-import 'ask_card.dart';
+import 'ask_dock.dart';
 import 'chat_controller.dart';
 import 'composer.dart';
 import 'dock.dart';
@@ -41,6 +43,8 @@ import 'pane_extensions.dart';
 import 'pane_rows.dart';
 import 'queue_bar.dart';
 import 'pinned_scroll.dart';
+import 'slash_controller.dart';
+import 'slash_popup.dart';
 import 'term_keys.dart';
 import 'terminal_tools.dart';
 import 'transcript_merge.dart';
@@ -147,6 +151,8 @@ class SessionView extends StatefulWidget {
     this.onNext,
     this.onDone,
     this.queue,
+    this.onOpenTerminal,
+    this.onAsking,
   });
 
   /// tmux session name, e.g. "term-r23327".
@@ -199,6 +205,14 @@ class SessionView extends StatefulWidget {
   /// box (they call [onPrev] and [onNext]).
   final QueueBar? queue;
 
+  /// «Ver en Terminal» on a question that cannot be answered from the chat:
+  /// the shell shows this session's terminal. Null: the button is not shown.
+  final VoidCallback? onOpenTerminal;
+
+  /// The chat shows (true) or no longer shows (false) something the person
+  /// must answer: a question of any source or a pending approval.
+  final ValueChanged<bool>? onAsking;
+
   @override
   State<SessionView> createState() => _SessionViewState();
 }
@@ -241,8 +255,26 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   late final PaneTracker _panes = PaneTracker(session: session, connection: _connection);
   late final PaneExtensions _ext = PaneExtensions(_connection);
   late final TermKeys _keys = TermKeys(connection: _connection);
-  late final TextEditingController _text = TextEditingController(text: _drafts.get(session));
+  late final SlashTextController _text = SlashTextController(text: _drafts.get(session));
   final FocusNode _focus = FocusNode(debugLabel: 'cv-compose');
+
+  /// The slash commands of the pane's agent, and what the composer shows of
+  /// the one being written (its own notifier: a key repaints the list and the
+  /// strip, never this view).
+  late final SlashCatalog _slashCatalog = SlashCatalog.of(_connection);
+  late final SlashController _slash = SlashController(
+    text: _text,
+    catalog: _slashCatalog,
+    focus: _focus,
+    target: () => (session: session, pane: _pane, agent: _agent, account: _account),
+  );
+
+  /// The digit the composer holds alone while it names a row of the open
+  /// question: that row shows «Enter para elegir» ([AskDock] listens).
+  final ValueNotifier<String?> _armed = ValueNotifier<String?>(null);
+
+  /// The strip over the desktop box: the command list opens above it.
+  final GlobalKey _stripKey = GlobalKey(debugLabel: 'slash-strip');
   late final PinnedScrollController _scroll =
       PinnedScrollController(shouldPin: () => _stick && _edits.editing == null, trailingExtent: _afterCentre);
   final BubbleEdits _edits = BubbleEdits();
@@ -291,6 +323,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   bool _stick = true;
   bool _expanded = false;
   bool _answering = false;
+  bool _sendingBox = false;
+  bool _appWasVisible = true;
   bool _ctrlArmed = false;
   bool _direct = false;
   bool _dockKeysOpen = false;
@@ -318,6 +352,16 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     return w.agent;
   }
 
+  /// The account of [_pane] («main», «jesus-signara»): its skills and plugins
+  /// are the ones the slash list offers.
+  String get _account {
+    final String? p = _pane;
+    for (final PaneRow r in _panes.rows) {
+      if (r.pane == p) return r.account;
+    }
+    return w.account;
+  }
+
   GuardHealth get _guardHealth {
     final String? p = _pane;
     for (final PaneRow r in _panes.rows) {
@@ -337,6 +381,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _panes.addListener(_onPanes);
     _ext.addListener(_onExt);
     _text.addListener(_onText);
+    _slash.retarget();
     panePicks.addListener(_onPanePick);
     _outboxCount = _outboxHere();
     _scroll.addListener(_onScroll);
@@ -503,6 +548,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _chat.dispose();
     _panes.dispose();
     _keys.close();
+    _slash.dispose();
+    _armed.dispose();
     _text.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -557,6 +604,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   /// Polls only while shown: the transcript in chat mode, the pane rows in both.
   void _syncVisible() {
+    // Back from the background: the slash catalogue is checked again (one
+    // etag request) the next time a `/` is typed, not now.
+    final bool app = _appVisible.value;
+    if (app && !_appWasVisible) _slashCatalog.markStale();
+    _appWasVisible = app;
     final bool visible = _appVisible.value && !_covered && _inView;
     _chat.setVisible(visible && !w.terminal);
     _panes.setVisible(visible);
@@ -746,6 +798,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     }
     if (_panes.rows.isNotEmpty && c.pane.isNotEmpty) savePane(session, c.pane);
     _pushPane();
+    _slash.retarget();
     if (mounted) setState(() {});
   }
 
@@ -765,6 +818,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// The split was chosen elsewhere («Ponerse al día», the tab bar).
   void _onPanePick() {
     _pushPane();
+    _slash.retarget();
     if (mounted) setState(() {});
   }
 
@@ -772,6 +826,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (savedPanes[session] == pane) return;
     savePane(session, pane);
     _pushPane();
+    _slash.retarget();
+    _syncArmed();
     setState(() {});
   }
 
@@ -1045,10 +1101,40 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   void _onChatChanged() {
     final String? ask = _chat.ask?.signature;
     final bool working = _chat.working;
+    // The digit waiting in the box names a row of the menu as it is now.
+    _syncArmed();
+    _reportAsking();
     if (ask == _askSeen && working == _workingSeen) return;
     _askSeen = ask;
     _workingSeen = working;
     if (_stick && _edits.editing == null) _jumpToBottomSoon();
+  }
+
+  bool? _askingReported;
+
+  /// Tells the shell whether this chat shows something to answer (a question
+  /// of any source, a pending approval): its alert veil then stays folded.
+  void _reportAsking() {
+    final ValueChanged<bool>? tell = w.onAsking;
+    if (tell == null) return;
+    final bool asking = _chat.ask != null || _chat.hubApproval != null;
+    if (asking == _askingReported) return;
+    _askingReported = asking;
+    // The shell rebuilds: never from inside a build or a layout.
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) tell(asking);
+      });
+    } else {
+      tell(asking);
+    }
+  }
+
+  /// After a click on the question card the caret is back in the desktop
+  /// box, so the next «3» + Enter or Alt+3 lands where the person expects.
+  void _refocusBox() {
+    if (w.desktopPalette == null || w.terminal || !mounted) return;
+    if (!_focus.hasFocus) _focus.requestFocus();
   }
 
   int _outboxHere() =>
@@ -1175,9 +1261,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   /// The open question's «Type something» row, when the agent asks with one
   /// (not a permission nor a panel the person opened).
+  /// Why the box does not send while a question is open: with rows to tap,
+  /// answer it first; with none, its keys or the terminal are the way.
+  String get _blockedWhy {
+    final AskPrompt? a = _chat.ask;
+    return a != null && (a.onlyPanel || !a.answerable) ? kAnswerWithKeys : kAnswerPromptFirst;
+  }
+
   AskOption? get _freeRow {
     final AskPrompt? a = _chat.ask;
-    if (a == null || a.opened || w.terminal) return null;
+    // A question read from the transcript has its «Other» in the terminal
+    // only: the desktop refuses text for it, so the box never writes there.
+    if (a == null || a.opened || !a.answerable || a.freeInTerminal || w.terminal) return null;
     for (final AskOption o in a.options) {
       if (o.kind == AskKind.free) return o;
     }
@@ -1192,18 +1287,100 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final AskPrompt? a = _chat.ask;
     final AskOption? o = _freeRow;
     _freeFill?.cancel();
-    if (a == null || o == null || !_focus.hasFocus || t == o.value) return;
+    if (a == null || o == null || !_focus.hasFocus) return;
+    if (_freeText(t) == o.value) return;
     _freeFill = Timer(const Duration(milliseconds: 450), () {
       _freeFill = null;
-      unawaited(_chat.fillPrompt(a, o, t.trim()));
+      // Read again now: the commands of this agent may have arrived since.
+      final String want = _freeText(_text.text);
+      if (want != o.value) unawaited(_chat.fillPrompt(a, o, want.trim()));
     });
+  }
+
+  /// What the box's text means for «Type something». Nothing when it is a
+  /// lone digit that names a row (Enter picks that row; and what the row held
+  /// before is emptied, so «25» minus a key does not leave «25» there), and
+  /// nothing when it is a slash command or one being picked from the list:
+  /// a command is never an answer.
+  String _freeText(String t) {
+    if (_armedOption(t) != null) return '';
+    final SlashState s = _slash.value;
+    if (s.open || s.recognized != null || _commandOf(t) != null) return '';
+    return t;
+  }
+
+  /// The row of the open question that [text] names when it is one digit and
+  /// nothing else («2»): Enter picks it. Null for any other text, a question
+  /// that cannot be answered from here, or a digit with no row.
+  AskOption? _armedOption(String text) {
+    final AskPrompt? a = _chat.ask;
+    if (a == null || !a.answerable || w.terminal) return null;
+    final String t = text.trim();
+    if (t.length != 1) return null;
+    final int u = t.codeUnitAt(0);
+    if (u < 0x31 || u > 0x39) return null;
+    for (final AskOption o in a.options) {
+      if (o.key == t && o.kind != AskKind.free) return o;
+    }
+    return null;
+  }
+
+  void _syncArmed() => _armed.value = _armedOption(_text.text)?.key;
+
+  /// Alt+digit: picks that row of the open question at once. True when a row
+  /// was picked (the key is then not the composer's).
+  bool _answerDigit(String digit) {
+    final AskPrompt? a = _chat.ask;
+    if (a == null || !a.answerable || w.terminal || _answering) return false;
+    for (final AskOption o in a.options) {
+      if (o.key == digit && o.kind != AskKind.free) {
+        unawaited(_answer(a, o));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Keys the composer hands over before it reads them: the slash list's
+  /// (↑ ↓ Tab Esc, Enter on a partial word) and Alt+digit for a question.
+  KeyEventResult _composerKey(KeyEvent ev) {
+    final KeyEventResult slash = _slash.handleKey(ev);
+    if (slash != KeyEventResult.ignored) return slash;
+    final String? digit = AskDock.altDigit(ev);
+    if (digit != null && _answerDigit(digit)) return KeyEventResult.handled;
+    return KeyEventResult.ignored;
+  }
+
+  /// A key of the question card's key row: it goes to the pane.
+  Future<void> _askKey(String key) async {
+    final TermKey? term = switch (key) {
+      'Up' => TermKey.up,
+      'Down' => TermKey.down,
+      'Left' => TermKey.left,
+      'Right' => TermKey.right,
+      'Tab' => TermKey.tab,
+      'Space' => TermKey.space,
+      'Enter' => TermKey.enter,
+      'Escape' => TermKey.escape,
+      _ => null,
+    };
+    final String? e = term != null
+        ? await _keys.press(term, session: session, pane: _pane, split: _split)
+        : await _keys.httpKey(key, session: session, pane: _pane);
+    if (e != null) _say(e);
+    _chat.poke();
   }
 
   void _onText() {
     final String t = _text.text;
     final String before = _lastText;
     _lastText = t;
-    if (t != before) _mirrorFree(t);
+    if (t != before) {
+      _syncArmed();
+      _mirrorFree(t);
+      // The desktop chat box has no [Composer] under it to keep the draft.
+      if (w.desktopPalette != null && !w.terminal) _drafts.set(session, t);
+    }
     if (!_ctrlArmed || t.length != before.length + 1) return;
     // The next letter typed while «Ctrl» is armed goes to the pane as Ctrl+letter.
     int at = 0;
@@ -1220,8 +1397,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   Future<void> _sendEnter() async {
+    // With anything open in the pane (a menu, or a screen this app cannot
+    // read as one) an Enter would accept whatever row the cursor is on. The
+    // card's own keys and «Ver en Terminal» are the way.
     if (_chat.ask != null && !w.terminal) {
-      _say(kAnswerPromptFirst);
+      _say(_blockedWhy);
       return;
     }
     final String? e = await _keys.press(TermKey.enter, session: session, pane: _pane, split: _split);
@@ -1315,8 +1495,21 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   /// True when answered.
   Future<bool> _answer(AskPrompt shown, AskOption o, {String? text}) async {
+    // One answer at a time: a second tap while the first is on its way would
+    // land on whatever menu comes next.
+    if (_answering) return false;
     setState(() => _answering = true);
-    final String? err = await _chat.answerPrompt(shown, o, text: text);
+    final String? err;
+    try {
+      err = await _chat.answerPrompt(shown, o, text: text);
+    } catch (_) {
+      // Whatever went wrong, the card must not stay dimmed and dead.
+      if (mounted) {
+        setState(() => _answering = false);
+        _say('No se pudo responder. Inténtalo de nuevo.');
+      }
+      return false;
+    }
     if (!mounted) return err == null;
     setState(() => _answering = false);
     if (err != null) {
@@ -1332,7 +1525,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   Future<void> _decideHub(HubApproval approval, {required bool approve}) async {
     if (_answering) return;
     setState(() => _answering = true);
-    final String? err = await _chat.decideHubApproval(approval, approve: approve);
+    final String? err;
+    try {
+      err = await _chat.decideHubApproval(approval, approve: approve);
+    } catch (_) {
+      // The question card shares this flag: it must not stay dead.
+      if (mounted) {
+        setState(() => _answering = false);
+        _say('No se pudo responder. Inténtalo de nuevo.');
+      }
+      return;
+    }
     if (!mounted) return;
     setState(() => _answering = false);
     if (err != null) {
@@ -1442,6 +1645,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final DesktopPalette? pal = w.desktopPalette;
     final bool isDesktop = pal != null;
+    // The ink of a recognised «/command» in the box: the theme's brand.
+    _text.accent = pal?.brand ?? Orbita.brand;
     // DesktopShell already renders Zone D ContextGuardBanner above SessionView;
     // avoid double-stacking mobile PaneGuardOverlay on top of it.
     final PaneGuardInfo? guardInfo = (w.terminal || isDesktop)
@@ -1476,18 +1681,43 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             child: w.terminal
                 ? (w.terminalBuilder?.call(context, session, _pane, w.title) ??
                     TerminalPane(session: session, pane: _pane, label: w.title))
-                : PaneGuardOverlay(
-                    info: guardInfo,
-                    promptEpoch: _promptEpoch,
-                    onActionDone: () {
-                      unawaited(_panes.refresh());
-                      w.onGuardActionDone?.call();
-                    },
-                    child: Stack(
-                      fit: StackFit.expand,
+                // The feed, and under it (over the composer, out of the
+                // scroll) what waits for the person. Always the same two
+                // children: a question coming or going never remounts the feed.
+                : LayoutBuilder(
+                    builder: (BuildContext context, BoxConstraints box) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
-                        ChatAutoReader(chat: _chat, session: session),
-                        MarkdownLinkScope(handler: _links, child: _feed()),
+                        Expanded(
+                          child: PaneGuardOverlay(
+                            info: guardInfo,
+                            promptEpoch: _promptEpoch,
+                            // The veil covers the chat: a caret left in the
+                            // box would keep the command list over it.
+                            onExpanded: () {
+                              if (_focus.hasFocus) _focus.unfocus();
+                            },
+                            onActionDone: () {
+                              unawaited(_panes.refresh());
+                              w.onGuardActionDone?.call();
+                            },
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: <Widget>[
+                                ChatAutoReader(chat: _chat, session: session),
+                                MarkdownLinkScope(handler: _links, child: _feed()),
+                              ],
+                            ),
+                          ),
+                        ),
+                        // The guard's folded bar (a phone) is part of this
+                        // height: the dock leaves it its room.
+                        _askDock(
+                          box.maxHeight,
+                          keyboard: keyboard,
+                          isDesktop: isDesktop,
+                          reserve: guardInfo == null ? 0 : 44,
+                        ),
                       ],
                     ),
                   ),
@@ -1496,6 +1726,76 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         ],
       ),
     );
+  }
+
+  /// Another pane of this session that waits for the person while this one
+  /// shows no question: the first in tmux order. From the rows already polled.
+  PaneRow? get _otherAsking {
+    if (!_split || _chat.ask != null) return null;
+    final String? here = _pane;
+    for (final PaneRow r in _panes.rows) {
+      if (r.pane != here && r.status == 'waiting') return r;
+    }
+    return null;
+  }
+
+  /// The most the dock may take of [available] (the chat's height). A share
+  /// of it: 45 %, more where the chat is short (a 600 px window, where 45 %
+  /// would hide the rows) and on a phone with the keyboard down, where the
+  /// card is most of what matters. Never under 96 while there is room, and
+  /// never so much that the conversation (and [reserve]: the guard's bar on
+  /// a phone) is left without its strip.
+  static double askDockHeight(double available, {required bool desktop, required bool keyboard, double reserve = 0}) {
+    if (!available.isFinite) return 360;
+    final double share = desktop ? (available < 560 ? .58 : .45) : (keyboard ? .45 : .60);
+    final double most = available - 56 - reserve;
+    return math.max(0, math.min(math.max(96, available * share), most));
+  }
+
+  /// What waits for the person, fixed over the composer ([AskDock]),
+  /// scrolling inside when it is taller than [askDockHeight].
+  Widget _askDock(double available, {required double keyboard, required bool isDesktop, double reserve = 0}) {
+    final double maxHeight =
+        askDockHeight(available, desktop: isDesktop, keyboard: keyboard > 0, reserve: reserve);
+    return ListenableBuilder(
+      listenable: _chat,
+      builder: (BuildContext context, Widget? _) {
+        final PaneRow? other = _otherAsking;
+        return AskDock(
+          ask: _chat.ask,
+          hubApproval: _chat.hubApproval,
+          busy: _answering,
+          maxHeight: maxHeight,
+          onActed: _refocusBox,
+          desktop: isDesktop,
+          keyboardOpen: keyboard > 0,
+          armed: _armed,
+          onAnswer: (AskPrompt a, AskOption o, String? text) => unawaited(_answer(a, o, text: text)),
+          onFill: (AskPrompt a, AskOption o, String text) async {
+            final String? err = await _chat.fillPrompt(a, o, text);
+            if (err != null && mounted) _say(err);
+          },
+          onDecideHub: (HubApproval h, bool approve) => unawaited(_decideHub(h, approve: approve)),
+          onKey: (String key) => unawaited(_askKey(key)),
+          onTabStep: (int step) => unawaited(_askKey(step < 0 ? 'Left' : 'Right')),
+          onOpenTerminal: w.onOpenTerminal,
+          onAltDigit: _answerDigit,
+          otherPaneLabel: other == null ? null : paneLabel(other),
+          onOtherPane: other == null ? null : () => _selectPane(other.pane),
+        );
+      },
+    );
+  }
+
+  /// «/compact» when [text] starts with a command of this pane's agent, from
+  /// the set already in memory (never a request): the outbox draws it as a
+  /// pill. A path («/home/x») or an unknown word is plain text.
+  String? _commandOf(String text) {
+    final String? word = slashWordOf(text);
+    if (word == null) return null;
+    final SlashCommand? c = _slashCatalog.peek(session, _pane, _agent, _account)?.exact(word);
+    // The text as typed keeps its own case: the pill shows what was sent.
+    return c == null ? null : word;
   }
 
   Widget _feed() {
@@ -1510,7 +1810,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             if (c != null && c.plainText.isNotEmpty) _swipeCancelled = true;
           },
           child: ListenableBuilder(
-            listenable: Listenable.merge(<Listenable>[_chat, _outbox]),
+            // The catalogue's version: a command sent before its set arrived
+            // gets its pill when it does.
+            // `feedRev`, not the controller: the open question is drawn out
+            // of this list, and its cursor moving is not a reason to rebuild it.
+            listenable: Listenable.merge(<Listenable>[_chat.feedRev, _outbox, _slashCatalog.version]),
             builder: (BuildContext context, Widget? _) => _buildScroll(),
           ),
         ),
@@ -1648,34 +1952,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           onEdit: () => _editOutbox(item),
           onDiscard: () => unawaited(_discardOutbox(item)),
           onArrived: () => _outbox.confirmArrived(item.id),
+          commandName: _commandOf(item.text),
         ),
         key: ValueKey<String>('o:${item.id}'),
       );
     }
-    if (ask != null) {
-      add(
-        AskCard(
-          ask: ask,
-          busy: _answering,
-          onAnswer: (AskOption o, String? text) => _answer(ask, o, text: text),
-          onFill: (AskOption o, String text) async {
-            final String? err = await _chat.fillPrompt(ask, o, text);
-            if (err != null && mounted) _say(err);
-          },
-        ),
-        key: ValueKey<String>(ask.signature),
-      );
-    }
-    if (hubApproval != null) {
-      add(
-        HubApprovalCard(
-          approval: hubApproval,
-          busy: _answering,
-          onDecide: (bool approve) => unawaited(_decideHub(hubApproval, approve: approve)),
-        ),
-        key: ValueKey<String>('hub:${hubApproval.id}'),
-      );
-    }
+    // The open question and a pending approval are not here: they are fixed
+    // over the composer ([_askDock]), on screen wherever the reader is.
     if (working) add(TypingBubble(desktop: isDesktop), key: const ValueKey<String>('cv-typing'));
     // Nothing but the note: centred in the feed (`.cv-empty{margin:auto}`).
     if (empty != null && rows == 0 && tail.length == 1 && !topRow) {
@@ -1775,10 +2058,38 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     );
   }
 
+  /// Enter or the arrow of the desktop box. One at a time: a second Enter
+  /// before the first is in the outbox would queue the same text twice.
   Future<void> _sendDesktopBox() async {
+    if (_sendingBox) return;
+    _sendingBox = true;
+    try {
+      await _sendDesktopBoxOnce();
+    } finally {
+      _sendingBox = false;
+    }
+  }
+
+  Future<void> _sendDesktopBoxOnce() async {
     final String text = _text.text;
     final AskPrompt? a = _chat.ask;
+    // «2» and Enter: the row 2 of the open question, not the text «2».
+    final AskOption? picked = _armedOption(text);
+    if (picked != null && a != null) {
+      _freeFill?.cancel();
+      final bool ok = await _answer(a, picked);
+      if (ok && mounted) {
+        if (_text.text == text) _text.clear();
+        await _drafts.setNow(session, _text.text);
+      }
+      return;
+    }
     final AskOption? o = _freeRow;
+    // A slash command is never the answer to «Type something»: it waits.
+    if (o != null && a != null && _commandOf(text) != null) {
+      _say(kAnswerPromptFirst);
+      return;
+    }
     if (o != null && a != null && text.trim().isNotEmpty) {
       _freeFill?.cancel();
       final bool ok = await _answer(a, o, text: text.trim());
@@ -1788,8 +2099,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       }
       return;
     }
+    // Anything open in the pane without a row for text (a menu, the raw
+    // screen, a question that is answered in the terminal): text pasted now
+    // would land in that menu and its Enter would accept a row.
     if (!w.terminal && a != null && o == null) {
-      _say(kAnswerPromptFirst);
+      _say(_blockedWhy);
       return;
     }
     if (text.trim().isEmpty) {
@@ -1874,6 +2188,31 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                     );
                   },
                 ),
+                // While a question is open and has no «Type something» row, the
+                // box does not send: said here for as long as it is so (it was
+                // only a toast after pressing Enter).
+                ListenableBuilder(
+                  listenable: _chat,
+                  builder: (BuildContext context, Widget? _) {
+                    final AskPrompt? a = _chat.ask;
+                    if (a == null || _freeRow != null) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                      child: Text(
+                        _blockedWhy,
+                        key: const ValueKey<String>('desktop-chat-blocked'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: pal.waiting,
+                        ),
+                      ),
+                    );
+                  },
+                ),
                 ListenableBuilder(
                   listenable: Listenable.merge(<Listenable>[
                     _chat,
@@ -1896,8 +2235,19 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
+                          // Its own listener: writing a command repaints this
+                          // strip, not the box.
+                          SlashStrip(
+                            key: _stripKey,
+                            controller: _slash,
+                            agent: () => _agent,
+                            padding: const EdgeInsets.only(right: 6, bottom: 4),
+                          ),
                           Focus(
                             onKeyEvent: (FocusNode _, KeyEvent ev) {
+                              // The slash list's keys and Alt+digit first.
+                              final KeyEventResult taken = _composerKey(ev);
+                              if (taken != KeyEventResult.ignored) return taken;
                               if (ev is KeyDownEvent &&
                                   (ev.logicalKey == LogicalKeyboardKey.enter ||
                                       ev.logicalKey == LogicalKeyboardKey.numpadEnter) &&
@@ -1915,7 +2265,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                               }
                               return KeyEventResult.ignored;
                             },
-                            child: TextField(
+                            child: SlashAnchor(
+                              controller: _slash,
+                              agent: () => _agent,
+                              stripKey: _stripKey,
+                              child: TextField(
                               controller: _text,
                               focusNode: _focus,
                               minLines: 1,
@@ -1954,6 +2308,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                 enabledBorder: InputBorder.none,
                                 focusedBorder: InputBorder.none,
                               ),
+                            ),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -2197,14 +2552,37 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                       // A message typed into a pane showing a permission prompt
                       // could answer it: sending waits until the prompt is gone.
                       // A question with «Type something» takes the text there.
-                      sendBlockedReason: !w.terminal && _chat.ask != null && _freeRow == null ? kAnswerPromptFirst : null,
-                      onIntercept: _freeRow == null ? null : (String text) async {
-                        final AskPrompt? a = _chat.ask;
-                        final AskOption? o = _freeRow;
-                        if (a == null || o == null) return false;
-                        _freeFill?.cancel();
-                        return _answer(a, o, text: text.trim());
-                      },
+                      sendBlockedReason:
+                          !w.terminal && _chat.ask != null && _freeRow == null ? _blockedWhy : null,
+                      // With a question open the text may be its answer: a
+                      // lone digit picks that row, any text goes to «Type
+                      // something». True: taken (the box clears). False: it
+                      // was for the question and did not go (the text stays;
+                      // it is never sent as a message instead). Null: not for
+                      // the question.
+                      onIntercept: w.terminal || _chat.ask == null
+                          ? null
+                          : (String text) async {
+                              final AskPrompt? a = _chat.ask;
+                              if (a == null) return null;
+                              final AskOption? picked = _armedOption(text);
+                              if (picked != null) {
+                                _freeFill?.cancel();
+                                return _answer(a, picked);
+                              }
+                              final AskOption? o = _freeRow;
+                              if (o == null) return null;
+                              // A slash command is not an answer: it waits.
+                              if (_commandOf(text) != null) {
+                                _say(kAnswerPromptFirst);
+                                return false;
+                              }
+                              _freeFill?.cancel();
+                              return _answer(a, o, text: text.trim());
+                            },
+                      slash: w.terminal ? null : _slash,
+                      slashAgent: () => _agent,
+                      onKey: w.terminal ? null : _composerKey,
                       onEmptySend: () => unawaited(_sendEnter()),
                       onVoiceAway: w.queue == null ? null : w.onNext,
                       onSent: () {

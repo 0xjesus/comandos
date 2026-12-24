@@ -1,7 +1,7 @@
 {
  "cli": "agy",
- "version": "1.2.14",
- "scrapedAt": "2026-09-30",
+ "version": "1.6.3",
+ "scrapedAt": "2026-12-23",
  "from": "menú / del propio CLI (tmux privado)",
  "commands": [
   [
@@ -10,23 +10,19 @@
   ],
   [
    "agents",
-   "List available custom agents"
+   "Inspect subagents and list custom agents"
   ],
   [
    "agy-customizations",
-   "Comprehensive guide and reference for the Antigravity Customization System. Use to explain how customizations work, their loading priority, discovery mechanisms, an..."
+   "Comprehensive guide and reference for the Antigravity Customization System. Use to explain how customizations work, their loading priority, discovery mechanisms, and to guide the creation of skills, rules, plugins, hooks, and MCP servers."
   ],
   [
    "antigravity-guide",
-   "Provides a comprehensive guide, quick reference, and sitemap for Google Antigravity (AGY), including the Antigravity CLI (agy), Antigravity 2.0, Antigravity IDE,..."
+   "Guide and live docs workflow for Google Antigravity (AGY, `agy` CLI, App, IDE, extensions, Python SDK). Activate for questions on Antigravity features, models, sign-in, plans, Google Workspace, Gemini for business (Team Standard and Team Premium), pay-as-you-go (PAYG), prici..."
   ],
   [
    "artifact",
    "View and review artifacts"
-  ],
-  [
-   "automation",
-   "Interactive guide to design and create a scheduled background automation. Use this skill when the user wants to create an automated or recurring scheduled task ..."
   ],
   [
    "boost",
@@ -49,12 +45,28 @@
    "Clear conversation and start a new one"
   ],
   [
+   "compact",
+   "Compact the conversation now (summarize history to free up the context window)."
+  ],
+  [
    "config",
    "Open settings panel"
   ],
   [
    "context",
    "Visualize current context usage"
+  ],
+  [
+   "copy",
+   "Copy the last planner response to the clipboard, the n-th with '/copy n', or the /btw answer with '/copy btw'"
+  ],
+  [
+   "credits",
+   "Show remaining G1 credits and purchase link"
+  ],
+  [
+   "detach",
+   "Detach from the shared CLI server, leaving active sessions running"
   ],
   [
    "diff",
@@ -109,10 +121,6 @@
    "Manage MCP servers"
   ],
   [
-   "migrate-workflows",
-   "Automatically migrate legacy workflows to modern skills across global and workspace configurations. Scans for existing workflows, creates target SKILL.md files, ..."
-  ],
-  [
    "model",
    "Set a model, or run a single prompt on another model"
   ],
@@ -127,6 +135,18 @@
   [
    "plan",
    "Plan carefully before executing a task."
+  ],
+  [
+   "plugin",
+   "Manage, discover, install, uninstall, enable, and disable plugins"
+  ],
+  [
+   "projects",
+   "Create and edit projects"
+  ],
+  [
+   "record",
+   "Dictate a prompt using your microphone"
   ],
   [
    "remote-control",
@@ -145,6 +165,14 @@
    "Rewind conversation to a previous message"
   ],
   [
+   "run-workflow",
+   "How to write and run a dynamic workflow script with the `run_workflow` tool: a Python script that orchestrates many agents with `agent`, `parallel`, `pipeline`, and `phase`. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, ..."
+  ],
+  [
+   "schedule",
+   "Run an instruction on a recurring schedule or as a one-time timer."
+  ],
+  [
    "skills",
    "List available skills"
   ],
@@ -157,12 +185,24 @@
    "View background tasks"
   ],
   [
-   "teamwork-preview",
+   "teamwork",
    "Invoke a team of agents to autonomously tackle large projects."
+  ],
+  [
+   "theme",
+   "Select or customize the CLI color scheme"
+  ],
+  [
+   "thinking",
+   "Toggle streaming the model's full thinking in the transcript"
   ],
   [
    "title",
    "Toggle custom terminal window title"
+  ],
+  [
+   "upgrade",
+   "Show your plan and open the page to upgrade it"
   ],
   [
    "usage",
@@ -170,7 +210,7 @@
   ],
   [
    "voice",
-   "Dictate a prompt using your microphone"
+   "Dictate a prompt or talk with the agent by voice"
   ]
  ]
 }

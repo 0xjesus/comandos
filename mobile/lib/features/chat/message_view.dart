@@ -12,6 +12,7 @@ import '../../ui/web_kit.dart';
 import '../desktop/desktop_audio.dart';
 import '../voice/chat_voice.dart';
 import 'markdown.dart';
+import 'slash_popup.dart';
 
 /// Parsed markdown per message, kept on the message object (messages are
 /// reused across polls while their content is equal).
@@ -348,6 +349,54 @@ class _MeBubble extends StatelessWidget {
       listenable: StylePrefs.instance.chatStyle,
       builder: (BuildContext context, Widget? _) {
         final ChatMarkdownStyle style = StylePrefs.instance.chatStyle.value;
+        // A slash command the person sent: its name as a pill, then what
+        // followed it. Never markdown («/model *x*» is literal).
+        if (message.cmdName case final String command) {
+          if (style == ChatMarkdownStyle.lectura) {
+            return MeSurface(
+              desktop: desktop,
+              palette: dpal,
+              footer: desktop
+                  ? _DesktopActPill(text: () => message.text, label: 'Copiar')
+                  : CopyAct(text: () => message.text, label: 'Copiar'),
+              child: SlashPillText(
+                key: const ValueKey<String>('cv-me-command'),
+                name: command,
+                args: message.cmdArgs,
+                style: MeSurface.textStyle(dpal),
+                palette: dpal,
+              ),
+            );
+          }
+          return Align(
+            alignment: Alignment.centerRight,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
+              decoration: BoxDecoration(
+                color: brand,
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(18),
+                  topRight: Radius.circular(18),
+                  bottomLeft: Radius.circular(18),
+                  bottomRight: Radius.circular(4),
+                ),
+              ),
+              child: SlashPillText(
+                key: const ValueKey<String>('cv-me-command'),
+                name: command,
+                args: message.cmdArgs,
+                style: TextStyle(
+                  fontFamily: Orbita.sans,
+                  fontSize: 14,
+                  height: 1.5,
+                  color: dpal?.onBrand ?? Colors.white,
+                ),
+                palette: dpal,
+                onBrand: true,
+              ),
+            ),
+          );
+        }
         final List<MdBlock> blocks = _render(message).blocks;
 
         if (style == ChatMarkdownStyle.lectura) {
@@ -925,9 +974,12 @@ class _ToolLinesState extends State<_ToolLines> {
         .toList();
     if (lines.isEmpty) return const SizedBox.shrink();
     final int count = lines.length;
-    final String summary = widget.desktop
-        ? (count == 1 ? '1 paso de herramienta' : '$count pasos de herramientas')
-        : (count == 1 ? '1 paso' : '$count pasos');
+    // What a slash command printed is not a tool step.
+    final String summary = widget.message.isCommandOutput
+        ? 'Salida del comando'
+        : widget.desktop
+            ? (count == 1 ? '1 paso de herramienta' : '$count pasos de herramientas')
+            : (count == 1 ? '1 paso' : '$count pasos');
     final String preview = lines.last;
     return Align(
       alignment: Alignment.centerLeft,

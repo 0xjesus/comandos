@@ -1,7 +1,7 @@
 {
  "cli": "codex",
- "version": "0.159.2",
- "scrapedAt": "2026-09-30",
+ "version": "0.180.0",
+ "scrapedAt": "2026-12-23",
  "from": "menú / del propio CLI (tmux privado)",
  "commands": [
   [
@@ -18,7 +18,7 @@
   ],
   [
    "btw",
-   "start a side conversation in an ephemeral fork"
+   "start a side conversation"
   ],
   [
    "cd",
@@ -33,12 +33,20 @@
    "summarize conversation to prevent hitting the context limit"
   ],
   [
+   "config",
+   "configure Codex preferences"
+  ],
+  [
    "copy",
    "copy the last response or part of it"
   ],
   [
    "daemon",
    "Manage the local background server"
+  ],
+  [
+   "daybreak",
+   "Learn about broader access for cybersecurity work"
   ],
   [
    "delete",
@@ -61,12 +69,8 @@
    "export the conversation as markdown"
   ],
   [
-   "fast",
-   "2x speed, increased usage"
-  ],
-  [
    "feedback",
-   "send logs to maintainers"
+   "send logs to maintainers or save a ZIP"
   ],
   [
    "fork",
@@ -102,7 +106,7 @@
   ],
   [
    "mcp",
-   "list configured MCP tools; use /mcp verbose for details"
+   "list MCP tools; /mcp verbose or /mcp login <name> [--environment <id>]"
   ],
   [
    "memories",
@@ -114,7 +118,7 @@
   ],
   [
    "model",
-   "choose what model and reasoning effort to use"
+   "choose model and reasoning effort"
   ],
   [
    "new",
@@ -137,6 +141,10 @@
    "browse plugins"
   ],
   [
+   "presets",
+   "run or save reusable prompts and slash commands"
+  ],
+  [
    "ps",
    "list background terminals"
   ],
@@ -151,6 +159,10 @@
   [
    "raw",
    "toggle raw scrollback mode for copy-friendly terminal selection"
+  ],
+  [
+   "rc",
+   "manage remote control for the local background server"
   ],
   [
    "recap",
@@ -170,7 +182,7 @@
   ],
   [
    "side",
-   "start a side conversation in an ephemeral fork"
+   "start a side conversation"
   ],
   [
    "skills",
@@ -206,7 +218,7 @@
   ],
   [
    "usage",
-   "view account usage or use a usage limit reset"
+   "view ChatGPT account analytics"
   ],
   [
    "vim",

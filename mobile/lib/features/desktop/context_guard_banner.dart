@@ -26,6 +26,7 @@ class ContextGuardBanner extends StatefulWidget {
     this.overlayOnly = false,
     this.barHeight = 28,
     this.onActionDone,
+    this.holdFolded = false,
   });
 
   final PaneGuardInfo? info;
@@ -42,12 +43,21 @@ class ContextGuardBanner extends StatefulWidget {
   final double barHeight;
   final VoidCallback? onActionDone;
 
+  /// The agent of this pane is asking the person something: an urgent alert
+  /// does not open its veil by itself (it would cover the question), and one
+  /// that opened by itself folds. The bar stays, and the person can still
+  /// open it by hand.
+  final bool holdFolded;
+
   @override
   State<ContextGuardBanner> createState() => _ContextGuardBannerState();
 }
 
 class _ContextGuardBannerState extends State<ContextGuardBanner> {
   bool _expanded = false;
+
+  /// The veil is open because the person opened it (not by an urgent alert).
+  bool _openedByHand = false;
   String? _busy;
   bool _forceHandoffArmed = false;
   bool _confirmCloseArmed = false;
@@ -62,7 +72,26 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
   @override
   void initState() {
     super.initState();
-    _expanded = widget.info?.urgent ?? false;
+    _expanded = !widget.holdFolded && (widget.info?.urgent ?? false);
+    if (_expanded) _dropFocus();
+  }
+
+  /// The veil covers the chat: a caret left in its composer would keep the
+  /// command list floating over the veil. Only a focus inside this pane.
+  void _dropFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_expanded) return;
+      final FocusNode? focus = FocusManager.instance.primaryFocus;
+      final BuildContext? at = focus?.context;
+      if (focus == null || at == null) return;
+      bool inside = false;
+      at.visitAncestorElements((Element e) {
+        if (!identical(e, context)) return true;
+        inside = true;
+        return false;
+      });
+      if (inside) focus.unfocus();
+    });
   }
 
   @override
@@ -71,11 +100,16 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
     if (old.info?.session != widget.info?.session ||
         old.info?.pane != widget.info?.pane ||
         old.info?.eventKey != widget.info?.eventKey) {
-      _expanded = widget.info?.urgent ?? false;
+      _expanded = !widget.holdFolded && (widget.info?.urgent ?? false);
+      if (_expanded) _dropFocus();
+      _openedByHand = false;
       _forceHandoffArmed = false;
       _confirmCloseArmed = false;
       _quickExitArmed = false;
       _feedback = null;
+    } else if (widget.holdFolded && !old.holdFolded && _expanded && !_openedByHand && _busy == null) {
+      // A question just opened under a veil nobody asked for: the question wins.
+      _expanded = false;
     }
   }
 
@@ -339,7 +373,13 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
                         type: MaterialType.transparency,
                         child: InkWell(
                           key: const ValueKey<String>('desktop-guard-expand-btn'),
-                          onTap: () => setState(() => _expanded = !_expanded),
+                          onTap: () {
+                            setState(() {
+                              _expanded = !_expanded;
+                              _openedByHand = _expanded;
+                            });
+                            if (_expanded) _dropFocus();
+                          },
                           borderRadius: BorderRadius.circular(5),
                           hoverColor: accent.withValues(alpha: 0.18),
                           focusColor: accent.withValues(alpha: 0.26),

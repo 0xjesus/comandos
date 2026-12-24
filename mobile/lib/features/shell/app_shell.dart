@@ -381,6 +381,9 @@ class _AppShellState extends State<AppShell> with RouteAware {
           onNext: () => queue ? _catchStep(1) : _step(1),
           onDone: _onDone,
           queue: queue ? _catchUp.bar(title, split) : null,
+          onOpenTerminal: () {
+            if (_shell.chatMode) _shell.toggleChat();
+          },
         );
       },
     );

@@ -1,28 +1,28 @@
 {
  "cli": "claude",
- "version": "2.1.286",
- "scrapedAt": "2026-09-30",
+ "version": "2.1.358",
+ "scrapedAt": "2026-12-23",
  "from": "menú / del propio CLI (tmux privado)",
  "commands": [
   [
+   "access",
+   "View the verification programs your account is in"
+  ],
+  [
    "add-dir",
-   "Add a new working directory"
+   "Add a working directory"
   ],
   [
    "advisor",
    "Let Claude consult a stronger model at key moments"
   ],
   [
-   "agents",
-   "(removed) Ask Claude to create/manage subagents, or edit .claude/agents/"
-  ],
-  [
    "artifact-capabilities",
-   "Runtime capabilities a published Artifact page can be granted — behavior static HTML cannot provide on its own, such as the page reading live or connected data, remembering what people do on it (a poll, a sign-up sheet, a checklist, a document edited in place — it saves new versions of itself), keeping state shared across viewers,"
+   "Runtime capabilities for published Artifacts"
   ],
   [
    "artifact-diagramming",
-   "Diagramming know-how for Artifacts - when a picture earns its place, how to draw one that shows the real mechanism, and the inline-SVG mechanics that keep it legible in both themes."
+   "Diagramming guidance for Artifacts"
   ],
   [
    "artifacts",
@@ -30,7 +30,7 @@
   ],
   [
    "auto-mode-setup",
-   "Teach auto mode about your environment, plus optional rule tweaks"
+   "Teach auto mode about your environment"
   ],
   [
    "autocompact",
@@ -46,7 +46,7 @@
   ],
   [
    "batch",
-   "Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents that each open a PR."
+   "Plan a large change; background agents each open a PR"
   ],
   [
    "branch",
@@ -54,15 +54,19 @@
   ],
   [
    "btw",
-   "Ask a quick side question without interrupting the main conversation"
+   "Ask a side question without interrupting Claude"
   ],
   [
    "bug",
-   "Report a bug or share your conversation"
+   "Report a bug or share your session"
   ],
   [
    "cd",
    "Move this session to a new working directory"
+  ],
+  [
+   "changelog",
+   "View release notes"
   ],
   [
    "chrome",
@@ -70,15 +74,19 @@
   ],
   [
    "claude-api",
-   "Reference for the Claude API / Anthropic SDK — model ids, pricing, params, streaming, tool use, MCP, agents, caching, token counting, model migration. TRIGGER — read BEFORE opening the target file; don't skip because it \"looks like a one-liner\" — whenever: the prompt names Claude/Anthropic in any form (Claude, Anthropic, Fable, Opus,"
+   "Build and debug apps that use the Claude API"
+  ],
+  [
+   "claude-approvals",
+   "Edit, explain, or tune a Claude Approvals policy file or classifier"
   ],
   [
    "claude-in-chrome",
-   "Automates your Chrome browser to interact with web pages - clicking elements, filling forms, capturing screenshots, reading console logs, and navigating sites. Opens pages in new tabs within your existing Chrome session. Requires site-level permissions before executing (configured in the extension)."
+   "Let Claude browse and interact with pages in your Chrome"
   ],
   [
    "clear",
-   "Start a new session with empty context; previous session stays on disk (resumable with /resume)"
+   "Start a new session with empty context; loops carry over, and the old one stays in /resume"
   ],
   [
    "color",
@@ -94,15 +102,31 @@
   ],
   [
    "context",
-   "Visualize current context usage as a colored grid"
+   "Show what fills the context"
   ],
   [
    "copy",
-   "Copy Claude's last response to clipboard (or /copy N for the Nth-latest)"
+   "Copy the last response to clipboard (/copy 2 for the one before)"
   ],
   [
-   "design-login",
-   "Authorize design-system access for /design-sync with your claude.ai account"
+   "dataviz",
+   "Chart and dashboard design guidance"
+  ],
+  [
+   "debug",
+   "Turn on debug logging and investigate problems"
+  ],
+  [
+   "design",
+   "Make a new Design artifact from a brief"
+  ],
+  [
+   "design-sync",
+   "Sync your design system to Claude Design"
+  ],
+  [
+   "desktop",
+   "Continue the current session in Claude Desktop"
   ],
   [
    "diff",
@@ -110,11 +134,15 @@
   ],
   [
    "doctor",
-   "Health-check the user's Claude Code setup and fix issues: diagnose installation health — what the `claude doctor` terminal diagnostics cover — from local data (duplicate or leftover installs, PATH, unparseable settings files, broken or colliding agent definitions, skills whose frontmatter fails to parse); find unused skills, MCP servers,"
+   "Health-check your setup and fix issues: installation, unused extensions, duplicated or bloated memory files, slow hooks, updates, permissions"
   ],
   [
    "effort",
-   "Set effort level for model usage"
+   "Set the model's effort level"
+  ],
+  [
+   "eval-builder",
+   "Measure how well /code-review and Approvals classifiers work on this repo"
   ],
   [
    "exit",
@@ -122,11 +150,7 @@
   ],
   [
    "export",
-   "Export the current conversation to a file or clipboard"
-  ],
-  [
-   "extra-usage",
-   "Renamed to /usage-credits"
+   "Export this session to a file or clipboard"
   ],
   [
    "fast",
@@ -138,7 +162,7 @@
   ],
   [
    "fewer-permission-prompts",
-   "Scan your transcripts for common read-only Bash and MCP tool calls, then add a prioritized allowlist to project .claude/settings.json to reduce permission prompts."
+   "Pre-approve safe read-only commands based on your usage"
   ],
   [
    "focus",
@@ -189,6 +213,10 @@
    "Open your keyboard shortcuts file"
   ],
   [
+   "letter",
+   "Open your letter from the Claude Code team"
+  ],
+  [
    "list-agents",
    "List subagents, teammates, and other Claude sessions you can message"
   ],
@@ -202,7 +230,7 @@
   ],
   [
    "loop",
-   "Run a prompt or slash command on a recurring interval (e.g. /loop 5m /foo). Omit the interval to let the model self-pace."
+   "Repeat a prompt or command on an interval (e.g. /loop 5m /foo)"
   ],
   [
    "mcp",
@@ -218,7 +246,11 @@
   ],
   [
    "model",
-   "Set the AI model for Claude Code (currently Opus 5.5 (1M context))"
+   "Switch model (currently Opus 5.6)"
+  ],
+  [
+   "notifications",
+   "Show this session's notifications"
   ],
   [
    "output-style",
@@ -226,7 +258,7 @@
   ],
   [
    "passes",
-   "Share a free week of Claude Code with friends"
+   "Share a free week of Claude Code with friends and earn usage credits"
   ],
   [
    "permissions",
@@ -234,11 +266,15 @@
   ],
   [
    "plan",
-   "Enable plan mode or view the current session plan"
+   "Turn on plan mode or view the plan"
+  ],
+  [
+   "plugin-authoring",
+   "Write a mod: a live pane, view or behaviour change in Claude Code"
   ],
   [
    "powerup",
-   "Discover Claude Code features through quick interactive lessons"
+   "Learn Claude Code features in short lessons"
   ],
   [
    "privacy-settings",
@@ -257,10 +293,6 @@
    "Generate a one-line session recap now"
   ],
   [
-   "release-notes",
-   "View release notes"
-  ],
-  [
    "reload-plugins",
    "Activate pending plugin changes in the current session"
   ],
@@ -277,16 +309,24 @@
    "Rename the current conversation"
   ],
   [
+   "restart",
+   "Restart Claude Code and keep this session"
+  ],
+  [
    "resume",
-   "Resume a previous conversation"
+   "Resume a previous session"
   ],
   [
    "rewind",
-   "Restore the code and/or conversation to a previous point"
+   "Restore earlier code, conversation, or both"
   ],
   [
    "run",
-   "Launch and drive this project's app to see a change working. Use when asked to run, start, or screenshot the app, or to confirm a change works in the real app (not just tests). First looks for a project skill that already covers launching the app; otherwise falls back to built-in patterns per project type (CLI, server, TUI, Electron,"
+   "Launch this project’s app to see your change working"
+  ],
+  [
+   "run-skill-generator",
+   "Create a skill that knows how to run this project’s app"
   ],
   [
    "sandbox",
@@ -294,11 +334,7 @@
   ],
   [
    "schedule",
-   "Create, update, list, or run scheduled cloud agents (routines) that execute on a cron schedule."
-  ],
-  [
-   "scroll-speed",
-   "Adjust mouse wheel scroll speed"
+   "Create and manage scheduled tasks that run in the cloud"
   ],
   [
    "security-review",
@@ -306,15 +342,19 @@
   ],
   [
    "setup-bedrock",
-   "Reconfigure Amazon Bedrock authentication, region, or model pins"
+   "Change Amazon Bedrock authentication, region, or pinned models"
   ],
   [
    "setup-vertex",
-   "Reconfigure Google Vertex AI authentication, project, region, or model pins"
+   "Change Google Vertex AI authentication, project, region, or pinned models"
+  ],
+  [
+   "ship",
+   "Open a pull request if there is none (on GitHub), review your change, then watch it"
   ],
   [
    "simplify",
-   "Review the changed code for reuse, simplification, efficiency, and altitude cleanups, then apply the fixes. Quality only — it does not hunt for bugs; use /code-review for that."
+   "Clean up the changed code without changing behavior"
   ],
   [
    "skill-doctor",
@@ -329,16 +369,24 @@
    "Make a new Slides deck artifact from a brief"
   ],
   [
+   "snow",
+   "Turn the snow off or on"
+  ],
+  [
    "status",
-   "Show Claude Code status including version, model, account, API connectivity, and tool statuses"
+   "Show version, account, model, MCP servers, and setup warnings"
   ],
   [
    "statusline",
-   "Set up Claude Code's status line UI"
+   "Set up the status line"
+  ],
+  [
+   "steward",
+   "Watch your open pull request in this session and fix what comes up"
   ],
   [
    "stickers",
-   "Order Claude Code stickers"
+   "Check Claude Code sticker availability"
   ],
   [
    "subtask",
@@ -346,7 +394,7 @@
   ],
   [
    "tasks",
-   "View and manage everything running in the background"
+   "View and manage this session's background work"
   ],
   [
    "team-onboarding",
@@ -354,11 +402,11 @@
   ],
   [
    "teleport",
-   "Send this session to the cloud, or resume one from claude.ai"
+   "Resume a cloud session here"
   ],
   [
    "terminal-setup",
-   "Install Shift+Enter key binding for newlines"
+   "Set up Shift+Enter for newlines"
   ],
   [
    "theme",
@@ -366,15 +414,15 @@
   ],
   [
    "tui",
-   "Set the terminal UI renderer (default | fullscreen)"
+   "Set the terminal UI renderer (classic | fullscreen)"
   ],
   [
    "update-config",
-   "Use this skill to configure the Claude Code harness via settings.json. Automated behaviors (\"from now on when X\", \"each time X\", \"whenever X\", \"before/after X\") require hooks configured in settings.json - the harness executes these, not Claude, so memory/preferences cannot fulfill them. Also use for: permissions (\"allow X\", \"add"
+   "Change settings: hooks, permissions, environment variables"
   ],
   [
    "upgrade",
-   "Upgrade to Max for higher rate limits and more Opus"
+   "Upgrade your plan for higher rate limits and more Opus"
   ],
   [
    "usage",
@@ -386,15 +434,23 @@
   ],
   [
    "verify",
-   "Verify that a code change actually does what it's supposed to by exercising it end-to-end and observing behavior — drive the affected flow, not just tests or typecheck. Run before committing nontrivial changes; bootstraps this repo's project verify skill if none exists yet. Don't invoke it on a diff that only touches tests, docs, or"
+   "Try your change and report if it works"
   ],
   [
    "voice",
-   "Toggle voice mode"
+   "Toggle voice mode, or call Claude"
   ],
   [
    "web-setup",
    "Set up cloud sessions with your GitHub account"
+  ],
+  [
+   "whiteboard",
+   "Make a new Whiteboard artifact from a brief"
+  ],
+  [
+   "workflow-authoring",
+   "Load the reference for writing Workflow tool scripts"
   ],
   [
    "workflows",

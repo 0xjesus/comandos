@@ -6,6 +6,7 @@ import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import 'message_view.dart';
+import 'slash_popup.dart';
 
 /// A message of ours still in the outbox, as the web draws a message on its
 /// way (`.cv-me.pending`: the brand bubble at 60 % with the text as typed),
@@ -26,9 +27,14 @@ class OutboxBubble extends StatefulWidget {
     required this.onDiscard,
     required this.onArrived,
     this.palette,
+    this.commandName,
   });
 
   final OutboxItem item;
+
+  /// The slash command this text starts with («/compact»), when the pane's
+  /// agent has one by that name: it is drawn as a pill. Null: plain text.
+  final String? commandName;
 
   /// Desktop theme; null keeps the fixed Noche colours of the mobile chat.
   final DesktopPalette? palette;
@@ -71,7 +77,7 @@ class _OutboxBubbleState extends State<OutboxBubble> {
       OutboxState.queued || OutboxState.sending when promptOpen => (cWaiting, kWaitingForPrompt),
       OutboxState.queued => (cDim, item.lastError ?? 'En cola'),
       OutboxState.sending => (cDim, 'Enviando…'),
-      OutboxState.delivered => (cDone, 'Entregado ✓'),
+      OutboxState.delivered => (cDone, widget.commandName == null ? 'Entregado ✓' : 'Comando enviado ✓'),
       OutboxState.failed => (cErr, outboxFailureMessage(item.failCode)),
       OutboxState.uncertain => (cWaiting, outboxFailureMessage(FailCode.uncertain)),
     };
@@ -135,7 +141,7 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[statusLine, const SizedBox(height: 6), actions],
               ),
-        child: Text(item.text, style: MeSurface.textStyle(pal, faded: faded)),
+        child: _text(MeSurface.textStyle(pal, faded: faded), onBrand: false),
       );
     }
     return Column(
@@ -161,14 +167,14 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                     bottomRight: Radius.circular(4),
                   ),
                 ),
-                child: Text(
-                  item.text,
-                  style: TextStyle(
+                child: _text(
+                  TextStyle(
                     fontFamily: Orbita.sans,
                     fontSize: 14,
                     height: 1.5,
                     color: pal?.onBrand ?? Colors.white,
                   ),
+                  onBrand: true,
                 ),
               ),
             ),
@@ -178,6 +184,20 @@ class _OutboxBubbleState extends State<OutboxBubble> {
         Padding(padding: const EdgeInsets.only(right: 4), child: statusLine),
         if (actions != null) ...<Widget>[const SizedBox(height: 6), actions],
       ],
+    );
+  }
+
+  /// The message as typed; a slash command with its name as a pill.
+  Widget _text(TextStyle style, {required bool onBrand}) {
+    final String text = widget.item.text;
+    final String? command = widget.commandName;
+    if (command == null || !text.startsWith(command)) return Text(text, style: style);
+    return SlashPillText(
+      name: command,
+      args: text.substring(command.length),
+      style: style,
+      palette: widget.palette,
+      onBrand: onBrand,
     );
   }
 

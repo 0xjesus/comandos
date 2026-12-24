@@ -1,7 +1,7 @@
 {
  "cli": "grok",
- "version": "1.0.44",
- "scrapedAt": "2026-09-30",
+ "version": "1.0.116",
+ "scrapedAt": "2026-12-23",
  "from": "menú / del propio CLI (tmux privado)",
  "commands": [
   [
@@ -17,7 +17,11 @@
    "Toggle always-approve mode (skip all permission prompts)"
   ],
   [
-   "auto",
+   "announcements",
+   "Show or hide announcements"
+  ],
+  [
+   "auto-review",
    "Toggle Auto-review (classifier approves safe tools)"
   ],
   [
@@ -49,6 +53,10 @@
    "Manage agent definitions"
   ],
   [
+   "connectors",
+   "Show MCP server status"
+  ],
+  [
    "context",
    "View context usage"
   ],
@@ -70,23 +78,23 @@
   ],
   [
    "deep-research",
-   "Research with bounded parallel agents, cross-check evidence, and write a cited report"
+   "Research with bounded parallel agents, cross-check evidence, and write a cited report                                                                                                                         built-in"
   ],
   [
    "delete",
    "Delete this session"
   ],
   [
+   "density",
+   "Set tool call density, from Detailed to Compact"
+  ],
+  [
    "docs",
-   "Open How-to Guides or online Build docs"
+   "Open How-to Guides or online Build docs                                                                                                                                                              built-in"
   ],
   [
    "doctor",
    "Check this session and show available fixes"
-  ],
-  [
-   "dream",
-   "Consolidate memory now (merge observations into topics)"
   ],
   [
    "edit-prompt",
@@ -113,16 +121,16 @@
    "Search the conversation scrollback"
   ],
   [
-   "flush",
-   "Save this session's memory to disk now"
-  ],
-  [
    "fork",
    "Branch the current session into a peer agent"
   ],
   [
+   "goal",
+   "Set, manage, or check an autonomous goal"
+  ],
+  [
    "guides",
-   "Open How-to Guides or online Build docs"
+   "Open How-to Guides or online Build docs                                                                                                                                                              built-in"
   ],
   [
    "help",
@@ -142,11 +150,11 @@
   ],
   [
    "howto",
-   "Open How-to Guides or online Build docs"
+   "Open How-to Guides or online Build docs                                                                                                                                                                    built-in"
   ],
   [
    "imagine",
-   "Generate an image from a text description"
+   "Generate an image from a text description                                                                                                                                                            built-in"
   ],
   [
    "imagine-video",
@@ -177,10 +185,6 @@
    "Run a prompt on a recurring interval"
   ],
   [
-   "m",
-   "Switch the active model"
-  ],
-  [
    "marketplace",
    "View marketplace"
   ],
@@ -189,12 +193,16 @@
    "Show MCP server status"
   ],
   [
-   "memory",
-   "Browse, view, and manage your memories"
-  ],
-  [
    "minimal",
    "Switch this session to minimal (scrollback-native) mode, back with /fullscreen"
+  ],
+  [
+   "model",
+   "Switch the active model"
+  ],
+  [
+   "models",
+   "Refresh the model list"
   ],
   [
    "multiline",
@@ -258,7 +266,7 @@
   ],
   [
    "resume",
-   "Resume a previous session"
+   "Resume a previous session by id or name, or pick one"
   ],
   [
    "rewind",
@@ -297,7 +305,7 @@
    "List background tasks, subagents, and scheduled tasks"
   ],
   [
-   "terminal-check",
+   "terminal-setup",
    "Check this session and show available fixes"
   ],
   [
@@ -310,7 +318,7 @@
   ],
   [
    "timestamps",
-   "Toggle message timestamps on/off"
+   "Set which messages show the clock time"
   ],
   [
    "title",
@@ -342,7 +350,7 @@
   ],
   [
    "vim-mode",
-   "Toggle vim-style scrollback keybindings (j/k, h/l, g/G, y/Y, …)"
+   "Toggle vim keys between off and all, or pick off, nav or all"
   ],
   [
    "voice",

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/models/ask_prompt.dart';
@@ -24,7 +26,19 @@ DesktopPalette? _pal(BuildContext context) => Theme.of(context).extension<Deskto
 /// A tap answers that row (`ChatController.answerPrompt`: the desktop checks
 /// it is still this menu and moves the cursor to the row with ↑/↓).
 class AskCard extends StatelessWidget {
-  const AskCard({super.key, required this.ask, required this.onAnswer, this.onFill, this.busy = false});
+  const AskCard({
+    super.key,
+    required this.ask,
+    required this.onAnswer,
+    this.onFill,
+    this.busy = false,
+    this.onKey,
+    this.onTabStep,
+    this.onOpenTerminal,
+    this.armedKey,
+    this.armedHint = 'Enter para elegir',
+    this.maxHeight = double.infinity,
+  });
 
   final AskPrompt ask;
 
@@ -35,16 +49,43 @@ class AskCard extends StatelessWidget {
   final Future<void> Function(AskOption option, String text)? onFill;
   final bool busy;
 
-  bool get _permission =>
-      RegExp(r'proceed|permit|allow|want to|make this edit|run', caseSensitive: false).hasMatch(ask.question);
+  /// A key of [AskKeyRow] pressed (`1`…`9`, `y`, `n`, `Up`, `Down`, `Left`,
+  /// `Right`, `Tab`, `Space`, `Enter`, `Escape`): it goes to the pane. With
+  /// it, a card with nothing to tap shows the key row.
+  final void Function(String key)? onKey;
+
+  /// ‹ › beside the question tabs: −1 the question before, +1 the next.
+  final void Function(int step)? onTabStep;
+
+  /// «Ver en Terminal» on a card that cannot be answered here.
+  final VoidCallback? onOpenTerminal;
+
+  /// The row the composer holds as a lone digit: Enter picks it.
+  final String? armedKey;
+
+  /// What the armed row says: how the pick is confirmed here (Enter on a
+  /// keyboard, the send arrow on a phone).
+  final String armedHint;
+
+  /// The room the card has (its dock's). The command, the plan or the
+  /// screen takes what the title, the question and the rows or keys to answer
+  /// with leave of it, and scrolls by itself: it is the part that gives way.
+  final double maxHeight;
+
+  /// A long question (several at once, a whole plan) scrolls past this.
+  static const double _questionMaxHeight = 112;
+
+  static final RegExp _permissionWords =
+      RegExp(r'proceed|permit|allow|want to|make this edit|run', caseSensitive: false);
+
+  bool get _permission => _permissionWords.hasMatch(ask.question);
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
-    final Color bg = p?.bg ?? Orbita.bg;
-    final Color line = p?.line ?? Orbita.line;
     final Color textCol = p?.text ?? Orbita.text;
-    final Color faint = p?.faint ?? Orbita.faint;
+    // Help lines at 12 px: `dim`, not `faint` (too weak on the amber card).
+    final Color help = p?.dim ?? Orbita.dim;
 
     final List<String> detail = ask.detail.where((String l) => l.trim().isNotEmpty).toList();
     final String title = ask.opened
@@ -52,40 +93,109 @@ class AskCard extends StatelessWidget {
         : _permission
             ? 'Pide permiso'
             : 'Te pregunta';
-    if (ask.onlyPanel) {
-      return _Frame(children: <Widget>[
+    final String question = ask.questionShown;
+    // Nothing to tap here: the screen (or the question) as it is, and the keys
+    // that work the terminal.
+    if (ask.onlyPanel || !ask.answerable) {
+      final void Function(String key)? key = onKey;
+      // A plan (or several questions) read from the transcript: the short
+      // line names it and the whole text scrolls in its own box.
+      final bool whole = !ask.raw && ask.questionFull.trim().isNotEmpty && ask.panel.isNotEmpty;
+      final TextStyle questionStyle =
+          TextStyle(fontFamily: Orbita.sans, fontSize: 15.5, height: 1.4, color: textCol, fontWeight: FontWeight.w600);
+      final Widget? terminal = onOpenTerminal != null && !ask.opened
+          ? _KeyChip(
+              key: const ValueKey<String>('ask-open-terminal'),
+              label: 'Ver en Terminal',
+              tooltip: 'Abrir la terminal de este pane',
+              onTap: onOpenTerminal,
+            )
+          : null;
+      return _Frame(budget: maxHeight, children: <Widget>[
         _Title(title),
-        _Panel(lines: ask.panel),
-        Text('Muévete con las flechas y Tab de la barra; Enviar vacío es Enter y Esc lo cierra.',
-            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: faint)),
+        if (ask.tabs.length > 1) _tabs(),
+        if (whole) ...<Widget>[
+          if (ask.question.isNotEmpty) Text(ask.question, style: questionStyle),
+        ] else if (question.isNotEmpty && !ask.opened)
+          _Bounded(maxHeight: _questionMaxHeight, child: Text(question, style: questionStyle)),
+        // What answers it comes before the screen: the keys and «Ver en
+        // Terminal» are in view however short the dock is, and the screen
+        // under them takes what is left.
+        if (key != null)
+          AskKeyRow(onKey: busy ? null : key, trailing: terminal)
+        else if (terminal != null)
+          Align(alignment: Alignment.centerLeft, child: terminal),
+        if (whole)
+          // A plan (or several questions) read from the transcript: the short
+          // line names it and the whole text scrolls in its own box.
+          _Yield(
+            child: _Boxed(
+              key: const ValueKey<String>('ask-context'),
+              child: Text(
+                ask.questionFull.trim(),
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, height: 1.45, color: textCol),
+              ),
+            ),
+          )
+        else if (ask.panel.isNotEmpty)
+          // The screen as it is: its last lines are where the prompt is.
+          _Yield(child: _Panel(key: const ValueKey<String>('ask-context'), lines: ask.panel, end: ask.raw)),
+        if (ask.options.isNotEmpty)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
+                if (i > 0) const SizedBox(height: 8),
+                _Option(key: ValueKey<String>('ask-opt-${o.row}'), option: o, onTap: null, readOnly: true),
+              ],
+            ],
+          ),
+        Text(
+          key == null
+              ? 'Muévete con las flechas y Tab de la barra; Enviar vacío es Enter y Esc lo cierra.'
+              : ask.opened
+                  ? 'Muévete con las teclas de arriba; Esc lo cierra.'
+                  : 'No se puede elegir tocando: respóndela con las teclas de arriba o en la terminal.',
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: help),
+        ),
       ]);
     }
-    return _Frame(children: <Widget>[
+    // The row in view when the card opens short of room: the one the digit
+    // names (it reveals itself), else the cursor's, else the first.
+    AskOption? lead;
+    if (armedKey == null) {
+      for (final AskOption o in ask.options) {
+        if (o.kind == AskKind.free) continue;
+        lead ??= o;
+        if (o.highlighted) {
+          lead = o;
+          break;
+        }
+      }
+    }
+    return _Frame(budget: maxHeight, children: <Widget>[
       _Title(title),
-      if (ask.tabs.length > 1)
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: <Widget>[for (final (String label, bool done) in ask.tabs) _Tab(label: label, done: done)],
-        ),
+      if (ask.tabs.length > 1) _tabs(),
       if (detail.isNotEmpty)
-        Container(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-          decoration: BoxDecoration(
-            color: p?.isLight == true ? p!.panel : bg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: line),
-          ),
-          child: Text(
-            detail.join('\n'),
-            maxLines: 10,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.4, color: textCol),
+        // A long command or diff scrolls here, in what the question and the
+        // rows leave: the rows to answer with stay in view under it.
+        _Yield(
+          child: _Boxed(
+            key: const ValueKey<String>('ask-context'),
+            child: Text(
+              detail.join('\n'),
+              style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.4, color: textCol),
+            ),
           ),
         ),
-      Text(
-        ask.question.isEmpty ? 'El agente espera tu respuesta' : ask.question,
-        style: TextStyle(fontFamily: Orbita.sans, fontSize: 15.5, height: 1.4, color: textCol, fontWeight: FontWeight.w600),
+      _Bounded(
+        maxHeight: _questionMaxHeight,
+        child: Text(
+          question.isEmpty ? 'El agente espera tu respuesta' : question,
+          style:
+              TextStyle(fontFamily: Orbita.sans, fontSize: 15.5, height: 1.4, color: textCol, fontWeight: FontWeight.w600),
+        ),
       ),
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -93,7 +203,11 @@ class AskCard extends StatelessWidget {
         children: <Widget>[
           for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
             if (i > 0) const SizedBox(height: 8),
-            if (o.kind == AskKind.free)
+            if (o.kind == AskKind.free && ask.freeInTerminal)
+              // Read from the transcript: a typed answer only goes in the
+              // terminal (the desktop refuses it here), so no field.
+              _FreeInTerminal(key: ValueKey<String>('ask-opt-${o.row}'), onOpenTerminal: onOpenTerminal)
+            else if (o.kind == AskKind.free)
               _Free(
                 key: ValueKey<String>('ask-opt-${o.row}'),
                 option: o,
@@ -103,14 +217,301 @@ class AskCard extends StatelessWidget {
                 onFill: onFill == null ? null : (String t) => onFill!(o, t),
               )
             else
-              _Option(key: ValueKey<String>('ask-opt-${o.row}'), option: o, onTap: busy ? null : () => onAnswer(o, null)),
+              _Option(
+                key: ValueKey<String>('ask-opt-${o.row}'),
+                option: o,
+                armed: armedKey != null && armedKey == o.key,
+                lead: identical(o, lead),
+                armedHint: armedHint,
+                onTap: busy ? null : () => onAnswer(o, null),
+              ),
           ],
         ],
       ),
       if (ask.multi)
-        Text('Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
-            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: faint)),
+        Text(
+            ask.freeInTerminal
+                ? 'Marca las que quieras y al final toca el botón azul.'
+                : 'Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: help)),
     ]);
+  }
+
+  /// The question tabs, with ‹ › that move between them when the pane can be
+  /// worked from here.
+  Widget _tabs() {
+    final void Function(int step)? step = onTabStep;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        if (step != null)
+          _KeyChip(
+            key: const ValueKey<String>('ask-tab-prev'),
+            label: '‹',
+            tooltip: 'Pregunta anterior',
+            dense: true,
+            onTap: busy ? null : () => step(-1),
+          ),
+        for (final (String label, bool done) in ask.tabs) _Tab(label: label, done: done),
+        if (step != null)
+          _KeyChip(
+            key: const ValueKey<String>('ask-tab-next'),
+            label: '›',
+            tooltip: 'Pregunta siguiente',
+            dense: true,
+            onTap: busy ? null : () => step(1),
+          ),
+      ],
+    );
+  }
+}
+
+/// The keys that work a menu from the card when its rows cannot be tapped
+/// (the screen as it is, a several-question form): they wrap to as many
+/// lines as the pane needs, every key reachable with a mouse.
+class AskKeyRow extends StatelessWidget {
+  const AskKeyRow({super.key, required this.onKey, this.trailing});
+
+  /// Null: the keys are off (an answer is on its way).
+  final void Function(String key)? onKey;
+
+  /// «Ver en Terminal», after the last key in the same rows.
+  final Widget? trailing;
+
+  static const List<(String label, String key, String tip)> keys = <(String, String, String)>[
+    ('↑', 'Up', 'Flecha arriba'),
+    ('↓', 'Down', 'Flecha abajo'),
+    ('←', 'Left', 'Flecha izquierda'),
+    ('→', 'Right', 'Flecha derecha'),
+    ('Tab', 'Tab', 'Tab'),
+    ('Espacio', 'Space', 'Espacio (marcar)'),
+    ('Enter', 'Enter', 'Enter (confirmar)'),
+    ('Esc', 'Escape', 'Esc (cancelar)'),
+    ('1', '1', 'Tecla 1'),
+    ('2', '2', 'Tecla 2'),
+    ('3', '3', 'Tecla 3'),
+    ('4', '4', 'Tecla 4'),
+    ('5', '5', 'Tecla 5'),
+    ('6', '6', 'Tecla 6'),
+    ('7', '7', 'Tecla 7'),
+    ('8', '8', 'Tecla 8'),
+    ('9', '9', 'Tecla 9'),
+    ('y', 'y', 'Tecla y (sí)'),
+    ('n', 'n', 'Tecla n (no)'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final void Function(String key)? press = onKey;
+    return Wrap(
+      key: const ValueKey<String>('ask-key-row'),
+      spacing: 6,
+      runSpacing: 6,
+      children: <Widget>[
+        for (final (String label, String key, String tip) k in keys)
+          _KeyChip(
+            key: ValueKey<String>('ask-key-${k.$2}'),
+            label: k.$1,
+            tooltip: k.$3,
+            onTap: press == null ? null : () => press(k.$2),
+          ),
+        ?trailing,
+      ],
+    );
+  }
+}
+
+/// One key of [AskKeyRow] (and «Ver en Terminal», ‹ ›): a flat chip, 36 high
+/// (26 when [dense], inside a 40 px touch area on a phone), as wide as its
+/// label. Hover, pressed and keyboard focus each show.
+class _KeyChip extends StatefulWidget {
+  const _KeyChip({super.key, required this.label, required this.tooltip, required this.onTap, this.dense = false});
+  final String label;
+  final String tooltip;
+  final VoidCallback? onTap;
+  final bool dense;
+
+  @override
+  State<_KeyChip> createState() => _KeyChipState();
+}
+
+class _KeyChipState extends State<_KeyChip> {
+  bool _hover = false;
+  bool _down = false;
+  bool _focused = false;
+
+  void _set(void Function() change) {
+    if (mounted) setState(change);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color brand = p?.brand ?? Orbita.brand;
+    final Color line2 = p?.line2 ?? Orbita.line2;
+    final Color bg = p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg);
+    final Color panel2 = p?.panel2 ?? Orbita.panel2;
+    final Color textCol = p?.text ?? Orbita.text;
+    final bool enabled = widget.onTap != null;
+    final bool dense = widget.dense;
+    final double height = dense ? 26 : 36;
+    // A phone's finger needs 40 px; the chip keeps its size inside it.
+    final double touch = dense && p == null ? 40 : height;
+    final BorderRadius radius = BorderRadius.circular(dense ? 999 : 9);
+    final Color fill = !enabled
+        ? bg
+        : _down
+            ? webMix(brand, .22, bg)
+            : _hover
+                ? panel2
+                : bg;
+    final Color edge = enabled && (_down || _hover || _focused) ? brand : line2;
+    return SelectionContainer.disabled(
+      child: Tooltip(
+        message: widget.tooltip,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: widget.onTap,
+            customBorder: RoundedRectangleBorder(borderRadius: radius),
+            mouseCursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+            // The chip paints its own states with the theme's tokens.
+            overlayColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+            onHover: (bool v) => _set(() => _hover = v),
+            onHighlightChanged: (bool v) => _set(() => _down = v),
+            onFocusChange: (bool v) => _set(() => _focused = v),
+            child: Opacity(
+              opacity: enabled ? 1 : .55,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: touch, minHeight: touch),
+                // As wide as the label: never stretched by the row it is in.
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Container(
+                    height: height,
+                    constraints: BoxConstraints(minWidth: height),
+                    padding: EdgeInsets.symmetric(horizontal: dense ? 8 : 12),
+                    decoration: BoxDecoration(
+                      color: fill,
+                      borderRadius: radius,
+                      border: Border.all(color: edge, width: _focused && enabled ? 1.5 : 1),
+                    ),
+                    child: Center(
+                      widthFactor: 1,
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        style: TextStyle(
+                            fontFamily: Orbita.mono, fontSize: 12.5, height: 1, fontWeight: FontWeight.w600, color: textCol),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// «Other» of a question read from the transcript: said, not offered as a
+/// field (a typed answer only goes in the terminal).
+class _FreeInTerminal extends StatelessWidget {
+  const _FreeInTerminal({super.key, required this.onOpenTerminal});
+  final VoidCallback? onOpenTerminal;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    return Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        Text(
+          'Otra respuesta: en la terminal',
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, height: 1.4, color: p?.dim ?? Orbita.dim),
+        ),
+        if (onOpenTerminal != null)
+          _KeyChip(
+            key: const ValueKey<String>('ask-open-terminal'),
+            label: 'Ver en Terminal',
+            tooltip: 'Abrir la terminal de este pane',
+            onTap: onOpenTerminal,
+          ),
+      ],
+    );
+  }
+}
+
+/// A part of the card that may be long (a command, a plan, the screen): at
+/// most [maxHeight], scrolling by itself with its own bar. [end]: it opens
+/// at its last lines.
+class _Bounded extends StatefulWidget {
+  const _Bounded({required this.maxHeight, required this.child, this.end = false, this.padding = EdgeInsets.zero});
+  final double maxHeight;
+  final Widget child;
+  final bool end;
+  final EdgeInsets padding;
+
+  @override
+  State<_Bounded> createState() => _BoundedState();
+}
+
+class _BoundedState extends State<_Bounded> {
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: widget.maxHeight),
+      child: Scrollbar(
+        controller: _scroll,
+        child: SingleChildScrollView(
+          controller: _scroll,
+          primary: false,
+          reverse: widget.end,
+          padding: widget.padding,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+/// [_Bounded] in the card's inset box (the command, the plan): as tall as
+/// the card's column lets it be (see [_Yield]).
+class _Boxed extends StatelessWidget {
+  const _Boxed({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: p?.line ?? Orbita.line),
+      ),
+      child: _Bounded(
+        maxHeight: double.infinity,
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+        child: SizedBox(width: double.infinity, child: child),
+      ),
+    );
   }
 }
 
@@ -168,7 +569,6 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
     final Color line2 = p?.line2 ?? Orbita.line2;
     final Color textCol = p?.text ?? Orbita.text;
     final Color dim = p?.dim ?? Orbita.dim;
-    final Color faint = p?.faint ?? Orbita.faint;
     final Color brand = p?.brand ?? Orbita.brand;
     final Color onBrand = p?.onBrand ?? Orbita.onBrand;
     final Color done = p?.done ?? Orbita.done;
@@ -291,7 +691,7 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
       ),
       Text(
         'Confirmación de 1 uso en esta sesión. No necesitas ejecutar cc-approve.',
-        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: faint),
+        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: p?.dim ?? Orbita.dim),
       ),
     ]);
   }
@@ -300,8 +700,11 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
 /// `.cv-ask`: 16×18 padding, radius 16, the waiting amber mixed into the line
 /// and the panel; its parts 12 px apart.
 class _Frame extends StatelessWidget {
-  const _Frame({required this.children});
+  const _Frame({required this.children, this.budget = double.infinity});
   final List<Widget> children;
+
+  /// The height the card may take, frame included (see [_CardColumn]).
+  final double budget;
 
   @override
   Widget build(BuildContext context) {
@@ -316,18 +719,169 @@ class _Frame extends StatelessWidget {
         border: Border.all(color: webMix(waiting, .55, line)),
         borderRadius: BorderRadius.circular(16),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          for (final (int i, Widget c) in children.indexed) ...<Widget>[
-            if (i > 0) const SizedBox(height: 12),
-            c,
-          ],
-        ],
-      ),
+      // Less the padding and the border above.
+      child: _CardColumn(budget: budget - 34, children: children),
     );
   }
+}
+
+/// The part of the card that gives way (the command, the plan, the screen):
+/// see [_CardColumn].
+class _Yield extends ParentDataWidget<_CardParentData> {
+  const _Yield({required super.child});
+
+  @override
+  void applyParentData(RenderObject renderObject) {
+    final _CardParentData data = renderObject.parentData! as _CardParentData;
+    if (data.yields) return;
+    data.yields = true;
+    renderObject.parent?.markNeedsLayout();
+  }
+
+  @override
+  Type get debugTypicalAncestorWidgetClass => _CardColumn;
+}
+
+class _CardParentData extends ContainerBoxParentData<RenderBox> {
+  bool yields = false;
+}
+
+/// The card's parts one under another, 12 apart, each as tall as it is. The
+/// one in a [_Yield] is laid out last, in what [budget] leaves after the
+/// others: at least 48 (the card then is taller than its dock, which
+/// scrolls), at most 240 and 42 % of the budget. So a long command never
+/// pushes the rows to answer with out of a short dock.
+class _CardColumn extends MultiChildRenderObjectWidget {
+  const _CardColumn({required this.budget, required super.children});
+  final double budget;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderCardColumn(budget);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderCardColumn renderObject) => renderObject.budget = budget;
+}
+
+class _RenderCardColumn extends RenderBox
+    with ContainerRenderObjectMixin<RenderBox, _CardParentData>, RenderBoxContainerDefaultsMixin<RenderBox, _CardParentData> {
+  _RenderCardColumn(this._budget);
+
+  static const double _gap = 12;
+  static const double _yieldMin = 48;
+  static const double _yieldMax = 240;
+  static const double _yieldShare = .42;
+
+  double _budget;
+  set budget(double v) {
+    if (v == _budget) return;
+    _budget = v;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _CardParentData) child.parentData = _CardParentData();
+  }
+
+  /// The most the yielding part may take beside [fixed] (the others' sum,
+  /// gaps included).
+  double _yieldRoom(double fixed) {
+    final double cap = math.max(_yieldMin, _budget * _yieldShare);
+    return math.min((_budget - fixed).clamp(_yieldMin, _yieldMax), cap);
+  }
+
+  /// The children's heights in order, by [layoutChild]; the yielding one last.
+  List<double> _heights(BoxConstraints constraints, ChildLayouter layoutChild) {
+    final BoxConstraints part = BoxConstraints(
+      minWidth: constraints.hasBoundedWidth ? constraints.maxWidth : 0,
+      maxWidth: constraints.maxWidth,
+    );
+    final List<double> heights = List<double>.filled(childCount, 0);
+    double fixed = childCount > 1 ? _gap * (childCount - 1) : 0;
+    RenderBox? yielding;
+    int yieldingAt = -1;
+    int i = 0;
+    for (RenderBox? child = firstChild; child != null; child = childAfter(child), i++) {
+      if (yielding == null && (child.parentData! as _CardParentData).yields) {
+        yielding = child;
+        yieldingAt = i;
+        continue;
+      }
+      heights[i] = layoutChild(child, part).height;
+      fixed += heights[i];
+    }
+    if (yielding != null) {
+      heights[yieldingAt] = layoutChild(yielding, part.copyWith(maxHeight: _yieldRoom(fixed))).height;
+    }
+    return heights;
+  }
+
+  static double _sum(List<double> heights) {
+    double total = heights.length > 1 ? _gap * (heights.length - 1) : 0;
+    for (final double h in heights) {
+      total += h;
+    }
+    return total;
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final double height = _sum(_heights(constraints, ChildLayoutHelper.dryLayoutChild));
+    return constraints.constrain(Size(constraints.hasBoundedWidth ? constraints.maxWidth : 0, height));
+  }
+
+  @override
+  void performLayout() {
+    final List<double> heights = _heights(constraints, ChildLayoutHelper.layoutChild);
+    double y = 0;
+    double width = constraints.hasBoundedWidth ? constraints.maxWidth : 0;
+    int i = 0;
+    for (RenderBox? child = firstChild; child != null; child = childAfter(child), i++) {
+      (child.parentData! as _CardParentData).offset = Offset(0, y);
+      y += heights[i] + _gap;
+      if (!constraints.hasBoundedWidth) width = math.max(width, child.size.width);
+    }
+    size = constraints.constrain(Size(width, _sum(heights)));
+  }
+
+  double _widest(double Function(RenderBox child) of) {
+    double w = 0;
+    for (RenderBox? child = firstChild; child != null; child = childAfter(child)) {
+      w = math.max(w, of(child));
+    }
+    return w;
+  }
+
+  double _tall(double width) {
+    double total = childCount > 1 ? _gap * (childCount - 1) : 0;
+    for (RenderBox? child = firstChild; child != null; child = childAfter(child)) {
+      final double h = child.getMaxIntrinsicHeight(width);
+      total += (child.parentData! as _CardParentData).yields ? math.min(h, _yieldMax) : h;
+    }
+    return total;
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) => _widest((RenderBox c) => c.getMinIntrinsicWidth(double.infinity));
+
+  @override
+  double computeMaxIntrinsicWidth(double height) => _widest((RenderBox c) => c.getMaxIntrinsicWidth(double.infinity));
+
+  @override
+  double computeMinIntrinsicHeight(double width) => _tall(width);
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => _tall(width);
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) => defaultComputeDistanceToFirstActualBaseline(baseline);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+
+  @override
+  void paint(PaintingContext context, Offset offset) => defaultPaint(context, offset);
 }
 
 /// `.cv-ask-title`: an amber dot with a soft ring, then the title in capitals.
@@ -396,25 +950,33 @@ class _RingPainter extends BoxPainter {
 /// A panel as the terminal shows it: monospace, its columns kept (it scrolls
 /// sideways on a narrow phone).
 class _Panel extends StatelessWidget {
-  const _Panel({required this.lines});
+  const _Panel({super.key, required this.lines, this.end = false});
   final List<String> lines;
+
+  /// It opens at its last lines (the screen: the prompt is at the bottom).
+  final bool end;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: p?.line ?? Orbita.line),
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Text(
-          lines.join('\n'),
-          softWrap: false,
-          style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: p?.text ?? Orbita.text),
+      child: _Bounded(
+        maxHeight: double.infinity,
+        end: end,
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Text(
+            lines.join('\n'),
+            softWrap: false,
+            style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: p?.text ?? Orbita.text),
+          ),
         ),
       ),
     );
@@ -493,9 +1055,27 @@ class _Badge extends StatelessWidget {
 /// `.cv-ask-opt`: a flat row (no shadow, so rows never look stuck together),
 /// 46 high, radius 12; brand border when it is the cursor's row or pressed.
 class _Option extends StatefulWidget {
-  const _Option({super.key, required this.option, required this.onTap});
+  const _Option({
+    super.key,
+    required this.option,
+    required this.onTap,
+    this.armed = false,
+    this.lead = false,
+    this.armedHint = 'Enter para elegir',
+    this.readOnly = false,
+  });
   final AskOption option;
   final VoidCallback? onTap;
+
+  /// The row to show when the card opens (the cursor's, else the first).
+  final bool lead;
+
+  /// The composer holds this row's digit: Enter picks it.
+  final bool armed;
+  final String armedHint;
+
+  /// Shown to be read, not tapped (it is answered with the keys): full ink.
+  final bool readOnly;
 
   @override
   State<_Option> createState() => _OptionState();
@@ -504,6 +1084,29 @@ class _Option extends StatefulWidget {
 class _OptionState extends State<_Option> {
   bool _down = false;
   bool _hover = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.armed || widget.lead) _reveal();
+  }
+
+  @override
+  void didUpdateWidget(_Option old) {
+    super.didUpdateWidget(old);
+    // The row the digit names, or the one the cursor moved to: in view.
+    if ((widget.armed && !old.armed) || (widget.option.highlighted && !old.option.highlighted)) _reveal();
+  }
+
+  /// Scrolls the card just enough to show this row whole (nothing when it
+  /// already is).
+  void _reveal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Scrollable.ensureVisible(context, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      Scrollable.ensureVisible(context, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+    });
+  }
 
   void _setDown(bool v) {
     if (_down != v && mounted) setState(() => _down = v);
@@ -528,7 +1131,7 @@ class _OptionState extends State<_Option> {
     final bool enabled = widget.onTap != null;
     final bool submit = o.kind == AskKind.submit;
     final bool chat = o.kind == AskKind.chat;
-    final bool lit = enabled && (_down || _hover);
+    final bool lit = enabled && (_down || _hover || widget.armed);
     final String mark = o.checked == true
         ? '☑'
         : o.checked == false
@@ -583,12 +1186,19 @@ class _OptionState extends State<_Option> {
                     ],
                   ),
                 ),
+                if (widget.armed && enabled) ...<Widget>[
+                  const SizedBox(width: 12),
+                  Text(
+                    widget.armedHint,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, height: 1.4, fontWeight: FontWeight.w600, color: brand),
+                  ),
+                ],
               ],
             ),
     );
     if (chat) box = CustomPaint(foregroundPainter: _Dashed(border), child: box);
     Widget out = Opacity(
-      opacity: enabled ? 1 : .55,
+      opacity: enabled || widget.readOnly ? 1 : .55,
       child: Transform.translate(offset: Offset(0, _down && enabled ? 1 : 0), child: box),
     );
     out = MouseRegion(

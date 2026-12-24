@@ -12,9 +12,15 @@ import '../voice/chat_voice.dart';
 import '../voice/dictation.dart';
 import '../voice/voice.dart';
 import '../voice/voice_services.dart';
+import 'slash_controller.dart';
+import 'slash_popup.dart';
 
 /// Shown over the composer while a permission prompt is open.
-const String kAnswerPromptFirst = 'Responde primero el permiso de arriba';
+const String kAnswerPromptFirst = 'Responde primero la pregunta de arriba';
+
+/// The same while the card has no row to tap (the screen as it is, a question
+/// answered with its keys): where the way out is.
+const String kAnswerWithKeys = 'Responde con las teclas de arriba o en Terminal';
 
 /// `#cv-dock .cv-compose`: the growing text box (up to about six lines) and the
 /// round brand send button with the arrow; the mic (dictation) sits left of
@@ -41,6 +47,9 @@ class Composer extends StatefulWidget {
     this.onIntercept,
     this.onToggleDockKeys,
     this.dockKeysOpen = false,
+    this.slash,
+    this.slashAgent,
+    this.onKey,
   });
 
   final String session;
@@ -70,9 +79,22 @@ class Composer extends StatefulWidget {
   /// called at once (to move to the next one).
   final VoidCallback? onVoiceAway;
 
-  /// Takes the text instead of the outbox (an open question's «Type
-  /// something»): true when it did; the box then clears.
-  final Future<bool> Function(String text)? onIntercept;
+  /// Takes the text instead of the outbox (an open question's row or its
+  /// «Type something»). True: it did, and the box clears. False: the text was
+  /// for it and could not go; it stays in the box and is NOT sent as a
+  /// message. Null: not for it, the send goes on as usual.
+  final Future<bool?> Function(String text)? onIntercept;
+
+  /// The `/command` being written: its list shows over the field and its
+  /// strip over the row. Null: no slash help (the terminal's dock).
+  final SlashController? slash;
+
+  /// The pane's agent, for the marks of that list.
+  final String Function()? slashAgent;
+
+  /// Hardware keys offered before the field reads them (the slash list's
+  /// ↑ ↓ Tab Esc Enter while it is open, Alt+digit for a question).
+  final KeyEventResult Function(KeyEvent event)? onKey;
 
   /// Optional toggle for folding/unfolding the quick DockKeys row in Chat mode.
   final VoidCallback? onToggleDockKeys;
@@ -143,20 +165,22 @@ class _ComposerState extends State<Composer> {
   Future<void> _send() async {
     if (_sending) return;
     final String text = _ctl.text;
-    final Future<bool> Function(String text)? intercept = widget.onIntercept;
+    final Future<bool?> Function(String text)? intercept = widget.onIntercept;
     if (intercept != null && text.trim().isNotEmpty) {
       setState(() => _sending = true);
-      bool taken = false;
+      bool? taken;
       try {
         taken = await intercept(text);
-        if (taken) {
+        if (taken == true) {
           if (_ctl.text == text) _ctl.clear();
           await _drafts.setNow(widget.session, _ctl.text);
         }
       } finally {
         if (mounted) setState(() => _sending = false);
       }
-      if (taken || !mounted) return;
+      // Taken, or meant for the question and refused: either way this text
+      // does not go to the outbox as a message.
+      if (taken != null || !mounted) return;
     }
     if (widget.sendBlockedReason != null) {
       _say(widget.sendBlockedReason!);
@@ -237,6 +261,13 @@ class _ComposerState extends State<Composer> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         if (_voice != null) DictationPanel(owner: widget.session, controller: _ctl),
+        if (widget.slash case final SlashController slash)
+          SlashStrip(
+            key: _stripKey,
+            controller: slash,
+            agent: widget.slashAgent ?? _noAgent,
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+          ),
         if (blocked != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
@@ -283,7 +314,8 @@ class _ComposerState extends State<Composer> {
               Expanded(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minHeight: 44, maxHeight: maxBox),
-                  child: TextField(
+                  child: _field(
+                    TextField(
                     controller: _ctl,
                     focusNode: widget.focusNode,
                     minLines: 1,
@@ -306,6 +338,7 @@ class _ComposerState extends State<Composer> {
                       focusedBorder: _border(Orbita.brand),
                     ),
                   ),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -323,6 +356,32 @@ class _ComposerState extends State<Composer> {
         ),
       ],
     );
+  }
+
+  static String _noAgent() => '';
+
+  /// The strip over the row: the command list opens above it.
+  final GlobalKey _stripKey = GlobalKey(debugLabel: 'slash-strip');
+
+  /// The field under what the slash help needs: the keys it takes first (a
+  /// hardware keyboard) and the anchor its list hangs from. Without slash
+  /// help it is the field alone, as before.
+  Widget _field(Widget field) {
+    final SlashController? slash = widget.slash;
+    final KeyEventResult Function(KeyEvent event)? onKey = widget.onKey;
+    Widget out = field;
+    if (slash != null) {
+      out = SlashAnchor(controller: slash, agent: widget.slashAgent ?? _noAgent, stripKey: _stripKey, child: out);
+    }
+    if (onKey != null) {
+      out = Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (FocusNode _, KeyEvent ev) => onKey(ev),
+        child: out,
+      );
+    }
+    return out;
   }
 
   /// The round brand arrow (`.cv-send`).

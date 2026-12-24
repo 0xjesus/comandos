@@ -6,7 +6,7 @@
       "id": "claude",
       "label": "Claude Code",
       "binary": "claude",
-      "pinnedVersion": "2.1.286",
+      "pinnedVersion": "2.1.358",
       "verified": true,
       "groups": [
         {
@@ -14,24 +14,24 @@
           "icon": "",
           "commands": [
             {
+              "text": "/access",
+              "description": "View the verification programs your account is in"
+            },
+            {
               "text": "/add-dir ",
-              "description": "Add a new working directory"
+              "description": "Add a working directory"
             },
             {
               "text": "/advisor",
               "description": "Let Claude consult a stronger model at key moments"
             },
             {
-              "text": "/agents",
-              "description": "(removed) Ask Claude to create/manage subagents, or edit .claude/agents/"
-            },
-            {
               "text": "/artifact-capabilities",
-              "description": "Runtime capabilities a published Artifact page can be granted — behavior static HTML cannot provide on its own, such as the page reading live or connected data, remembering what people do on it (a poll, a sign-up sheet, a checklist, a document edited in place — it saves new versions of itself), keeping state shared across viewers,"
+              "description": "Runtime capabilities for published Artifacts"
             },
             {
               "text": "/artifact-diagramming",
-              "description": "Diagramming know-how for Artifacts - when a picture earns its place, how to draw one that shows the real mechanism, and the inline-SVG mechanics that keep it legible in both themes."
+              "description": "Diagramming guidance for Artifacts"
             },
             {
               "text": "/artifacts",
@@ -39,7 +39,7 @@
             },
             {
               "text": "/auto-mode-setup",
-              "description": "Teach auto mode about your environment, plus optional rule tweaks"
+              "description": "Teach auto mode about your environment"
             },
             {
               "text": "/autocompact",
@@ -55,7 +55,7 @@
             },
             {
               "text": "/batch",
-              "description": "Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents that each open a PR."
+              "description": "Plan a large change; background agents each open a PR"
             },
             {
               "text": "/branch",
@@ -63,15 +63,19 @@
             },
             {
               "text": "/btw",
-              "description": "Ask a quick side question without interrupting the main conversation"
+              "description": "Ask a side question without interrupting Claude"
             },
             {
               "text": "/bug",
-              "description": "Report a bug or share your conversation"
+              "description": "Report a bug or share your session"
             },
             {
               "text": "/cd",
               "description": "Move this session to a new working directory"
+            },
+            {
+              "text": "/changelog",
+              "description": "View release notes"
             },
             {
               "text": "/chrome",
@@ -79,15 +83,19 @@
             },
             {
               "text": "/claude-api",
-              "description": "Reference for the Claude API / Anthropic SDK — model ids, pricing, params, streaming, tool use, MCP, agents, caching, token counting, model migration. TRIGGER — read BEFORE opening the target file; don't skip because it \"looks like a one-liner\" — whenever: the prompt names Claude/Anthropic in any form (Claude, Anthropic, Fable, Opus,"
+              "description": "Build and debug apps that use the Claude API"
+            },
+            {
+              "text": "/claude-approvals",
+              "description": "Edit, explain, or tune a Claude Approvals policy file or classifier"
             },
             {
               "text": "/claude-in-chrome",
-              "description": "Automates your Chrome browser to interact with web pages - clicking elements, filling forms, capturing screenshots, reading console logs, and navigating sites. Opens pages in new tabs within your existing Chrome session. Requires site-level permissions before executing (configured in the extension)."
+              "description": "Let Claude browse and interact with pages in your Chrome"
             },
             {
               "text": "/clear",
-              "description": "Start a new session with empty context; previous session stays on disk (resumable with /resume)"
+              "description": "Start a new session with empty context; loops carry over, and the old one stays in /resume"
             },
             {
               "text": "/color",
@@ -103,15 +111,31 @@
             },
             {
               "text": "/context",
-              "description": "Visualize current context usage as a colored grid"
+              "description": "Show what fills the context"
             },
             {
               "text": "/copy",
-              "description": "Copy Claude's last response to clipboard (or /copy N for the Nth-latest)"
+              "description": "Copy the last response to clipboard (/copy 2 for the one before)"
             },
             {
-              "text": "/design-login",
-              "description": "Authorize design-system access for /design-sync with your claude.ai account"
+              "text": "/dataviz",
+              "description": "Chart and dashboard design guidance"
+            },
+            {
+              "text": "/debug",
+              "description": "Turn on debug logging and investigate problems"
+            },
+            {
+              "text": "/design",
+              "description": "Make a new Design artifact from a brief"
+            },
+            {
+              "text": "/design-sync",
+              "description": "Sync your design system to Claude Design"
+            },
+            {
+              "text": "/desktop",
+              "description": "Continue the current session in Claude Desktop"
             },
             {
               "text": "/diff",
@@ -119,11 +143,11 @@
             },
             {
               "text": "/doctor",
-              "description": "Health-check the user's Claude Code setup and fix issues: diagnose installation health — what the `claude doctor` terminal diagnostics cover — from local data (duplicate or leftover installs, PATH, unparseable settings files, broken or colliding agent definitions, skills whose frontmatter fails to parse); find unused skills, MCP servers,"
+              "description": "Health-check your setup and fix issues: installation, unused extensions, duplicated or bloated memory files, slow hooks, updates, permissions"
             },
             {
               "text": "/effort ",
-              "description": "Set effort level for model usage",
+              "description": "Set the model's effort level",
               "args": [
                 "low",
                 "medium",
@@ -132,16 +156,16 @@
               ]
             },
             {
+              "text": "/eval-builder",
+              "description": "Measure how well /code-review and Approvals classifiers work on this repo"
+            },
+            {
               "text": "/exit",
               "description": "Exit the CLI"
             },
             {
               "text": "/export",
-              "description": "Export the current conversation to a file or clipboard"
-            },
-            {
-              "text": "/extra-usage",
-              "description": "Renamed to /usage-credits"
+              "description": "Export this session to a file or clipboard"
             },
             {
               "text": "/fast",
@@ -153,7 +177,7 @@
             },
             {
               "text": "/fewer-permission-prompts",
-              "description": "Scan your transcripts for common read-only Bash and MCP tool calls, then add a prioritized allowlist to project .claude/settings.json to reduce permission prompts."
+              "description": "Pre-approve safe read-only commands based on your usage"
             },
             {
               "text": "/focus",
@@ -204,6 +228,10 @@
               "description": "Open your keyboard shortcuts file"
             },
             {
+              "text": "/letter",
+              "description": "Open your letter from the Claude Code team"
+            },
+            {
               "text": "/list-agents",
               "description": "List subagents, teammates, and other Claude sessions you can message"
             },
@@ -217,7 +245,7 @@
             },
             {
               "text": "/loop",
-              "description": "Run a prompt or slash command on a recurring interval (e.g. /loop 5m /foo). Omit the interval to let the model self-pace."
+              "description": "Repeat a prompt or command on an interval (e.g. /loop 5m /foo)"
             },
             {
               "text": "/mcp",
@@ -233,7 +261,7 @@
             },
             {
               "text": "/model ",
-              "description": "Set the AI model for Claude Code",
+              "description": "Switch model",
               "argsFrom": "models",
               "args": [
                 "claude-fable-5-1",
@@ -242,12 +270,16 @@
               ]
             },
             {
+              "text": "/notifications",
+              "description": "Show this session's notifications"
+            },
+            {
               "text": "/output-style",
               "description": "List output styles or switch to one"
             },
             {
               "text": "/passes",
-              "description": "Share a free week of Claude Code with friends"
+              "description": "Share a free week of Claude Code with friends and earn usage credits"
             },
             {
               "text": "/permissions",
@@ -255,11 +287,15 @@
             },
             {
               "text": "/plan",
-              "description": "Enable plan mode or view the current session plan"
+              "description": "Turn on plan mode or view the plan"
+            },
+            {
+              "text": "/plugin-authoring",
+              "description": "Write a mod: a live pane, view or behaviour change in Claude Code"
             },
             {
               "text": "/powerup",
-              "description": "Discover Claude Code features through quick interactive lessons"
+              "description": "Learn Claude Code features in short lessons"
             },
             {
               "text": "/privacy-settings",
@@ -278,10 +314,6 @@
               "description": "Generate a one-line session recap now"
             },
             {
-              "text": "/release-notes",
-              "description": "View release notes"
-            },
-            {
               "text": "/reload-plugins",
               "description": "Activate pending plugin changes in the current session"
             },
@@ -298,16 +330,24 @@
               "description": "Rename the current conversation"
             },
             {
+              "text": "/restart",
+              "description": "Restart Claude Code and keep this session"
+            },
+            {
               "text": "/resume",
-              "description": "Resume a previous conversation"
+              "description": "Resume a previous session"
             },
             {
               "text": "/rewind",
-              "description": "Restore the code and/or conversation to a previous point"
+              "description": "Restore earlier code, conversation, or both"
             },
             {
               "text": "/run",
-              "description": "Launch and drive this project's app to see a change working. Use when asked to run, start, or screenshot the app, or to confirm a change works in the real app (not just tests). First looks for a project skill that already covers launching the app; otherwise falls back to built-in patterns per project type (CLI, server, TUI, Electron,"
+              "description": "Launch this project’s app to see your change working"
+            },
+            {
+              "text": "/run-skill-generator",
+              "description": "Create a skill that knows how to run this project’s app"
             },
             {
               "text": "/sandbox",
@@ -315,11 +355,7 @@
             },
             {
               "text": "/schedule",
-              "description": "Create, update, list, or run scheduled cloud agents (routines) that execute on a cron schedule."
-            },
-            {
-              "text": "/scroll-speed",
-              "description": "Adjust mouse wheel scroll speed"
+              "description": "Create and manage scheduled tasks that run in the cloud"
             },
             {
               "text": "/security-review",
@@ -327,15 +363,19 @@
             },
             {
               "text": "/setup-bedrock",
-              "description": "Reconfigure Amazon Bedrock authentication, region, or model pins"
+              "description": "Change Amazon Bedrock authentication, region, or pinned models"
             },
             {
               "text": "/setup-vertex",
-              "description": "Reconfigure Google Vertex AI authentication, project, region, or model pins"
+              "description": "Change Google Vertex AI authentication, project, region, or pinned models"
+            },
+            {
+              "text": "/ship",
+              "description": "Open a pull request if there is none (on GitHub), review your change, then watch it"
             },
             {
               "text": "/simplify",
-              "description": "Review the changed code for reuse, simplification, efficiency, and altitude cleanups, then apply the fixes. Quality only — it does not hunt for bugs; use /code-review for that."
+              "description": "Clean up the changed code without changing behavior"
             },
             {
               "text": "/skill-doctor",
@@ -350,16 +390,24 @@
               "description": "Make a new Slides deck artifact from a brief"
             },
             {
+              "text": "/snow",
+              "description": "Turn the snow off or on"
+            },
+            {
               "text": "/status",
-              "description": "Show Claude Code status including version, model, account, API connectivity, and tool statuses"
+              "description": "Show version, account, model, MCP servers, and setup warnings"
             },
             {
               "text": "/statusline",
-              "description": "Set up Claude Code's status line UI"
+              "description": "Set up the status line"
+            },
+            {
+              "text": "/steward",
+              "description": "Watch your open pull request in this session and fix what comes up"
             },
             {
               "text": "/stickers",
-              "description": "Order Claude Code stickers"
+              "description": "Check Claude Code sticker availability"
             },
             {
               "text": "/subtask",
@@ -367,7 +415,7 @@
             },
             {
               "text": "/tasks",
-              "description": "View and manage everything running in the background"
+              "description": "View and manage this session's background work"
             },
             {
               "text": "/team-onboarding",
@@ -375,11 +423,11 @@
             },
             {
               "text": "/teleport",
-              "description": "Send this session to the cloud, or resume one from claude.ai"
+              "description": "Resume a cloud session here"
             },
             {
               "text": "/terminal-setup",
-              "description": "Install Shift+Enter key binding for newlines"
+              "description": "Set up Shift+Enter for newlines"
             },
             {
               "text": "/theme",
@@ -387,15 +435,15 @@
             },
             {
               "text": "/tui",
-              "description": "Set the terminal UI renderer (default | fullscreen)"
+              "description": "Set the terminal UI renderer (classic | fullscreen)"
             },
             {
               "text": "/update-config",
-              "description": "Use this skill to configure the Claude Code harness via settings.json. Automated behaviors (\"from now on when X\", \"each time X\", \"whenever X\", \"before/after X\") require hooks configured in settings.json - the harness executes these, not Claude, so memory/preferences cannot fulfill them. Also use for: permissions (\"allow X\", \"add"
+              "description": "Change settings: hooks, permissions, environment variables"
             },
             {
               "text": "/upgrade",
-              "description": "Upgrade to Max for higher rate limits and more Opus"
+              "description": "Upgrade your plan for higher rate limits and more Opus"
             },
             {
               "text": "/usage",
@@ -407,15 +455,23 @@
             },
             {
               "text": "/verify",
-              "description": "Verify that a code change actually does what it's supposed to by exercising it end-to-end and observing behavior — drive the affected flow, not just tests or typecheck. Run before committing nontrivial changes; bootstraps this repo's project verify skill if none exists yet. Don't invoke it on a diff that only touches tests, docs, or"
+              "description": "Try your change and report if it works"
             },
             {
               "text": "/voice",
-              "description": "Toggle voice mode"
+              "description": "Toggle voice mode, or call Claude"
             },
             {
               "text": "/web-setup",
               "description": "Set up cloud sessions with your GitHub account"
+            },
+            {
+              "text": "/whiteboard",
+              "description": "Make a new Whiteboard artifact from a brief"
+            },
+            {
+              "text": "/workflow-authoring",
+              "description": "Load the reference for writing Workflow tool scripts"
             },
             {
               "text": "/workflows",
@@ -429,7 +485,7 @@
       "id": "codex",
       "label": "Codex",
       "binary": "codex",
-      "pinnedVersion": "0.159.2",
+      "pinnedVersion": "0.180.0",
       "verified": true,
       "groups": [
         {
@@ -450,7 +506,7 @@
             },
             {
               "text": "/btw",
-              "description": "start a side conversation in an ephemeral fork"
+              "description": "start a side conversation"
             },
             {
               "text": "/cd ",
@@ -465,12 +521,20 @@
               "description": "summarize conversation to prevent hitting the context limit"
             },
             {
+              "text": "/config",
+              "description": "configure Codex preferences"
+            },
+            {
               "text": "/copy",
               "description": "copy the last response or part of it"
             },
             {
               "text": "/daemon",
               "description": "Manage the local background server"
+            },
+            {
+              "text": "/daybreak",
+              "description": "Learn about broader access for cybersecurity work"
             },
             {
               "text": "/delete",
@@ -493,12 +557,8 @@
               "description": "export the conversation as markdown"
             },
             {
-              "text": "/fast",
-              "description": "2x speed, increased usage"
-            },
-            {
               "text": "/feedback",
-              "description": "send logs to maintainers"
+              "description": "send logs to maintainers or save a ZIP"
             },
             {
               "text": "/fork",
@@ -534,7 +594,7 @@
             },
             {
               "text": "/mcp",
-              "description": "list configured MCP tools; use /mcp verbose for details"
+              "description": "list MCP tools; /mcp verbose or /mcp login <name> [--environment <id>]"
             },
             {
               "text": "/memories",
@@ -546,7 +606,7 @@
             },
             {
               "text": "/model",
-              "description": "choose what model and reasoning effort to use"
+              "description": "choose model and reasoning effort"
             },
             {
               "text": "/new",
@@ -569,6 +629,10 @@
               "description": "browse plugins"
             },
             {
+              "text": "/presets",
+              "description": "run or save reusable prompts and slash commands"
+            },
+            {
               "text": "/ps",
               "description": "list background terminals"
             },
@@ -583,6 +647,10 @@
             {
               "text": "/raw",
               "description": "toggle raw scrollback mode for copy-friendly terminal selection"
+            },
+            {
+              "text": "/rc",
+              "description": "manage remote control for the local background server"
             },
             {
               "text": "/recap",
@@ -602,7 +670,7 @@
             },
             {
               "text": "/side",
-              "description": "start a side conversation in an ephemeral fork"
+              "description": "start a side conversation"
             },
             {
               "text": "/skills",
@@ -638,7 +706,7 @@
             },
             {
               "text": "/usage",
-              "description": "view account usage or use a usage limit reset"
+              "description": "view ChatGPT account analytics"
             },
             {
               "text": "/vim",
@@ -664,7 +732,7 @@
       "id": "grok",
       "label": "Grok Build",
       "binary": "grok",
-      "pinnedVersion": "1.0.44",
+      "pinnedVersion": "1.0.116",
       "verified": true,
       "groups": [
         {
@@ -684,7 +752,11 @@
               "description": "Toggle always-approve mode (skip all permission prompts)"
             },
             {
-              "text": "/auto",
+              "text": "/announcements",
+              "description": "Show or hide announcements"
+            },
+            {
+              "text": "/auto-review",
               "description": "Toggle Auto-review (classifier approves safe tools)"
             },
             {
@@ -716,6 +788,10 @@
               "description": "Manage agent definitions"
             },
             {
+              "text": "/connectors",
+              "description": "Show MCP server status"
+            },
+            {
               "text": "/context",
               "description": "View context usage"
             },
@@ -737,23 +813,23 @@
             },
             {
               "text": "/deep-research",
-              "description": "Research with bounded parallel agents, cross-check evidence, and write a cited report"
+              "description": "Research with bounded parallel agents, cross-check evidence, and write a cited report                                                                                                                         built-in"
             },
             {
               "text": "/delete",
               "description": "Delete this session"
             },
             {
+              "text": "/density",
+              "description": "Set tool call density, from Detailed to Compact"
+            },
+            {
               "text": "/docs",
-              "description": "Open How-to Guides or online Build docs"
+              "description": "Open How-to Guides or online Build docs                                                                                                                                                              built-in"
             },
             {
               "text": "/doctor",
               "description": "Check this session and show available fixes"
-            },
-            {
-              "text": "/dream",
-              "description": "Consolidate memory now (merge observations into topics)"
             },
             {
               "text": "/edit-prompt",
@@ -784,16 +860,16 @@
               "description": "Search the conversation scrollback"
             },
             {
-              "text": "/flush",
-              "description": "Save this session's memory to disk now"
-            },
-            {
               "text": "/fork",
               "description": "Branch the current session into a peer agent"
             },
             {
+              "text": "/goal",
+              "description": "Set, manage, or check an autonomous goal"
+            },
+            {
               "text": "/guides",
-              "description": "Open How-to Guides or online Build docs"
+              "description": "Open How-to Guides or online Build docs                                                                                                                                                              built-in"
             },
             {
               "text": "/help",
@@ -813,11 +889,11 @@
             },
             {
               "text": "/howto",
-              "description": "Open How-to Guides or online Build docs"
+              "description": "Open How-to Guides or online Build docs                                                                                                                                                                    built-in"
             },
             {
               "text": "/imagine",
-              "description": "Generate an image from a text description"
+              "description": "Generate an image from a text description                                                                                                                                                            built-in"
             },
             {
               "text": "/imagine-video",
@@ -856,10 +932,6 @@
               "description": "Show MCP server status"
             },
             {
-              "text": "/memory",
-              "description": "Browse, view, and manage your memories"
-            },
-            {
               "text": "/minimal",
               "description": "Switch this session to minimal (scrollback-native) mode, back with /fullscreen"
             },
@@ -871,6 +943,10 @@
                 "grok-4.6",
                 "grok-4.5"
               ]
+            },
+            {
+              "text": "/models",
+              "description": "Refresh the model list"
             },
             {
               "text": "/multiline",
@@ -934,7 +1010,7 @@
             },
             {
               "text": "/resume",
-              "description": "Resume a previous session"
+              "description": "Resume a previous session by id or name, or pick one"
             },
             {
               "text": "/rewind",
@@ -969,7 +1045,7 @@
               "description": "List background tasks, subagents, and scheduled tasks"
             },
             {
-              "text": "/terminal-check",
+              "text": "/terminal-setup",
               "description": "Check this session and show available fixes"
             },
             {
@@ -982,7 +1058,7 @@
             },
             {
               "text": "/timestamps",
-              "description": "Toggle message timestamps on/off"
+              "description": "Set which messages show the clock time"
             },
             {
               "text": "/title",
@@ -1014,7 +1090,7 @@
             },
             {
               "text": "/vim-mode",
-              "description": "Toggle vim-style scrollback keybindings (j/k, h/l, g/G, y/Y, …)"
+              "description": "Toggle vim keys between off and all, or pick off, nav or all"
             },
             {
               "text": "/voice",
@@ -1040,7 +1116,7 @@
       "id": "opencode",
       "label": "OpenCode",
       "binary": "opencode",
-      "pinnedVersion": "1.18.33",
+      "pinnedVersion": "1.19.6",
       "verified": true,
       "groups": [
         {
@@ -1114,6 +1190,10 @@
             {
               "text": "/themes",
               "description": "Switch theme"
+            },
+            {
+              "text": "/update",
+              "description": "Update OpenCode"
             }
           ]
         }
@@ -1123,7 +1203,7 @@
       "id": "agy",
       "label": "Antigravity",
       "binary": "agy",
-      "pinnedVersion": "1.2.14",
+      "pinnedVersion": "1.6.3",
       "verified": true,
       "groups": [
         {
@@ -1136,23 +1216,19 @@
             },
             {
               "text": "/agents",
-              "description": "List available custom agents"
+              "description": "Inspect subagents and list custom agents"
             },
             {
               "text": "/agy-customizations",
-              "description": "Comprehensive guide and reference for the Antigravity Customization System. Use to explain how customizations work, their loading priority, discovery mechanisms, an..."
+              "description": "Comprehensive guide and reference for the Antigravity Customization System. Use to explain how customizations work, their loading priority, discovery mechanisms, and to guide the creation of skills, rules, plugins, hooks, and MCP servers."
             },
             {
               "text": "/antigravity-guide",
-              "description": "Provides a comprehensive guide, quick reference, and sitemap for Google Antigravity (AGY), including the Antigravity CLI (agy), Antigravity 2.0, Antigravity IDE,..."
+              "description": "Guide and live docs workflow for Google Antigravity (AGY, `agy` CLI, App, IDE, extensions, Python SDK). Activate for questions on Antigravity features, models, sign-in, plans, Google Workspace, Gemini for business (Team Standard and Team Premium), pay-as-you-go (PAYG), prici..."
             },
             {
               "text": "/artifact",
               "description": "View and review artifacts"
-            },
-            {
-              "text": "/automation",
-              "description": "Interactive guide to design and create a scheduled background automation. Use this skill when the user wants to create an automated or recurring scheduled task ..."
             },
             {
               "text": "/boost",
@@ -1175,12 +1251,28 @@
               "description": "Clear conversation and start a new one"
             },
             {
+              "text": "/compact",
+              "description": "Compact the conversation now (summarize history to free up the context window)."
+            },
+            {
               "text": "/config",
               "description": "Open settings panel"
             },
             {
               "text": "/context",
               "description": "Visualize current context usage"
+            },
+            {
+              "text": "/copy",
+              "description": "Copy the last planner response to the clipboard, the n-th with '/copy n', or the /btw answer with '/copy btw'"
+            },
+            {
+              "text": "/credits",
+              "description": "Show remaining G1 credits and purchase link"
+            },
+            {
+              "text": "/detach",
+              "description": "Detach from the shared CLI server, leaving active sessions running"
             },
             {
               "text": "/diff",
@@ -1239,10 +1331,6 @@
               "description": "Manage MCP servers"
             },
             {
-              "text": "/migrate-workflows",
-              "description": "Automatically migrate legacy workflows to modern skills across global and workspace configurations. Scans for existing workflows, creates target SKILL.md files, ..."
-            },
-            {
               "text": "/model",
               "description": "Set a model, or run a single prompt on another model"
             },
@@ -1257,6 +1345,18 @@
             {
               "text": "/plan",
               "description": "Plan carefully before executing a task."
+            },
+            {
+              "text": "/plugin",
+              "description": "Manage, discover, install, uninstall, enable, and disable plugins"
+            },
+            {
+              "text": "/projects",
+              "description": "Create and edit projects"
+            },
+            {
+              "text": "/record",
+              "description": "Dictate a prompt using your microphone"
             },
             {
               "text": "/remote-control",
@@ -1275,6 +1375,14 @@
               "description": "Rewind conversation to a previous message"
             },
             {
+              "text": "/run-workflow",
+              "description": "How to write and run a dynamic workflow script with the `run_workflow` tool: a Python script that orchestrates many agents with `agent`, `parallel`, `pipeline`, and `phase`. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, ..."
+            },
+            {
+              "text": "/schedule",
+              "description": "Run an instruction on a recurring schedule or as a one-time timer."
+            },
+            {
               "text": "/skills",
               "description": "List available skills"
             },
@@ -1287,12 +1395,24 @@
               "description": "View background tasks"
             },
             {
-              "text": "/teamwork-preview",
+              "text": "/teamwork",
               "description": "Invoke a team of agents to autonomously tackle large projects."
+            },
+            {
+              "text": "/theme",
+              "description": "Select or customize the CLI color scheme"
+            },
+            {
+              "text": "/thinking",
+              "description": "Toggle streaming the model's full thinking in the transcript"
             },
             {
               "text": "/title",
               "description": "Toggle custom terminal window title"
+            },
+            {
+              "text": "/upgrade",
+              "description": "Show your plan and open the page to upgrade it"
             },
             {
               "text": "/usage",
@@ -1300,7 +1420,7 @@
             },
             {
               "text": "/voice",
-              "description": "Dictate a prompt using your microphone"
+              "description": "Dictate a prompt or talk with the agent by voice"
             }
           ]
         }

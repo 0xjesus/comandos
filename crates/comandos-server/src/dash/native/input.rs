@@ -245,6 +245,16 @@ async fn run(
     let Value::Object(data) = value else {
         return Err(failure());
     };
+    // Texto y teclas van con el candado de tecleo del pane (el de `/chat/answer`,
+    // `/session/message` y `/pane/type`): una tecla de otro dispositivo no se
+    // cuela entre «mover el cursor» y «confirmar» de una respuesta en curso.
+    let _held = match route {
+        InputRoute::Send | InputRoute::Key if !pt.pane.is_empty() => match hold(native, &pt.pane).await {
+            Some(held) => Some(held),
+            None => return error_reply(StatusCode::CONFLICT, "Se esta escribiendo en ese pane; vuelve a intentarlo"),
+        },
+        _ => None,
+    };
     match route {
         InputRoute::Send => send(native, &pt, &data, fx).await,
         InputRoute::Paste => paste(native, &pt, &data, fx).await,
@@ -254,6 +264,30 @@ async fn run(
         InputRoute::Export => export(native, &pt, &data, fx).await,
         InputRoute::TmuxScroll => Err(failure()),
     }
+}
+
+/// El candado de tecleo de un pane, soltado al salir.
+struct Held<'a> {
+    native: &'a Native,
+    pane: String,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.native.typing.locks.release(&self.pane);
+    }
+}
+
+/// Toma el candado de [`pane`], esperando a quien lo tenga (una respuesta tarda
+/// alrededor de un segundo) hasta 2 s.
+async fn hold<'a>(native: &'a Native, pane: &str) -> Option<Held<'a>> {
+    for _ in 0..40 {
+        if native.typing.locks.acquire(pane) {
+            return Some(Held { native, pane: pane.to_owned() });
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    None
 }
 
 /// `str(data.get("text", ""))`: un flotante o un contenedor declina (su

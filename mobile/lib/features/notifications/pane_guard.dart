@@ -194,6 +194,7 @@ class PaneGuardOverlay extends StatefulWidget {
     this.promptEpoch = 0,
     this.api,
     this.onActionDone,
+    this.onExpanded,
   });
 
   final PaneGuardInfo? info;
@@ -208,6 +209,9 @@ class PaneGuardOverlay extends StatefulWidget {
 
   /// Called after a successful handoff/exit so the shell can refresh feed/tabs.
   final VoidCallback? onActionDone;
+
+  /// The veil was opened over the pane (the chat drops its composer's focus).
+  final VoidCallback? onExpanded;
 
   @override
   State<PaneGuardOverlay> createState() => _PaneGuardOverlayState();
@@ -247,6 +251,7 @@ class _PaneGuardOverlayState extends State<PaneGuardOverlay> {
         promptEpoch: widget.promptEpoch,
       );
     });
+    if (!folded) widget.onExpanded?.call();
   }
 
   @override

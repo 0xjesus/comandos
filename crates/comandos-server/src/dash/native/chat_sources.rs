@@ -289,7 +289,7 @@ impl Backward for OpenCodeBack<'_> {
                 .rev()
                 .filter_map(|(id, time, message, part)| {
                     let (role, text) = opencode_line(message, part)?;
-                    Some(Line { role, text, at: format!("{time}.{id}") })
+                    Some(Line { role, text, at: format!("{time}.{id}"), kind: "" })
                 })
                 .collect(),
         )
@@ -347,7 +347,7 @@ fn opencode_line(message: &str, part: &str) -> Option<(&'static str, String)> {
 pub fn opencode_turns<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'static str, String)> {
     turns(
         rows.filter_map(|(message, part)| opencode_line(message, part))
-            .map(|(role, text)| Line { role, text, at: String::new() })
+            .map(|(role, text)| Line { role, text, at: String::new(), kind: "" })
             .collect(),
     )
 }
@@ -407,7 +407,7 @@ impl Backward for AgyBack {
             self.bytes += payload.len();
             agy_lines(*kind, payload, &mut |part, role, text| {
                 if self.stop.is_none_or(|stop| (*idx, part) < stop) {
-                    lines.push(Line { role, text, at: format!("{idx}.{part}") });
+                    lines.push(Line { role, text, at: format!("{idx}.{part}"), kind: "" });
                 }
             });
         }
@@ -495,7 +495,7 @@ fn agy_lines(kind: i64, payload: &[u8], emit: &mut dyn FnMut(u32, &'static str, 
 pub fn agy_turns<'a>(steps: impl Iterator<Item = (i64, &'a [u8])>) -> Vec<(&'static str, String)> {
     let mut lines = Vec::new();
     for (kind, payload) in steps {
-        agy_lines(kind, payload, &mut |_, role, text| lines.push(Line { role, text, at: String::new() }));
+        agy_lines(kind, payload, &mut |_, role, text| lines.push(Line { role, text, at: String::new(), kind: "" }));
     }
     turns(lines)
 }

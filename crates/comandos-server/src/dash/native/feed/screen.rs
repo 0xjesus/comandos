@@ -188,6 +188,17 @@ fn menu(lines: &[&str], from: usize) -> Option<(usize, Vec<Choice>)> {
 }
 
 /// Lee una captura de `capture-pane -p -S -14`.
+/// The end of the screen is a confirmation dialog: it asks (`QUESTION`) and says
+/// how to answer (`CONFIRM`), the pair `/state` calls «waiting».
+pub fn dialog(capture: &str) -> bool {
+    let mut lines: Vec<&str> = capture.lines().collect();
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
+    found(&QUESTION, &tail) && found(&CONFIRM, &tail)
+}
+
 pub fn read(capture: &str) -> Screen {
     let mut lines: Vec<&str> = capture.lines().collect();
     while lines.last().is_some_and(|l| l.trim().is_empty()) {
