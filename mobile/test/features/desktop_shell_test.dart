@@ -335,8 +335,8 @@ void main() {
       expect(find.byKey(const ValueKey<String>('desktop-tab-prev')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('desktop-tab-next')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('desktop-tab-switcher')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')), findsNothing);
-      expect(find.byKey(const ValueKey<String>('desktop-tab-rows')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('desktop-tabs-grid')), findsNothing);
 
       // Toggle to Native Terminal mode via Zone A action button (pure Flutter/GPU xterm + PTY, zero WebView!)
       await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));

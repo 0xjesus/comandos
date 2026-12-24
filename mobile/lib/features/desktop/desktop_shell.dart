@@ -20,7 +20,6 @@ import '../../core/polling/app_visibility.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets/banner_strip.dart';
-import '../../ui/widgets/guard_health_pill.dart';
 import '../../ui/widgets/outbox_indicator.dart';
 import '../chat/pane_rows.dart';
 import '../chat/queue_bar.dart';
@@ -116,7 +115,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   bool _sidebarOpen = true;
   double _sidebarWidth = 380;
   bool _covered = false;
-  bool _mosaicMode = false;
+  bool _tabsRowsMode = false;
   bool _focusShelfOpen = false;
   double _focusShelfWidth = 320;
   bool _extensionsShelfOpen = false;
@@ -139,10 +138,10 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
 
   bool get _isNewsOpen => widget.newsOpen || _newsOpenLocal;
 
-  /// The workspace is mounted but hidden under the mosaic or a full-width
-  /// Resúmenes (see `_buildRightBody`).
+  /// The workspace is mounted but hidden under a full-width Resúmenes pane
+  /// (see `_buildRightBody`).
   bool get _workspaceCovered =>
-      _mosaicMode || (widget.newsOpen && widget.newsBuilder != null) || (_isNewsOpen && !_newsShowTerminal);
+      (widget.newsOpen && widget.newsBuilder != null) || (_isNewsOpen && !_newsShowTerminal);
 
   bool get _visible => _appVisible.value && !_covered;
 
@@ -181,8 +180,26 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     try {
       final Map<String, Object?> prefs = await api.getPrefs();
       DesktopPaletteController.instance.applyServerPrefs(prefs);
+      final Object? rawLayout = prefs['tabs_layout'] ?? prefs['tabsLayout'];
+      if (rawLayout is String && mounted) {
+        final bool isRows = rawLayout == 'rows';
+        if (isRows != _tabsRowsMode) {
+          setState(() => _tabsRowsMode = isRows);
+        }
+      }
     } catch (_) {
       // Best effort.
+    }
+  }
+
+  void _toggleTabsRowsMode() {
+    final bool next = !_tabsRowsMode;
+    setState(() => _tabsRowsMode = next);
+    final DesktopApi? api = _api;
+    if (api != null) {
+      unawaited(api
+          .setPrefs(<String, Object?>{'tabs_layout': next ? 'rows' : 'scroll'})
+          .catchError((Object _) => const <String, Object?>{}));
     }
   }
 
@@ -281,7 +298,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     if (pane != null && pane.startsWith('%')) {
       savePane(session, pane);
     }
-    if (_mosaicMode) setState(() => _mosaicMode = false);
     _shell.open(session, pane: pane);
     if (forceTerminal && _shell.chatMode) {
       _shell.toggleChat();
@@ -758,16 +774,12 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           setState(() => _sidebarOpen = !_sidebarOpen),
       const SingleActivator(LogicalKeyboardKey.keyK, control: true): _openQuickSwitcher,
       const SingleActivator(LogicalKeyboardKey.keyK, control: true, shift: true): _openSnippets,
-      const SingleActivator(LogicalKeyboardKey.keyG, control: true): () =>
-          setState(() => _mosaicMode = !_mosaicMode),
       const SingleActivator(LogicalKeyboardKey.keyT, control: true): () => unawaited(_newSession()),
       // Ctrl+letter belongs to tmux/readline while the terminal has focus, so
       // each of those has a Ctrl+Shift twin that works everywhere.
       const SingleActivator(LogicalKeyboardKey.keyB, control: true, shift: true): () =>
           setState(() => _sidebarOpen = !_sidebarOpen),
       const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): _openQuickSwitcher,
-      const SingleActivator(LogicalKeyboardKey.keyG, control: true, shift: true): () =>
-          setState(() => _mosaicMode = !_mosaicMode),
       const SingleActivator(LogicalKeyboardKey.keyN, control: true, shift: true): () => unawaited(_newSession()),
       const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true): _startAiHere,
       const SingleActivator(LogicalKeyboardKey.keyW, control: true, shift: true): () {
@@ -815,7 +827,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              if (_sidebarOpen && !_mosaicMode) ...<Widget>[
+              if (_sidebarOpen) ...<Widget>[
                 SizedBox(
                   width: _sidebarWidth,
                   child: ListenableBuilder(
@@ -872,6 +884,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                           tabs: _tabs.tabs,
                           feed: _feed.feed,
                           activeSession: _shell.active,
+                          rowsMode: _tabsRowsMode,
                           chatMode: _shell.chatMode,
                           catchUpOn: _catchUp.on,
                           focusShelfOpen: _focusShelfOpen,
@@ -881,6 +894,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                           onToggleCatchUp: _toggleCatchUp,
                           onToggleMode: () => _setMode(chat: !_shell.chatMode),
                           onNewSession: _newSession,
+                          onToggleRowsMode: _toggleTabsRowsMode,
                           onOpenSwitcher: _openQuickSwitcher,
                           onCloseEmptyShells: () => unawaited(_showCloseEmptyShellsDialog()),
                           onToggleFocusShelf: () => setState(() => _focusShelfOpen = !_focusShelfOpen),
@@ -942,16 +956,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         );
 
     final Widget mainArea;
-    if (_mosaicMode) {
-      mainArea = over(
-        RepaintBoundary(
-          child: ListenableBuilder(
-            listenable: Listenable.merge(<Listenable>[_shell, _tabs, _feed]),
-            builder: (BuildContext context, Widget? _) => _buildMosaicView(pal),
-          ),
-        ),
-      );
-    } else if (widget.newsOpen && widget.newsBuilder != null) {
+    if (widget.newsOpen && widget.newsBuilder != null) {
       mainArea = over(widget.newsBuilder!(context));
     } else if (_isNewsOpen) {
       mainArea = LayoutBuilder(
@@ -1015,7 +1020,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         final double focusW = box.maxWidth.isFinite
             ? math.min(_focusShelfWidth, box.maxWidth - 480)
             : _focusShelfWidth;
-        final bool showFocus = _focusShelfOpen && !_isNewsOpen && !_mosaicMode && focusW >= 260;
+        final bool showFocus = _focusShelfOpen && !_isNewsOpen && focusW >= 260;
         final double extMax = box.maxHeight.isFinite
             ? math.max(0.0, math.min(math.max(180.0, box.maxHeight - 240), box.maxHeight - 6))
             : 560.0;
@@ -1052,7 +1057,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 ],
               ),
             ),
-            if (_extensionsShelfOpen && !_mosaicMode) ...<Widget>[
+            if (_extensionsShelfOpen) ...<Widget>[
               // Bottom resizable Extensions Shelf drawer (min 180px, default 320px, 6px drag handle)
               MouseRegion(
                 cursor: SystemMouseCursors.resizeRow,
@@ -1093,148 +1098,6 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 ),
               ),
             ],
-          ],
-        );
-      },
-    );
-  }
-
-  /// Mosaic view (`Ctrl+G`): replaces main workspace, collapses sidebar to 0, 2/3/4-col grid up to 12 cells.
-  Widget _buildMosaicView(DesktopPalette pal) {
-    final SessionFeed? data = _feed.feed;
-    final List<SessionSummary> sessions = (data?.sessions ?? const <SessionSummary>[]).take(12).toList();
-    final double now = data?.now ?? (DateTime.now().millisecondsSinceEpoch / 1000);
-
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints c) {
-        final int cols = c.maxWidth >= 1200 ? 4 : (c.maxWidth >= 820 ? 3 : 2);
-        return Column(
-          key: const ValueKey<String>('desktop-mosaic-view'),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Container(
-              height: 36,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(
-                color: pal.panel,
-                border: Border(bottom: BorderSide(color: pal.line)),
-              ),
-              child: Row(
-                children: <Widget>[
-                  Icon(Icons.grid_view_rounded, size: 15, color: pal.brand),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Vista Mosaico · ${sessions.length} sesiones (Ctrl+Shift+G)',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.text),
-                  ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => setState(() => _mosaicMode = false),
-                    child: const Text('Volver a foco'),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: sessions.isEmpty
-                  ? Center(child: Text('No hay sesiones activas.', style: TextStyle(color: pal.faint)))
-                  : GridView.builder(
-                      padding: const EdgeInsets.all(14),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: cols,
-                        mainAxisSpacing: 12,
-                        crossAxisSpacing: 12,
-                        childAspectRatio: 1.45,
-                      ),
-                      itemCount: sessions.length,
-                      itemBuilder: (BuildContext _, int i) {
-                        final SessionSummary s = sessions[i];
-                        final FeedMark mark = feedMark(s);
-                        final bool active = s.session == _shell.active;
-                        final String quote = feedQuote(s);
-                        return InkWell(
-                          key: ValueKey<String>('mosaic-card-${s.session}'),
-                          onTap: () => _openSession(s.session, pane: s.pane),
-                          borderRadius: BorderRadius.circular(12),
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: projectRowDecoration(
-                              pal: pal,
-                              active: active,
-                              hovered: false,
-                              mark: mark,
-                              ptint: resolveProjectTint(s.session),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                Row(
-                                  children: <Widget>[
-                                    ProjectAvatar(
-                                      session: s.session,
-                                      label: s.label,
-                                      size: 26,
-                                      active: active,
-                                      working: mark == FeedMark.working,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        s.label,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontFamily: Orbita.sans,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: pal.text,
-                                        ),
-                                      ),
-                                    ),
-                                    if (s.guardHealth.isWarn || s.guardHealth.isDanger || s.guardHealth.sleepActive)
-                                      GuardHealthPill(health: s.guardHealth, compact: true, shieldSvg: true),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Row(
-                                  children: <Widget>[
-                                    Text(
-                                      feedVerb(s),
-                                      style: TextStyle(
-                                        fontFamily: Orbita.mono,
-                                        fontSize: 10,
-                                        fontWeight: mark == FeedMark.waiting ? FontWeight.w700 : FontWeight.w500,
-                                        color: mark == FeedMark.waiting ? pal.waiting : pal.dim,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    if (mark == FeedMark.working)
-                                      WorkClock(
-                                        color: resolveProjectColor(s.session, pal),
-                                        ringSize: 8,
-                                        time: splitWorkFor(s, s.pane, now),
-                                        stepped: true,
-                                      )
-                                    else
-                                      Text(feedAgo(now, s.ts), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Expanded(
-                                  child: Text(
-                                    quote.isNotEmpty ? quote : (s.prompt.isNotEmpty ? 'Tú: ${feedPrompt(s)}' : 'Sin actividad reciente.'),
-                                    maxLines: 4,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, height: 1.38, color: pal.dim),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-            ),
           ],
         );
       },
@@ -1926,6 +1789,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
     required this.tabs,
     required this.feed,
     required this.activeSession,
+    required this.rowsMode,
     required this.chatMode,
     required this.catchUpOn,
     required this.focusShelfOpen,
@@ -1936,6 +1800,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
     required this.onToggleCatchUp,
     required this.onToggleMode,
     required this.onNewSession,
+    required this.onToggleRowsMode,
     required this.onCloseEmptyShells,
     required this.onToggleFocusShelf,
   });
@@ -1945,6 +1810,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
   final List<TabEntry> tabs;
   final SessionFeed? feed;
   final String? activeSession;
+  final bool rowsMode;
   final bool chatMode;
   final bool catchUpOn;
   final bool focusShelfOpen;
@@ -1955,6 +1821,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
   final VoidCallback onToggleCatchUp;
   final VoidCallback onToggleMode;
   final VoidCallback onNewSession;
+  final VoidCallback onToggleRowsMode;
   final VoidCallback onCloseEmptyShells;
   final VoidCallback onToggleFocusShelf;
 
@@ -2035,9 +1902,114 @@ class _WorkspaceTabStrip extends StatelessWidget {
     Widget rule() => Container(
           width: pal.isContrast ? 1.5 : 1,
           height: 20,
-          margin: const EdgeInsets.symmetric(horizontal: 6),
+          margin: const EdgeInsets.symmetric(horizontal: 3),
           color: pal.line,
         );
+
+    final List<Widget> tabChips = <Widget>[
+      for (int i = 0; i < tabs.length; i++) buildTabChip(tabs[i], marks[i]),
+    ];
+
+    final Widget sidebarBtn = Padding(
+      padding: const EdgeInsets.only(left: 4, right: 2, top: 4, bottom: 4),
+      child: Tooltip(
+        message: sidebarOpen ? 'Ocultar barra lateral (Ctrl+Shift+B)' : 'Mostrar barra lateral (Ctrl+Shift+B)',
+        child: InkWell(
+          key: const ValueKey<String>('desktop-toggle-sidebar'),
+          onTap: onToggleSidebar,
+          borderRadius: BorderRadius.circular(7),
+          hoverColor: pal.text.withValues(alpha: 0.10),
+          focusColor: pal.text.withValues(alpha: 0.16),
+          child: SizedBox(
+            width: 32,
+            height: 28,
+            child: Icon(
+              Icons.view_sidebar_outlined,
+              size: 17,
+              color: sidebarOpen ? pal.dim : pal.brand,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final Widget rightControls = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          rule(),
+          // Tabs: step through them, or see them all.
+          _StripArrowBtn(
+            key: const ValueKey<String>('desktop-tab-prev'),
+            icon: Icons.chevron_left_rounded,
+            tooltip: 'Pestaña anterior (Ctrl+Shift+Tab)',
+            onTap: () => onStepTab(-1),
+          ),
+          _StripArrowBtn(
+            key: const ValueKey<String>('desktop-tab-next'),
+            icon: Icons.chevron_right_rounded,
+            tooltip: 'Pestaña siguiente (Ctrl+Tab)',
+            onTap: () => onStepTab(1),
+          ),
+          const SizedBox(width: 2),
+          _TabSwitcherBtn(
+            key: const ValueKey<String>('desktop-tab-switcher'),
+            count: tabs.length,
+            waiting: waiting,
+            unread: unread,
+            onTap: onOpenSwitcher,
+          ),
+          rule(),
+          // Session: catch up, terminal/chat, new, multi-row grid toggle.
+          _StripIconBtn(
+            key: const ValueKey<String>('desktop-top-catchup'),
+            icon: Icons.layers_outlined,
+            tooltip: 'Ponerse al día',
+            active: catchUpOn,
+            onTap: onToggleCatchUp,
+          ),
+          _StripIconBtn(
+            key: const ValueKey<String>('desktop-mode-toggle'),
+            icon: chatMode ? Icons.terminal_rounded : Icons.chat_bubble_outline_rounded,
+            tooltip: chatMode ? 'Cambiar a Terminal (Ctrl+Shift+T)' : 'Cambiar a Chat (Ctrl+Shift+T)',
+            active: !chatMode,
+            onTap: onToggleMode,
+          ),
+          _StripIconBtn(
+            key: const ValueKey<String>('desktop-top-new-tab'),
+            icon: Icons.add_rounded,
+            tooltip: 'Nueva sesión (Ctrl+Shift+N)',
+            onTap: onNewSession,
+          ),
+          _StripIconBtn(
+            key: const ValueKey<String>('desktop-tabs-layout-toggle'),
+            icon: rowsMode ? Icons.view_agenda_outlined : Icons.grid_view_outlined,
+            tooltip: rowsMode ? 'Una sola fila' : 'Varias filas',
+            active: rowsMode,
+            onTap: onToggleRowsMode,
+            last: true,
+          ),
+          rule(),
+          // Window: tidy empty shells, focus + shelf.
+          _StripIconBtn(
+            key: const ValueKey<String>('desktop-close-empty-shells'),
+            icon: Icons.cancel_presentation_outlined,
+            tooltip: 'Cerrar terminales sin IA',
+            onTap: onCloseEmptyShells,
+          ),
+          _StripIconBtn(
+            key: const ValueKey<String>('desktop-top-focus'),
+            icon: Icons.view_column_outlined,
+            tooltip: 'Foco + Repisa (Ctrl+Shift+M)',
+            active: focusShelfOpen,
+            onTap: onToggleFocusShelf,
+            last: true,
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+    );
 
     return Container(
       key: const ValueKey<String>('desktop-workspace-tabstrip'),
@@ -2045,109 +2017,47 @@ class _WorkspaceTabStrip extends StatelessWidget {
         color: pal.bar,
         border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
       ),
-      child: SizedBox(
-        height: _kStripHeight,
-        // The ink of every button in the row (hover, keyboard focus, press)
-        // paints here, over the strip's own fill.
-        child: Material(
-          type: MaterialType.transparency,
-          child: Row(
-            children: <Widget>[
-              const SizedBox(width: 4),
-              Tooltip(
-                message: sidebarOpen ? 'Ocultar barra lateral (Ctrl+Shift+B)' : 'Mostrar barra lateral (Ctrl+Shift+B)',
-                child: InkWell(
-                  key: const ValueKey<String>('desktop-toggle-sidebar'),
-                  onTap: onToggleSidebar,
-                  borderRadius: BorderRadius.circular(7),
-                  hoverColor: pal.text.withValues(alpha: 0.10),
-                  focusColor: pal.text.withValues(alpha: 0.16),
-                  child: SizedBox(
-                    width: 32,
-                    height: 28,
-                    child: Icon(
-                      Icons.view_sidebar_outlined,
-                      size: 17,
-                      color: sidebarOpen ? pal.dim : pal.brand,
+      // The ink of every button in the strip (hover, keyboard focus, press)
+      // paints here, over the strip's own fill.
+      child: Material(
+        type: MaterialType.transparency,
+        child: rowsMode
+            // Full multi-row board: all open tabs visible at once, zero scroll,
+            // zero cut-off rows.
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  sidebarBtn,
+                  Expanded(
+                    child: Padding(
+                      key: const ValueKey<String>('desktop-tabs-grid'),
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: tabChips,
+                      ),
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 2),
-              // Open tabs: one row that scrolls sideways, whatever their number.
-              Expanded(
-                child: _TabRowScroller(
-                  fade: pal.bar,
+                  rightControls,
+                ],
+              )
+            : SizedBox(
+                height: _kStripHeight,
+                child: Row(
                   children: <Widget>[
-                    for (int i = 0; i < tabs.length; i++) buildTabChip(tabs[i], marks[i]),
+                    sidebarBtn,
+                    // Open tabs: one row that scrolls sideways, whatever their number.
+                    Expanded(
+                      child: _TabRowScroller(
+                        fade: pal.bar,
+                        children: tabChips,
+                      ),
+                    ),
+                    rightControls,
                   ],
                 ),
               ),
-              rule(),
-              // Tabs: step through them, or see them all.
-              _StripArrowBtn(
-                key: const ValueKey<String>('desktop-tab-prev'),
-                icon: Icons.chevron_left_rounded,
-                tooltip: 'Pestaña anterior (Ctrl+Shift+Tab)',
-                onTap: () => onStepTab(-1),
-              ),
-              _StripArrowBtn(
-                key: const ValueKey<String>('desktop-tab-next'),
-                icon: Icons.chevron_right_rounded,
-                tooltip: 'Pestaña siguiente (Ctrl+Tab)',
-                onTap: () => onStepTab(1),
-              ),
-              const SizedBox(width: 4),
-              _TabSwitcherBtn(
-                key: const ValueKey<String>('desktop-tab-switcher'),
-                count: tabs.length,
-                waiting: waiting,
-                unread: unread,
-                onTap: onOpenSwitcher,
-              ),
-              rule(),
-              // Session: catch up, terminal/chat, new.
-              _StripIconBtn(
-                key: const ValueKey<String>('desktop-top-catchup'),
-                icon: Icons.layers_outlined,
-                tooltip: 'Ponerse al día',
-                active: catchUpOn,
-                onTap: onToggleCatchUp,
-              ),
-              _StripIconBtn(
-                key: const ValueKey<String>('desktop-mode-toggle'),
-                icon: chatMode ? Icons.terminal_rounded : Icons.chat_bubble_outline_rounded,
-                tooltip: chatMode ? 'Cambiar a Terminal (Ctrl+Shift+T)' : 'Cambiar a Chat (Ctrl+Shift+T)',
-                active: !chatMode,
-                onTap: onToggleMode,
-              ),
-              _StripIconBtn(
-                key: const ValueKey<String>('desktop-top-new-tab'),
-                icon: Icons.add_rounded,
-                tooltip: 'Nueva sesión (Ctrl+Shift+N)',
-                onTap: onNewSession,
-                last: true,
-              ),
-              rule(),
-              // Window: tidy empty shells, focus + shelf.
-              _StripIconBtn(
-                key: const ValueKey<String>('desktop-close-empty-shells'),
-                icon: Icons.cancel_presentation_outlined,
-                tooltip: 'Cerrar terminales sin IA',
-                onTap: onCloseEmptyShells,
-              ),
-              _StripIconBtn(
-                key: const ValueKey<String>('desktop-top-focus'),
-                icon: Icons.view_column_outlined,
-                tooltip: 'Foco + Repisa (Ctrl+Shift+M)',
-                active: focusShelfOpen,
-                onTap: onToggleFocusShelf,
-                last: true,
-              ),
-              const SizedBox(width: 6),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -2317,7 +2227,7 @@ class _StripArrowBtn extends StatelessWidget {
         hoverColor: pal.text.withValues(alpha: 0.10),
         focusColor: pal.text.withValues(alpha: 0.16),
         child: SizedBox(
-          width: 24,
+          width: 22,
           height: 28,
           child: Icon(icon, size: 18, color: pal.dim),
         ),
@@ -2449,7 +2359,7 @@ class _StripIconBtn extends StatelessWidget {
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     return Padding(
-      padding: EdgeInsets.only(right: last ? 0 : 4),
+      padding: EdgeInsets.only(right: last ? 0 : 2),
       child: Tooltip(
         message: tooltip,
         child: InkWell(
@@ -2903,7 +2813,7 @@ class _DesktopStatusStrip extends StatelessWidget {
             return BannerStrip(text: e.userMessage, color: pal.waiting, onTap: feed.refresh);
           },
         ),
-        OutboxIndicator(outbox: sl.get<Outbox>(), onOpen: onOpen),
+        OutboxIndicator(outbox: sl.get<Outbox>(), onOpen: onOpen, onlyAttention: true),
       ],
     );
   }

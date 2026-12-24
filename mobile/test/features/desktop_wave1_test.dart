@@ -502,18 +502,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(hooksFired, contains('extensions'));
 
-    // Toggle Mosaic view via Ctrl+G (replaces workspace and collapses sidebar)
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyG);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyG);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    // Toggle multi-row tabs grid («Varias filas») without vertical scroll and back to 1-row
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')));
     await tester.pump();
-    expect(find.byKey(const ValueKey<String>('desktop-mosaic-view')), findsOneWidget);
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyG);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyG);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(find.byKey(const ValueKey<String>('desktop-tabs-grid')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('desktop-mosaic-view')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')));
     await tester.pump();
+    expect(find.byKey(const ValueKey<String>('desktop-tabs-grid')), findsNothing);
 
     // Toggle right-docked Focus shelf via Zone A `.actions` button
     await tester.tap(find.byKey(const ValueKey<String>('desktop-top-focus')));

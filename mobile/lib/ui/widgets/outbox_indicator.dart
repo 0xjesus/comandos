@@ -9,10 +9,20 @@ import 'banner_strip.dart';
 /// "2 mensajes por enviar" / "1 mensaje necesita tu decisión". Tap opens that
 /// session. Accent `--err` when a decision is needed, `--working` otherwise.
 class OutboxIndicator extends StatelessWidget {
-  const OutboxIndicator({super.key, required this.outbox, required this.onOpen});
+  const OutboxIndicator({
+    super.key,
+    required this.outbox,
+    required this.onOpen,
+    this.onlyAttention = false,
+  });
 
   final Outbox outbox;
   final void Function(String session) onOpen;
+
+  /// On desktop, normal sends finish in milliseconds; showing a top banner for
+  /// every transient pending item shifts the entire tab strip and workspace
+  /// down and back up on every Enter. When true, only failures/decisions show.
+  final bool onlyAttention;
 
   @override
   Widget build(BuildContext context) {
@@ -22,7 +32,7 @@ class OutboxIndicator extends StatelessWidget {
         final int attention = outbox.attentionCount;
         final int pending = outbox.pendingCount;
         final String? session = outbox.firstUnsettledSession;
-        if (session == null || (attention == 0 && pending == 0)) {
+        if (session == null || (onlyAttention ? attention == 0 : (attention == 0 && pending == 0))) {
           return const SizedBox.shrink();
         }
         final String text = attention > 0

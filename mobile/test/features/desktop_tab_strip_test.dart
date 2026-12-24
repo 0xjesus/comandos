@@ -244,8 +244,8 @@ void main() {
     await _pumpShell(tester, count: 24);
 
     expect(tester.getSize(find.byKey(_strip)).height, 37);
-    expect(find.byKey(const ValueKey<String>('desktop-tab-rows')), findsNothing);
-    expect(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('desktop-tabs-grid')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('desktop-tabs-layout-toggle')), findsOneWidget);
 
     // Every chip is one line of the same height on the same row.
     final Rect row = tester.getRect(find.byKey(_scroller));
