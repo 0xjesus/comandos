@@ -37,10 +37,12 @@ object EngineHolder {
     @Volatile
     var activityAttached: Boolean = false
 
-    /** Releases the engine when nothing needs it (service stopped, no activity). */
+    /** Releases the engine when nothing needs it (service stopped, no activity, no car UI). */
     fun releaseIfIdle() {
         val e = engine ?: return
-        if (!activityAttached && !WatchService.isRunning) e.destroy()
+        if (!activityAttached && !WatchService.isRunning && !VoiceCallService.running && !ComandosCarAppService.active) {
+            e.destroy()
+        }
     }
 
     private fun create(context: Context): FlutterEngine {

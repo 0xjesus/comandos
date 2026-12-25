@@ -5,7 +5,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../ui/theme.dart';
 import 'call_engine.dart';
-import 'call_ports_live.dart';
+import 'car_auto_bridge.dart';
 
 /// Full-screen phone-call interface for a single AI session/pane (Modo Auto v2).
 ///
@@ -64,19 +64,29 @@ class _CallScreenState extends State<CallScreen> {
 
   Future<void> _boot() async {
     unawaited(WakelockPlus.enable().catchError((_) {}));
-    final CallEngine eng = widget.engineOverride ??
-        await createLiveCallEngine(
-          session: widget.session,
-          sessionTitle: widget.sessionTitle,
-          pane: widget.pane,
-        );
-    if (!mounted) {
-      eng.dispose();
-      return;
+    final CallEngine eng;
+    if (widget.engineOverride != null) {
+      eng = widget.engineOverride!;
+      if (!mounted) {
+        eng.dispose();
+        return;
+      }
+      _engine = eng;
+      eng.addListener(_onEngine);
+      await eng.start();
+    } else {
+      eng = await CarAutoBridge.instance.attachOrStart(
+        session: widget.session,
+        sessionTitle: widget.sessionTitle,
+        pane: widget.pane,
+      );
+      if (!mounted) {
+        CarAutoBridge.instance.detachPhoneUi(eng);
+        return;
+      }
+      _engine = eng;
+      eng.addListener(_onEngine);
     }
-    _engine = eng;
-    eng.addListener(_onEngine);
-    await eng.start();
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       final DateTime? started = _engine?.startedAt;
@@ -101,9 +111,10 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void dispose() {
     _clock?.cancel();
-    _engine?.removeListener(_onEngine);
-    if (widget.engineOverride == null) {
-      _engine?.dispose();
+    final CallEngine? eng = _engine;
+    eng?.removeListener(_onEngine);
+    if (widget.engineOverride == null && eng != null) {
+      CarAutoBridge.instance.detachPhoneUi(eng);
     }
     unawaited(WakelockPlus.disable().catchError((_) {}));
     super.dispose();

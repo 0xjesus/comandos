@@ -62,6 +62,10 @@ dependencies {
     // Real VoIP call registration with Android Telecom so car Bluetooth HFP
     // displays "ComandOS · <sesión>" instead of "10000000000" and routes mic cleanly.
     implementation("androidx.core:core-telecom:1.1.0")
+    // Android Auto (projected Car App Library): native dashboard launcher icon,
+    // session list, and car-safe Modo Auto call controls.
+    implementation("androidx.car.app:app:1.7.0")
+    implementation("androidx.car.app:app-projected:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // Plain JVM tests of pure Kotlin pieces.
     testImplementation("junit:junit:4.13.2")

@@ -46,6 +46,134 @@ class NativeBridge :
         @Volatile
         private var live: NativeBridge? = null
 
+        @Volatile
+        var lastCarCallState: Map<String, Any?> = mapOf("active" to false)
+            private set
+
+        private val carCallListeners = java.util.concurrent.CopyOnWriteArraySet<(Map<String, Any?>) -> Unit>()
+
+        fun addCarCallStateListener(listener: (Map<String, Any?>) -> Unit) {
+            carCallListeners.add(listener)
+        }
+
+        fun removeCarCallStateListener(listener: (Map<String, Any?>) -> Unit) {
+            carCallListeners.remove(listener)
+        }
+
+        private fun updateCarCallState(state: Map<String, Any?>) {
+            lastCarCallState = state
+            Handler(Looper.getMainLooper()).post {
+                for (l in carCallListeners) {
+                    try {
+                        l(state)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        private fun invokeWithBoot(
+            context: Context,
+            method: String,
+            args: Any?,
+            retriesLeft: Int = 14,
+            onResult: (Any?) -> Unit,
+            onError: (String) -> Unit,
+        ) {
+            val main = Handler(Looper.getMainLooper())
+            main.post {
+                val ch = live?.channel
+                if (ch == null) {
+                    try {
+                        EngineHolder.ensureHeadless(context.applicationContext)
+                    } catch (_: Exception) {
+                    }
+                    if (retriesLeft <= 0) {
+                        onError("ComandOS tardó en arrancar. Abre la app una vez en el teléfono.")
+                        return@post
+                    }
+                    main.postDelayed(
+                        { invokeWithBoot(context, method, args, retriesLeft - 1, onResult, onError) },
+                        350L,
+                    )
+                    return@post
+                }
+                ch.invokeMethod(method, args, object : MethodChannel.Result {
+                    override fun success(result: Any?) = onResult(result)
+                    override fun error(code: String, message: String?, details: Any?) =
+                        onError(message ?: "Error en ComandOS ($code)")
+                    override fun notImplemented() {
+                        if (retriesLeft > 0) {
+                            main.postDelayed(
+                                { invokeWithBoot(context, method, args, retriesLeft - 1, onResult, onError) },
+                                350L,
+                            )
+                        } else {
+                            onError("ComandOS aún está iniciando.")
+                        }
+                    }
+                })
+            }
+        }
+
+        fun carListSessions(
+            context: Context,
+            done: (List<Map<String, String>>, String?) -> Unit,
+        ) {
+            invokeWithBoot(
+                context = context,
+                method = "carListSessions",
+                args = null,
+                onResult = { res ->
+                    val rawList = res as? List<*> ?: emptyList<Any?>()
+                    val mapped = rawList.mapNotNull { entry ->
+                        val m = entry as? Map<*, *> ?: return@mapNotNull null
+                        val out = HashMap<String, String>()
+                        for ((k, v) in m) {
+                            if (k is String && v is String) out[k] = v
+                        }
+                        if (out["session"].isNullOrBlank()) null else out
+                    }
+                    done(mapped, null)
+                },
+                onError = { err -> done(emptyList(), err) },
+            )
+        }
+
+        fun carStartCall(
+            context: Context,
+            session: String,
+            title: String,
+            pane: String?,
+            done: (Boolean, String?) -> Unit,
+        ) {
+            val args = HashMap<String, Any?>()
+            args["session"] = session
+            args["title"] = title
+            if (!pane.isNullOrBlank()) args["pane"] = pane
+            invokeWithBoot(
+                context = context,
+                method = "carStartCall",
+                args = args,
+                onResult = { res -> done(res == true, null) },
+                onError = { err -> done(false, err) },
+            )
+        }
+
+        fun carCallAction(
+            context: Context,
+            action: String,
+            done: (Boolean) -> Unit,
+        ) {
+            invokeWithBoot(
+                context = context,
+                method = "carCallAction",
+                args = mapOf("action" to action),
+                onResult = { res -> done(res == true) },
+                onError = { done(false) },
+            )
+        }
+
         /**
          * Hands a car reply to Dart and calls [done] once with the outcome to
          * show. Without a running engine the reply waits on disk and Dart
@@ -268,6 +396,17 @@ class NativeBridge :
                 result.success(VoiceCallService.setSpeaker(speaker))
             }
             "callRoute" -> result.success(VoiceCallService.currentRoute())
+            "carCallState" -> {
+                val raw = call.arguments as? Map<*, *>
+                if (raw != null) {
+                    val clean = HashMap<String, Any?>()
+                    for ((k, v) in raw) {
+                        if (k is String) clean[k] = v
+                    }
+                    updateCarCallState(clean)
+                }
+                result.success(null)
+            }
             "requestBluetooth" -> {
                 // The car's microphone over Bluetooth (Android 12+ asks for it).
                 val activity = binding?.activity

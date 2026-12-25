@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android Auto reads and answers ComandOS conversations (MessagingStyle). -->
+<!-- Android Auto: MessagingStyle notifications AND native Car App Library templates. -->
 <automotiveApp>
     <uses name="notification"/>
+    <uses name="template"/>
 </automotiveApp>

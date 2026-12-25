@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../features/call/car_auto_bridge.dart';
 import '../features/notifications/handoff_controller.dart';
 import '../features/notifications/notifications_hook.dart';
 import '../features/projects/project_icons.dart';
@@ -84,6 +85,7 @@ Future<void> _bootstrap() async {
     // registrations inside their own register functions; nothing else changes.
     registerVoice();
     registerNotifications();
+    CarAutoBridge.instance.register();
     if (connection.isPaired) unawaited(sl.get<NotificationsHook>().onPaired());
   }
 }

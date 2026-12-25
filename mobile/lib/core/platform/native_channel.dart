@@ -155,6 +155,23 @@ class NativeChannel implements NotificationPlatform {
             }
             _callEvents.add(ev);
           }
+        case 'carListSessions':
+          final Future<List<Map<String, String>>> Function()? h = onCarListSessions;
+          if (h == null) throw MissingPluginException('carListSessions not ready');
+          return h();
+        case 'carStartCall':
+          final Future<bool> Function({required String session, required String title, String? pane})? h =
+              onCarStartCall;
+          if (h == null) throw MissingPluginException('carStartCall not ready');
+          return h(
+            session: str('session') ?? '',
+            title: str('title') ?? (str('session') ?? 'ComandOS'),
+            pane: str('pane'),
+          );
+        case 'carCallAction':
+          final Future<bool> Function(String action)? h = onCarCallAction;
+          if (h == null) throw MissingPluginException('carCallAction not ready');
+          return h(str('action') ?? '');
       }
       return null;
     });
@@ -166,6 +183,13 @@ class NativeChannel implements NotificationPlatform {
   void Function()? _onTap;
   Future<String> Function(CarReply reply)? _onCarReply;
   void Function(String tag, String? session)? _onCarRead;
+
+  /// Android Auto CarAppService callbacks (registered in bootstrap).
+  Future<List<Map<String, String>>> Function()? onCarListSessions;
+  Future<bool> Function({required String session, required String title, String? pane})? onCarStartCall;
+  Future<bool> Function(String action)? onCarCallAction;
+
+  Future<void> pushCarCallState(Map<String, Object?> state) => _call<void>('carCallState', state);
 
   final StreamController<Map<String, Object?>> _callEvents = StreamController<Map<String, Object?>>.broadcast();
 
