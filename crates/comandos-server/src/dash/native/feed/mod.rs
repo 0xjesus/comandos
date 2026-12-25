@@ -244,8 +244,18 @@ type PaneRead<'a> = (&'a Map<String, Value>, State, Value, f64);
 /// primero). El pane elegido es el más urgente y, a igualdad, el más reciente.
 pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft> {
     let mut sessions: Vec<(String, Vec<PaneRead<'_>>)> = Vec::new();
+    let mut shell_panes_by_session: HashMap<String, Vec<&Map<String, Value>>> = HashMap::new();
     for item in items.iter().filter_map(Value::as_object) {
         if !agent_pane(item) {
+            let alive = item.get("alive").and_then(Value::as_bool).unwrap_or(false);
+            let session = text(item, "session");
+            let pane = text(item, "pane");
+            if alive && !session.is_empty() && !pane.is_empty() {
+                shell_panes_by_session
+                    .entry(session.to_owned())
+                    .or_default()
+                    .push(item);
+            }
             continue;
         }
         let (state, ask) = pane_state(item, screens.get(text(item, "pane")));
@@ -263,8 +273,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
     let mut drafts: Vec<Draft> = sessions
         .into_iter()
         .filter_map(|(session, panes)| {
-            let count = panes.len();
-            let pane_list: Vec<PaneDraft> = panes
+            let mut pane_list: Vec<PaneDraft> = panes
                 .iter()
                 .map(|(item, state, _, ts)| PaneDraft {
                     pane: text(item, "pane").to_owned(),
@@ -281,6 +290,28 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                         .unwrap_or_else(super::context_guard::default_guard_health_json),
                 })
                 .collect();
+            // Keep live sibling shell panes in `pane_list` for sessions that have >=1
+            // agent pane so `/exit` in a split does not hide the sub-tabs bar or mask
+            // the exited pane under another split's agent/header.
+            if let Some(shells) = shell_panes_by_session.remove(&session) {
+                for sh in shells {
+                    let pid = text(sh, "pane");
+                    if !pane_list.iter().any(|p| p.pane == pid) {
+                        pane_list.push(PaneDraft {
+                            pane: pid.to_owned(),
+                            state: State::Idle,
+                            ts: sh.get("ts").and_then(Value::as_f64).unwrap_or(0.0),
+                            agent: String::new(),
+                            model: String::new(),
+                            account: String::new(),
+                            account_label: String::new(),
+                            reply: String::new(),
+                            guard_health: super::context_guard::default_guard_health_json(),
+                        });
+                    }
+                }
+            }
+            let count = pane_list.len();
             let guard_health = pane_list
                 .iter()
                 .max_by_key(|p| {
@@ -1004,5 +1035,23 @@ mod tests {
         std::fs::write(&path, b"{roto").unwrap();
         assert!(read_seen(&path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assemble_keeps_live_sibling_shell_pane_after_exit_in_split() {
+        let items = vec![
+            json!({"session": "term-split", "pane": "%1", "alive": true, "agent": "claude", "model": "claude-fable-5-2", "ts": 100.0}),
+            json!({"session": "term-split", "pane": "%2", "alive": true, "agent": "", "ts": 101.0}),
+            json!({"session": "term-shell-only", "pane": "%3", "alive": true, "agent": "", "ts": 102.0}),
+        ];
+        let drafts = assemble(&items, &HashMap::new());
+        assert_eq!(drafts.len(), 1, "pure shell session must stay excluded");
+        assert_eq!(drafts[0].session, "term-split");
+        assert_eq!(drafts[0].pane, "%1", "primary pane remains the agent pane");
+        assert_eq!(drafts[0].panes, 2);
+        assert_eq!(drafts[0].pane_list.len(), 2);
+        assert_eq!(drafts[0].pane_list[0].pane, "%1");
+        assert_eq!(drafts[0].pane_list[1].pane, "%2");
+        assert_eq!(drafts[0].pane_list[1].agent, "");
     }
 }

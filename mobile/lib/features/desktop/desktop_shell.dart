@@ -1637,9 +1637,11 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final PaneSummary? activePaneSummary = panes.where((PaneSummary p) => p.pane == activePane).firstOrNull;
     final PaneRow activePaneRow = PaneRow(
       pane: activePane ?? '%1',
-      agent: activePaneSummary?.agent ?? (e == null ? '' : splitAgent(e, activePane)),
-      model: (activePaneSummary != null && activePaneSummary.model.isNotEmpty) ? activePaneSummary.model : (e?.model ?? ''),
-      account: activePaneSummary?.accountLabel ?? (e == null ? '' : splitAccount(e, activePane)),
+      agent: activePaneSummary != null ? activePaneSummary.agent : (e == null ? '' : splitAgent(e, activePane)),
+      model: activePaneSummary != null
+          ? (activePaneSummary.agent.isEmpty ? '' : activePaneSummary.model)
+          : (e?.model ?? ''),
+      account: activePaneSummary != null ? activePaneSummary.accountLabel : (e == null ? '' : splitAccount(e, activePane)),
       guardHealth: activeGuard,
     );
 
@@ -1689,6 +1691,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final Widget chatView = SessionView(
       key: ValueKey<String>('desktop-sv:$session'),
       session: session,
+      initialPane: activePane,
       title: title,
       agent: activePaneRow.agent,
       account: activePaneRow.account,

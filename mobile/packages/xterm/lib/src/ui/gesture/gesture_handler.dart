@@ -68,8 +68,8 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
       onTapDown: onTapDown,
       onSecondaryTapDown: onSecondaryTapDown,
       onSecondaryTapUp: onSecondaryTapUp,
-      onTertiaryTapDown: onSecondaryTapDown,
-      onTertiaryTapUp: onSecondaryTapUp,
+      onTertiaryTapDown: onTertiaryTapDown,
+      onTertiaryTapUp: onTertiaryTapUp,
       onLongPressStart: onLongPressStart,
       onLongPressMoveUpdate: onLongPressMoveUpdate,
       // onLongPressUp: onLongPressUp,
@@ -140,11 +140,25 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
     _tapUp(widget.onSingleTapUp, details, TerminalMouseButton.left);
   }
 
+  bool get _hasSecondaryMenuCallback =>
+      widget.onSecondaryTapDown != null || widget.onSecondaryTapUp != null;
+
   void onSecondaryTapDown(TapDownDetails details) {
+    // When the host widget owns a Flutter context menu on secondary click, do not
+    // forward MouseDown3 to tmux (which would open tmux's display-menu and close
+    // it immediately on MouseUp3).
+    if (_hasSecondaryMenuCallback) {
+      widget.onSecondaryTapDown?.call(details);
+      return;
+    }
     _tapDown(widget.onSecondaryTapDown, details, TerminalMouseButton.right);
   }
 
   void onSecondaryTapUp(TapUpDetails details) {
+    if (_hasSecondaryMenuCallback) {
+      widget.onSecondaryTapUp?.call(details);
+      return;
+    }
     _tapUp(widget.onSecondaryTapUp, details, TerminalMouseButton.right);
   }
 
@@ -153,7 +167,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onTertiaryTapUp(TapUpDetails details) {
-    _tapUp(widget.onTertiaryTapUp, details, TerminalMouseButton.right);
+    _tapUp(widget.onTertiaryTapUp, details, TerminalMouseButton.middle);
   }
 
   void onDoubleTapDown(TapDownDetails details) {

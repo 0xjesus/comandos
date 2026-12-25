@@ -1161,65 +1161,83 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     _controller.setSuspendPointerInput(hot);
   }
 
-  Future<void> _showContextMenu(TapDownDetails details, [CellOffset? cellOffset]) async {
-    final DesktopPalette pal = DesktopPalette.of(context);
-    final String sel = _selectedText().trim();
-    final ({String? url, String? path}) atCell = sel.isEmpty ? _detectTargetAtCell(cellOffset) : (url: null, path: null);
-    final String? detectedUrl = firstTerminalUrl(sel) ?? atCell.url;
-    final String? detectedPath = detectedUrl == null ? (_pathRe.firstMatch(sel)?.group(1) ?? atCell.path) : null;
-    final Offset pos = details.globalPosition;
+  bool _contextMenuOpen = false;
 
-    final String? action = await showMenu<String>(
-      context: context,
-      color: pal.panel2,
-      position: RelativeRect.fromLTRB(pos.dx, pos.dy, pos.dx + 1, pos.dy + 1),
-      items: <PopupMenuEntry<String>>[
-        if (sel.isNotEmpty)
-          const PopupMenuItem<String>(value: 'copy', child: Text('Copiar selección (Ctrl+Shift+C)')),
-        const PopupMenuItem<String>(value: 'paste', child: Text('Pegar (Ctrl+Shift+V)')),
-        if (detectedUrl != null) ...<PopupMenuEntry<String>>[
+  Future<void> _showContextMenu(Offset pos, [CellOffset? cellOffset]) async {
+    if (!mounted || _contextMenuOpen) return;
+    _contextMenuOpen = true;
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final DesktopPalette pal = DesktopPalette.of(context);
+      final RenderBox? overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+      final Size screen = overlay?.size ?? MediaQuery.sizeOf(context);
+      final String sel = _selectedText().trim();
+      final ({String? url, String? path}) atCell = sel.isEmpty ? _detectTargetAtCell(cellOffset) : (url: null, path: null);
+      final String? detectedUrl = firstTerminalUrl(sel) ?? atCell.url;
+      final String? detectedPath = detectedUrl == null ? (_pathRe.firstMatch(sel)?.group(1) ?? atCell.path) : null;
+      final double dx = pos.dx.clamp(12.0, (screen.width - 12.0).clamp(12.0, double.infinity));
+      final double dy = pos.dy.clamp(12.0, (screen.height - 12.0).clamp(12.0, double.infinity));
+
+      final String? action = await showMenu<String>(
+        context: context,
+        color: pal.panel2,
+        position: RelativeRect.fromLTRB(
+          dx,
+          dy,
+          (screen.width - dx).clamp(0.0, screen.width),
+          (screen.height - dy).clamp(0.0, screen.height),
+        ),
+        items: <PopupMenuEntry<String>>[
+          if (sel.isNotEmpty)
+            const PopupMenuItem<String>(value: 'copy', child: Text('Copiar selección (Ctrl+Shift+C)')),
+          const PopupMenuItem<String>(value: 'paste', child: Text('Pegar (Ctrl+Shift+V)')),
+          if (detectedUrl != null) ...<PopupMenuEntry<String>>[
+            const PopupMenuDivider(),
+            const PopupMenuItem<String>(value: 'open_url', child: Text('Abrir enlace en navegador')),
+            const PopupMenuItem<String>(value: 'copy_link', child: Text('Copiar enlace')),
+          ],
+          if (detectedPath != null) ...<PopupMenuEntry<String>>[
+            const PopupMenuDivider(),
+            const PopupMenuItem<String>(value: 'open_path', child: Text('Abrir en Archivos')),
+            const PopupMenuItem<String>(value: 'copy_path', child: Text('Copiar ruta')),
+          ],
           const PopupMenuDivider(),
-          const PopupMenuItem<String>(value: 'open_url', child: Text('Abrir enlace en navegador')),
-          const PopupMenuItem<String>(value: 'copy_link', child: Text('Copiar enlace')),
+          if (widget.onSplitHorizontal != null)
+            const PopupMenuItem<String>(value: 'split_h', child: Text('Dividir horizontal')),
+          if (widget.onSplitVertical != null)
+            const PopupMenuItem<String>(value: 'split_v', child: Text('Dividir vertical')),
+          if (widget.onRenameTab != null)
+            const PopupMenuItem<String>(value: 'rename', child: Text('Renombrar pestaña')),
+          if (widget.onCloseSplit != null)
+            const PopupMenuItem<String>(value: 'close', child: Text('Cerrar pane / pestaña')),
         ],
-        if (detectedPath != null) ...<PopupMenuEntry<String>>[
-          const PopupMenuDivider(),
-          const PopupMenuItem<String>(value: 'open_path', child: Text('Abrir en Archivos')),
-          const PopupMenuItem<String>(value: 'copy_path', child: Text('Copiar ruta')),
-        ],
-        const PopupMenuDivider(),
-        if (widget.onSplitHorizontal != null)
-          const PopupMenuItem<String>(value: 'split_h', child: Text('Dividir horizontal')),
-        if (widget.onSplitVertical != null)
-          const PopupMenuItem<String>(value: 'split_v', child: Text('Dividir vertical')),
-        if (widget.onRenameTab != null)
-          const PopupMenuItem<String>(value: 'rename', child: Text('Renombrar pestaña')),
-        if (widget.onCloseSplit != null)
-          const PopupMenuItem<String>(value: 'close', child: Text('Cerrar pane / pestaña')),
-      ],
-    );
-    if (!mounted || action == null) return;
-    switch (action) {
-      case 'copy':
-        await _copySelection();
-      case 'paste':
-        await _pasteClipboard();
-      case 'open_url':
-        if (detectedUrl != null) await _openOrCopy(detectedUrl, isFile: false);
-      case 'copy_link':
-        if (detectedUrl != null) await Clipboard.setData(ClipboardData(text: detectedUrl));
-      case 'open_path':
-        if (detectedPath != null) await _openOrCopy(detectedPath, isFile: true);
-      case 'copy_path':
-        if (detectedPath != null) await Clipboard.setData(ClipboardData(text: detectedPath));
-      case 'split_h':
-        widget.onSplitHorizontal?.call();
-      case 'split_v':
-        widget.onSplitVertical?.call();
-      case 'rename':
-        widget.onRenameTab?.call();
-      case 'close':
-        widget.onCloseSplit?.call();
+      );
+      if (!mounted || action == null) return;
+      switch (action) {
+        case 'copy':
+          await _copySelection();
+        case 'paste':
+          await _pasteClipboard();
+        case 'open_url':
+          if (detectedUrl != null) await _openOrCopy(detectedUrl, isFile: false);
+        case 'copy_link':
+          if (detectedUrl != null) await Clipboard.setData(ClipboardData(text: detectedUrl));
+        case 'open_path':
+          if (detectedPath != null) await _openOrCopy(detectedPath, isFile: true);
+        case 'copy_path':
+          if (detectedPath != null) await Clipboard.setData(ClipboardData(text: detectedPath));
+        case 'split_h':
+          widget.onSplitHorizontal?.call();
+        case 'split_v':
+          widget.onSplitVertical?.call();
+        case 'rename':
+          widget.onRenameTab?.call();
+        case 'close':
+          widget.onCloseSplit?.call();
+      }
+    } finally {
+      _contextMenuOpen = false;
     }
   }
 
@@ -1300,7 +1318,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                 ],
               ),
               onKeyEvent: _handleKeyEvent,
-              onSecondaryTapDown: (TapDownDetails d, CellOffset cell) => unawaited(_showContextMenu(d, cell)),
+              onSecondaryTapUp: (TapUpDetails d, CellOffset cell) => unawaited(_showContextMenu(d.globalPosition, cell)),
             );
 
         // Same tree shape with or without blink (a kept-alive pane going

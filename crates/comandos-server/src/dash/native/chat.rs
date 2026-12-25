@@ -71,7 +71,7 @@ const MAX_TEXT: usize = 400_000;
 /// Inspecting processes is the expensive part; a pane keeps its transcript while its pid does.
 const PATH_TTL: Duration = Duration::from_secs(20);
 
-type PathCache = Mutex<HashMap<String, (Instant, String, String, String)>>;
+type PathCache = Mutex<HashMap<String, (Instant, String, String, String, String)>>;
 fn paths() -> &'static PathCache {
     static CACHE: OnceLock<PathCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -1052,9 +1052,10 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         let mut fresh: Option<(String, String)> = None;
         {
             let cache = paths().lock().unwrap_or_else(|e| e.into_inner());
-            for (_, pane, pid, _) in &panes {
-                if let Some((at, cpid, path, agent)) = cache.get(pane)
+            for (_, pane, pid, command) in &panes {
+                if let Some((at, cpid, ccmd, path, agent)) = cache.get(pane)
                     && cpid == pid
+                    && ccmd == command
                     && at.elapsed() < PATH_TTL
                 {
                     found = Some((pane.clone(), path.clone(), agent.clone()));
@@ -1088,10 +1089,10 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                     fresh.get_or_insert_with(|| (pane.clone(), agent.to_owned()));
                     continue;
                 }
-                paths()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(pane.clone(), (now, pid.clone(), path.clone(), agent.to_owned()));
+                paths().lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    pane.clone(),
+                    (now, pid.clone(), command.clone(), path.clone(), agent.to_owned()),
+                );
                 found = Some((pane.clone(), path, agent.to_owned()));
                 break;
             }

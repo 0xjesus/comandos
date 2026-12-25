@@ -139,6 +139,7 @@ class SessionView extends StatefulWidget {
   const SessionView({
     super.key,
     required this.session,
+    this.initialPane,
     required this.title,
     this.subtitle,
     this.agent = '',
@@ -160,6 +161,10 @@ class SessionView extends StatefulWidget {
 
   /// tmux session name, e.g. "term-r23327".
   final String session;
+
+  /// Explicit split pane selected by the host shell (prevents sending `/exit`
+  /// or messages to the wrong split before `PaneTracker` resolves).
+  final String? initialPane;
 
   /// Tab label.
   final String title;
@@ -249,7 +254,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   late final ChatController _chat = ChatController(
     session: session,
-    pane: savedPanes[session],
+    pane: savedPanes[session] ?? w.initialPane,
     connection: _connection,
     outbox: _outbox,
     maxRetained: w.desktopPalette != null ? ChatHistory.maxRetainedDesktop : ChatHistory.maxRetainedMobile,
@@ -338,12 +343,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   int _promptEpoch = 0;
   Offset? _swipeFrom;
   bool _swipeCancelled = false;
+  bool _linkMenuOpen = false;
 
   Widget _view(ChatMessage m) =>
       _views[m] ??= RepaintBoundary(child: MessageView(m, edits: _edits, desktop: w.desktopPalette != null));
 
-  /// The pane the dock targets: the one chosen here, else what the server read.
-  String? get _pane => savedPanes[session] ?? _chat.pane;
+  /// The pane the dock targets: the one chosen here, else host shell's active pane, else server's.
+  String? get _pane => savedPanes[session] ?? w.initialPane ?? _chat.pane;
   bool get _split => _panes.rows.length > 1;
 
   /// The tool of [_pane] (the header's mark): the live row's, else the feed's.
@@ -397,103 +403,117 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     required bool isFile,
     Offset? at,
   }) async {
-    if (!mounted) return;
-    final DesktopPalette pal = DesktopPalette.of(context);
-    final RenderBox? overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
-    final Size screen = overlay?.size ?? MediaQuery.sizeOf(context);
-    final Offset anchor = at ?? Offset(screen.width / 2, screen.height / 2);
-    final double dx = anchor.dx.clamp(12.0, (screen.width - 12.0).clamp(12.0, double.infinity));
-    final double dy = anchor.dy.clamp(12.0, (screen.height - 12.0).clamp(12.0, double.infinity));
+    if (!mounted || _linkMenuOpen) return;
+    _linkMenuOpen = true;
+    try {
+      // Wait for the current PointerUp / SelectionArea gesture frame to finish
+      // so the ModalBarrier does not race with or get dismissed by the same click.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final DesktopPalette pal = DesktopPalette.of(context);
+      final RenderBox? overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+      final Size screen = overlay?.size ?? MediaQuery.sizeOf(context);
+      final Offset anchor = at ?? Offset(screen.width / 2, screen.height / 2);
+      final double dx = anchor.dx.clamp(12.0, (screen.width - 12.0).clamp(12.0, double.infinity));
+      final double dy = anchor.dy.clamp(12.0, (screen.height - 12.0).clamp(12.0, double.infinity));
 
-    final String? action = await showMenu<String>(
-      context: context,
-      color: pal.panel2,
-      elevation: 8,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: pal.line2),
-      ),
-      position: RelativeRect.fromLTRB(dx, dy + 4, (screen.width - dx).clamp(0.0, screen.width), (screen.height - dy).clamp(0.0, screen.height)),
-      items: <PopupMenuEntry<String>>[
-        PopupMenuItem<String>(
-          enabled: false,
-          height: 28,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 340),
-            child: Text(
-              target,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
+      final String? action = await showMenu<String>(
+        context: context,
+        color: pal.panel2,
+        elevation: 8,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: pal.line2),
+        ),
+        position: RelativeRect.fromLTRB(
+          dx,
+          dy + 4,
+          (screen.width - dx).clamp(0.0, screen.width),
+          (screen.height - (dy + 4)).clamp(0.0, screen.height),
+        ),
+        items: <PopupMenuEntry<String>>[
+          PopupMenuItem<String>(
+            enabled: false,
+            height: 28,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 340),
+              child: Text(
+                target,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
+              ),
             ),
           ),
-        ),
-        const PopupMenuDivider(height: 6),
-        PopupMenuItem<String>(
-          key: const ValueKey<String>('md-link-menu-open'),
-          value: 'open',
-          height: 36,
-          child: Row(
-            children: <Widget>[
-              Icon(Icons.open_in_new_rounded, size: 15, color: pal.brand),
-              const SizedBox(width: 8),
-              Text(
-                'Ir directo',
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: pal.text),
-              ),
-            ],
-          ),
-        ),
-        if (isFile)
+          const PopupMenuDivider(height: 6),
           PopupMenuItem<String>(
-            key: const ValueKey<String>('md-link-menu-folder'),
-            value: 'folder',
+            key: const ValueKey<String>('md-link-menu-open'),
+            value: 'open',
             height: 36,
             child: Row(
               children: <Widget>[
-                Icon(Icons.folder_open_rounded, size: 15, color: pal.dim),
+                Icon(Icons.open_in_new_rounded, size: 15, color: pal.brand),
                 const SizedBox(width: 8),
                 Text(
-                  'Abrir carpeta',
+                  'Ir directo',
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: pal.text),
+                ),
+              ],
+            ),
+          ),
+          if (isFile)
+            PopupMenuItem<String>(
+              key: const ValueKey<String>('md-link-menu-folder'),
+              value: 'folder',
+              height: 36,
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.folder_open_rounded, size: 15, color: pal.dim),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Abrir carpeta',
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
+                  ),
+                ],
+              ),
+            ),
+          PopupMenuItem<String>(
+            key: const ValueKey<String>('md-link-menu-copy'),
+            value: 'copy',
+            height: 36,
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.content_copy_rounded, size: 15, color: pal.dim),
+                const SizedBox(width: 8),
+                Text(
+                  isFile ? 'Copiar ruta' : 'Copiar enlace',
                   style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
                 ),
               ],
             ),
           ),
-        PopupMenuItem<String>(
-          key: const ValueKey<String>('md-link-menu-copy'),
-          value: 'copy',
-          height: 36,
-          child: Row(
-            children: <Widget>[
-              Icon(Icons.content_copy_rounded, size: 15, color: pal.dim),
-              const SizedBox(width: 8),
-              Text(
-                isFile ? 'Copiar ruta' : 'Copiar enlace',
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-    if (!mounted || action == null) return;
-    switch (action) {
-      case 'open':
-        final bool ok = await DesktopAudio.openExternal(target);
-        if (!ok && mounted) {
-          unawaited(Clipboard.setData(ClipboardData(text: target)));
-          _say(isFile ? 'No se pudo abrir · ruta copiada: $target' : 'No se pudo abrir · enlace copiado: $target');
-        }
-      case 'folder':
-        final bool ok = await DesktopAudio.openParentFolder(target);
-        if (!ok && mounted) {
-          unawaited(Clipboard.setData(ClipboardData(text: target)));
-          _say('No se pudo abrir carpeta · ruta copiada: $target');
-        }
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: target));
-        if (mounted) _say(isFile ? 'Ruta copiada: $target' : 'Enlace copiado: $target');
+        ],
+      );
+      if (!mounted || action == null) return;
+      switch (action) {
+        case 'open':
+          final bool ok = await DesktopAudio.openExternal(target);
+          if (!ok && mounted) {
+            unawaited(Clipboard.setData(ClipboardData(text: target)));
+            _say(isFile ? 'No se pudo abrir · ruta copiada: $target' : 'No se pudo abrir · enlace copiado: $target');
+          }
+        case 'folder':
+          final bool ok = await DesktopAudio.openParentFolder(target);
+          if (!ok && mounted) {
+            unawaited(Clipboard.setData(ClipboardData(text: target)));
+            _say('No se pudo abrir carpeta · ruta copiada: $target');
+          }
+        case 'copy':
+          await Clipboard.setData(ClipboardData(text: target));
+          if (mounted) _say(isFile ? 'Ruta copiada: $target' : 'Enlace copiado: $target');
+      }
+    } finally {
+      _linkMenuOpen = false;
     }
   }
 
@@ -806,8 +826,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   void _pushPane() {
-    final String? p = savedPanes[session];
-    if (p == null || p == _pushedPane) return;
+    String? p = savedPanes[session];
+    if (p == null) {
+      final String fallback = _panes.rows.isNotEmpty
+          ? choosePane(_panes.rows, '').pane
+          : (w.initialPane ?? '');
+      if (fallback.isEmpty) return;
+      p = fallback;
+    }
+    if (p == _pushedPane) return;
     _pushedPane = p;
     _expanded = false;
     _anchor = null;
