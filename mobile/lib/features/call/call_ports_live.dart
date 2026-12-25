@@ -182,24 +182,47 @@ class LiveCallServerPort implements CallServerPort {
   }
 
   @override
-  Future<String?> fetchLatestAssistantReply({required String session, String? pane}) async {
+  Future<String?> fetchLatestAssistantReply({
+    required String session,
+    String? pane,
+    bool allowWorking = false,
+  }) async {
     final ComandosApi? a = api();
     if (a == null) return null;
     try {
       final TranscriptResponse t = await a.transcript(session: session, pane: pane);
       if (t.messages.isEmpty) return null;
       final bool working = (t.age ?? 999) < 90 && t.messages.last.role != ChatRole.assistant;
-      if (working) return null;
-      final List<String> blocks = <String>[];
+      if (working && !allowWorking) return null;
+      // Return the exact last visible assistant message (never concatenate
+      // earlier intermediate progress updates from the same run).
       for (int i = t.messages.length - 1; i >= 0; i--) {
         final ChatMessage m = t.messages[i];
         if (m.role == ChatRole.user) break;
-        if (m.role == ChatRole.assistant && m.text.trim().isNotEmpty) {
-          blocks.add(m.text.trim());
+        if (m.role == ChatRole.assistant && !m.isCommandOutput && m.text.trim().isNotEmpty) {
+          return m.text.trim();
         }
       }
-      if (blocks.isEmpty) return null;
-      return blocks.reversed.join('\n\n');
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<int?> fetchReplyHeadSeq() async {
+    final ComandosApi? a = api();
+    if (a == null) return null;
+    try {
+      final ApiResponse r = await a.request(
+        'GET',
+        '/replies?after=0&wait=0',
+        timeout: const Duration(seconds: 2),
+      );
+      if (!r.ok) return null;
+      final Map<String, Object?>? j = r.json is Map<String, Object?> ? r.json! as Map<String, Object?> : null;
+      final Object? seq = j?['seq'];
+      return seq is num ? seq.toInt() : null;
     } catch (_) {
       return null;
     }

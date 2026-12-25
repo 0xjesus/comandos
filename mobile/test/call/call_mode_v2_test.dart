@@ -121,6 +121,7 @@ class _FakeServer implements CallServerPort {
   SendOutcome nextSendOutcome = SendOutcome.delivered;
   AskPrompt? openAsk;
   String? latestReply;
+  int? replyHeadSeq;
   bool? lastAskApproved;
 
   @override
@@ -155,7 +156,15 @@ class _FakeServer implements CallServerPort {
   Future<AskPrompt?> fetchOpenAsk({required String session, String? pane}) async => openAsk;
 
   @override
-  Future<String?> fetchLatestAssistantReply({required String session, String? pane}) async => latestReply;
+  Future<String?> fetchLatestAssistantReply({
+    required String session,
+    String? pane,
+    bool allowWorking = false,
+  }) async =>
+      latestReply;
+
+  @override
+  Future<int?> fetchReplyHeadSeq() async => replyHeadSeq;
 
   @override
   Future<bool> answerAsk({
@@ -482,6 +491,77 @@ Revisa la versión 0.10.6 → todo quedó ✓.
       await Future<void>.delayed(Duration.zero);
       expect(eng.state, CallState.listening);
       expect(eng.draftText, 'Borrador importante');
+
+      await eng.hangUp();
+    });
+
+    test('opening Auto skips stale ReplyFeed backlog and only narrates latest visible reply on repeat', () async {
+      final _FakePlatform plat = _FakePlatform();
+      final _FakeMic mic = _FakeMic();
+      final _FakeServer srv = _FakeServer()
+        ..replyHeadSeq = 6550
+        ..latestReply = 'Último mensaje visible en pantalla.';
+      final _FakeAudio aud = _FakeAudio();
+      final DateTime now = DateTime(2026, 12, 25, 17, 0, 0);
+      final CallEngine eng = CallEngine(
+        session: 'local',
+        sessionTitle: 'PropuestaCura',
+        pane: '%108',
+        platform: plat,
+        mic: mic,
+        server: srv,
+        audio: aud,
+        voice: () => 'kokoro:ef_dora',
+        speed: () => 1.0,
+        now: () => now,
+      );
+
+      await eng.start();
+      plat.ctrl.add(const CallPlatformEvent(type: 'route_ready', route: 'speaker'));
+      await Future<void>.delayed(Duration.zero);
+
+      // Historical backlog replayed from stale reply_feed.json cursor (seq <= 6550).
+      srv.replies.add(ReplyEvent(
+        seq: 6531,
+        session: 'local',
+        pane: '%108',
+        kind: ReplyKind.done,
+        turn: 't-old-1',
+        text: 'Mensaje viejo del historial hace 30 minutos.',
+        atMs: now.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch,
+      ));
+      srv.replies.add(ReplyEvent(
+        seq: 6550,
+        session: 'local',
+        pane: '%108',
+        kind: ReplyKind.done,
+        turn: 't-old-2',
+        text: 'Mensaje que ya estaba antes de abrir Auto.',
+        atMs: now.subtract(const Duration(seconds: 2)).millisecondsSinceEpoch,
+      ));
+      await Future<void>.delayed(Duration.zero);
+
+      // Must stay silent on open — ZERO unsolicited narration!
+      expect(aud.spoken, isEmpty);
+
+      // Explicit "repetir" narrates the exact latest visible reply.
+      await eng.repeatLastReply();
+      expect(aud.spoken.length, 1);
+      expect(aud.spoken.last.join(' '), contains('Último mensaje visible en pantalla'));
+
+      // A genuinely new reply (seq > 6550) after opening Auto IS narrated automatically.
+      srv.replies.add(ReplyEvent(
+        seq: 6551,
+        session: 'local',
+        pane: '%108',
+        kind: ReplyKind.done,
+        turn: 't-new-1',
+        text: 'Respuesta nueva recién llegada.',
+        atMs: now.add(const Duration(seconds: 10)).millisecondsSinceEpoch,
+      ));
+      await Future<void>.delayed(Duration.zero);
+      expect(aud.spoken.length, 2);
+      expect(aud.spoken.last.join(' '), contains('Respuesta nueva recién llegada'));
 
       await eng.hangUp();
     });

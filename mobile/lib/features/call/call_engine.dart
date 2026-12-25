@@ -78,7 +78,15 @@ abstract class CallServerPort {
 
   Future<AskPrompt?> fetchOpenAsk({required String session, String? pane});
 
-  Future<String?> fetchLatestAssistantReply({required String session, String? pane});
+  Future<String?> fetchLatestAssistantReply({
+    required String session,
+    String? pane,
+    bool allowWorking = false,
+  });
+
+  /// Current server head sequence of `GET /replies` so a freshly opened call
+  /// skips historical backlog events from before the call began.
+  Future<int?> fetchReplyHeadSeq();
 
   Future<bool> answerAsk({
     required String session,
@@ -145,6 +153,7 @@ class CallEngine extends ChangeNotifier {
   AskPrompt? _activeAsk;
   bool _askPromptSpoken = false;
   bool _aiWorking = false;
+  int? _minReplySeq;
 
   // Sequence-ordered STT resolution & free undo window.
   int _nextChunkSeq = 0;
@@ -205,9 +214,15 @@ class CallEngine extends ChangeNotifier {
     SpeechOwner.instance.acquire(_ownerKey);
     _setState(CallState.connecting, detail: 'Conectando audio…');
 
-    // Baseline latest existing reply so opening a call does not re-read old turns,
-    // while keeping it available if the user says "repeat" / "repetir".
-    unawaited(_seedInitialReply());
+    // Baseline the latest visible reply and current `/replies` head sequence
+    // BEFORE attaching the feed so opening Auto stays silent and never replays
+    // stale historical messages from `reply_feed.json` (only narrates on
+    // explicit "repetir" or genuinely new replies that finish after start).
+    await Future.wait(<Future<void>>[
+      _seedInitialReply(),
+      _syncReplyHeadSeq(),
+    ]).timeout(const Duration(milliseconds: 2500), onTimeout: () => <void>[]);
+    if (_state == CallState.ended) return false;
 
     _platformSub = platform.events.listen(_onPlatformEvent);
     _replySub = server.replyEvents.listen(_onReplyEvent);
@@ -234,12 +249,25 @@ class CallEngine extends ChangeNotifier {
 
   Future<void> _seedInitialReply() async {
     try {
-      final String? latest = await server.fetchLatestAssistantReply(session: session, pane: pane);
+      final String? latest = await server.fetchLatestAssistantReply(
+        session: session,
+        pane: pane,
+        allowWorking: true,
+      );
       if (latest != null && latest.trim().isNotEmpty && _state != CallState.ended) {
         _lastReplyRaw ??= latest;
         final String dig = _digest(latest);
         _spokenDigests.add(dig);
         SpeechOwner.instance.markSpokenDigest(dig);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _syncReplyHeadSeq() async {
+    try {
+      final int? head = await server.fetchReplyHeadSeq();
+      if (head != null && head > 0 && _state != CallState.ended) {
+        _minReplySeq = head;
       }
     } catch (_) {}
   }
@@ -611,6 +639,16 @@ class CallEngine extends ChangeNotifier {
   void _onReplyEvent(ReplyEvent e) {
     if (_state == CallState.ended) return;
     if (!e.isFor(session, pane)) return;
+    // Ignore historical backlog events emitted when ReplyFeed catches up from
+    // an older persisted cursor (`reply_feed.json`).
+    if (_minReplySeq != null && e.seq > 0 && e.seq <= _minReplySeq!) return;
+    final DateTime? started = _startedAt;
+    if (e.kind == ReplyKind.done &&
+        e.atMs > 0 &&
+        started != null &&
+        e.atMs < started.millisecondsSinceEpoch - 5000) {
+      return;
+    }
     switch (e.kind) {
       case ReplyKind.done:
         if (e.text.trim().isNotEmpty) {
@@ -707,7 +745,19 @@ class CallEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final String? raw = _lastReplyRaw;
+    // Always prefer the latest visible assistant message from the transcript
+    // when the user explicitly asks to repeat, falling back to cached reply.
+    String? raw = _lastReplyRaw;
+    try {
+      final String? latest = await server
+          .fetchLatestAssistantReply(session: session, pane: pane, allowWorking: true)
+          .timeout(const Duration(seconds: 3));
+      if (latest != null && latest.trim().isNotEmpty) {
+        raw = latest;
+        _lastReplyRaw = latest;
+      }
+    } catch (_) {}
+    if (_state == CallState.ended || _state == CallState.held) return;
     if (raw == null || raw.trim().isEmpty) {
       await _speakPhrase('Todavía no hay una respuesta para repetir.');
       return;
