@@ -15,10 +15,11 @@ Future<Uint8List> Function(String, String, String)? edgeThrough(ComandosApi? api
 
 /// Voices the Modo auto can speak with. Empty name: the phone's own voice.
 const List<(String, String)> kCarVoices = <(String, String)>[
-  ('es-MX-DaliaNeural', 'Dalia · Edge, México (predeterminada)'),
+  ('kokoro:ef_dora', 'Dora · Kokoro GPU (local, instantánea)'),
+  ('kokoro:em_alex', 'Alex · Kokoro GPU (local, masculina)'),
+  ('es-MX-DaliaNeural', 'Dalia · Edge/Local (predeterminada)'),
   ('es-MX-JorgeNeural', 'Jorge · Edge, México'),
   ('es-US-PalomaNeural', 'Paloma · Edge, EE. UU.'),
-  ('es-US-AlonsoNeural', 'Alonso · Edge, EE. UU.'),
   ('', 'Voz del teléfono (sin internet, privada)'),
 ];
 

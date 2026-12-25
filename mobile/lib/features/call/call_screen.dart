@@ -268,32 +268,35 @@ class _CallScreenState extends State<CallScreen> {
                 Center(
                   child: Column(
                     children: <Widget>[
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 110),
-                        width: 112 + level * 26,
-                        height: 112 + level * 26,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: accent.withValues(alpha: 0.16),
-                          border: Border.all(color: accent, width: 2.5),
-                          boxShadow: <BoxShadow>[
-                            BoxShadow(
-                              color: accent.withValues(alpha: 0.25 + level * 0.25),
-                              blurRadius: 28,
-                              spreadRadius: 2,
-                            ),
-                          ],
-                        ),
-                        child: Icon(
-                          switch (st) {
-                            CallState.speaking => Icons.graphic_eq_rounded,
-                            CallState.askPending => Icons.shield_outlined,
-                            CallState.held => Icons.phone_paused_rounded,
-                            CallState.committing => Icons.send_rounded,
-                            _ => Icons.mic_rounded,
-                          },
-                          size: 46,
-                          color: accent,
+                      GestureDetector(
+                        onTap: eng == null ? null : eng.forceCutSpeech,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 110),
+                          width: 112 + level * 26,
+                          height: 112 + level * 26,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: accent.withValues(alpha: 0.16),
+                            border: Border.all(color: accent, width: 2.5),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: accent.withValues(alpha: 0.25 + level * 0.25),
+                                blurRadius: 28,
+                                spreadRadius: 2,
+                              ),
+                            ],
+                          ),
+                          child: Icon(
+                            switch (st) {
+                              CallState.speaking => Icons.graphic_eq_rounded,
+                              CallState.askPending => Icons.shield_outlined,
+                              CallState.held => Icons.phone_paused_rounded,
+                              CallState.committing => Icons.send_rounded,
+                              _ => Icons.mic_rounded,
+                            },
+                            size: 46,
+                            color: accent,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -307,6 +310,18 @@ class _CallScreenState extends State<CallScreen> {
                           color: Colors.white,
                         ),
                       ),
+                      if (eng?.telemetry != null) ...<Widget>[
+                        const SizedBox(height: 4),
+                        Text(
+                          eng!.telemetry!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontFamily: Orbita.mono,
+                            fontSize: 11.5,
+                            color: Color(0xFF34D399),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 6),
                       Text(
                         st == CallState.askPending

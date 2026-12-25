@@ -36,8 +36,12 @@ fn error(status: StatusCode, message: &str) -> Answer {
     reply(status, &json!({"error": message}))
 }
 
-/// `es-MX-DaliaNeural`: idioma, región y un nombre que termina en `Neural`.
+/// `es-MX-DaliaNeural` (Edge) o `kokoro:ef_dora` (GPU local Kokoro-82M).
 pub fn valid_voice(voice: &str) -> bool {
+    if let Some(k) = voice.strip_prefix("kokoro:") {
+        return (2..=32).contains(&k.len())
+            && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    }
     let mut parts = voice.splitn(3, '-');
     let (Some(lang), Some(region), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
@@ -128,6 +132,37 @@ pub async fn answer(_native: &Arc<Native>, request: &Request) -> Answer {
     if !valid_voice(voice) || !valid_rate(rate) {
         return error(StatusCode::BAD_REQUEST, "Voz o velocidad no válidas");
     }
+    // Fast path: local GPU Kokoro-82M daemon (`127.0.0.1:4782`, ~145 ms, 100% local).
+    // Used automatically when `voice` is `kokoro:*` OR the default voice while the GPU
+    // daemon is running; falls back cleanly to `edge-tts` if unavailable.
+    let prefer_gpu = voice.starts_with("kokoro:") || voice == DEFAULT_VOICE;
+    if prefer_gpu
+        && let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(6)).build()
+        && let Ok(resp) = client
+            .post("http://127.0.0.1:4782/tts")
+            .json(&json!({"text": text, "voice": voice, "rate": rate}))
+            .send()
+            .await
+        && resp.status().is_success()
+    {
+        let content_type = resp
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("audio/wav")
+            .to_owned();
+        if let Ok(bytes) = resp.bytes().await
+            && !bytes.is_empty()
+        {
+            let ct = if content_type.contains("mpeg") {
+                "audio/mpeg"
+            } else {
+                "audio/wav"
+            };
+            return Ok(Reply::bytes(StatusCode::OK, ct, bytes.to_vec()));
+        }
+    }
+    let edge_voice = if voice.starts_with("kokoro:") { DEFAULT_VOICE } else { voice };
     let Some(program) = program() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Falta edge-tts en tu equipo");
     };
@@ -139,7 +174,7 @@ pub async fn answer(_native: &Arc<Native>, request: &Request) -> Answer {
     }
     let run = tokio::process::Command::new(program)
         .arg("--voice")
-        .arg(voice)
+        .arg(edge_voice)
         .arg(format!("--rate={rate}"))
         .arg("--file")
         .arg(&input.0)

@@ -59,6 +59,10 @@ android {
 dependencies {
     // QR decoding for the pairing scanner (ScanActivity). R8 keeps only the QR reader.
     implementation("com.google.zxing:core:3.5.3")
+    // Real VoIP call registration with Android Telecom so car Bluetooth HFP
+    // displays "ComandOS · <sesión>" instead of "10000000000" and routes mic cleanly.
+    implementation("androidx.core:core-telecom:1.1.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // Plain JVM tests of pure Kotlin pieces.
     testImplementation("junit:junit:4.13.2")
 }

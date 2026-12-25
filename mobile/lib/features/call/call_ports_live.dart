@@ -127,7 +127,8 @@ class LiveCallServerPort implements CallServerPort {
     final String text = j?['text'] is String ? (j!['text']! as String) : '';
     final int durMs = j?['dur_ms'] is num ? (j!['dur_ms']! as num).toInt() : 0;
     final String? rej = j?['rejected'] is String ? j!['rejected'] as String : null;
-    return SttReply(text: text, durMs: durMs, rejected: rej);
+    final String? engine = j?['engine'] is String ? j!['engine'] as String : null;
+    return SttReply(text: text, durMs: durMs, rejected: rej, engine: engine);
   }
 
   @override

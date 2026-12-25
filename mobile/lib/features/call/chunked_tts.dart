@@ -112,10 +112,15 @@ class PingPongCallAudioOut implements CallAudioOut {
       final Future<Uint8List> Function(String, String, String)? fn = fetchTts();
       if (fn != null) {
         try {
-          final Uint8List mp3 = await fn(text, voice, rate).timeout(timeout);
-          if (mp3.isNotEmpty) {
-            final String path = '$dir/call-edge-$seq.mp3';
-            await File(path).writeAsBytes(mp3, flush: true);
+          final Uint8List audioBytes = await fn(text, voice, rate).timeout(timeout);
+          if (audioBytes.isNotEmpty) {
+            final bool isWav = audioBytes.length >= 4 &&
+                audioBytes[0] == 0x52 &&
+                audioBytes[1] == 0x49 &&
+                audioBytes[2] == 0x46 &&
+                audioBytes[3] == 0x46;
+            final String path = '$dir/call-tts-$seq.${isWav ? 'wav' : 'mp3'}';
+            await File(path).writeAsBytes(audioBytes, flush: true);
             return path;
           }
         } catch (_) {

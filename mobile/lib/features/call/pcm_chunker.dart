@@ -32,8 +32,8 @@ class PcmChunker {
     this.preRollMs = 400,
     this.maxChunkMs = 25000,
     this.minSpeechMs = 220,
-    this.speechMarginDb = 13.0,
-    this.minSpeechDb = -52.0,
+    this.speechMarginDb = 9.0,
+    this.minSpeechDb = -56.0,
     required this.onChunk,
     this.onSpeechStart,
     this.onLevel,
@@ -72,6 +72,13 @@ class PcmChunker {
 
   bool get inSpeech => _inSpeech;
   bool get isGated => _gated || _streamTimeMs < _gateUntilMs;
+
+  /// Immediately cuts and emits any speech buffered so far (manual flush tap).
+  void forceCutNow() {
+    if (_inSpeech && _active.isNotEmpty) {
+      _emitChunk();
+    }
+  }
 
   /// Closes the software gate immediately (TTS started or call held).
   /// Drops any partial in-progress speech so TTS echo is never transcribed.
@@ -138,10 +145,12 @@ class PcmChunker {
 
     onLevel?.call(((db + 60.0) / 60.0).clamp(0.0, 1.0));
 
-    final double floor = _floorDb ?? db;
+    // Cap initial floor at -32 dBFS so an initial Bluetooth SCO pop or loud
+    // truck idle rumble can never trap the VAD floor too high and deafen the mic.
+    final double floor = _floorDb ?? math.min(db, -32.0);
     final bool speech = db >= minSpeechDb && db >= floor + speechMarginDb;
     // Follow quiet at once, adapt slowly to steady road noise, freeze during speech.
-    _floorDb = db < floor ? db : floor + (db - floor) * (speech ? 0.0005 : 0.02);
+    _floorDb = db < floor ? db : math.min(-24.0, floor + (db - floor) * (speech ? 0.0005 : 0.015));
 
     if (!_inSpeech) {
       _pushPreRoll(frame);

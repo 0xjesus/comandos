@@ -386,9 +386,9 @@ fn transcribe_with(
         params.set_max_tokens((16.0 + 10.0 * dur_s).ceil() as i32);
     }
     let budget = if dur_s < 5.0 {
-        std::time::Duration::from_secs_f64((3.0 + dur_s).clamp(3.0, 8.0))
+        std::time::Duration::from_secs_f64((15.0 + dur_s).clamp(15.0, 22.0))
     } else {
-        std::time::Duration::from_secs_f64((6.0 + dur_s * 1.2).min(30.0))
+        std::time::Duration::from_secs_f64((15.0 + dur_s * 1.5).min(35.0))
     };
     let started = std::time::Instant::now();
     params.set_abort_callback_safe(move || started.elapsed() >= budget);
@@ -436,10 +436,34 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     let Some(lang) = language(body.get("language").and_then(Value::as_str)) else {
         return error(StatusCode::BAD_REQUEST, "Idioma no válido (es, en o auto)");
     };
-    let Some(audio) = body
+    let Some(audio_b64) = body
         .get("audio")
         .and_then(Value::as_str)
-        .and_then(|a| base64::engine::general_purpose::STANDARD.decode(a).ok())
+        .filter(|a| !a.is_empty())
+    else {
+        return error(StatusCode::BAD_REQUEST, "Falta el audio");
+    };
+    // Fast path: local GPU daemon (`comandos-voice-gpu`, 127.0.0.1:4782,
+    // NVIDIA Parakeet-TDT-0.6B-v3 ONNX CUDA — ~22-75 ms). Falls back seamlessly
+    // to built-in CPU Whisper if the GPU daemon is not running.
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        && let Ok(resp) = client
+            .post("http://127.0.0.1:4782/stt")
+            .json(&json!({"audio": audio_b64, "format": format, "language": lang}))
+            .send()
+            .await
+        && resp.status().is_success()
+        && let Ok(val) = resp.json::<Value>().await
+        && val.get("text").and_then(Value::as_str).is_some()
+    {
+        return reply(StatusCode::OK, &val);
+    }
+
+    let Some(audio) = base64::engine::general_purpose::STANDARD
+        .decode(audio_b64)
+        .ok()
         .filter(|a| !a.is_empty())
     else {
         return error(StatusCode::BAD_REQUEST, "Falta el audio");

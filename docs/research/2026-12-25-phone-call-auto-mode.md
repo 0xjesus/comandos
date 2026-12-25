@@ -138,3 +138,41 @@ commit ⇔ norm(chunk) ∈ {enviar, envía, envíalo, mándalo, enviar mensaje} 
    - Never add trigger commands (`enviar`, `aprobar`) to Whisper's `VOCABULARY` prompt.
    - Never allow bare `"sí"` to approve a `ReplyKind.ask` or bare suffix `"enviar"` to send a message.
    - Never send dictated call text to a pane whose foreground process is not an AI agent (`409`).
+
+
+---
+
+## Addendum (2026-12-24 21:40): Real Truck Postmortem, 2026 Local GPU Voice Stack & `Core-Telecom`
+
+### 1. Real Truck Test Postmortem (2 Bugs Found & Resolved)
+
+1. **Bug: Stuck on `"Escuchando…"` in truck (zero draft text appearing)**
+   - **Evidence (`journalctl --user -u cc-dash.service` at 21:32:15, 21:32:23, 21:32:31, 21:32:38):** 4 real audio chunks arrived from the truck, every single one logged `whisper_backend_init_gpu: no GPU found` (running on CPU under load average 31) and hit the 5–8 s server abort timeout (`rejected: "timeout"`), returning empty text silently.
+   - **Fix:** Offload `/stt` and `/tts` to a loopback-only (`127.0.0.1:4782`) local GPU daemon (`comandos-voice-gpu.service`) on the laptop's idle **NVIDIA RTX 2000 Ada (8 GB VRAM, CUDA 13.0)**, tune car VAD (`speechMarginDb = 9.0`, `minSpeechDb = -56.0`, capped initial floor `-32 dBFS`), surface live STT latency telemetry & errors in `CallScreen`, and raise CPU-fallback abort timeout to 15–35 s.
+
+2. **Bug: Truck infotainment screen showed `"10000000000"` instead of `"ComandOS"`**
+   - **Root cause:** Raw `AudioManager.MODE_IN_COMMUNICATION` + Bluetooth SCO without registering a Telecom call causes Android's HFP stack to emit a dummy fallback phone number (`10000000000`) to car head units.
+   - **Fix:** Integrated Google Jetpack **`androidx.core:core-telecom:1.1.0`** (`CallsManager` + `CallAttributesCompat(displayName = "ComandOS · <Sesión>", address = Uri.parse("sip:comandos@comandos.app"), direction = DIRECTION_OUTGOING, callType = CALL_TYPE_AUDIO_CALL)`) + `MANAGE_OWN_CALLS` in `VoiceCallService.kt`, with automatic `AudioManager` fallback on unsupported OEMs.
+
+### 2. Hardware Audit Across All 3 Local Machines
+
+| Machine | CPU | RAM | GPU | Verdict |
+|---|---|---|---|---|
+| **`zion` (laptop, runs `cc-dash`)** | Intel Core i7-14700HX (28 threads) | 93 GB (55 GB free) | **NVIDIA RTX 2000 Ada (8,188 MiB VRAM, CUDA 13.0, 0% idle)** | **Winner (0 ms network hop, 200–590x faster)** |
+| `mac-nueva` (`nodo-02`) | Intel Core i7-8700B (2018) | 32 GB | None | Not suitable for low-latency GPU voice |
+| `macmini` (`0xbase`) | Intel Core i7-3720QM (2012) | 15 GB | None | Not suitable |
+
+### 3. Jensen's Link & 2026 Security-Audited Local EN/ES STT + TTS Benchmarks
+
+- **Jensen's WhatsApp link (`https://huggingface.co/spaces/rjwittams/earshot`):** Browser-side WebGPU transcription demo (Cohere Transcribe 2 Nano) — great for in-browser transcription, not a native Android Bluetooth HFP / server backend.
+- **Security / supply-chain policy:** Isolated `uv` venv (`~/.local/share/comandos/voice-venv`), official PyPI wheels only (`onnx-asr==0.13.0`, `onnxruntime-gpu==1.32.0`, `kokoro-onnx==0.6.1`, NVIDIA CUDA 13 wheels), **100% pure `.onnx` graph weights (zero Python `pickle` deserialization!)**, daemon strictly bound to **`127.0.0.1:4782`** (`casa-aislada` compliant).
+- **Measured Live Round-Trip on RTX 2000 Ada (both models resident simultaneously: `4,255 MiB / 8,188 MiB VRAM`, `48°C`, `0%` idle GPU):**
+  - **STT (`nvidia/parakeet-tdt-0.6b-v3`, Apache-2.0, 25 languages incl. EN+ES):**
+    - `"Enviar"` → **`22–82 ms`** (exact, 0 loops)
+    - `"Repeat."` → **`22–81 ms`** (exact)
+    - `"Repetir"` / `"Borrar."` / `"Cancelar."` / `"aprobar."` / `"Rechazar."` → **`22–23 ms`** (100% exact)
+    - 4 s Spanish sentence → **`76 ms`** (exact)
+    - English sentence → **`72 ms`** (exact)
+  - **TTS (`Kokoro-82M v1.0 ONNX`, Apache-2.0, bilingual EN+ES auto-detection `ef_dora`/`em_alex`/`af_heart`/`am_michael`):**
+    - Spanish 3.4 s audio → **`145–161 ms`** (`RTF = 0.043`, 23x real-time)
+    - English 4.0 s audio → **`170–215 ms`** (`RTF = 0.043`)

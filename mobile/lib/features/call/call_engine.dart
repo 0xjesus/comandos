@@ -28,10 +28,11 @@ enum CallState {
 }
 
 class SttReply {
-  const SttReply({required this.text, this.durMs = 0, this.rejected});
+  const SttReply({required this.text, this.durMs = 0, this.rejected, this.engine});
   final String text;
   final int durMs;
   final String? rejected;
+  final String? engine;
 }
 
 enum SendOutcome {
@@ -128,6 +129,8 @@ class CallEngine extends ChangeNotifier {
   double _micLevel = 0.0;
   String _statusDetail = 'Conectando audio…';
   String? _errorBanner;
+  String? _telemetry;
+  int _pcmPackets = 0;
   DateTime? _startedAt;
 
   /// Accumulated spoken draft chunks waiting for explicit "enviar".
@@ -171,6 +174,8 @@ class CallEngine extends ChangeNotifier {
   double get micLevel => _micLevel;
   String get statusDetail => _statusDetail;
   String? get errorBanner => _errorBanner;
+  String? get telemetry => _telemetry;
+  bool get micAlive => _pcmPackets > 0;
   DateTime? get startedAt => _startedAt;
   String get draftText => _draftChunks.join(' ').trim();
   bool get hasDraft => draftText.isNotEmpty;
@@ -204,7 +209,7 @@ class CallEngine extends ChangeNotifier {
     server.acquireFeed();
 
     final bool started = await platform.startService(
-      title: 'Llamada · $sessionTitle',
+      title: 'ComandOS · $sessionTitle',
       subtitle: 'Conectando audio…',
     );
     if (!started) {
@@ -252,7 +257,16 @@ class CallEngine extends ChangeNotifier {
       try {
         final Stream<Uint8List> pcm = await mic.startPcmStream();
         _micSub = pcm.listen(
-          chunker.addPcmBytes,
+          (Uint8List bytes) {
+            if (_pcmPackets == 0 && bytes.isNotEmpty) {
+              _pcmPackets = 1;
+              _telemetry ??= 'Micrófono activo';
+              notifyListeners();
+            } else {
+              _pcmPackets++;
+            }
+            chunker.addPcmBytes(bytes);
+          },
           onError: (_) {
             _errorBanner = 'Se interrumpió el micrófono.';
             notifyListeners();
@@ -354,6 +368,7 @@ class CallEngine extends ChangeNotifier {
   }
 
   Future<void> _transcribeChunk(int seq, AudioChunk chunk, int speechCountAtCut) async {
+    final DateTime t0 = _now();
     SttReply res;
     try {
       res = await server.transcribeWav(chunk.wavBytes).timeout(const Duration(seconds: 20));
@@ -364,6 +379,13 @@ class CallEngine extends ChangeNotifier {
     }
 
     if (_state == CallState.ended) return;
+    final int rttMs = math.max(1, _now().difference(t0).inMilliseconds);
+    final String engTag = (res.engine != null && res.engine!.isNotEmpty) ? ' · ${res.engine}' : '';
+    if (res.rejected != null) {
+      _telemetry = 'STT ${res.rejected} ($rttMs ms)';
+    } else if (res.text.trim().isNotEmpty) {
+      _telemetry = 'STT $rttMs ms$engTag';
+    }
     _resolvedStt[seq] = _ResolvedChunk(
       reply: res,
       chunk: chunk,
@@ -386,9 +408,12 @@ class CallEngine extends ChangeNotifier {
 
     if (item.reply.rejected != null) {
       unawaited(audio.playEarcon(CallEarcon.error));
-      if (item.reply.rejected == 'network') {
-        _errorBanner = 'Sin conexión con tu equipo al transcribir.';
-      }
+      _errorBanner = switch (item.reply.rejected) {
+        'network' => 'Sin conexión con tu equipo al transcribir.',
+        'timeout' => 'El servidor tardó demasiado en transcribir.',
+        'server' => 'Error del servidor de transcripción.',
+        _ => null,
+      };
       return;
     }
 
@@ -463,8 +488,12 @@ class CallEngine extends ChangeNotifier {
     if (clean.isEmpty) return;
     _draftChunks.add(clean);
     _statusDetail = _listeningDetail();
-    unawaited(platform.updateNotice(title: 'Llamada · $sessionTitle', subtitle: _statusDetail));
+    unawaited(platform.updateNotice(title: 'ComandOS · $sessionTitle', subtitle: _statusDetail));
     notifyListeners();
+  }
+
+  void forceCutSpeech() {
+    _chunker?.forceCutNow();
   }
 
   void popLastDraftChunk() {
@@ -769,7 +798,7 @@ class CallEngine extends ChangeNotifier {
     _state = next;
     _statusDetail = detail;
     if (next != CallState.ended && next != CallState.idle) {
-      unawaited(platform.updateNotice(title: 'Llamada · $sessionTitle', subtitle: detail));
+      unawaited(platform.updateNotice(title: 'ComandOS · $sessionTitle', subtitle: detail));
     }
     notifyListeners();
   }
