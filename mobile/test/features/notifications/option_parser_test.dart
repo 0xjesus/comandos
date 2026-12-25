@@ -1,5 +1,5 @@
 import 'package:comandos_mobile/core/models/ask_prompt.dart';
-import 'package:comandos_mobile/features/car/option_parser.dart';
+import 'package:comandos_mobile/features/notifications/option_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Claude Code's usual permission menu.

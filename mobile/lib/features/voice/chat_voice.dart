@@ -11,6 +11,7 @@ import 'dictation.dart';
 import 'openai_key_store.dart';
 import 'reply_feed.dart';
 import 'reply_watcher.dart';
+import 'speech_owner.dart';
 import 'text_prep.dart';
 import 'voice.dart';
 import 'voice_services.dart';
@@ -585,10 +586,15 @@ class _ChatAutoReaderState extends State<ChatAutoReader> {
   static String _digest(String text) =>
       fnv64(prepareForSpeech(text).replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase());
 
-  /// Reads [text] unless it was already read. True when it was read.
+  /// Reads [text] unless it was already read or muted by an active phone call.
   bool _read(String text) {
     final VoiceServices v = _v!;
-    if (!_spoken.add(_digest(text))) return false;
+    final String dig = _digest(text);
+    if (SpeechOwner.instance.callActive || SpeechOwner.instance.wasSpokenDigest(dig)) {
+      _spoken.add(dig);
+      return false;
+    }
+    if (!_spoken.add(dig)) return false;
     final reader = widget.onRead ?? readAloud;
     unawaited(reader(text, mode: v.settings.value.autoReadMode));
     return true;

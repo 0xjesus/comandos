@@ -15,7 +15,6 @@ import 'package:comandos_mobile/core/outbox/message_transport.dart';
 import 'package:comandos_mobile/core/outbox/outbox.dart';
 import 'package:comandos_mobile/core/outbox/outbox_store.dart';
 import 'package:comandos_mobile/core/polling/app_visibility.dart';
-import 'package:comandos_mobile/features/car/car_mode.dart';
 import 'package:comandos_mobile/features/chat/chat_controller.dart';
 import 'package:comandos_mobile/features/chat/chat_screen.dart';
 import 'package:comandos_mobile/features/chat/message_view.dart';
@@ -466,7 +465,6 @@ void main() {
         ..register<DraftStore>(DraftStore('${dir.path}/drafts.json'))
         ..register<NotificationsHook>(NoNotifications());
       registerVoice();
-      registerCarMode();
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);

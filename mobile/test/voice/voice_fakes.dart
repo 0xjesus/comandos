@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:comandos_mobile/features/car/on_device.dart';
+import 'package:comandos_mobile/features/voice/on_device.dart';
 import 'package:comandos_mobile/features/voice/dictation.dart';
 import 'package:comandos_mobile/features/voice/openai_client.dart';
 import 'package:comandos_mobile/features/voice/openai_key_store.dart';

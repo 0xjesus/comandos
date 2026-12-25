@@ -147,17 +147,14 @@ class NativeChannel implements NotificationPlatform {
           ));
         case 'carRead':
           _onCarRead?.call(str('tag') ?? '', str('session'));
-        case 'carButton':
-          if (call.arguments is String) {
-            _onCarButton?.call(call.arguments as String);
-            _carButtons.add(call.arguments as String);
+        case 'callEvent':
+          if (call.arguments is Map) {
+            final Map<String, Object?> ev = <String, Object?>{};
+            for (final MapEntry<Object?, Object?> e in (call.arguments as Map<Object?, Object?>).entries) {
+              if (e.key is String) ev[e.key as String] = e.value;
+            }
+            _callEvents.add(ev);
           }
-        case 'wakeText':
-          _onWake?.call(str('text') ?? '', a['final'] == true);
-        case 'wakeError':
-          if (call.arguments is String) _onWakeError?.call(call.arguments as String);
-        case 'takeLevel':
-          if (call.arguments is num) _onTakeLevel?.call((call.arguments as num).toDouble());
       }
       return null;
     });
@@ -169,83 +166,33 @@ class NativeChannel implements NotificationPlatform {
   void Function()? _onTap;
   Future<String> Function(CarReply reply)? _onCarReply;
   void Function(String tag, String? session)? _onCarRead;
-  void Function(String button)? _onCarButton;
 
-  /// Steering-wheel / headset buttons while Modo auto is in a call
-  /// (`talk`, `next`, `previous`, `cancel`) and `hangup` from the call notice.
-  set onCarButton(void Function(String button)? handler) => _onCarButton = handler;
+  final StreamController<Map<String, Object?>> _callEvents = StreamController<Map<String, Object?>>.broadcast();
 
-  final StreamController<String> _carButtons = StreamController<String>.broadcast();
+  /// Events from `VoiceCallService.kt`: `route_ready`, `route_changed`, `held`,
+  /// `resumed`, and notification/headset `action` (`send`, `interrupt`, `hangup`).
+  Stream<Map<String, Object?>> get callEvents => _callEvents.stream;
 
-  /// The same buttons as [onCarButton], as a stream any number of listeners
-  /// can follow (`features/car/car_buttons.dart`).
-  Stream<String> get carButtons => _carButtons.stream;
+  /// Starts the per-session phone-call foreground service (`VoiceCallService.kt`).
+  /// Must be called from a visible Activity after `RECORD_AUDIO` is granted.
+  Future<bool> startVoiceCall({required String title, String subtitle = 'Conectando audio…'}) async =>
+      await _call<bool>('callStart', <String, Object?>{'title': title, 'subtitle': subtitle}) ?? false;
 
-  /// Plays a moment of silence so the steering wheel's buttons come back to
-  /// Modo auto (Android gives them to the app that played audio last).
-  /// False when the call service is not running.
-  Future<bool> claimCarButtons() async => await _call<bool>('carClaimButtons') ?? false;
+  Future<void> stopVoiceCall() => _call<void>('callStop');
 
-  /// Starts the Modo auto call service: ComandOS keeps listening with the
-  /// screen off or another app in front, and gets the steering-wheel buttons.
-  /// False when Android refused.
-  Future<bool> startCarCall() async => await _call<bool>('carStart') ?? false;
+  Future<void> updateVoiceCallNotice({required String title, required String subtitle}) =>
+      _call<void>('callUpdateNotice', <String, Object?>{'title': title, 'subtitle': subtitle});
 
-  Future<void> stopCarCall() => _call<void>('carStop');
+  Future<String> setVoiceCallSpeaker({required bool speaker}) async =>
+      await _call<String>('callSetSpeaker', <String, Object?>{'speaker': speaker}) ?? 'none';
+
+  Future<String> voiceCallRoute() async => await _call<String>('callRoute') ?? 'none';
 
   /// Keeps a chat dictation hearing with the screen off or another app in
   /// front (a microphone foreground service). False when Android refused.
   Future<bool> startDictation() async => await _call<bool>('dictationStart') ?? false;
 
   Future<void> stopDictation() => _call<void>('dictationStop');
-
-  void Function(String text, bool last)? _onWake;
-  void Function(String why)? _onWakeError;
-
-  /// What the offline listener heard while Modo auto sleeps (`CarListener.kt`).
-  set onWake(void Function(String text, bool last)? handler) => _onWake = handler;
-
-  set onWakeError(void Function(String why)? handler) => _onWakeError = handler;
-
-  /// Starts the offline «OK ComandOS» listener. False when it is missing.
-  Future<bool> startWake() async => await _call<bool>('wakeStart') ?? false;
-
-  /// Stops Modo auto's microphone (listener or take); it is free when this
-  /// completes. A take in progress completes as cancelled.
-  Future<void> stopWake() => _call<void>('wakeStop');
-
-  void Function(double db)? _onTakeLevel;
-
-  /// Input level (dBFS) about every 100 ms while a take records.
-  set onTakeLevel(void Function(double db)? handler) => _onTakeLevel = handler;
-
-  /// The person's turn in Modo auto (`CarListener.kt`): records a WAV into
-  /// [dir] until [silenceMs] after the last word Vosk heard, [noWordsMs]
-  /// without any word or [maxMs]. Started while the listener sleeps it keeps
-  /// the microphone and the last [preRollMs]. Completes when the take is over
-  /// with `{end, path?, text?, words?, ms?, error?}`; null without the native side.
-  Future<Map<Object?, Object?>?> startTake({
-    required String dir,
-    required int silenceMs,
-    required int noWordsMs,
-    required int maxMs,
-    required int preRollMs,
-    int skip = 0,
-  }) =>
-      _call<Map<Object?, Object?>>('takeStart', <String, Object?>{
-        'dir': dir,
-        'silenceMs': silenceMs,
-        'noWordsMs': noWordsMs,
-        'maxMs': maxMs,
-        'preRollMs': preRollMs,
-        'skip': skip,
-      });
-
-  /// Ends the take now: it completes with what was said so far.
-  Future<void> endTake() => _call<void>('takeEnd');
-
-  /// Drops the take (its file is deleted); it completes as cancelled.
-  Future<void> cancelTake() => _call<void>('takeCancel');
 
   /// Opens an `http(s)://` or `mailto:` URL in Android's browser / mail app via `Intent.ACTION_VIEW`.
   Future<bool> openUrl(String url) async =>

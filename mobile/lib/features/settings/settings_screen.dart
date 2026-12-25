@@ -8,7 +8,6 @@ import '../../core/locator.dart';
 import '../../core/outbox/outbox.dart';
 import '../../ui/format.dart';
 import '../../ui/theme.dart';
-import '../car/car_mode.dart';
 import '../notifications/car_settings.dart';
 import '../notifications/notifications_controller.dart';
 import '../notifications/notifications_hook.dart';
@@ -100,11 +99,6 @@ class SettingsScreen extends StatelessWidget {
               ),
               const Divider(),
             ],
-            ListTile(
-              leading: const Icon(Icons.directions_car_outlined),
-              title: const Text('Modo auto'),
-              onTap: () => CarMode.open(context),
-            ),
             ListenableBuilder(
               listenable: sl.get<Outbox>(),
               builder: (BuildContext context, Widget? _) {

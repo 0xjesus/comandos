@@ -6,7 +6,6 @@
 //! certeza, el manejador devuelve `Fault::Decline` ANTES de cualquier efecto
 //! y el frente reenvía la petición original al heredado.
 pub mod ask;
-pub mod auto;
 pub mod background;
 pub mod catalog_cli;
 pub mod catalogs;
@@ -133,8 +132,6 @@ pub enum NativeRoute {
     SlashCatalog,
     /// `/api/schema`: esquema canónico de acciones de ComandOS (solo nativa).
     Schema,
-    AutoSession,
-    AutoNew,
     /// `/replies`: respuestas y permisos de los hooks para el teléfono (solo nativa).
     Replies,
     /// `/api/session/handoff-terminate` y `/api/session/context-snooze` (solo nativas).
@@ -224,8 +221,6 @@ impl NativeRoute {
             | NativeRoute::ChatAnswer
             | NativeRoute::SlashCatalog
             | NativeRoute::Schema
-            | NativeRoute::AutoSession
-            | NativeRoute::AutoNew
             | NativeRoute::Replies
             | NativeRoute::ContextGuard(_)
             | NativeRoute::ProjectIcons
@@ -362,7 +357,6 @@ const TABLES: &[&[Entry]] = &[
     tts::ROUTES,
     stt::ROUTES,
     ask::ROUTES,
-    auto::ROUTES,
     replies::ROUTES,
     context_guard::ROUTES,
     slash_catalog::ROUTES,
@@ -385,7 +379,7 @@ const TABLES: &[&[Entry]] = &[
 /// Cuántas tablas de `TABLES` son de la base (2b–2e): las primeras, antes de
 /// las de los cortes de la 2f. Quien añada una tabla de base lo sube aquí.
 #[cfg(test)]
-const BASE_TABLES: usize = 28;
+const BASE_TABLES: usize = 27;
 
 pub fn route(method: &Method, target: &str) -> Option<NativeRoute> {
     if *method == Method::GET
@@ -1129,8 +1123,6 @@ impl Native {
             NativeRoute::ChatAnswer => ask::answer(self, request).await,
             NativeRoute::SlashCatalog => slash_catalog::answer(self, request).await,
             NativeRoute::Schema => Ok(schema::answer(request)),
-            NativeRoute::AutoSession => auto::session(self, request).await,
-            NativeRoute::AutoNew => auto::new_session(self, request).await,
             NativeRoute::Replies => replies::answer(self, request).await,
             NativeRoute::ContextGuard(route) => context_guard::answer(self, route, request).await,
             NativeRoute::ProjectIcons => project_icons::list(self).await,
@@ -1251,7 +1243,7 @@ mod scaffold_tests {
         // la apaga) y toda entrada de las tablas de la 2f, a su corte. La lista
         // explícita cubre las tablas de ambos carriles (2f-1 y 2f-3/2f-4); el
         // recuento debe igualar `TABLES.len()`.
-        let base: [&[Entry]; 28] = [
+        let base: [&[Entry]; 27] = [
             light::ROUTES,
             events::ROUTES,
             notices::ROUTES,
@@ -1275,8 +1267,7 @@ mod scaffold_tests {
             tts::ROUTES,
             stt::ROUTES,
             ask::ROUTES,
-            auto::ROUTES,
-            replies::ROUTES,
+                    replies::ROUTES,
             context_guard::ROUTES,
             slash_catalog::ROUTES,
             schema::ROUTES,

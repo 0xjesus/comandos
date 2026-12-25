@@ -521,6 +521,7 @@ struct Message {
     pane: Option<String>,
     text: String,
     submit: bool,
+    require_agent: bool,
 }
 
 /// Valida el cuerpo; `Err` es la respuesta 422.
@@ -543,6 +544,11 @@ fn parse(data: &Map<String, Value>) -> Result<Message, &'static str> {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
         _ => return Err("submit debe ser true o false"),
+    };
+    let require_agent = match data.get("requireAgent") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("requireAgent debe ser true o false"),
     };
     let Some(Value::String(raw)) = data.get("text") else {
         return Err("Texto vacío");
@@ -568,6 +574,7 @@ fn parse(data: &Map<String, Value>) -> Result<Message, &'static str> {
         pane,
         text,
         submit,
+        require_agent,
     })
 }
 
@@ -649,6 +656,15 @@ async fn post(native: &Arc<Native>, request: &Request) -> Answer {
     }
     let pane = pane.to_owned();
     let in_mode = in_mode.trim() == "1";
+    if message.require_agent
+        && !matches!(native.slash.agent(native, &pane, false).await, Ok(Some(_)))
+    {
+        return rejected(
+            StatusCode::CONFLICT,
+            "pane_not_agent",
+            "El agente en ese pane ya no está activo",
+        );
+    }
     // Un menú de permiso abierto: pegar texto y pulsar Enter ahí elegiría la
     // opción resaltada (normalmente «Yes»). Se rechaza sin recibo: el mismo id
     // puede reintentarse cuando la persona haya respondido el permiso. Una

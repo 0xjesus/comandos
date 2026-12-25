@@ -14,7 +14,6 @@ import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../../ui/widgets/banner_strip.dart';
 import '../../ui/widgets/outbox_indicator.dart';
-import '../car/car_mode.dart';
 import '../chat/pane_rows.dart';
 import '../chat/session_view.dart';
 import '../new_session/new_session.dart';
@@ -290,9 +289,6 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       onOpen: _switcher,
                       onCatchUp: _toggleCatchUp,
                       catchUpOn: _catchUp.on,
-                      onCar: sl.maybe<CarMode>() == null
-                          ? null
-                          : () => unawaited(CarMode.open(context, session: _shell.active, pane: _shell.pane)),
                       onNews: () => openWebPanel(context, WebPanel.news),
                       onSettings: () => openWebPanel(context, WebPanel.settings),
                     ),

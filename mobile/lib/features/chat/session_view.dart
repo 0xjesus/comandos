@@ -26,7 +26,7 @@ import '../../ui/palettes.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
-import '../car/car_mode.dart';
+import '../call/call_screen.dart';
 import '../desktop/desktop_audio.dart';
 import '../notifications/handoff_controller.dart';
 import '../notifications/handoff_job.dart';
@@ -1699,6 +1699,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               account: w.account,
               styleChip: _headStyleChip(),
               rightChip: _headRightChip(),
+              onAutoCall: () => unawaited(
+                CallScreen.open(
+                  context,
+                  session: session,
+                  sessionTitle: w.title,
+                  pane: _pane,
+                ),
+              ),
               onPrev: w.onPrev,
               onNext: w.onNext,
             ),
@@ -2556,11 +2564,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                     session: session,
                     builder: (String label, bool on, VoidCallback onTap) => DockKeyButton(label: label, on: on, onTap: onTap),
                   ),
-                  if (sl.maybe<CarMode>() != null)
-                    DockKeyButton(
-                      label: 'Modo auto',
-                      onTap: () => unawaited(CarMode.open(context, session: session, pane: _pane)),
-                    ),
                 ],
               ),
             ListenableBuilder(
@@ -2670,6 +2673,7 @@ class _Head extends StatelessWidget {
     this.account = '',
     required this.styleChip,
     required this.rightChip,
+    this.onAutoCall,
     this.onPrev,
     this.onNext,
   });
@@ -2688,6 +2692,7 @@ class _Head extends StatelessWidget {
 
   /// Its discreet mark leads the model line (or stands alone without one).
   final String agent;
+  final VoidCallback? onAutoCall;
   final VoidCallback? onPrev, onNext;
 
   @override
@@ -2751,6 +2756,45 @@ class _Head extends StatelessWidget {
               ),
             ),
           ),
+          if (onAutoCall != null) ...<Widget>[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Modo auto (llamada con esta sesión)',
+              child: Material(
+                color: const Color(0xFF10B981).withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(9),
+                child: InkWell(
+                  key: const ValueKey<String>('session-auto-call'),
+                  borderRadius: BorderRadius.circular(9),
+                  onTap: onAutoCall,
+                  child: Container(
+                    height: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.5)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.call_rounded, size: 14, color: Color(0xFF34D399)),
+                        SizedBox(width: 4),
+                        Text(
+                          'Auto',
+                          style: TextStyle(
+                            fontFamily: Orbita.sans,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF34D399),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(width: 4),
           styleChip,
           const SizedBox(width: 4),

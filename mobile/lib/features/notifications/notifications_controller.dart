@@ -6,7 +6,7 @@ import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
 import '../../core/models/ask_prompt.dart';
 import '../../core/models/transcript.dart';
-import '../car/option_parser.dart';
+import 'option_parser.dart';
 import 'car_text.dart';
 import '../../core/platform/native_channel.dart';
 import '../../core/util/atomic_json_file.dart';

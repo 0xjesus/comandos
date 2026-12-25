@@ -15,7 +15,6 @@ import 'package:comandos_mobile/core/outbox/outbox.dart';
 import 'package:comandos_mobile/core/outbox/outbox_item.dart';
 import 'package:comandos_mobile/core/outbox/outbox_store.dart';
 import 'package:comandos_mobile/core/polling/app_visibility.dart';
-import 'package:comandos_mobile/features/car/car_mode.dart';
 import 'package:comandos_mobile/features/chat/chat_screen.dart';
 import 'package:comandos_mobile/features/chat/outbox_bubble.dart';
 import 'package:comandos_mobile/features/notifications/notifications_controller.dart';
@@ -129,7 +128,6 @@ void main() {
       ..register<DraftStore>(DraftStore('${dir.path}/drafts.json'));
     VoiceServices.instance = testVoiceServices(dir: dir.path); // no OpenAI key saved
     registerVoice();
-    registerCarMode();
     registerNotifications();
     expect(sl.maybe<VoiceInput>(), isNotNull);
     expect(sl.maybe<Speaker>(), isNotNull);

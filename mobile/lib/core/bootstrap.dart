@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:path_provider/path_provider.dart';
 
-import '../features/car/car_mode.dart';
 import '../features/notifications/handoff_controller.dart';
 import '../features/notifications/notifications_hook.dart';
 import '../features/projects/project_icons.dart';
@@ -84,7 +83,6 @@ Future<void> _bootstrap() async {
     // Feature hooks. The voice, car and notifications work replaces these
     // registrations inside their own register functions; nothing else changes.
     registerVoice();
-    registerCarMode();
     registerNotifications();
     if (connection.isPaired) unawaited(sl.get<NotificationsHook>().onPaired());
   }

@@ -231,22 +231,69 @@ fn threads() -> i32 {
     std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 16) as i32)
 }
 
+/// Resultado de una transcripción, con metadatos para que el cliente de llamada
+/// descarte clips rechazados por bucle o tiempo límite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SttResult {
+    pub text: String,
+    pub dur_ms: u64,
+    pub rejected: Option<&'static str>,
+}
+
+/// Detecta bucles de repetición típicos de Whisper en clips muy cortos o con ruido
+/// (cualquier 1–4-grama repetido 3+ veces seguidas, o densidad imposible > 6.5 pal/s).
+pub fn is_repetition_loop(text: &str, dur_s: f64) -> bool {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split_whitespace()
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() < 3 {
+        return false;
+    }
+    for n in 1..=4 {
+        if words.len() < n * 3 {
+            continue;
+        }
+        for i in 0..=words.len() - n * 3 {
+            let a = &words[i..i + n];
+            let b = &words[i + n..i + 2 * n];
+            let c = &words[i + 2 * n..i + 3 * n];
+            if a == b && b == c {
+                return true;
+            }
+        }
+    }
+    words.len() >= 6 && (words.len() as f64) / dur_s.max(0.5) > 6.5
+}
+
 fn transcribe(
     ctx: &whisper_rs::WhisperContext,
     samples: &[f32],
     language: &str,
     prompt: &str,
-) -> Result<String, &'static str> {
+) -> Result<SttResult, &'static str> {
+    let dur_ms = (samples.len() as u64 * 1000) / u64::from(RATE);
     // One window at a time: fed a long take whole, whisper.cpp skipped more than
     // half of a 5-minute dictation. Each piece is under 30 s and is read whole.
     let mut text = Vec::new();
+    let mut rejected: Option<&'static str> = None;
     for piece in pieces(samples) {
-        let said = transcribe_with(ctx, &samples[piece], language, prompt, threads(), true)?;
-        if !said.is_empty() {
-            text.push(said);
+        let res = transcribe_with(ctx, &samples[piece], language, prompt, threads(), true)?;
+        if let Some(reason) = res.rejected {
+            rejected = Some(reason);
+        }
+        if !res.text.is_empty() {
+            text.push(res.text);
         }
     }
-    Ok(text.join(" "))
+    let joined = text.join(" ");
+    Ok(SttResult {
+        rejected: if joined.is_empty() { rejected } else { None },
+        text: joined,
+        dur_ms,
+    })
 }
 
 /// Cuts [samples] into pieces of at most [PIECE_MAX] seconds, each ending at
@@ -281,11 +328,11 @@ const PIECE_MIN: usize = 18;
 const PIECE_MAX: usize = 28;
 
 /// Encoder frames for [samples] (50 per second), with margin; 1500 = the full 30 s
-/// window. Whisper encodes the whole window even for a short phrase, and that
-/// is most of the time on a CPU.
+/// window. Piso de 768 frames: por debajo, `large-v3-turbo` aún entra en bucles
+/// con palabras cortas como «repetir» (medido con 512 frames).
 pub fn audio_ctx(samples: usize) -> i32 {
     let frames = samples / 320 + 128;
-    frames.div_ceil(64).saturating_mul(64).min(1500) as i32
+    frames.div_ceil(64).saturating_mul(64).clamp(768, 1500) as i32
 }
 
 fn transcribe_with(
@@ -295,37 +342,66 @@ fn transcribe_with(
     prompt: &str,
     n_threads: i32,
     short_ctx: bool,
-) -> Result<String, &'static str> {
+) -> Result<SttResult, &'static str> {
     use whisper_rs::{FullParams, SamplingStrategy};
+    let dur_s = samples.len() as f64 / f64::from(RATE);
+    let dur_ms = (samples.len() as u64 * 1000) / u64::from(RATE);
     if loudest(samples) < QUIET {
-        return Ok(String::new());
+        return Ok(SttResult { text: String::new(), dur_ms, rejected: None });
     }
+    // Clips cortos (< 3 s): rellenar con silencio final hasta max(dur + 1 s, 2.5 s)
+    // para que el decoder cierre con EOT limpio en lugar de repetir la última palabra.
+    let is_short = samples.len() < 3 * RATE as usize;
+    let mut padded;
+    let audio = if is_short {
+        let target = (samples.len() + RATE as usize).max((RATE as usize * 5) / 2);
+        padded = samples.to_vec();
+        padded.resize(target, 0.0);
+        &padded[..]
+    } else {
+        samples
+    };
     let mut state = ctx.create_state().map_err(|_| "Whisper no arrancó")?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_language(Some(language));
     params.set_n_threads(n_threads);
-    if short_ctx && samples.len() < 30 * RATE as usize {
-        params.set_audio_ctx(audio_ctx(samples.len()));
+    if short_ctx && audio.len() < 30 * RATE as usize {
+        params.set_audio_ctx(audio_ctx(audio.len()));
     }
     params.set_translate(false);
     params.set_no_context(true);
     params.set_no_timestamps(true);
     params.set_suppress_blank(true);
+    params.set_suppress_nst(true);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
     params.set_initial_prompt(prompt);
-    // whisper.cpp pide al menos un segundo; lo corto se rellena con silencio.
-    let mut padded;
-    let audio = if samples.len() < RATE as usize + RATE as usize / 10 {
-        padded = samples.to_vec();
-        padded.resize(RATE as usize + RATE as usize / 10, 0.0);
-        &padded[..]
+    if is_short {
+        // Sin escalera de fallback de temperatura en clips cortos: evita tormentas de 10 s.
+        params.set_temperature(0.0);
+        params.set_temperature_inc(0.0);
+        params.set_single_segment(true);
+        params.set_max_tokens((16.0 + 10.0 * dur_s).ceil() as i32);
+    }
+    let budget = if dur_s < 5.0 {
+        std::time::Duration::from_secs_f64((3.0 + dur_s).clamp(3.0, 8.0))
     } else {
-        samples
+        std::time::Duration::from_secs_f64((6.0 + dur_s * 1.2).min(30.0))
     };
-    state.full(params, audio).map_err(|_| "Whisper falló")?;
+    let started = std::time::Instant::now();
+    params.set_abort_callback_safe(move || started.elapsed() >= budget);
+    if state.full(params, audio).is_err() {
+        if started.elapsed() >= budget {
+            return Ok(SttResult {
+                text: String::new(),
+                dur_ms,
+                rejected: Some("timeout"),
+            });
+        }
+        return Err("Whisper falló");
+    }
     let mut text = String::new();
     // A ghost line («Subtítulos realizados por la comunidad de Amara.org») in a
     // pause drops that line only: it never takes the rest of the take with it.
@@ -337,7 +413,15 @@ fn transcribe_with(
             text.push_str(&s);
         }
     }
-    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if is_repetition_loop(&clean, dur_s) {
+        return Ok(SttResult {
+            text: String::new(),
+            dur_ms,
+            rejected: Some("loop"),
+        });
+    }
+    Ok(SttResult { text: clean, dur_ms, rejected: None })
 }
 
 pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
@@ -403,7 +487,13 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     .await;
     drop(slot);
     match done {
-        Ok(Ok(text)) => reply(StatusCode::OK, &json!({"text": text})),
+        Ok(Ok(res)) => {
+            let mut body = json!({"text": res.text, "dur_ms": res.dur_ms});
+            if let Some(reason) = res.rejected {
+                body["rejected"] = json!(reason);
+            }
+            reply(StatusCode::OK, &body)
+        }
         Ok(Err(why)) => error(StatusCode::UNPROCESSABLE_ENTITY, why),
         Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "Whisper falló"),
     }
@@ -429,8 +519,14 @@ mod tests {
         let prompts = std::env::var("STT_PROMPTS").map(|p| p.split('|').map(str::to_owned).collect::<Vec<_>>()).unwrap_or_else(|_| vec![VOCABULARY.to_owned()]);
         for prompt in &prompts {
             let t = std::time::Instant::now();
-            let text = transcribe_with(&ctx, &samples, "es", prompt, 16, true).expect("stt");
-            eprintln!("{:>6} ms  {text}  ← {}", t.elapsed().as_millis(), &prompt[..prompt.len().min(50)]);
+            let res = transcribe_with(&ctx, &samples, "es", prompt, 16, true).expect("stt");
+            eprintln!(
+                "{:>6} ms  {}  (rej={:?}) ← {}",
+                t.elapsed().as_millis(),
+                res.text,
+                res.rejected,
+                &prompt[..prompt.len().min(50)]
+            );
         }
     }
 
@@ -450,10 +546,22 @@ mod tests {
 
     #[test]
     fn the_encoder_window_follows_the_audio() {
-        assert_eq!(audio_ctx(6 * 16_000), 448); // 6 s: 300 frames + margin
-        assert_eq!(audio_ctx(0), 128);
+        assert_eq!(audio_ctx(6 * 16_000), 768); // piso seguro de 768 para evitar bucles en clips cortos
+        assert_eq!(audio_ctx(0), 768);
+        assert_eq!(audio_ctx(16 * 16_000), 960);
         assert_eq!(audio_ctx(29 * 16_000), 1500);
         assert_eq!(audio_ctx(60 * 16_000), 1500);
+    }
+
+    #[test]
+    fn repetition_loops_are_rejected_without_blocking_normal_speech() {
+        assert!(is_repetition_loop("enviar enviar enviar enviar enviarring", 1.0));
+        assert!(is_repetition_loop("Scene. Scene. Scene. Scene.", 1.0));
+        assert!(is_repetition_loop("no sé no sé no sé", 1.5));
+        assert!(is_repetition_loop("uno dos tres cuatro cinco seis siete ocho", 1.0));
+        assert!(!is_repetition_loop("enviar", 1.0));
+        assert!(!is_repetition_loop("repeat", 1.0));
+        assert!(!is_repetition_loop("Revisa el archivo de configuración y dime qué falta.", 4.0));
     }
 
     #[test]

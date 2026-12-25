@@ -6,7 +6,7 @@ import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
-import '../voice/voice_settings.dart';
+import 'voice_settings.dart';
 
 /// Android's own text-to-speech (free, offline with the installed voices).
 abstract class DeviceSpeech {

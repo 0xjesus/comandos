@@ -3,10 +3,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../../core/api/api_client.dart';
-import '../voice/audio_out.dart';
-import '../voice/speech.dart';
-import '../voice/voice_settings.dart';
+import 'audio_out.dart';
 import 'on_device.dart';
+import 'speech.dart';
+import 'voice_settings.dart';
 
 /// Edge through the paired desktop (`POST /tts`), for [EdgeVoice.render].
 Future<Uint8List> Function(String, String, String)? edgeThrough(ComandosApi? api) => api == null

@@ -79,13 +79,13 @@ class NativeBridge :
         }
 
         /**
-         * A steering-wheel / headset button (`talk`, `next`, `previous`,
-         * `cancel` = held ⏭/⏮ or a head unit's stop), or `hangup` from
-         * «Colgar» on the call notice.
+         * Voice call lifecycle & control event from [VoiceCallService]:
+         * `route_ready`, `route_changed`, `held`, `resumed`, `action`
+         * (`send`, `interrupt`, `hangup`).
          */
-        fun carButton(button: String) {
+        fun callEvent(event: Map<String, Any?>) {
             Handler(Looper.getMainLooper()).post {
-                live?.channel?.invokeMethod("carButton", button)
+                live?.channel?.invokeMethod("callEvent", event)
             }
         }
 
@@ -248,55 +248,26 @@ class NativeBridge :
                 DictationService.stop(context)
                 result.success(null)
             }
-            "carStart" -> result.success(CarService.start(context))
-            // The steering wheel's buttons go to the app that played last:
-            // a moment of silence takes them back (only while the call runs).
-            "carClaimButtons" -> {
-                if (CarService.running) CarService.claimButtons()
-                result.success(CarService.running)
+            "callStart" -> {
+                val title = call.argument<String>("title") ?: "ComandOS · En llamada"
+                val subtitle = call.argument<String>("subtitle") ?: "Conectando audio…"
+                result.success(VoiceCallService.start(context, title, subtitle))
             }
-            "carStop" -> {
-                Thread { CarListener.stop() }.start()
-                CarService.stop(context)
+            "callStop" -> {
+                VoiceCallService.stop(context)
                 result.success(null)
             }
-            // Modo auto's microphone (CarListener): «OK ComandOS» while the call
-            // sleeps, then the person's turn without letting the microphone go.
-            // Starting and stopping wait for the microphone, so off the main thread.
-            "wakeStart" -> Thread {
-                CarListener.sleep(
-                    context,
-                    { text, final -> channel?.invokeMethod("wakeText", mapOf("text" to text, "final" to final)) },
-                    { why -> channel?.invokeMethod("wakeError", why) },
-                )
-                Handler(Looper.getMainLooper()).post { result.success(true) }
-            }.start()
-            "wakeStop" -> Thread {
-                CarListener.stop()
-                Handler(Looper.getMainLooper()).post { result.success(null) }
-            }.start()
-            // Completes when the take is over: {end, path?, text?, words?, ms?, error?}.
-            "takeStart" -> {
-                val spec = CarListener.TakeSpec(
-                    dir = call.argument<String>("dir") ?: context.cacheDir.path,
-                    silenceMs = (call.argument<Number>("silenceMs") ?: 3000).toLong(),
-                    noWordsMs = (call.argument<Number>("noWordsMs") ?: 8000).toLong(),
-                    maxMs = (call.argument<Number>("maxMs") ?: 600000).toLong(),
-                    preRollMs = (call.argument<Number>("preRollMs") ?: 2500).toInt(),
-                    skipHint = (call.argument<Number>("skip") ?: 0).toInt(),
-                    onLevel = { db -> Handler(Looper.getMainLooper()).post { channel?.invokeMethod("takeLevel", db) } },
-                    done = { r -> result.success(r) },
-                )
-                Thread { CarListener.take(context, spec) }.start()
-            }
-            "takeEnd" -> {
-                CarListener.end()
+            "callUpdateNotice" -> {
+                val title = call.argument<String>("title") ?: "ComandOS · En llamada"
+                val subtitle = call.argument<String>("subtitle") ?: ""
+                VoiceCallService.updateNotice(title, subtitle)
                 result.success(null)
             }
-            "takeCancel" -> {
-                CarListener.cancel()
-                result.success(null)
+            "callSetSpeaker" -> {
+                val speaker = call.argument<Boolean>("speaker") ?: true
+                result.success(VoiceCallService.setSpeaker(speaker))
             }
+            "callRoute" -> result.success(VoiceCallService.currentRoute())
             "requestBluetooth" -> {
                 // The car's microphone over Bluetooth (Android 12+ asks for it).
                 val activity = binding?.activity

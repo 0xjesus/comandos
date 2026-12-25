@@ -9,7 +9,7 @@ import 'openai_client.dart';
 import 'openai_key_store.dart';
 import 'speech.dart';
 import 'voice_services.dart';
-import '../car/edge_voice.dart';
+import 'edge_voice.dart';
 import 'voice_settings.dart';
 
 /// Ajustes › Voz, as a standalone screen (opened when the key is missing).
@@ -302,19 +302,12 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
             ),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-              child: Text('Modo auto', style: TextStyle(color: Orbita.brand, fontWeight: FontWeight.w600)),
-            ),
-            _choice<double>(
-              'Deja de escucharte tras un silencio de',
-              s.silenceSeconds,
-              const <double>[1.5, 2.5, 3.0, 4.0, 6.0],
-              (double d) => '${d.toStringAsFixed(1)} s',
-              (double d) => _set((VoiceSettings x) => x.copyWith(silenceSeconds: d)),
+              child: Text('Modo auto (llamada por sesión)',
+                  style: TextStyle(color: Orbita.brand, fontWeight: FontWeight.w600)),
             ),
             SwitchListTile(
-              title: const Text('Sonidos del Modo auto'),
-              subtitle: const Text('Un tono corto al escucharte, al enviar, con una respuesta nueva, '
-                  'cuando algo pide permiso y si algo falla.'),
+              title: const Text('Sonidos de la llamada'),
+              subtitle: const Text('Tonos breves al registrar pausa, al enviar y cuando la IA responde.'),
               value: s.earcons,
               onChanged: (bool on) => _set((VoiceSettings x) => x.copyWith(earcons: on)),
             ),
@@ -328,11 +321,11 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Text(
-                'Gratis. Las voces de Edge suenan más naturales: tu equipo las genera y el texto que se lee '
-                'pasa por Microsoft. Si Edge falla, habla la voz del teléfono, que no sale del teléfono. '
-                '«OK ComandOS» se escucha en el teléfono, sin internet, y lo que le dices después se graba sin '
-                'cortarte: termina cuando dejas de decir palabras. Se transcribe igual que el dictado del chat '
-                '(Whisper en tu equipo, gratis); si tu equipo no responde, vale lo que entendió el teléfono.',
+                'Gratis. Entra con el botón Auto dentro de cualquier sesión de IA: funciona como una '
+                'llamada telefónica (Bluetooth del auto, audífonos o altavoz). Puedes pausar para pensar '
+                'sin enviar; solo envía al pausar y decir «enviar» (o «enviar mensaje»). Di «repeat» o '
+                '«repetir» para volver a escuchar la última respuesta. Las voces de Edge pasan por Microsoft; '
+                'si fallan, habla la voz local del teléfono.',
                 style: TextStyle(color: Orbita.dim, fontSize: 12.5, height: 1.35),
               ),
             ),

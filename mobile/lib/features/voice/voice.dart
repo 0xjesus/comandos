@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_navigator.dart';
 import '../../core/locator.dart';
-import '../car/on_device.dart';
+import 'on_device.dart';
 import 'dictation.dart';
 import 'openai_client.dart';
 import 'speech.dart';

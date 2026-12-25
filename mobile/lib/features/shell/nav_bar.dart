@@ -29,7 +29,6 @@ class NavKeys extends StatelessWidget {
     required this.onNew,
     required this.onChat,
     required this.onOpen,
-    this.onCar,
     this.onCatchUp,
     this.catchUpOn = false,
     this.onNews,
@@ -42,9 +41,6 @@ class NavKeys extends StatelessWidget {
   final VoidCallback onNew;
   final VoidCallback onChat;
   final VoidCallback onOpen;
-
-  /// Modo auto (the phone's own key, no web equivalent): hidden when null.
-  final VoidCallback? onCar;
 
   /// «Ponerse al día» (the phone's own key): hidden when null; lit while on.
   final VoidCallback? onCatchUp;
@@ -113,16 +109,6 @@ class NavKeys extends StatelessWidget {
               brand: catchUpOn,
               on: catchUpOn,
               onTap: onCatchUp!,
-            ),
-            const SizedBox(width: 6),
-          ],
-          if (onCar != null) ...<Widget>[
-            _key(
-              key: const ValueKey<String>('tab-car'),
-              icon: WebIcons.car,
-              iconSize: 19,
-              tooltip: 'Modo auto',
-              onTap: onCar!,
             ),
             const SizedBox(width: 6),
           ],
