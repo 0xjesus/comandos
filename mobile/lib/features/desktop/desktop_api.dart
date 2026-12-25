@@ -485,6 +485,16 @@ class DesktopApi {
     return r.map;
   }
 
+  Future<Map<String, Object?>> restoreSkillCandidate(String id) async {
+    final ApiResponse r = await _api.requestOk(
+      'POST',
+      '/api/system-health/skill-candidate/restore',
+      body: <String, Object?>{'id': id},
+      timeout: ApiTimeouts.send,
+    );
+    return r.map;
+  }
+
   Future<Map<String, Object?>> forgeSkillCandidate(String id) async {
     final ApiResponse r = await _api.requestOk(
       'POST',

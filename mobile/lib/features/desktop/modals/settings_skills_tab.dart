@@ -126,7 +126,7 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
     }
   }
 
-  Future<void> _dismiss(String id) async {
+  Future<void> _archive(String id) async {
     final DesktopApi? api = widget.api;
     if (api == null || _busyId != null) return;
     setState(() {
@@ -141,7 +141,7 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
         setState(() {
           _sa = asMap(res['skillsAudit']) ?? const <String, Object?>{};
           _busyId = null;
-          _notice = (text: 'Candidata $id descartada (no volverá a proponerse).', ok: true);
+          _notice = (text: 'Candidata $id archivada (puedes restaurarla desde Archivadas).', ok: true);
         });
       } else {
         setState(() => _busyId = null);
@@ -151,7 +151,37 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
       if (!mounted) return;
       setState(() {
         _busyId = null;
-        _notice = (text: 'Error al descartar: ${asyncErrorText(e)}', ok: false);
+        _notice = (text: 'Error al archivar: ${asyncErrorText(e)}', ok: false);
+      });
+    }
+  }
+
+  Future<void> _restore(String id) async {
+    final DesktopApi? api = widget.api;
+    if (api == null || _busyId != null) return;
+    setState(() {
+      _busyId = id;
+      _notice = null;
+    });
+    try {
+      final Map<String, Object?> res = await api.restoreSkillCandidate(id);
+      if (!mounted) return;
+      if (res.containsKey('skillsAudit')) {
+        _loadGen++;
+        setState(() {
+          _sa = asMap(res['skillsAudit']) ?? const <String, Object?>{};
+          _busyId = null;
+          _notice = (text: 'Candidata $id restaurada a propuestas pendientes.', ok: true);
+        });
+      } else {
+        setState(() => _busyId = null);
+        await _load();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busyId = null;
+        _notice = (text: 'Error al restaurar: ${asyncErrorText(e)}', ok: false);
       });
     }
   }
@@ -197,6 +227,7 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
     final Map<String, Object?> sa = _sa ?? const <String, Object?>{};
     final Map<String, Object?> totals = asMap(sa['totals']) ?? const <String, Object?>{};
     final List<Map<String, Object?>> pending = readMapList(sa, 'pendingCandidates');
+    final List<Map<String, Object?>> archived = readMapList(sa, 'archivedCandidates');
     final List<Map<String, Object?>> providers = readMapList(sa, 'providers');
     final List<Map<String, Object?>> collisions = readMapList(sa, 'topCollisions');
     final List<Map<String, Object?>> demotions = readMapList(sa, 'demotionCandidates');
@@ -235,6 +266,10 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
                 key: const ValueKey<String>('settings-tab-skills'),
                 children: <Widget>[
                   _buildProposalsCard(pal, pending, verdict),
+                  if (archived.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 12),
+                    _buildArchivedCard(pal, archived),
+                  ],
                   const SizedBox(height: 12),
                   _buildFleetCard(pal, totals, providers, verdict),
                   const SizedBox(height: 12),
@@ -422,13 +457,12 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
                           label: 'Forjar con IA más capaz',
                         ),
                         BusyButton(
-                          key: ValueKey<String>('skills-tab-dismiss-$id'),
+                          key: ValueKey<String>('skills-tab-archive-$id'),
                           dense: true,
-                          variant: BusyButtonVariant.danger,
                           enabled: !busy && id.isNotEmpty,
-                          onPressed: () => _dismiss(id),
-                          icon: Icons.close_rounded,
-                          label: 'Descartar',
+                          onPressed: () => _archive(id),
+                          icon: Icons.archive_outlined,
+                          label: 'Archivar',
                         ),
                       ],
                     ),
@@ -436,6 +470,60 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
                 ),
               );
             }),
+      ],
+    );
+  }
+
+  Widget _buildArchivedCard(DesktopPalette pal, List<Map<String, Object?>> archived) {
+    final bool busy = _busyId != null;
+    return _card(
+      pal,
+      key: const ValueKey<String>('skills-tab-archived'),
+      title: 'Archivadas (${archived.length})',
+      subtitle: 'No vuelven a salir en popups ni en el minero, pero puedes restaurarlas cuando quieras.',
+      children: <Widget>[
+        for (final Map<String, Object?> c in archived)
+          Builder(builder: (BuildContext _) {
+            final String id = readString(c, 'id');
+            final String summary = readString(c, 'summary');
+            final String archivedAt = _shortTs(readString(c, 'archivedAt'));
+            final String reason = readString(c, 'reason');
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '$id${archivedAt.isNotEmpty ? ' · $archivedAt' : ''}${reason.isNotEmpty ? ' ($reason)' : ''}',
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          summary,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: pal.text),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  BusyButton(
+                    key: ValueKey<String>('skills-tab-restore-$id'),
+                    dense: true,
+                    enabled: !busy && id.isNotEmpty,
+                    onPressed: () => _restore(id),
+                    icon: Icons.unarchive_outlined,
+                    label: 'Restaurar',
+                  ),
+                ],
+              ),
+            );
+          }),
       ],
     );
   }

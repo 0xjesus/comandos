@@ -306,6 +306,37 @@ pub async fn dismiss_skill_candidate(request: &crate::Request) -> Answer {
     }
 }
 
+pub async fn restore_skill_candidate(request: &crate::Request) -> Answer {
+    let data: serde_json::Map<String, Value> =
+        serde_json::from_slice(&request.body).unwrap_or_default();
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if id.is_empty() {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            &json!({"ok": false, "error": "Missing candidate id"}),
+        );
+    }
+    let outcome = tokio::task::spawn_blocking(move || {
+        let home = home_dir();
+        comandos_extensions::skills_audit::restore_candidate(&home, &id)?;
+        Ok::<Value, String>(build_payload(false))
+    })
+    .await;
+    match outcome {
+        Ok(Ok(payload)) => reply(StatusCode::OK, &payload),
+        Ok(Err(msg)) => reply(StatusCode::NOT_FOUND, &json!({"ok": false, "error": msg})),
+        Err(_) => reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"ok": false, "error": "restore task failed"}),
+        ),
+    }
+}
+
 pub async fn forge_skill_candidate(request: &crate::Request) -> Answer {
     let data: serde_json::Map<String, Value> =
         serde_json::from_slice(&request.body).unwrap_or_default();

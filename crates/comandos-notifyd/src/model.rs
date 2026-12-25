@@ -79,7 +79,7 @@ pub fn tr(text: Text, lang: Lang) -> &'static str {
         Text::DenyAction => ("Rechazar", "Deny"),
         Text::SkillProposalTag => ("nueva skill propuesta", "new skill proposal"),
         Text::ForgeSkill => ("Forjar skill", "Forge skill"),
-        Text::DismissSkill => ("Descartar", "Dismiss"),
+        Text::DismissSkill => ("Archivar", "Archive"),
         Text::ActionErrorTag => ("acción no completada", "action not completed"),
     };
     match lang {

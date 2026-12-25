@@ -862,7 +862,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
         setState(() {
           _data = res;
           _skillActionBusyId = null;
-          _skillActionNotice = 'Candidata $id descartada.';
+          _skillActionNotice = 'Candidata $id archivada.';
         });
       } else {
         setState(() => _skillActionBusyId = null);
@@ -960,11 +960,10 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                       BusyButton(
                         key: ValueKey<String>('health-skill-dismiss-$cid'),
                         dense: true,
-                        variant: BusyButtonVariant.danger,
                         enabled: !busy && cid.isNotEmpty,
                         onPressed: () => _dismissCandidate(cid),
-                        icon: Icons.close_rounded,
-                        label: 'Descartar',
+                        icon: Icons.archive_outlined,
+                        label: 'Archivar',
                       ),
                     ],
                   ),

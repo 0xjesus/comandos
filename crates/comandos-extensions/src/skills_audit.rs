@@ -530,6 +530,89 @@ pub fn list_pending_candidates(home: &Path) -> Vec<Value> {
     items
 }
 
+pub fn list_archived_candidates(home: &Path) -> Vec<Value> {
+    let mut archived_meta: HashMap<String, Value> = HashMap::new();
+    if let Ok(raw) = fs::read_to_string(candidates_dismissed_path(home)) {
+        for line in raw.lines() {
+            if let Ok(v) = serde_json::from_str::<Value>(line)
+                && let Some(id) = v.get("id").and_then(Value::as_str)
+            {
+                archived_meta.insert(id.to_owned(), v);
+            }
+        }
+    }
+    if archived_meta.is_empty() {
+        return Vec::new();
+    }
+    let Ok(raw) = fs::read_to_string(candidates_queue_path(home)) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(mut v) = serde_json::from_str::<Value>(trimmed) {
+            let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            if let Some(meta) = archived_meta.get(&id) {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert(
+                        "archivedAt".into(),
+                        meta.get("dismissedAt").cloned().unwrap_or(Value::Null),
+                    );
+                    obj.insert(
+                        "reason".into(),
+                        meta.get("reason").cloned().unwrap_or(json!("archived_by_user")),
+                    );
+                }
+                items.push(v);
+            }
+        }
+    }
+    items.reverse();
+    items
+}
+
+pub fn restore_candidate(home: &Path, id: &str) -> Result<Value> {
+    let target = id.trim();
+    if target.is_empty() {
+        return Err("Missing candidate ID to restore".into());
+    }
+    let path = candidates_dismissed_path(home);
+    let raw = fs::read_to_string(&path)
+        .map_err(|_| format!("Candidate '{target}' not found in archive"))?;
+    let mut kept = Vec::new();
+    let mut removed = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_target = serde_json::from_str::<Value>(trimmed)
+            .ok()
+            .and_then(|v| v.get("id").and_then(Value::as_str).map(|s| s == target))
+            .unwrap_or(false);
+        if is_target {
+            removed = true;
+        } else {
+            kept.push(trimmed.to_owned());
+        }
+    }
+    if !removed {
+        return Err(format!("Candidate '{target}' not found in archive"));
+    }
+    let tmp = path.with_extension("jsonl.tmp");
+    let content = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", kept.join("\n"))
+    };
+    fs::write(&tmp, content).map_err(|e| format!("Failed writing archive temp: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("Failed updating archive: {e}"))?;
+    Ok(json!({"id": target, "restored": true}))
+}
+
 pub fn add_candidate(
     home: &Path,
     summary: &str,
@@ -898,6 +981,8 @@ pub fn audit(home: &Path) -> Value {
 
     let pending_candidates = list_pending_candidates(home);
     let pending_count = pending_candidates.len();
+    let archived_candidates = list_archived_candidates(home);
+    let archived_count = archived_candidates.len();
 
     let spec_errors = spec_issues
         .iter()
@@ -954,6 +1039,7 @@ pub fn audit(home: &Path) -> Value {
             "claudeSessionsScanned": claude_sessions_scanned,
             "demotionCandidates": total_demotion_candidates,
             "pendingCandidates": pending_count,
+            "archivedCandidates": archived_count,
         },
         "providers": providers_summary,
         "topCollisions": collisions,
@@ -961,6 +1047,7 @@ pub fn audit(home: &Path) -> Value {
         "syncIssues": sync_issues.into_iter().take(40).collect::<Vec<_>>(),
         "demotionCandidates": demotion_candidates,
         "pendingCandidates": pending_candidates.into_iter().take(15).collect::<Vec<_>>(),
+        "archivedCandidates": archived_candidates.into_iter().take(25).collect::<Vec<_>>(),
         "radar": load_radar_snapshot(home),
     })
 }
@@ -1491,18 +1578,25 @@ pub fn load_or_run(home: &Path, force_refresh: bool) -> Value {
         && let Ok(mut parsed) = serde_json::from_str::<Value>(&raw)
         && parsed.get("totals").is_some()
     {
-        // Always overlay fresh pendingCandidates & radar snapshot (<1ms) so updates show immediately.
+        // Always overlay fresh pendingCandidates, archivedCandidates & radar snapshot (<1ms) so updates show immediately.
         let pending = list_pending_candidates(home);
         let pcount = pending.len();
+        let archived = list_archived_candidates(home);
+        let acount = archived.len();
         let radar = load_radar_snapshot(home);
         if let Some(obj) = parsed.as_object_mut() {
             obj.insert(
                 "pendingCandidates".into(),
                 Value::Array(pending.into_iter().take(15).collect()),
             );
+            obj.insert(
+                "archivedCandidates".into(),
+                Value::Array(archived.into_iter().take(25).collect()),
+            );
             obj.insert("radar".into(), radar);
             if let Some(totals) = obj.get_mut("totals").and_then(Value::as_object_mut) {
                 totals.insert("pendingCandidates".into(), json!(pcount));
+                totals.insert("archivedCandidates".into(), json!(acount));
             }
         }
         return parsed;
@@ -1730,7 +1824,7 @@ pub fn cli_skill_candidate(home: &Path, args: &[String]) -> Result<i32> {
             }
             Ok(0)
         }
-        "dismiss" => {
+        "dismiss" | "archive" => {
             let id = args
                 .get(1)
                 .map(String::as_str)
@@ -1740,7 +1834,16 @@ pub fn cli_skill_candidate(home: &Path, args: &[String]) -> Result<i32> {
                 reason = args.get(pos + 1).map(String::as_str);
             }
             let rec = dismiss_candidate(home, id, reason)?;
-            println!("Dismissed {}", rec["id"].as_str().unwrap_or(""));
+            println!("Archived {}", rec["id"].as_str().unwrap_or(""));
+            Ok(0)
+        }
+        "restore" => {
+            let id = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| format!("Missing candidate ID\n{usage}"))?;
+            let rec = restore_candidate(home, id)?;
+            println!("Restored {}", rec["id"].as_str().unwrap_or(""));
             Ok(0)
         }
         other => Err(format!("Unknown subcommand '{other}'\n{usage}")),
@@ -1867,6 +1970,11 @@ mod tests {
 
         dismiss_candidate(&tmp, &id, Some("merged")).unwrap();
         assert!(list_pending_candidates(&tmp).is_empty());
+        assert_eq!(list_archived_candidates(&tmp).len(), 1);
+        restore_candidate(&tmp, &id).unwrap();
+        assert_eq!(list_pending_candidates(&tmp).len(), 1);
+        assert!(list_archived_candidates(&tmp).is_empty());
+        dismiss_candidate(&tmp, &id, Some("merged")).unwrap();
         assert!(dismiss_candidate(&tmp, "sc-nonexistent", None).is_err());
 
         // Forge spec generation for an active candidate

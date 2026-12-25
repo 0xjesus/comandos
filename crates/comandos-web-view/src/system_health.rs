@@ -546,7 +546,7 @@ pub fn render(data: &Value, running: bool, en: bool) -> String {
                                     " "
                                     button type="button" class="test sh-btn" data-skill-forge=(cid) { (if en { "Forge" } else { "Forjar" }) }
                                     " "
-                                    button type="button" class="sh-btn" data-skill-dismiss=(cid) { (if en { "Dismiss" } else { "Descartar" }) }
+                                    button type="button" class="sh-btn" data-skill-dismiss=(cid) { (if en { "Archive" } else { "Archivar" }) }
                                 }
                             }
                         }
