@@ -95,6 +95,49 @@ pub fn hallucination(text: &str) -> bool {
     t.is_empty() || KNOWN.contains(&t.as_str()) || t.contains("amaraorg")
 }
 
+/// Detecta guiones ajenos (cirílico, CJK, árabe, etc.) que nunca deben salir
+/// cuando el dictado está fijado en español (`es`) o inglés (`en`).
+pub fn has_non_latin_script(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x0400..=0x052F
+                | 0x0600..=0x06FF
+                | 0x3040..=0x30FF
+                | 0x4E00..=0x9FFF
+                | 0xAC00..=0xD7AF
+        )
+    })
+}
+
+/// Aplica los mismos candados anti-alucinación al fast-path GPU que al CPU fallback.
+pub fn sanitize_gpu_response(mut val: Value, lang: &str) -> Value {
+    let Some(raw) = val.get("text").and_then(Value::as_str) else {
+        return val;
+    };
+    let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() {
+        return val;
+    }
+    let dur_s = val
+        .get("dur_ms")
+        .and_then(Value::as_f64)
+        .map(|ms| ms / 1000.0)
+        .unwrap_or(2.0);
+    if hallucination(&clean) || ((lang == "es" || lang == "en") && has_non_latin_script(&clean)) {
+        val["text"] = json!("");
+        val["rejected"] = json!("hallucination");
+        return val;
+    }
+    if is_repetition_loop(&clean, dur_s) {
+        val["text"] = json!("");
+        val["rejected"] = json!("loop");
+        return val;
+    }
+    val["text"] = json!(clean);
+    val
+}
+
 /// Muestras f32 mono a 16 kHz de un `.m4a` (AAC) o `.wav`.
 pub fn decode(audio: &[u8], format: &str) -> Result<Vec<f32>, &'static str> {
     use symphonia::core::{
@@ -444,21 +487,35 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         return error(StatusCode::BAD_REQUEST, "Falta el audio");
     };
     // Fast path: local GPU daemon (`comandos-voice-gpu`, 127.0.0.1:4782,
-    // NVIDIA Parakeet-TDT-0.6B-v3 ONNX CUDA — ~22-75 ms). Falls back seamlessly
-    // to built-in CPU Whisper if the GPU daemon is not running.
+    // Whisper large-v3-turbo CUDA int8_float16 + Silero VAD, estrictamente
+    // bloqueado a `es` por defecto o `en` si se eligió inglés en Ajustes).
+    // Falls back seamlessly to built-in CPU Whisper if the GPU daemon is down.
+    let gpu_lang = if lang == "en" { "en" } else { "es" };
+    let extra_prompt = body
+        .get("prompt")
+        .and_then(Value::as_str)
+        .filter(|p| !p.trim().is_empty() && p.chars().count() <= 400);
+    let mut gpu_payload = json!({
+        "audio": audio_b64,
+        "format": format,
+        "language": gpu_lang,
+    });
+    if let Some(p) = extra_prompt {
+        gpu_payload["prompt"] = json!(p);
+    }
     if let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(10))
         .build()
         && let Ok(resp) = client
             .post("http://127.0.0.1:4782/stt")
-            .json(&json!({"audio": audio_b64, "format": format, "language": lang}))
+            .json(&gpu_payload)
             .send()
             .await
         && resp.status().is_success()
         && let Ok(val) = resp.json::<Value>().await
         && val.get("text").and_then(Value::as_str).is_some()
     {
-        return reply(StatusCode::OK, &val);
+        return reply(StatusCode::OK, &sanitize_gpu_response(val, gpu_lang));
     }
 
     let Some(audio) = base64::engine::general_purpose::STANDARD
@@ -635,6 +692,30 @@ mod tests {
         for said in ["Revisa el commit de ayer", "Gracias por ver eso tan rápido, súbelo"] {
             assert!(!hallucination(said), "{said}");
         }
+    }
+
+    #[test]
+    fn gpu_fast_path_rejects_cyrillic_and_hallucinations() {
+        let cyr = sanitize_gpu_response(
+            json!({"text": "Okay, está perfecto. Oh Цент. Эмбер.", "dur_ms": 3000}),
+            "es",
+        );
+        assert_eq!(cyr["text"], "");
+        assert_eq!(cyr["rejected"], "hallucination");
+
+        let ghost = sanitize_gpu_response(
+            json!({"text": "Gracias por ver el video", "dur_ms": 1800}),
+            "es",
+        );
+        assert_eq!(ghost["text"], "");
+        assert_eq!(ghost["rejected"], "hallucination");
+
+        let ok = sanitize_gpu_response(
+            json!({"text": "  Revisa el commit en main.  ", "dur_ms": 2500}),
+            "es",
+        );
+        assert_eq!(ok["text"], "Revisa el commit en main.");
+        assert!(ok.get("rejected").is_none());
     }
 
     #[test]

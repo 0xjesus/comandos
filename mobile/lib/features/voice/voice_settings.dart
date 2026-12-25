@@ -189,7 +189,9 @@ class VoiceSettings {
       speed: dbl('speed', 1.0).clamp(minSpeed, maxSpeed),
       autoReadMode: pick(ReadMode.values, json['autoReadMode'], ReadMode.ending),
       continuous: json['continuous'] == true,
-      carVoice: json['carVoice'] is String && RegExp(r'^([a-z]{2,3}-[A-Za-z0-9]{2,4}-[A-Za-z0-9]+Neural)?$').hasMatch(json['carVoice'] as String)
+      carVoice: json['carVoice'] is String &&
+              RegExp(r'^((kokoro:[a-z0-9_]+)|([a-z]{2,3}-[A-Za-z0-9]{2,4}-[A-Za-z0-9]+Neural))?$')
+                  .hasMatch(json['carVoice'] as String)
           ? json['carVoice'] as String
           : kDefaultCarVoice,
       readWithOpenAi: json['readWithOpenAi'] == true,

@@ -102,7 +102,7 @@ Future<String> desktopTranscribe(ComandosApi api, String path, SttLanguage langu
     return await api.transcribe(
       audio: audio,
       format: wav ? 'wav' : 'm4a',
-      language: language.name,
+      language: language == SttLanguage.en ? 'en' : 'es',
       timeout: Duration(seconds: 60 + 2 * seconds),
       cancel: abort,
     );

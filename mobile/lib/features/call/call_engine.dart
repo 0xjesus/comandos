@@ -109,8 +109,12 @@ class CallEngine extends ChangeNotifier {
     required this.audio,
     required this.voice,
     required this.speed,
+    String Function()? language,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now;
+  })  : _language = language ?? _defaultLanguage,
+        _now = now ?? DateTime.now;
+
+  static String _defaultLanguage() => 'es';
 
   final String session;
   final String sessionTitle;
@@ -121,6 +125,7 @@ class CallEngine extends ChangeNotifier {
   final CallAudioOut audio;
   final String Function() voice;
   final double Function() speed;
+  final String Function() _language;
   final DateTime Function() _now;
 
   CallState _state = CallState.idle;
@@ -371,7 +376,9 @@ class CallEngine extends ChangeNotifier {
     final DateTime t0 = _now();
     SttReply res;
     try {
-      res = await server.transcribeWav(chunk.wavBytes).timeout(const Duration(seconds: 20));
+      res = await server
+          .transcribeWav(chunk.wavBytes, language: _language())
+          .timeout(const Duration(seconds: 20));
     } catch (_) {
       res = const SttReply(text: '', rejected: 'network');
     } finally {

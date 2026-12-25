@@ -2,9 +2,12 @@
 """
 ComandOS Local GPU Voice Daemon (127.0.0.1:4782 ONLY — never exposed externally).
 
-Runs 100% pure ONNX models on the local NVIDIA RTX GPU (CUDA 13 / ONNX Runtime):
-- STT: nvidia/parakeet-tdt-0.6b-v3 (25 languages incl. Spanish & English, ~22-75 ms)
-- TTS: Kokoro-82M v1.0 ONNX (Spanish & English, ~145 ms for 3.5 s audio)
+Runs on the local NVIDIA RTX GPU:
+- STT: Whisper large-v3-turbo (faster-whisper / CTranslate2 int8_float16 CUDA)
+  with Silero VAD and strict per-request language lock ("es" default, "en" when
+  selected in Ajustes). Never runs multilingual auto-detection, preventing
+  Cyrillic/cross-lingual hallucinations on cabin noise.
+- TTS: Kokoro-82M v1.0 ONNX CUDA (Spanish & English).
 """
 
 from __future__ import annotations
@@ -26,9 +29,49 @@ from pydantic import BaseModel
 
 HOME = Path.home()
 MODELS_DIR = HOME / ".local/share/comandos/models"
-PARAKEET_DIR = MODELS_DIR / "parakeet-tdt-0.6b-v3"
+WHISPER_DIR = MODELS_DIR / "faster-whisper-large-v3-turbo"
 KOKORO_DIR = MODELS_DIR / "kokoro-v1.0"
-QUIET_RMS = 0.004
+QUIET_RMS = 0.006  # ~ -44 dBFS (matches stt.rs)
+
+PROMPTS = {
+    "es": (
+        "Hice el commit y el push con git. Revisa el pull request, haz merge o rebase "
+        "de la branch y el deploy. Claude y Codex corren en tmux; Rust con cargo, "
+        "Flutter, npm, la API de ComandOS y Tailscale."
+    ),
+    "en": (
+        "I made the git commit and push. Review the pull request, merge or rebase "
+        "the branch, and run the deploy. Claude and Codex run in tmux; Rust with cargo, "
+        "Flutter, npm, the ComandOS API, and Tailscale."
+    ),
+}
+
+# Known Whisper subtitle hallucinations emitted on breaths/silence.
+_HALLUCINATIONS = {
+    "subtítulos realizados por la comunidad de amaraorg",
+    "subtitulos realizados por la comunidad de amaraorg",
+    "subtítulos por la comunidad de amaraorg",
+    "subtitulos por la comunidad de amaraorg",
+    "gracias por ver el video",
+    "gracias por ver el vídeo",
+    "gracias por ver",
+    "suscríbete",
+    "suscribete",
+    "suscríbete al canal",
+    "suscribete al canal",
+    "muchas gracias por ver el video",
+    "thank you for watching",
+    "thanks for watching",
+    "thanks for watching!",
+    "subscribe",
+    "you",
+    "bye",
+    "mbc",
+    "ok",
+}
+
+# Reject any non-Latin scripts (Cyrillic, CJK, Arabic, etc.) on es/en output.
+_NON_LATIN_RE = re.compile(r"[\u0400-\u052F\u0600-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]")
 
 app = FastAPI(title="comandos-voice-gpu", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -40,16 +83,31 @@ _tts_model = None
 
 def _load_models() -> None:
     global _stt_model, _tts_model
-    import onnx_asr
+    from faster_whisper import WhisperModel
     from kokoro_onnx import Kokoro
 
     t0 = time.monotonic()
-    _stt_model = onnx_asr.load_model(
-        "nemo-parakeet-tdt-0.6b-v3",
-        path=str(PARAKEET_DIR),
-        providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+    _stt_model = WhisperModel(
+        str(WHISPER_DIR),
+        device="cuda",
+        compute_type="int8_float16",
+        local_files_only=True,
     )
-    print(f"[voice-gpu] Parakeet-TDT-0.6B-v3 ready in {(time.monotonic() - t0) * 1000:.0f} ms", flush=True)
+    # Warm up Whisper + Silero VAD once so first live request is instant.
+    list(
+        _stt_model.transcribe(
+            np.zeros(16000, dtype=np.float32),
+            language="es",
+            beam_size=1,
+            temperature=0.0,
+            vad_filter=True,
+            condition_on_previous_text=False,
+        )[0]
+    )
+    print(
+        f"[voice-gpu] Whisper large-v3-turbo (CUDA int8_float16 + Silero VAD) ready in {(time.monotonic() - t0) * 1000:.0f} ms",
+        flush=True,
+    )
 
     os.environ["ONNX_PROVIDER"] = "CUDAExecutionProvider"
     t1 = time.monotonic()
@@ -57,10 +115,11 @@ def _load_models() -> None:
         str(KOKORO_DIR / "kokoro-v1.0.onnx"),
         str(KOKORO_DIR / "voices-v1.0.bin"),
     )
-    # Warm up both models once so first real call has zero JIT overhead.
-    _stt_model.recognize(np.zeros(16000, dtype=np.float32), sample_rate=16000)
     _tts_model.create("Listo.", voice="ef_dora", speed=1.05, lang="es")
-    print(f"[voice-gpu] Kokoro-82M v1.0 ready in {(time.monotonic() - t1) * 1000:.0f} ms", flush=True)
+    print(
+        f"[voice-gpu] Kokoro-82M v1.0 ready in {(time.monotonic() - t1) * 1000:.0f} ms",
+        flush=True,
+    )
 
 
 @app.on_event("startup")
@@ -72,12 +131,18 @@ class SttRequest(BaseModel):
     audio: str
     format: str = "wav"
     language: str | None = "es"
+    prompt: str | None = None
 
 
 class TtsRequest(BaseModel):
     text: str
     voice: str | None = None
     rate: str | None = "+0%"
+
+
+def _normalize_lang(code: str | None) -> str:
+    # Strict Spanish by default; only explicit "en" switches to English.
+    return "en" if (code or "").strip().lower() == "en" else "es"
 
 
 def _decode_audio_16k(raw: bytes, fmt: str) -> np.ndarray:
@@ -127,12 +192,38 @@ def _loudest_rms(samples: np.ndarray) -> float:
     return float(np.max(np.sqrt(np.mean(blocks * blocks, axis=1))))
 
 
+def _is_hallucination(text: str) -> bool:
+    norm = re.sub(r"[^\w\s]", "", text.lower())
+    norm = " ".join(norm.split())
+    if not norm:
+        return True
+    if norm in _HALLUCINATIONS or "amaraorg" in norm:
+        return True
+    if _NON_LATIN_RE.search(text):
+        return True
+    return False
+
+
+def _is_repetition_loop(text: str, dur_s: float) -> bool:
+    words = [re.sub(r"[^\w]", "", w.lower()) for w in text.split()]
+    words = [w for w in words if w]
+    if len(words) < 3:
+        return False
+    for n in range(1, 5):
+        if len(words) < n * 3:
+            continue
+        for i in range(len(words) - n * 3 + 1):
+            if words[i : i + n] == words[i + n : i + 2 * n] == words[i + 2 * n : i + 3 * n]:
+                return True
+    return len(words) >= 6 and (len(words) / max(dur_s, 0.5)) > 6.5
+
+
 _EN_HINTS = re.compile(
-    r"\b(the|and|that|this|with|from|have|your|check|server|failed|error|build|ready|done|please|thanks|repeat)\b",
+    r"\b(the|and|that|this|with|from|have|your|please|thanks|would|should|could)\b",
     re.IGNORECASE,
 )
 _ES_HINTS = re.compile(
-    r"[áéíóúñ¿¡]|\b(el|la|los|las|que|para|por|con|una|uno|esto|esta|listo|terminé|archivo|revisa|sesión|permiso|enviar|repetir|hola)\b",
+    r"[áéíóúñ¿¡]|\b(el|la|los|las|que|para|por|con|una|uno|esto|esta|listo|terminé|archivo|revisa|sesión|permiso|enviar|repetir|hola|sí|no|ya|está|todo)\b",
     re.IGNORECASE,
 )
 
@@ -145,12 +236,18 @@ def _detect_tts_lang(text: str, requested_voice: str | None) -> tuple[str, str]:
         return v, "en-us"
     if v in ("ef_dora", "em_alex", "em_santa"):
         return v, "es"
+    if v.lower().startswith("en-"):
+        male = any(k in v.lower() for k in ("guy", "andrew", "brian", "christopher", "eric", "michael"))
+        return ("am_michael" if male else "af_heart"), "en-us"
+    if v.lower().startswith("es-"):
+        male = "jorge" in v.lower() or "alonso" in v.lower() or "alex" in v.lower()
+        return ("em_alex" if male else "ef_dora"), "es"
 
-    # Auto-detect language for natural bilingual EN/ES playback.
+    # Fallback only when no regional voice prefix was given: stay Spanish unless clearly English.
     es_hits = len(_ES_HINTS.findall(text))
     en_hits = len(_EN_HINTS.findall(text))
     male = "jorge" in v.lower() or "alonso" in v.lower() or "alex" in v.lower()
-    if en_hits > es_hits * 2 and en_hits >= 2:
+    if es_hits == 0 and en_hits >= 3:
         return ("am_michael" if male else "af_heart"), "en-us"
     return ("em_alex" if male else "ef_dora"), "es"
 
@@ -170,7 +267,9 @@ def _parse_rate(rate: str | None) -> float:
 def health() -> dict:
     return {
         "ok": _stt_model is not None and _tts_model is not None,
-        "stt": "parakeet-tdt-0.6b-v3-cuda",
+        "stt": "whisper-large-v3-turbo-cuda-silero",
+        "stt_languages": ["es", "en"],
+        "stt_default_language": "es",
         "tts": "kokoro-82m-v1.0-cuda",
     }
 
@@ -184,24 +283,78 @@ def stt(req: SttRequest) -> dict:
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid base64 audio")
     if not raw:
-        return {"text": "", "dur_ms": 0, "ms": 0, "engine": "parakeet-gpu"}
+        return {"text": "", "dur_ms": 0, "ms": 0, "engine": "whisper-turbo-gpu"}
 
+    lang = _normalize_lang(req.language)
+    engine_tag = f"whisper-turbo-gpu-{lang}"
     fmt = req.format if req.format in ("wav", "m4a") else "wav"
     try:
         samples = _decode_audio_16k(raw, fmt)
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Audio decode failed: {e}")
 
-    dur_ms = int(len(samples) * 1000 / 16000)
+    dur_s = len(samples) / 16000.0
+    dur_ms = int(dur_s * 1000)
     if _loudest_rms(samples) < QUIET_RMS:
-        return {"text": "", "dur_ms": dur_ms, "ms": 1, "engine": "parakeet-gpu"}
+        return {"text": "", "dur_ms": dur_ms, "ms": 1, "engine": engine_tag}
+
+    base_prompt = PROMPTS[lang]
+    extra = (req.prompt or "").strip()
+    prompt = f"{base_prompt} {extra}" if extra and len(extra) <= 400 else base_prompt
 
     t0 = time.monotonic()
     with _stt_lock:
-        text = _stt_model.recognize(samples, sample_rate=16000)
+        segments, _info = _stt_model.transcribe(
+            samples,
+            language=lang,
+            task="transcribe",
+            beam_size=1,
+            temperature=0.0,
+            vad_filter=True,
+            vad_parameters={
+                "threshold": 0.5,
+                "min_speech_duration_ms": 200,
+                "min_silence_duration_ms": 400,
+                "speech_pad_ms": 200,
+            },
+            condition_on_previous_text=False,
+            no_speech_threshold=0.6,
+            log_prob_threshold=-1.0,
+            compression_ratio_threshold=2.4,
+            initial_prompt=prompt,
+            without_timestamps=True,
+        )
+        kept: list[str] = []
+        for seg in segments:
+            if getattr(seg, "no_speech_prob", 0.0) > 0.65:
+                continue
+            if getattr(seg, "avg_logprob", 0.0) < -1.1:
+                continue
+            piece = " ".join(str(seg.text or "").split()).strip()
+            if piece and not _is_hallucination(piece):
+                kept.append(piece)
+
     elapsed_ms = int((time.monotonic() - t0) * 1000)
-    clean = " ".join(str(text or "").split())
-    return {"text": clean, "dur_ms": dur_ms, "ms": elapsed_ms, "engine": "parakeet-gpu"}
+    clean = " ".join(kept).strip()
+    if not clean:
+        return {"text": "", "dur_ms": dur_ms, "ms": elapsed_ms, "engine": engine_tag}
+    if _is_hallucination(clean):
+        return {
+            "text": "",
+            "dur_ms": dur_ms,
+            "ms": elapsed_ms,
+            "rejected": "hallucination",
+            "engine": engine_tag,
+        }
+    if _is_repetition_loop(clean, dur_s):
+        return {
+            "text": "",
+            "dur_ms": dur_ms,
+            "ms": elapsed_ms,
+            "rejected": "loop",
+            "engine": engine_tag,
+        }
+    return {"text": clean, "dur_ms": dur_ms, "ms": elapsed_ms, "engine": engine_tag}
 
 
 @app.post("/tts")

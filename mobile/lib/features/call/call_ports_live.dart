@@ -14,6 +14,7 @@ import '../../core/models/transcript.dart';
 import '../../core/platform/native_channel.dart';
 import '../voice/reply_feed.dart';
 import '../voice/voice_services.dart';
+import '../voice/voice_settings.dart';
 import 'call_earcons.dart';
 import 'call_engine.dart';
 import 'chunked_tts.dart';
@@ -61,7 +62,7 @@ class LiveCallMicPort implements CallMicPort {
     sampleRate: 16000,
     numChannels: 1,
     noiseSuppress: true,
-    autoGain: true,
+    autoGain: false,
     androidConfig: AndroidRecordConfig(
       manageBluetooth: false,
       audioSource: AndroidAudioSource.voiceCommunication,
@@ -281,5 +282,6 @@ Future<CallEngine> createLiveCallEngine({
     audio: audioOut,
     voice: () => voice.settings.value.carVoice,
     speed: () => voice.settings.value.speed,
+    language: () => voice.settings.value.language == SttLanguage.en ? 'en' : 'es',
   );
 }

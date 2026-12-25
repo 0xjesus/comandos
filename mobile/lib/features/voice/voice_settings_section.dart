@@ -238,12 +238,31 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                 child: Text(_testResult!, style: TextStyle(color: _testOk ? Orbita.done : Orbita.err)),
               ),
             const SizedBox(height: 8),
-            _choice<SttLanguage>(
-              'Idioma del dictado',
-              s.language,
-              SttLanguage.values,
-              (SttLanguage l) => l.label,
-              (SttLanguage l) => _set((VoiceSettings x) => x.copyWith(language: l)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: DropdownButtonFormField<SttLanguage>(
+                value: s.language == SttLanguage.en ? SttLanguage.en : SttLanguage.es,
+                dropdownColor: Orbita.panel,
+                decoration: const InputDecoration(
+                  labelText: 'Idioma de transcripción (dictado y Modo auto)',
+                  helperText: 'Por defecto solo español (Whisper GPU + Silero VAD). Cámbialo a inglés si vas a dictar en inglés.',
+                  helperMaxLines: 2,
+                  border: OutlineInputBorder(),
+                ),
+                items: const <DropdownMenuItem<SttLanguage>>[
+                  DropdownMenuItem<SttLanguage>(
+                    value: SttLanguage.es,
+                    child: Text('Español (solo español)'),
+                  ),
+                  DropdownMenuItem<SttLanguage>(
+                    value: SttLanguage.en,
+                    child: Text('Inglés (solo inglés)'),
+                  ),
+                ],
+                onChanged: (SttLanguage? l) {
+                  if (l != null) _set((VoiceSettings x) => x.copyWith(language: l));
+                },
+              ),
             ),
             SwitchListTile(
               title: const Text('Transcribir con OpenAI'),
