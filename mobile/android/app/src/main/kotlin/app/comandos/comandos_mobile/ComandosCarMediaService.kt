@@ -1,5 +1,6 @@
 package app.comandos.comandos_mobile
 
+import android.net.Uri
 import android.os.Bundle
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaDescriptionCompat
@@ -12,20 +13,21 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Android Auto entry point using [MediaBrowserServiceCompat].
  *
- * Unlike Car App Library (`template`) services — which Android Auto blocks on
- * sideloaded APKs even with "Unknown sources" enabled — a MediaBrowserService
- * IS honored by Android Auto's "Unknown sources" developer toggle so ComandOS
- * appears directly in the truck's launcher:
- * - Browse list: active AI sessions (tap any session to start Modo Auto).
- * - Now Playing view: live call state + big Enviar / Repetir / Aprobar / Colgar
- *   dashboard controls mirrored from Dart's [CallEngine].
+ * Android Auto 18+ requires ROOT children to be `FLAG_BROWSABLE` tabs (never
+ * bare `FLAG_PLAYABLE` items at root, or the browse UI collapses to Play/Stop):
+ * - Tab 1 ("Sesiones"): vertical list of active AI sessions; tap one to start Modo Auto.
+ * - Tab 2 ("Controles"): one-tap rows for Enviar / Repetir / Interrumpir / Aprobar / Rechazar / Colgar.
+ * - Now Playing view: live session title, status, draft/reply preview + custom actions.
  */
 class ComandosCarMediaService : MediaBrowserServiceCompat() {
     companion object {
         private const val ROOT_ID = "comandos_root"
+        private const val TAB_SESSIONS = "tab:sessions"
+        private const val TAB_CONTROLS = "tab:controls"
         private const val ITEM_REFRESH = "action:refresh"
         private const val ITEM_EMPTY = "action:empty"
         private const val PREFIX_SESSION = "session:"
+        private const val PREFIX_CMD = "cmd:"
 
         private const val ACTION_SEND = "comandos.action.SEND"
         private const val ACTION_REPEAT = "comandos.action.REPEAT"
@@ -34,7 +36,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         private const val ACTION_REJECT = "comandos.action.REJECT"
         private const val ACTION_HANGUP = "comandos.action.HANGUP"
 
-        // Standard Android Auto content style keys (avoids extra Media3 dependency).
+        // Standard Android Auto content style keys.
         private const val EXTRA_CONTENT_STYLE_SUPPORTED =
             "android.media.browse.CONTENT_STYLE_SUPPORTED"
         private const val EXTRA_CONTENT_STYLE_PLAYABLE_HINT =
@@ -55,6 +57,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
     private val callListener: (Map<String, Any?>) -> Unit = { st ->
         lastState = st
         publishState(st)
+        notifyChildrenChanged(TAB_CONTROLS)
     }
 
     override fun onCreate() {
@@ -97,48 +100,160 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         return BrowserRoot(ROOT_ID, extras)
     }
 
+    private fun androidResUri(resId: Int): Uri =
+        Uri.parse("android.resource://android/$resId")
+
+    private fun browsableTab(
+        id: String,
+        title: String,
+        subtitle: String,
+        iconRes: Int,
+    ): MediaBrowserCompat.MediaItem {
+        val extras = Bundle().apply {
+            putInt(EXTRA_CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_LIST)
+            putInt(EXTRA_CONTENT_STYLE_BROWSABLE_HINT, CONTENT_STYLE_LIST)
+        }
+        val desc = MediaDescriptionCompat.Builder()
+            .setMediaId(id)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setIconUri(androidResUri(iconRes))
+            .setExtras(extras)
+            .build()
+        return MediaBrowserCompat.MediaItem(desc, MediaBrowserCompat.MediaItem.FLAG_BROWSABLE)
+    }
+
     override fun onLoadChildren(
         parentId: String,
         result: Result<MutableList<MediaBrowserCompat.MediaItem>>,
     ) {
-        if (parentId != ROOT_ID) {
-            result.sendResult(mutableListOf())
-            return
-        }
-        result.detach()
-        NativeBridge.carListSessions(applicationContext) { list, err ->
-            val items = mutableListOf<MediaBrowserCompat.MediaItem>()
-            sessionMeta.clear()
-
-            if (list.isEmpty()) {
-                val msg = err ?: "Sin sesiones activas. Abre ComandOS en el cel para vincular."
-                items.add(
-                    playableItem(
-                        id = ITEM_EMPTY,
-                        title = "Sin sesiones disponibles",
-                        subtitle = msg,
+        when (parentId) {
+            ROOT_ID -> {
+                // Top-level Android Auto tabs MUST be FLAG_BROWSABLE.
+                val tabs = mutableListOf(
+                    browsableTab(
+                        id = TAB_SESSIONS,
+                        title = "Sesiones",
+                        subtitle = "Elige una sesión para Modo Auto",
+                        iconRes = android.R.drawable.ic_menu_agenda,
+                    ),
+                    browsableTab(
+                        id = TAB_CONTROLS,
+                        title = "Controles",
+                        subtitle = "Enviar, repetir, aprobar o colgar",
+                        iconRes = android.R.drawable.ic_btn_speak_now,
                     ),
                 )
-            } else {
-                for (entry in list) {
-                    val session = entry["session"] ?: continue
-                    val title = (entry["title"] ?: session).take(60)
-                    val pane = entry["pane"]?.takeIf { it.isNotBlank() }
-                    val subtitle = (entry["subtitle"] ?: "Toca para iniciar Modo Auto").take(80)
-                    val mediaId = "$PREFIX_SESSION$session|${pane.orEmpty()}"
-                    sessionMeta[mediaId] = Triple(session, title, pane)
-                    items.add(playableItem(mediaId, title, subtitle))
+                result.sendResult(tabs)
+            }
+
+            TAB_SESSIONS -> {
+                result.detach()
+                NativeBridge.carListSessions(applicationContext) { list, err ->
+                    val items = mutableListOf<MediaBrowserCompat.MediaItem>()
+                    sessionMeta.clear()
+
+                    if (list.isEmpty()) {
+                        val msg = err ?: "Sin sesiones activas. Abre ComandOS en el cel."
+                        items.add(
+                            playableItem(
+                                id = ITEM_EMPTY,
+                                title = "Sin sesiones disponibles",
+                                subtitle = msg,
+                            ),
+                        )
+                    } else {
+                        for (entry in list) {
+                            val session = entry["session"] ?: continue
+                            val title = (entry["title"] ?: session).take(60)
+                            val pane = entry["pane"]?.takeIf { it.isNotBlank() }
+                            val subtitle = (entry["subtitle"] ?: "Toca para iniciar Modo Auto").take(80)
+                            val mediaId = "$PREFIX_SESSION$session|${pane.orEmpty()}"
+                            sessionMeta[mediaId] = Triple(session, title, pane)
+                            items.add(playableItem(mediaId, title, subtitle))
+                        }
+                    }
+
+                    items.add(
+                        playableItem(
+                            id = ITEM_REFRESH,
+                            title = "Actualizar sesiones",
+                            subtitle = "Recargar lista desde tu computadora",
+                        ),
+                    )
+                    result.sendResult(items)
                 }
             }
 
-            items.add(
-                playableItem(
-                    id = ITEM_REFRESH,
-                    title = "Actualizar sesiones",
-                    subtitle = "Recargar lista desde tu computadora",
-                ),
-            )
-            result.sendResult(items)
+            TAB_CONTROLS -> {
+                val st = lastState
+                val isActive = st["active"] == true
+                val title = (st["sessionTitle"] as? String)?.takeIf { it.isNotBlank() } ?: "Sin llamada"
+                val detail = (st["detail"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: if (isActive) "Modo Auto activo" else "Elige una sesión en la pestaña Sesiones"
+                val draft = (st["draft"] as? String)?.trim().orEmpty()
+                val askText = (st["askText"] as? String)?.trim().orEmpty()
+                val isAsk = (st["state"] as? String) == "askPending"
+
+                val items = mutableListOf<MediaBrowserCompat.MediaItem>()
+                if (!isActive) {
+                    items.add(
+                        playableItem(
+                            id = ITEM_REFRESH,
+                            title = "Sin llamada activa",
+                            subtitle = "Ve a Sesiones y toca una para iniciar Modo Auto",
+                        ),
+                    )
+                } else {
+                    if (isAsk) {
+                        items.add(
+                            playableItem(
+                                id = "${PREFIX_CMD}approve",
+                                title = "Aprobar permiso",
+                                subtitle = askText.ifEmpty { title },
+                            ),
+                        )
+                        items.add(
+                            playableItem(
+                                id = "${PREFIX_CMD}reject",
+                                title = "Rechazar permiso",
+                                subtitle = askText.ifEmpty { title },
+                            ),
+                        )
+                    }
+                    items.add(
+                        playableItem(
+                            id = "${PREFIX_CMD}send",
+                            title = "Enviar borrador",
+                            subtitle = if (draft.isNotEmpty()) draft.take(80) else "($title · $detail)",
+                        ),
+                    )
+                    items.add(
+                        playableItem(
+                            id = "${PREFIX_CMD}repeat",
+                            title = "Repetir última respuesta",
+                            subtitle = title,
+                        ),
+                    )
+                    items.add(
+                        playableItem(
+                            id = "${PREFIX_CMD}interrupt",
+                            title = "Interrumpir voz",
+                            subtitle = "Callar y volver a escuchar",
+                        ),
+                    )
+                    items.add(
+                        playableItem(
+                            id = "${PREFIX_CMD}hangup",
+                            title = "Colgar Modo Auto",
+                            subtitle = "Terminar llamada de $title",
+                        ),
+                    )
+                }
+                result.sendResult(items)
+            }
+
+            else -> result.sendResult(mutableListOf())
         }
     }
 
@@ -163,7 +278,12 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
             val id = mediaId ?: return
             if (id == ITEM_REFRESH || id == ITEM_EMPTY) {
-                notifyChildrenChanged(ROOT_ID)
+                notifyChildrenChanged(TAB_SESSIONS)
+                notifyChildrenChanged(TAB_CONTROLS)
+                return
+            }
+            if (id.startsWith(PREFIX_CMD)) {
+                dispatch(id.removePrefix(PREFIX_CMD))
                 return
             }
             if (!id.startsWith(PREFIX_SESSION)) return
@@ -215,7 +335,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         override fun onPlay() {
             val st = lastState
             if (st["active"] != true) {
-                notifyChildrenChanged(ROOT_ID)
+                notifyChildrenChanged(TAB_SESSIONS)
                 return
             }
             val callState = st["state"] as? String ?: ""
@@ -270,7 +390,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         val title = (st["sessionTitle"] as? String)?.takeIf { it.isNotBlank() } ?: "ComandOS"
         val callState = st["state"] as? String ?: "idle"
         val detail = (st["detail"] as? String)?.takeIf { it.isNotBlank() }
-            ?: if (isActive) "Modo Auto activo" else "Elige una sesión para hablar"
+            ?: if (isActive) "Modo Auto activo" else "Abre la pestaña Sesiones"
         val draft = (st["draft"] as? String)?.trim().orEmpty()
         val preview = (st["preview"] as? String)?.trim().orEmpty()
         val askText = (st["askText"] as? String)?.trim().orEmpty()
@@ -295,7 +415,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         mediaSession.setMetadata(metadata)
 
         val pbState = when {
-            !isActive -> PlaybackStateCompat.STATE_PAUSED
+            !isActive -> PlaybackStateCompat.STATE_NONE
             callState == "connecting" || callState == "committing" -> PlaybackStateCompat.STATE_BUFFERING
             else -> PlaybackStateCompat.STATE_PLAYING
         }
