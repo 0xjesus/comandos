@@ -43,7 +43,6 @@ class CarAutoBridge {
     final DesktopPalette p = DesktopPaletteController.instance.value;
     unawaited(NativeChannel.instance.pushCarTheme(<String, Object?>{
       'id': p.id,
-      'name': p.name,
       'bg': colorToHex(p.bg),
       'panel': colorToHex(p.panel),
       'line': colorToHex(p.line),
