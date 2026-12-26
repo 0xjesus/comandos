@@ -5,8 +5,9 @@ ComandOS Local GPU Voice Daemon (127.0.0.1:4782 ONLY — never exposed externall
 Runs on the local NVIDIA RTX GPU:
 - STT: Whisper large-v3-turbo (faster-whisper / CTranslate2 int8_float16 CUDA)
   with Silero VAD and strict per-request language lock ("es" default, "en" when
-  selected in Ajustes). Never runs multilingual auto-detection, preventing
-  Cyrillic/cross-lingual hallucinations on cabin noise.
+  selected in Ajustes). Handles both short voice commands and multi-minute
+  dictations without dropping words at 30 s boundaries or discarding natural
+  Spanish speech.
 - TTS: Kokoro-82M v1.0 ONNX CUDA (Spanish & English).
 """
 
@@ -31,22 +32,21 @@ HOME = Path.home()
 MODELS_DIR = HOME / ".local/share/comandos/models"
 WHISPER_DIR = MODELS_DIR / "faster-whisper-large-v3-turbo"
 KOKORO_DIR = MODELS_DIR / "kokoro-v1.0"
-QUIET_RMS = 0.006  # ~ -44 dBFS (matches stt.rs)
+QUIET_RMS = 0.005  # ~ -46 dBFS
+AUDIBLE_RETRY_RMS = 0.015  # Clearly audible audio: if VAD dropped all of it, retry without VAD
 
 PROMPTS = {
     "es": (
-        "Hice el commit y el push con git. Revisa el pull request, haz merge o rebase "
-        "de la branch y el deploy. Claude y Codex corren en tmux; Rust con cargo, "
-        "Flutter, npm, la API de ComandOS y Tailscale."
+        "Dictado técnico en español sobre git, commit, push, branch, pull request, "
+        "deploy, servidor, archivo, sesión, ComandOS, Flutter y Rust."
     ),
     "en": (
-        "I made the git commit and push. Review the pull request, merge or rebase "
-        "the branch, and run the deploy. Claude and Codex run in tmux; Rust with cargo, "
-        "Flutter, npm, the ComandOS API, and Tailscale."
+        "Technical dictation in English about git, commit, push, branch, pull request, "
+        "deploy, server, file, session, ComandOS, Flutter, and Rust."
     ),
 }
 
-# Known Whisper subtitle hallucinations emitted on breaths/silence.
+# Known Whisper subtitle hallucinations emitted ONLY when the entire clip matches.
 _HALLUCINATIONS = {
     "subtítulos realizados por la comunidad de amaraorg",
     "subtitulos realizados por la comunidad de amaraorg",
@@ -55,19 +55,18 @@ _HALLUCINATIONS = {
     "gracias por ver el video",
     "gracias por ver el vídeo",
     "gracias por ver",
+    "muchas gracias por ver el video",
     "suscríbete",
     "suscribete",
     "suscríbete al canal",
     "suscribete al canal",
-    "muchas gracias por ver el video",
+    "hasta la próxima",
+    "hasta la proxima",
     "thank you for watching",
     "thanks for watching",
-    "thanks for watching!",
     "subscribe",
     "you",
-    "bye",
     "mbc",
-    "ok",
 }
 
 # Reject any non-Latin scripts (Cyrillic, CJK, Arabic, etc.) on es/en output.
@@ -93,7 +92,6 @@ def _load_models() -> None:
         compute_type="int8_float16",
         local_files_only=True,
     )
-    # Warm up Whisper + Silero VAD once so first live request is instant.
     list(
         _stt_model.transcribe(
             np.zeros(16000, dtype=np.float32),
@@ -167,7 +165,7 @@ def _decode_audio_16k(raw: bytes, fmt: str) -> np.ndarray:
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=10,
+            timeout=25,
         )
         data, _ = sf.read(out_path, dtype="float32", always_2d=False)
         if data.ndim > 1:
@@ -205,17 +203,71 @@ def _is_hallucination(text: str) -> bool:
 
 
 def _is_repetition_loop(text: str, dur_s: float) -> bool:
+    """Detect only genuine Whisper decoder collapse loops, NEVER normal speech.
+
+    Natural Spanish routinely says "sí, sí, sí" or "hola, hola, hola" inside a
+    dictation. A true decoder collapse repeats the same token >= 6 times in a
+    row (or a 2-4 word phrase >= 4 times in a row) AND dominates >= 50% of the
+    entire output.
+    """
     words = [re.sub(r"[^\w]", "", w.lower()) for w in text.split()]
     words = [w for w in words if w]
-    if len(words) < 3:
+    total = len(words)
+    if total < 6:
         return False
+
     for n in range(1, 5):
-        if len(words) < n * 3:
+        min_reps = 6 if n == 1 else 4
+        if total < n * min_reps:
             continue
-        for i in range(len(words) - n * 3 + 1):
-            if words[i : i + n] == words[i + n : i + 2 * n] == words[i + 2 * n : i + 3 * n]:
+        i = 0
+        while i <= total - n * min_reps:
+            gram = words[i : i + n]
+            reps = 1
+            while i + (reps + 1) * n <= total and words[i + reps * n : i + (reps + 1) * n] == gram:
+                reps += 1
+            if reps >= min_reps and (reps * n) >= total * 0.5:
                 return True
-    return len(words) >= 6 and (len(words) / max(dur_s, 0.5)) > 6.5
+            i += 1
+
+    # Implausible word burst only on short clips (< 5 s), never long dictations.
+    return dur_s < 5.0 and total >= 8 and (total / max(dur_s, 0.5)) > 8.5
+
+
+def _run_whisper(samples: np.ndarray, lang: str, prompt: str, *, use_vad: bool) -> str:
+    kwargs: dict = {
+        "language": lang,
+        "task": "transcribe",
+        "beam_size": 1,
+        "temperature": 0.0,
+        "vad_filter": use_vad,
+        "condition_on_previous_text": False,
+        "no_speech_threshold": 0.65,
+        "log_prob_threshold": -1.4,
+        "compression_ratio_threshold": 2.6,
+        "initial_prompt": prompt,
+        # Keep timestamps enabled so Whisper seeks accurately across 30 s
+        # windows on multi-minute dictations without dropping sentences.
+        "without_timestamps": False,
+    }
+    if use_vad:
+        kwargs["vad_parameters"] = {
+            "threshold": 0.35,
+            "min_speech_duration_ms": 150,
+            "min_silence_duration_ms": 450,
+            "speech_pad_ms": 250,
+        }
+    segments, _info = _stt_model.transcribe(samples, **kwargs)
+    kept: list[str] = []
+    for seg in segments:
+        if getattr(seg, "no_speech_prob", 0.0) > 0.78:
+            continue
+        if getattr(seg, "avg_logprob", 0.0) < -1.5:
+            continue
+        piece = " ".join(str(seg.text or "").split()).strip()
+        if piece and not _is_hallucination(piece):
+            kept.append(piece)
+    return " ".join(kept).strip()
 
 
 _EN_HINTS = re.compile(
@@ -243,7 +295,6 @@ def _detect_tts_lang(text: str, requested_voice: str | None) -> tuple[str, str]:
         male = "jorge" in v.lower() or "alonso" in v.lower() or "alex" in v.lower()
         return ("em_alex" if male else "ef_dora"), "es"
 
-    # Fallback only when no regional voice prefix was given: stay Spanish unless clearly English.
     es_hits = len(_ES_HINTS.findall(text))
     en_hits = len(_EN_HINTS.findall(text))
     male = "jorge" in v.lower() or "alonso" in v.lower() or "alex" in v.lower()
@@ -291,11 +342,14 @@ def stt(req: SttRequest) -> dict:
     try:
         samples = _decode_audio_16k(raw, fmt)
     except Exception as e:
+        print(f"[voice-gpu] stt decode error fmt={fmt} bytes={len(raw)}: {e}", flush=True)
         raise HTTPException(status_code=422, detail=f"Audio decode failed: {e}")
 
     dur_s = len(samples) / 16000.0
     dur_ms = int(dur_s * 1000)
-    if _loudest_rms(samples) < QUIET_RMS:
+    peak_rms = _loudest_rms(samples)
+    if peak_rms < QUIET_RMS:
+        print(f"[voice-gpu] stt quiet fmt={fmt} dur={dur_ms}ms rms={peak_rms:.4f}", flush=True)
         return {"text": "", "dur_ms": dur_ms, "ms": 1, "engine": engine_tag}
 
     base_prompt = PROMPTS[lang]
@@ -304,41 +358,25 @@ def stt(req: SttRequest) -> dict:
 
     t0 = time.monotonic()
     with _stt_lock:
-        segments, _info = _stt_model.transcribe(
-            samples,
-            language=lang,
-            task="transcribe",
-            beam_size=1,
-            temperature=0.0,
-            vad_filter=True,
-            vad_parameters={
-                "threshold": 0.5,
-                "min_speech_duration_ms": 200,
-                "min_silence_duration_ms": 400,
-                "speech_pad_ms": 200,
-            },
-            condition_on_previous_text=False,
-            no_speech_threshold=0.6,
-            log_prob_threshold=-1.0,
-            compression_ratio_threshold=2.4,
-            initial_prompt=prompt,
-            without_timestamps=True,
-        )
-        kept: list[str] = []
-        for seg in segments:
-            if getattr(seg, "no_speech_prob", 0.0) > 0.65:
-                continue
-            if getattr(seg, "avg_logprob", 0.0) < -1.1:
-                continue
-            piece = " ".join(str(seg.text or "").split()).strip()
-            if piece and not _is_hallucination(piece):
-                kept.append(piece)
+        clean = _run_whisper(samples, lang, prompt, use_vad=True)
+        # Safety net for long/noisy Bluetooth dictations: if Silero VAD stripped
+        # everything on clearly audible audio (>= 3 s or strong RMS), retry once
+        # without VAD so a real dictation is never lost as "No se oyó nada".
+        if not clean and (dur_s >= 3.0 or peak_rms >= AUDIBLE_RETRY_RMS):
+            clean = _run_whisper(samples, lang, prompt, use_vad=False)
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
-    clean = " ".join(kept).strip()
     if not clean:
+        print(
+            f"[voice-gpu] stt empty fmt={fmt} lang={lang} dur={dur_ms}ms rms={peak_rms:.4f} ms={elapsed_ms}",
+            flush=True,
+        )
         return {"text": "", "dur_ms": dur_ms, "ms": elapsed_ms, "engine": engine_tag}
     if _is_hallucination(clean):
+        print(
+            f"[voice-gpu] stt rejected=hallucination fmt={fmt} dur={dur_ms}ms ms={elapsed_ms} text={clean[:60]!r}",
+            flush=True,
+        )
         return {
             "text": "",
             "dur_ms": dur_ms,
@@ -347,6 +385,10 @@ def stt(req: SttRequest) -> dict:
             "engine": engine_tag,
         }
     if _is_repetition_loop(clean, dur_s):
+        print(
+            f"[voice-gpu] stt rejected=loop fmt={fmt} dur={dur_ms}ms ms={elapsed_ms} text={clean[:60]!r}",
+            flush=True,
+        )
         return {
             "text": "",
             "dur_ms": dur_ms,
@@ -354,6 +396,10 @@ def stt(req: SttRequest) -> dict:
             "rejected": "loop",
             "engine": engine_tag,
         }
+    print(
+        f"[voice-gpu] stt ok fmt={fmt} lang={lang} dur={dur_ms}ms rms={peak_rms:.4f} ms={elapsed_ms} chars={len(clean)}",
+        flush=True,
+    )
     return {"text": clean, "dur_ms": dur_ms, "ms": elapsed_ms, "engine": engine_tag}
 
 

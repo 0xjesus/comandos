@@ -27,13 +27,20 @@ class PackageRecorder implements Recorder {
 
   /// Compact speech settings: AAC-LC in .m4a, mono, 16 kHz, 32 kbps
   /// (≈ 240 KB per minute: 20 minutes are ≈ 5 MB, under OpenAI's 25 MB).
+  ///
+  /// Explicitly disables `manageBluetooth` so `record_android` never blocks on
+  /// deprecated `startBluetoothSco()`/`stopBluetoothSco()` when connected to a
+  /// car head unit (which previously froze start/stop or recorded silence).
   static const RecordConfig config = RecordConfig(
     encoder: AudioEncoder.aacLc,
     bitRate: 32000,
     sampleRate: 16000,
     numChannels: 1,
     noiseSuppress: true,
-    autoGain: true,
+    autoGain: false,
+    androidConfig: AndroidRecordConfig(
+      manageBluetooth: false,
+    ),
   );
 
   @override

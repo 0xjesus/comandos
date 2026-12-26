@@ -341,10 +341,12 @@ class DictationController extends ChangeNotifier {
     final String? problem = await _precheck?.call();
     if (problem != null) return _deny(owner, problem);
     await load();
-    await _beforeRecord?.call();
+    try {
+      await _beforeRecord?.call().timeout(const Duration(seconds: 4));
+    } catch (_) {}
     bool allowed = false;
     try {
-      allowed = await _recorder.hasPermission();
+      allowed = await _recorder.hasPermission().timeout(const Duration(seconds: 5));
     } catch (_) {}
     if (!allowed) return _deny(owner, kMicDenied);
     if (_cancelled) return _deny(owner, null);
@@ -360,7 +362,7 @@ class DictationController extends ChangeNotifier {
           jsonEncode(<String, Object?>{'id': id, 'owner': owner, 'createdAtMs': now}),
           flush: true);
       _path = take.path;
-      await _recorder.start(take.path);
+      await _recorder.start(take.path).timeout(const Duration(seconds: 6));
     } catch (_) {
       _path = null;
       await _rm(take.metaPath);
@@ -432,7 +434,7 @@ class DictationController extends ChangeNotifier {
     _level = 0;
     notifyListeners();
     try {
-      await _recorder.stop();
+      await _recorder.stop().timeout(const Duration(seconds: 5));
     } catch (_) {}
     _path = null;
     unawaited(_afterRecord?.call());
@@ -467,7 +469,7 @@ class DictationController extends ChangeNotifier {
     _level = 0;
     notifyListeners();
     try {
-      await _recorder.stop();
+      await _recorder.stop().timeout(const Duration(seconds: 5));
     } catch (_) {}
     _path = null;
     unawaited(_afterRecord?.call());
@@ -515,6 +517,14 @@ class DictationController extends ChangeNotifier {
       return;
     }
     final String heard = text.trim();
+    if (heard.isEmpty && await _long(take)) {
+      take.message = 'No salió texto de la grabación. Sigue guardada aquí: toca Reintentar.';
+      take.send = false;
+      _pending.add(take);
+      await restore();
+      notifyListeners();
+      return;
+    }
     if (heard.isEmpty) {
       await _forget(take);
       _notices[take.owner] = 'No se oyó nada.';
@@ -699,10 +709,12 @@ class DictationController extends ChangeNotifier {
     }
   }
 
-  /// More than about 15 seconds of audio (AAC at 32 kbit/s, WAV at 32 kB/s).
+  /// More than about 6 seconds of audio (AAC at 32 kbit/s ≈ 4 kB/s, WAV at 32 kB/s).
+  /// Any real dictation of >= 6 s that comes back empty is kept for Retry so
+  /// the person's audio is NEVER silently discarded.
   static Future<bool> _long(PendingTake take) async {
     try {
-      return await File(take.path).length() > (take.path.endsWith('.wav') ? 480000 : 60000);
+      return await File(take.path).length() > (take.path.endsWith('.wav') ? 192000 : 24000);
     } catch (_) {
       return false;
     }

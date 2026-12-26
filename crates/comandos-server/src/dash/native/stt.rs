@@ -88,6 +88,8 @@ pub fn hallucination(text: &str) -> bool {
         "gracias por ver el video",
         "gracias por ver",
         "suscríbete",
+        "hasta la próxima",
+        "hasta la proxima",
         "thank you for watching",
         "thanks for watching",
         "you",
@@ -283,8 +285,8 @@ pub struct SttResult {
     pub rejected: Option<&'static str>,
 }
 
-/// Detecta bucles de repetición típicos de Whisper en clips muy cortos o con ruido
-/// (cualquier 1–4-grama repetido 3+ veces seguidas, o densidad imposible > 6.5 pal/s).
+/// Detecta únicamente bucles reales de colapso del decoder (nunca habla
+/// natural como «sí, sí, sí» o «hola, hola, hola» dentro de un dictado).
 pub fn is_repetition_loop(text: &str, dur_s: f64) -> bool {
     let words: Vec<String> = text
         .to_lowercase()
@@ -292,23 +294,29 @@ pub fn is_repetition_loop(text: &str, dur_s: f64) -> bool {
         .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
         .filter(|w| !w.is_empty())
         .collect();
-    if words.len() < 3 {
+    let total = words.len();
+    if total < 6 {
         return false;
     }
     for n in 1..=4 {
-        if words.len() < n * 3 {
+        let min_reps = if n == 1 { 6 } else { 4 };
+        if total < n * min_reps {
             continue;
         }
-        for i in 0..=words.len() - n * 3 {
-            let a = &words[i..i + n];
-            let b = &words[i + n..i + 2 * n];
-            let c = &words[i + 2 * n..i + 3 * n];
-            if a == b && b == c {
+        let mut i = 0;
+        while i + n * min_reps <= total {
+            let gram = &words[i..i + n];
+            let mut reps = 1;
+            while i + (reps + 1) * n <= total && &words[i + reps * n..i + (reps + 1) * n] == gram {
+                reps += 1;
+            }
+            if reps >= min_reps && reps * n * 2 >= total {
                 return true;
             }
+            i += 1;
         }
     }
-    words.len() >= 6 && (words.len() as f64) / dur_s.max(0.5) > 6.5
+    dur_s < 5.0 && total >= 8 && (total as f64) / dur_s.max(0.5) > 8.5
 }
 
 fn transcribe(
@@ -504,7 +512,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         gpu_payload["prompt"] = json!(p);
     }
     if let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
         .build()
         && let Ok(resp) = client
             .post("http://127.0.0.1:4782/stt")
@@ -636,10 +644,12 @@ mod tests {
 
     #[test]
     fn repetition_loops_are_rejected_without_blocking_normal_speech() {
-        assert!(is_repetition_loop("enviar enviar enviar enviar enviarring", 1.0));
-        assert!(is_repetition_loop("Scene. Scene. Scene. Scene.", 1.0));
-        assert!(is_repetition_loop("no sé no sé no sé", 1.5));
-        assert!(is_repetition_loop("uno dos tres cuatro cinco seis siete ocho", 1.0));
+        assert!(is_repetition_loop("enviar enviar enviar enviar enviar enviar", 1.0));
+        assert!(is_repetition_loop("Scene. Scene. Scene. Scene. Scene. Scene.", 1.0));
+        assert!(is_repetition_loop("no sé no sé no sé no sé", 1.5));
+        assert!(is_repetition_loop("uno dos tres cuatro cinco seis siete ocho nueve diez", 1.0));
+        assert!(!is_repetition_loop("Sí, sí, sí, necesito que arregles esto ahorita por favor.", 4.0));
+        assert!(!is_repetition_loop("Hola, hola, hola, a ver si ya me escuchas bien.", 3.5));
         assert!(!is_repetition_loop("enviar", 1.0));
         assert!(!is_repetition_loop("repeat", 1.0));
         assert!(!is_repetition_loop("Revisa el archivo de configuración y dime qué falta.", 4.0));
