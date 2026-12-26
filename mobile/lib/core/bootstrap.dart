@@ -48,7 +48,7 @@ Future<void> _bootstrap() async {
     connection.load(),
     outbox.load(),
     drafts.load(),
-    if (desktop) DesktopPaletteController.instance.load(),
+    DesktopPaletteController.instance.load(),
   ]);
 
   outbox.setHost(connection.server?.displayHost);

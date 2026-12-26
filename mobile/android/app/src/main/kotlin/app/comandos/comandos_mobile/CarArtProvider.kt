@@ -23,14 +23,101 @@ import java.security.MessageDigest
 
 /**
  * Serves dynamic high-contrast PNG artwork and status cards to Android Auto
- * via `content://<package>.carart/...` URIs.
- *
- * Android Auto requires `content://` or `android.resource://` URIs (ignoring
- * raw `file://` or oversized IPC bitmaps). This provider renders crisp Orbita
- * dark cards on-demand and caches them under `cacheDir/car-art/`.
+ * via `content://<package>.carart/...` URIs, styled with the user's active
+ * ComandOS theme palette (synced from `DesktopPaletteController` / `/prefs`).
  */
 class CarArtProvider : ContentProvider() {
+    data class ThemeColors(
+        val id: String = "noche",
+        val bg: Int = Color.parseColor("#0B0E14"),
+        val panel: Int = Color.parseColor("#161B26"),
+        val line: Int = Color.parseColor("#252C3B"),
+        val text: Int = Color.parseColor("#F1F5F9"),
+        val dim: Int = Color.parseColor("#94A3B8"),
+        val brand: Int = Color.parseColor("#38BDF8"),
+        val waiting: Int = Color.parseColor("#F59E0B"),
+        val done: Int = Color.parseColor("#22C55E"),
+        val working: Int = Color.parseColor("#38BDF8"),
+        val err: Int = Color.parseColor("#EF4444"),
+        val tag: String = "noche",
+    )
+
     companion object {
+        private const val PREFS = "comandos_car_theme"
+
+        @Volatile
+        private var currentTheme: ThemeColors? = null
+
+        private fun parseColorOr(hex: String?, fallback: Int): Int {
+            if (hex.isNullOrBlank()) return fallback
+            return try {
+                Color.parseColor(hex.trim())
+            } catch (_: Exception) {
+                fallback
+            }
+        }
+
+        fun theme(context: Context): ThemeColors {
+            currentTheme?.let { return it }
+            val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val def = ThemeColors()
+            val loaded = ThemeColors(
+                id = p.getString("id", def.id) ?: def.id,
+                bg = parseColorOr(p.getString("bg", null), def.bg),
+                panel = parseColorOr(p.getString("panel", null), def.panel),
+                line = parseColorOr(p.getString("line", null), def.line),
+                text = parseColorOr(p.getString("text", null), def.text),
+                dim = parseColorOr(p.getString("dim", null), def.dim),
+                brand = parseColorOr(p.getString("brand", null), def.brand),
+                waiting = parseColorOr(p.getString("waiting", null), def.waiting),
+                done = parseColorOr(p.getString("done", null), def.done),
+                working = parseColorOr(p.getString("working", null), def.working),
+                err = parseColorOr(p.getString("err", null), def.err),
+                tag = p.getString("tag", def.tag) ?: def.tag,
+            )
+            currentTheme = loaded
+            return loaded
+        }
+
+        fun updateTheme(context: Context, map: Map<String, String>): Boolean {
+            val prev = theme(context)
+            val id = map["id"]?.takeIf { it.isNotBlank() } ?: prev.id
+            val bg = parseColorOr(map["bg"], prev.bg)
+            val panel = parseColorOr(map["panel"], prev.panel)
+            val line = parseColorOr(map["line"], prev.line)
+            val text = parseColorOr(map["text"], prev.text)
+            val dim = parseColorOr(map["dim"], prev.dim)
+            val brand = parseColorOr(map["brand"], prev.brand)
+            val waiting = parseColorOr(map["waiting"], prev.waiting)
+            val done = parseColorOr(map["done"], prev.done)
+            val working = parseColorOr(map["working"], prev.working)
+            val err = parseColorOr(map["err"], prev.err)
+            val sig = "$id|$bg|$panel|$line|$text|$dim|$brand|$waiting|$done|$working|$err"
+            val tag = Integer.toHexString(sig.hashCode())
+            if (tag == prev.tag) return false
+
+            val next = ThemeColors(
+                id = id,
+                bg = bg,
+                panel = panel,
+                line = line,
+                text = text,
+                dim = dim,
+                brand = brand,
+                waiting = waiting,
+                done = done,
+                working = working,
+                err = err,
+                tag = tag,
+            )
+            currentTheme = next
+            val ed = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            for ((k, v) in map) ed.putString(k, v)
+            ed.putString("tag", tag)
+            ed.apply()
+            return true
+        }
+
         fun authority(context: Context): String = "${context.packageName}.carart"
 
         fun sessionIconUri(
@@ -47,6 +134,7 @@ class CarArtProvider : ContentProvider() {
             .appendQueryParameter("agent", agent.take(16))
             .appendQueryParameter("state", state.take(16))
             .appendQueryParameter("unread", if (unread) "1" else "0")
+            .appendQueryParameter("t", theme(context).tag)
             .build()
 
         fun actionIconUri(context: Context, kind: String): Uri = Uri.Builder()
@@ -54,6 +142,7 @@ class CarArtProvider : ContentProvider() {
             .authority(authority(context))
             .appendPath("action")
             .appendQueryParameter("kind", kind)
+            .appendQueryParameter("t", theme(context).tag)
             .build()
 
         fun nowPlayingUri(
@@ -73,6 +162,7 @@ class CarArtProvider : ContentProvider() {
             .appendQueryParameter("detail", detail.take(48))
             .appendQueryParameter("body", body.take(180))
             .appendQueryParameter("route", route.take(20))
+            .appendQueryParameter("t", theme(context).tag)
             .appendQueryParameter("v", version.toString())
             .build()
     }
@@ -86,6 +176,7 @@ class CarArtProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         val ctx = context ?: return null
+        val t = theme(ctx)
         val dir = File(ctx.cacheDir, "car-art").apply { mkdirs() }
         val key = sha16(uri.toString())
         val outFile = File(dir, "$key.png")
@@ -94,20 +185,22 @@ class CarArtProvider : ContentProvider() {
             pruneCache(dir)
             val bmp = when (uri.pathSegments.firstOrNull()) {
                 "session" -> renderSessionIcon(
+                    t = t,
                     label = uri.getQueryParameter("label").orEmpty(),
                     agent = uri.getQueryParameter("agent").orEmpty(),
                     state = uri.getQueryParameter("state").orEmpty(),
                     unread = uri.getQueryParameter("unread") == "1",
                 )
-                "action" -> renderActionIcon(uri.getQueryParameter("kind").orEmpty())
+                "action" -> renderActionIcon(t, uri.getQueryParameter("kind").orEmpty())
                 "nowplaying" -> renderNowPlayingCard(
+                    t = t,
                     title = uri.getQueryParameter("title").orEmpty(),
                     state = uri.getQueryParameter("state").orEmpty(),
                     detail = uri.getQueryParameter("detail").orEmpty(),
                     body = uri.getQueryParameter("body").orEmpty(),
                     route = uri.getQueryParameter("route").orEmpty(),
                 )
-                else -> renderActionIcon("sessions")
+                else -> renderActionIcon(t, "sessions")
             }
             val tmp = File(dir, "$key.tmp")
             FileOutputStream(tmp).use { fos ->
@@ -121,8 +214,8 @@ class CarArtProvider : ContentProvider() {
 
     private fun pruneCache(dir: File) {
         val files = dir.listFiles() ?: return
-        if (files.size <= 48) return
-        files.sortedBy { it.lastModified() }.take(files.size - 32).forEach { it.delete() }
+        if (files.size <= 64) return
+        files.sortedBy { it.lastModified() }.take(files.size - 40).forEach { it.delete() }
     }
 
     private fun sha16(s: String): String {
@@ -130,12 +223,12 @@ class CarArtProvider : ContentProvider() {
         return bytes.take(8).joinToString("") { "%02x".format(it) }
     }
 
-    private fun accentForSession(state: String, unread: Boolean): Int = when {
-        state == "ask" -> Color.parseColor("#F59E0B")     // amber
-        state == "limit" -> Color.parseColor("#EF4444")   // red
-        state == "work" -> Color.parseColor("#38BDF8")    // cyan
-        unread -> Color.parseColor("#A855F7")             // violet
-        else -> Color.parseColor("#22C55E")               // emerald
+    private fun accentForSession(t: ThemeColors, state: String, unread: Boolean): Int = when {
+        state == "ask" -> t.waiting
+        state == "limit" -> t.err
+        state == "work" -> t.working
+        unread -> t.brand
+        else -> t.done
     }
 
     private fun monogram(label: String): String {
@@ -149,6 +242,7 @@ class CarArtProvider : ContentProvider() {
     }
 
     private fun renderSessionIcon(
+        t: ThemeColors,
         label: String,
         agent: String,
         state: String,
@@ -157,19 +251,17 @@ class CarArtProvider : ContentProvider() {
         val size = 256
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val accent = accentForSession(state, unread)
+        val accent = accentForSession(t, state, unread)
 
-        // Dark Orbita rounded tile
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, size.toFloat(), size.toFloat(),
-                Color.parseColor("#181C26"), Color.parseColor("#0D1017"),
+                t.panel, t.bg,
                 Shader.TileMode.CLAMP,
             )
         }
         c.drawRoundRect(RectF(8f, 8f, size - 8f, size - 8f), 44f, 44f, bgPaint)
 
-        // Status border ring
         val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 9f
@@ -177,20 +269,17 @@ class CarArtProvider : ContentProvider() {
         }
         c.drawRoundRect(RectF(12f, 12f, size - 12f, size - 12f), 42f, 42f, ring)
 
-        // Top-right status dot / alert badge
         val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
         c.drawCircle(size - 44f, 44f, 16f, dot)
 
-        // Big crisp monogram
         val monoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = t.text
             textSize = 92f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
         c.drawText(monogram(label), size / 2f, 146f, monoPaint)
 
-        // Bottom agent pill
         val tag = when {
             state == "ask" -> "PERMISO"
             state == "work" -> "PENSANDO"
@@ -212,23 +301,29 @@ class CarArtProvider : ContentProvider() {
         return bmp
     }
 
-    private fun renderActionIcon(kind: String): Bitmap {
+    private fun renderActionIcon(t: ThemeColors, kind: String): Bitmap {
         val size = 256
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
 
         val (accent, symbol, caption) = when (kind) {
-            "send" -> Triple(Color.parseColor("#22C55E"), "➤", "ENVIAR")
-            "repeat" -> Triple(Color.parseColor("#38BDF8"), "↻", "REPETIR")
-            "interrupt" -> Triple(Color.parseColor("#F59E0B"), "❚❚", "CALLAR")
-            "approve" -> Triple(Color.parseColor("#10B981"), "✓", "APROBAR")
-            "reject" -> Triple(Color.parseColor("#EF4444"), "✕", "RECHAZAR")
-            "hangup" -> Triple(Color.parseColor("#EF4444"), "✕", "COLGAR")
-            "refresh" -> Triple(Color.parseColor("#94A3B8"), "↻", "ACTUALIZAR")
-            else -> Triple(Color.parseColor("#38BDF8"), "●", "AUTO")
+            "send" -> Triple(t.done, "➤", "ENVIAR")
+            "repeat" -> Triple(t.brand, "↻", "REPETIR")
+            "interrupt" -> Triple(t.waiting, "❚❚", "CALLAR")
+            "approve" -> Triple(t.done, "✓", "APROBAR")
+            "reject" -> Triple(t.err, "✕", "RECHAZAR")
+            "hangup" -> Triple(t.err, "✕", "COLGAR")
+            "refresh" -> Triple(t.dim, "↻", "ACTUALIZAR")
+            else -> Triple(t.brand, "●", "AUTO")
         }
 
-        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#141821") }
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                t.panel, t.bg,
+                Shader.TileMode.CLAMP,
+            )
+        }
         c.drawRoundRect(RectF(8f, 8f, size - 8f, size - 8f), 44f, 44f, bg)
 
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -247,7 +342,7 @@ class CarArtProvider : ContentProvider() {
         c.drawText(symbol, size / 2f, 148f, symPaint)
 
         val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = t.text
             textSize = 28f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
@@ -257,6 +352,7 @@ class CarArtProvider : ContentProvider() {
     }
 
     private fun renderNowPlayingCard(
+        t: ThemeColors,
         title: String,
         state: String,
         detail: String,
@@ -268,33 +364,30 @@ class CarArtProvider : ContentProvider() {
         val c = Canvas(bmp)
 
         val (accent, badge) = when (state) {
-            "listening" -> Pair(Color.parseColor("#22C55E"), "● ESCUCHANDO")
-            "speaking" -> Pair(Color.parseColor("#38BDF8"), "● HABLANDO")
-            "askPending" -> Pair(Color.parseColor("#F59E0B"), "▲ PERMISO")
-            "committing", "connecting" -> Pair(Color.parseColor("#A855F7"), "● CONECTANDO")
-            "held" -> Pair(Color.parseColor("#94A3B8"), "❚❚ EN PAUSA")
-            else -> Pair(Color.parseColor("#64748B"), "● COMANDOS")
+            "listening" -> Pair(t.done, "● ESCUCHANDO")
+            "speaking" -> Pair(t.working, "● HABLANDO")
+            "askPending" -> Pair(t.waiting, "▲ PERMISO")
+            "committing", "connecting" -> Pair(t.brand, "● CONECTANDO")
+            "held" -> Pair(t.dim, "❚❚ EN PAUSA")
+            else -> Pair(t.brand, "● COMANDOS")
         }
 
-        // Rich dark card background
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, 0f, size.toFloat(),
-                Color.parseColor("#161B26"), Color.parseColor("#0B0E14"),
+                t.panel, t.bg,
                 Shader.TileMode.CLAMP,
             )
         }
         c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bg)
 
-        // Top accent bar
         val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
         c.drawRect(0f, 0f, size.toFloat(), 14f, bar)
 
-        // Status pill
         val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(50, Color.red(accent), Color.green(accent), Color.blue(accent))
         }
-        c.drawRoundRect(RectF(28f, 36f, 340f, 94f), 28f, 28f, pillBg)
+        c.drawRoundRect(RectF(28f, 36f, 350f, 94f), 28f, 28f, pillBg)
         val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = accent
             textSize = 30f
@@ -302,7 +395,6 @@ class CarArtProvider : ContentProvider() {
         }
         c.drawText(badge, 50f, 76f, badgePaint)
 
-        // Route label top-right
         val routeText = when (route) {
             "bluetooth" -> "BT"
             "wired" -> "AUX"
@@ -310,16 +402,15 @@ class CarArtProvider : ContentProvider() {
             else -> "AUTO"
         }
         val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#94A3B8")
+            color = t.dim
             textSize = 26f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
         }
         c.drawText(routeText, size - 28f, 74f, routePaint)
 
-        // Session title
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = t.text
             textSize = 44f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
@@ -334,17 +425,15 @@ class CarArtProvider : ContentProvider() {
         titleLayout.draw(c)
         c.restore()
 
-        // Divider
         val div = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#252C3B")
+            color = t.line
             strokeWidth = 2f
         }
         c.drawLine(28f, 186f, size - 28f, 186f, div)
 
-        // Live body preview (draft / reply / permission / detail)
         val content = body.ifBlank { detail }.ifBlank { "Elige una sesión para hablar" }
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#E2E8F0")
+            color = t.text
             textSize = 34f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }

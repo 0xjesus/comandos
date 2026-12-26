@@ -51,6 +51,7 @@ class NativeBridge :
             private set
 
         private val carCallListeners = java.util.concurrent.CopyOnWriteArraySet<(Map<String, Any?>) -> Unit>()
+        private val carThemeListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
 
         fun addCarCallStateListener(listener: (Map<String, Any?>) -> Unit) {
             carCallListeners.add(listener)
@@ -58,6 +59,25 @@ class NativeBridge :
 
         fun removeCarCallStateListener(listener: (Map<String, Any?>) -> Unit) {
             carCallListeners.remove(listener)
+        }
+
+        fun addCarThemeListener(listener: () -> Unit) {
+            carThemeListeners.add(listener)
+        }
+
+        fun removeCarThemeListener(listener: () -> Unit) {
+            carThemeListeners.remove(listener)
+        }
+
+        private fun notifyCarThemeChanged() {
+            Handler(Looper.getMainLooper()).post {
+                for (l in carThemeListeners) {
+                    try {
+                        l()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         }
 
         private fun updateCarCallState(state: Map<String, Any?>) {
@@ -404,6 +424,19 @@ class NativeBridge :
                         if (k is String) clean[k] = v
                     }
                     updateCarCallState(clean)
+                }
+                result.success(null)
+            }
+            "carTheme" -> {
+                val raw = call.arguments as? Map<*, *>
+                if (raw != null) {
+                    val clean = HashMap<String, String>()
+                    for ((k, v) in raw) {
+                        if (k is String && v is String) clean[k] = v
+                    }
+                    if (CarArtProvider.updateTheme(context, clean)) {
+                        notifyCarThemeChanged()
+                    }
                 }
                 result.success(null)
             }

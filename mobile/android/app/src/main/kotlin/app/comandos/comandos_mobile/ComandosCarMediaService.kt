@@ -90,6 +90,14 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         notifyChildrenChanged(TAB_CONTROLS)
     }
 
+    private val themeListener: () -> Unit = {
+        publishState(lastState)
+        if (cachedSessions.isNotEmpty()) updateQueue(cachedSessions)
+        notifyChildrenChanged(TAB_SESSIONS)
+        notifyChildrenChanged(TAB_ALERTS)
+        notifyChildrenChanged(TAB_CONTROLS)
+    }
+
     override fun onCreate() {
         super.onCreate()
         active = true
@@ -102,12 +110,14 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         sessionToken = mediaSession.sessionToken
 
         NativeBridge.addCarCallStateListener(callListener)
+        NativeBridge.addCarThemeListener(themeListener)
         publishState(NativeBridge.lastCarCallState)
     }
 
     override fun onDestroy() {
         active = false
         NativeBridge.removeCarCallStateListener(callListener)
+        NativeBridge.removeCarThemeListener(themeListener)
         mediaSession.isActive = false
         mediaSession.release()
         EngineHolder.releaseIfIdle()

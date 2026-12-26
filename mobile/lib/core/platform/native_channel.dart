@@ -191,6 +191,8 @@ class NativeChannel implements NotificationPlatform {
 
   Future<void> pushCarCallState(Map<String, Object?> state) => _call<void>('carCallState', state);
 
+  Future<void> pushCarTheme(Map<String, Object?> theme) => _call<void>('carTheme', theme);
+
   final StreamController<Map<String, Object?>> _callEvents = StreamController<Map<String, Object?>>.broadcast();
 
   /// Events from `VoiceCallService.kt`: `route_ready`, `route_changed`, `held`,

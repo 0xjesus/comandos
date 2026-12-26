@@ -5,6 +5,7 @@ import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
 import '../../core/platform/native_channel.dart';
+import '../../ui/palettes.dart';
 import 'call_engine.dart';
 import 'call_ports_live.dart';
 
@@ -21,6 +22,7 @@ class CarAutoBridge {
   CallEngine? _engine;
   bool _startedFromCar = false;
   bool _registered = false;
+  DateTime? _lastPrefsSync;
 
   CallEngine? get activeEngine => _engine;
 
@@ -31,10 +33,47 @@ class CarAutoBridge {
     ch.onCarListSessions = _listSessions;
     ch.onCarStartCall = _startFromCar;
     ch.onCarCallAction = _handleCarAction;
+    DesktopPaletteController.instance.addListener(_pushTheme);
+    _pushTheme();
+    unawaited(_syncServerTheme());
     unawaited(_pushInactive(ended: false));
   }
 
+  void _pushTheme() {
+    final DesktopPalette p = DesktopPaletteController.instance.value;
+    unawaited(NativeChannel.instance.pushCarTheme(<String, Object?>{
+      'id': p.id,
+      'name': p.name,
+      'bg': colorToHex(p.bg),
+      'panel': colorToHex(p.panel),
+      'line': colorToHex(p.line),
+      'text': colorToHex(p.text),
+      'dim': colorToHex(p.dim),
+      'brand': colorToHex(p.brand),
+      'waiting': colorToHex(p.waiting),
+      'done': colorToHex(p.done),
+      'working': colorToHex(p.working),
+      'err': colorToHex(p.err),
+    }));
+  }
+
+  Future<void> _syncServerTheme() async {
+    final DateTime now = DateTime.now();
+    if (_lastPrefsSync != null && now.difference(_lastPrefsSync!).inSeconds < 15) return;
+    final ComandosApi? api = sl.maybe<Connection>()?.api;
+    if (api == null) return;
+    _lastPrefsSync = now;
+    try {
+      final ApiResponse r = await api.request('GET', '/prefs', timeout: const Duration(seconds: 4));
+      if (r.ok && r.json is Map<String, Object?>) {
+        DesktopPaletteController.instance.applyServerPrefs(r.json! as Map<String, Object?>);
+        _pushTheme();
+      }
+    } catch (_) {}
+  }
+
   Future<List<Map<String, String>>> _listSessions() async {
+    unawaited(_syncServerTheme());
     final Connection? conn = sl.maybe<Connection>();
     final ComandosApi? api = conn?.api;
     if (api == null) return const <Map<String, String>>[];
