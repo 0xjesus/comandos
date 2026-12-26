@@ -1,5 +1,6 @@
 package app.comandos.comandos_mobile
 
+import android.content.ContentResolver
 import android.net.Uri
 import android.os.Bundle
 import android.support.v4.media.MediaBrowserCompat
@@ -9,20 +10,30 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.media.MediaBrowserServiceCompat
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Android Auto entry point using [MediaBrowserServiceCompat].
+ * Rich Android Auto dashboard experience via [MediaBrowserServiceCompat] +
+ * [CarArtProvider] (`content://` live artwork) + vector drawables.
  *
- * Android Auto 18+ requires ROOT children to be `FLAG_BROWSABLE` tabs (never
- * bare `FLAG_PLAYABLE` items at root, or the browse UI collapses to Play/Stop):
- * - Tab 1 ("Sesiones"): vertical list of active AI sessions; tap one to start Modo Auto.
- * - Tab 2 ("Controles"): one-tap rows for Enviar / Repetir / Interrumpir / Aprobar / Rechazar / Colgar.
- * - Now Playing view: live session title, status, draft/reply preview + custom actions.
+ * - 3 top-level `FLAG_BROWSABLE` tabs with crisp app vector icons:
+ *   1. `Sesiones`: grouped with section headers ("Requieren atención" / "Activas"),
+ *      custom per-session Orbita status icons, agent badge & last-reply preview.
+ *   2. `Permisos`: dedicated quick-triage list of sessions waiting for approval.
+ *   3. `Controles`: large color-coded action cards for Enviar / Repetir / Callar /
+ *      Aprobar / Rechazar / Colgar.
+ * - Now Playing + Coolwalk split-screen widget:
+ *   - Live 512×512 canvas status card (`METADATA_KEY_ALBUM_ART_URI`) showing state,
+ *     session name, Bluetooth route, and live spoken draft or reply preview.
+ *   - Native custom vector transport buttons (`Enviar`, `Repetir`, `Aprobar`, `Colgar`).
+ *   - Native Playback Queue (`setQueue`) listing all active sessions for 1-tap switching.
+ *   - Voice search (`onPlayFromSearch`) to launch any session by name.
  */
 class ComandosCarMediaService : MediaBrowserServiceCompat() {
     companion object {
         private const val ROOT_ID = "comandos_root"
         private const val TAB_SESSIONS = "tab:sessions"
+        private const val TAB_ALERTS = "tab:alerts"
         private const val TAB_CONTROLS = "tab:controls"
         private const val ITEM_REFRESH = "action:refresh"
         private const val ITEM_EMPTY = "action:empty"
@@ -36,13 +47,15 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         private const val ACTION_REJECT = "comandos.action.REJECT"
         private const val ACTION_HANGUP = "comandos.action.HANGUP"
 
-        // Standard Android Auto content style keys.
+        // Standard Android Auto content style & grouping keys.
         private const val EXTRA_CONTENT_STYLE_SUPPORTED =
             "android.media.browse.CONTENT_STYLE_SUPPORTED"
         private const val EXTRA_CONTENT_STYLE_PLAYABLE_HINT =
             "android.media.browse.CONTENT_STYLE_PLAYABLE_HINT"
         private const val EXTRA_CONTENT_STYLE_BROWSABLE_HINT =
             "android.media.browse.CONTENT_STYLE_BROWSABLE_HINT"
+        private const val EXTRA_CONTENT_STYLE_GROUP_TITLE_HINT =
+            "android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT"
         private const val CONTENT_STYLE_LIST = 1
 
         @Volatile
@@ -50,9 +63,26 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
             private set
     }
 
+    private data class SessionEntry(
+        val mediaId: String,
+        val queueId: Long,
+        val session: String,
+        val title: String,
+        val pane: String?,
+        val agent: String,
+        val state: String,
+        val unread: Boolean,
+        val subtitle: String,
+        val askQuestion: String,
+    )
+
     private lateinit var mediaSession: MediaSessionCompat
-    private val sessionMeta = ConcurrentHashMap<String, Triple<String, String, String?>>()
+    private val sessionMap = ConcurrentHashMap<String, SessionEntry>()
+    private val queueMap = ConcurrentHashMap<Long, SessionEntry>()
+    @Volatile
+    private var cachedSessions: List<SessionEntry> = emptyList()
     private var lastState: Map<String, Any?> = NativeBridge.lastCarCallState
+    private val artVersion = AtomicLong(1L)
 
     private val callListener: (Map<String, Any?>) -> Unit = { st ->
         lastState = st
@@ -66,6 +96,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
 
         mediaSession = MediaSessionCompat(this, "ComandOSAuto").apply {
             setCallback(sessionCallback)
+            setQueueTitle("Cambiar sesión")
             isActive = true
         }
         sessionToken = mediaSession.sessionToken
@@ -100,8 +131,12 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         return BrowserRoot(ROOT_ID, extras)
     }
 
-    private fun androidResUri(resId: Int): Uri =
-        Uri.parse("android.resource://android/$resId")
+    private fun drawableUri(resId: Int): Uri = Uri.Builder()
+        .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+        .authority(resources.getResourcePackageName(resId))
+        .appendPath(resources.getResourceTypeName(resId))
+        .appendPath(resources.getResourceEntryName(resId))
+        .build()
 
     private fun browsableTab(
         id: String,
@@ -117,10 +152,81 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
             .setMediaId(id)
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setIconUri(androidResUri(iconRes))
+            .setIconUri(drawableUri(iconRes))
             .setExtras(extras)
             .build()
         return MediaBrowserCompat.MediaItem(desc, MediaBrowserCompat.MediaItem.FLAG_BROWSABLE)
+    }
+
+    private fun playableItem(
+        id: String,
+        title: String,
+        subtitle: String,
+        iconUri: Uri,
+        groupTitle: String? = null,
+    ): MediaBrowserCompat.MediaItem {
+        val extras = Bundle().apply {
+            if (!groupTitle.isNullOrBlank()) {
+                putString(EXTRA_CONTENT_STYLE_GROUP_TITLE_HINT, groupTitle)
+            }
+        }
+        val desc = MediaDescriptionCompat.Builder()
+            .setMediaId(id)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setIconUri(iconUri)
+            .setExtras(extras)
+            .build()
+        return MediaBrowserCompat.MediaItem(desc, MediaBrowserCompat.MediaItem.FLAG_PLAYABLE)
+    }
+
+    private fun parseSessions(raw: List<Map<String, String>>): List<SessionEntry> {
+        val out = mutableListOf<SessionEntry>()
+        sessionMap.clear()
+        queueMap.clear()
+        var qid = 1L
+        for (entry in raw) {
+            val session = entry["session"] ?: continue
+            val title = (entry["title"] ?: session).take(56)
+            val pane = entry["pane"]?.takeIf { it.isNotBlank() }
+            val agent = entry["agent"].orEmpty()
+            val state = entry["state"] ?: "idle"
+            val unread = entry["unread"] == "1"
+            val subtitle = (entry["subtitle"] ?: "Toca para Modo Auto").take(90)
+            val askQuestion = entry["askQuestion"].orEmpty()
+            val mediaId = "$PREFIX_SESSION$session|${pane.orEmpty()}"
+            val item = SessionEntry(
+                mediaId = mediaId,
+                queueId = qid++,
+                session = session,
+                title = title,
+                pane = pane,
+                agent = agent,
+                state = state,
+                unread = unread,
+                subtitle = subtitle,
+                askQuestion = askQuestion,
+            )
+            sessionMap[mediaId] = item
+            queueMap[item.queueId] = item
+            out.add(item)
+        }
+        cachedSessions = out
+        updateQueue(out)
+        return out
+    }
+
+    private fun updateQueue(entries: List<SessionEntry>) {
+        val q = entries.take(15).map { s ->
+            val desc = MediaDescriptionCompat.Builder()
+                .setMediaId(s.mediaId)
+                .setTitle(s.title)
+                .setSubtitle(s.subtitle)
+                .setIconUri(CarArtProvider.sessionIconUri(this, s.title, s.agent, s.state, s.unread))
+                .build()
+            MediaSessionCompat.QueueItem(desc, s.queueId)
+        }
+        mediaSession.setQueue(q)
     }
 
     override fun onLoadChildren(
@@ -129,19 +235,24 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
     ) {
         when (parentId) {
             ROOT_ID -> {
-                // Top-level Android Auto tabs MUST be FLAG_BROWSABLE.
                 val tabs = mutableListOf(
                     browsableTab(
                         id = TAB_SESSIONS,
                         title = "Sesiones",
-                        subtitle = "Elige una sesión para Modo Auto",
-                        iconRes = android.R.drawable.ic_menu_agenda,
+                        subtitle = "Tus sesiones activas de IA",
+                        iconRes = R.drawable.ic_car_sessions,
+                    ),
+                    browsableTab(
+                        id = TAB_ALERTS,
+                        title = "Permisos",
+                        subtitle = "Sesiones esperando aprobación",
+                        iconRes = R.drawable.ic_car_alerts,
                     ),
                     browsableTab(
                         id = TAB_CONTROLS,
                         title = "Controles",
                         subtitle = "Enviar, repetir, aprobar o colgar",
-                        iconRes = android.R.drawable.ic_btn_speak_now,
+                        iconRes = R.drawable.ic_car_controls,
                     ),
                 )
                 result.sendResult(tabs)
@@ -149,28 +260,42 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
 
             TAB_SESSIONS -> {
                 result.detach()
-                NativeBridge.carListSessions(applicationContext) { list, err ->
+                NativeBridge.carListSessions(applicationContext) { raw, err ->
+                    val parsed = parseSessions(raw)
                     val items = mutableListOf<MediaBrowserCompat.MediaItem>()
-                    sessionMeta.clear()
 
-                    if (list.isEmpty()) {
-                        val msg = err ?: "Sin sesiones activas. Abre ComandOS en el cel."
+                    if (parsed.isEmpty()) {
+                        val msg = err ?: "Sin sesiones activas. Abre ComandOS en tu cel."
                         items.add(
                             playableItem(
                                 id = ITEM_EMPTY,
                                 title = "Sin sesiones disponibles",
                                 subtitle = msg,
+                                iconUri = CarArtProvider.actionIconUri(this, "refresh"),
                             ),
                         )
                     } else {
-                        for (entry in list) {
-                            val session = entry["session"] ?: continue
-                            val title = (entry["title"] ?: session).take(60)
-                            val pane = entry["pane"]?.takeIf { it.isNotBlank() }
-                            val subtitle = (entry["subtitle"] ?: "Toca para iniciar Modo Auto").take(80)
-                            val mediaId = "$PREFIX_SESSION$session|${pane.orEmpty()}"
-                            sessionMeta[mediaId] = Triple(session, title, pane)
-                            items.add(playableItem(mediaId, title, subtitle))
+                        for (s in parsed) {
+                            val group = if (s.state == "ask" || s.state == "limit" || s.unread) {
+                                "Requieren atención"
+                            } else {
+                                "Sesiones activas"
+                            }
+                            items.add(
+                                playableItem(
+                                    id = s.mediaId,
+                                    title = s.title,
+                                    subtitle = s.subtitle,
+                                    iconUri = CarArtProvider.sessionIconUri(
+                                        this,
+                                        s.title,
+                                        s.agent,
+                                        s.state,
+                                        s.unread,
+                                    ),
+                                    groupTitle = group,
+                                ),
+                            )
                         }
                     }
 
@@ -179,8 +304,49 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
                             id = ITEM_REFRESH,
                             title = "Actualizar sesiones",
                             subtitle = "Recargar lista desde tu computadora",
+                            iconUri = CarArtProvider.actionIconUri(this, "refresh"),
+                            groupTitle = "Acciones",
                         ),
                     )
+                    result.sendResult(items)
+                }
+            }
+
+            TAB_ALERTS -> {
+                result.detach()
+                NativeBridge.carListSessions(applicationContext) { raw, err ->
+                    val parsed = parseSessions(raw)
+                    val urgent = parsed.filter { it.state == "ask" || it.state == "limit" || it.unread }
+                    val items = mutableListOf<MediaBrowserCompat.MediaItem>()
+                    if (urgent.isEmpty()) {
+                        items.add(
+                            playableItem(
+                                id = ITEM_REFRESH,
+                                title = "Todo al día",
+                                subtitle = err ?: "No hay permisos ni alertas pendientes · Toca para actualizar",
+                                iconUri = CarArtProvider.actionIconUri(this, "approve"),
+                            ),
+                        )
+                    } else {
+                        for (s in urgent) {
+                            val group = if (s.state == "ask") "Permisos pendientes" else "Respuestas nuevas"
+                            items.add(
+                                playableItem(
+                                    id = s.mediaId,
+                                    title = s.title,
+                                    subtitle = s.askQuestion.ifBlank { s.subtitle },
+                                    iconUri = CarArtProvider.sessionIconUri(
+                                        this,
+                                        s.title,
+                                        s.agent,
+                                        s.state,
+                                        s.unread,
+                                    ),
+                                    groupTitle = group,
+                                ),
+                            )
+                        }
+                    }
                     result.sendResult(items)
                 }
             }
@@ -201,7 +367,8 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
                         playableItem(
                             id = ITEM_REFRESH,
                             title = "Sin llamada activa",
-                            subtitle = "Ve a Sesiones y toca una para iniciar Modo Auto",
+                            subtitle = "Ve a Sesiones y toca una para arrancar Modo Auto",
+                            iconUri = CarArtProvider.actionIconUri(this, "sessions"),
                         ),
                     )
                 } else {
@@ -211,6 +378,8 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
                                 id = "${PREFIX_CMD}approve",
                                 title = "Aprobar permiso",
                                 subtitle = askText.ifEmpty { title },
+                                iconUri = CarArtProvider.actionIconUri(this, "approve"),
+                                groupTitle = "Permiso en $title",
                             ),
                         )
                         items.add(
@@ -218,6 +387,8 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
                                 id = "${PREFIX_CMD}reject",
                                 title = "Rechazar permiso",
                                 subtitle = askText.ifEmpty { title },
+                                iconUri = CarArtProvider.actionIconUri(this, "reject"),
+                                groupTitle = "Permiso en $title",
                             ),
                         )
                     }
@@ -225,14 +396,18 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
                         playableItem(
                             id = "${PREFIX_CMD}send",
                             title = "Enviar borrador",
-                            subtitle = if (draft.isNotEmpty()) draft.take(80) else "($title · $detail)",
+                            subtitle = if (draft.isNotEmpty()) draft.take(80) else "$title · $detail",
+                            iconUri = CarArtProvider.actionIconUri(this, "send"),
+                            groupTitle = "Llamada activa · $title",
                         ),
                     )
                     items.add(
                         playableItem(
                             id = "${PREFIX_CMD}repeat",
                             title = "Repetir última respuesta",
-                            subtitle = title,
+                            subtitle = "Escuchar el último mensaje de $title",
+                            iconUri = CarArtProvider.actionIconUri(this, "repeat"),
+                            groupTitle = "Llamada activa · $title",
                         ),
                     )
                     items.add(
@@ -240,6 +415,8 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
                             id = "${PREFIX_CMD}interrupt",
                             title = "Interrumpir voz",
                             subtitle = "Callar y volver a escuchar",
+                            iconUri = CarArtProvider.actionIconUri(this, "interrupt"),
+                            groupTitle = "Llamada activa · $title",
                         ),
                     )
                     items.add(
@@ -247,6 +424,8 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
                             id = "${PREFIX_CMD}hangup",
                             title = "Colgar Modo Auto",
                             subtitle = "Terminar llamada de $title",
+                            iconUri = CarArtProvider.actionIconUri(this, "hangup"),
+                            groupTitle = "Llamada activa · $title",
                         ),
                     )
                 }
@@ -257,21 +436,38 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         }
     }
 
-    private fun playableItem(
-        id: String,
-        title: String,
-        subtitle: String,
-    ): MediaBrowserCompat.MediaItem {
-        val desc = MediaDescriptionCompat.Builder()
-            .setMediaId(id)
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .build()
-        return MediaBrowserCompat.MediaItem(desc, MediaBrowserCompat.MediaItem.FLAG_PLAYABLE)
-    }
-
     private fun dispatch(action: String) {
         NativeBridge.carCallAction(applicationContext, action) { _ -> }
+    }
+
+    private fun startSessionCall(session: String, title: String, pane: String?) {
+        publishState(
+            mapOf(
+                "active" to true,
+                "session" to session,
+                "sessionTitle" to title,
+                "state" to "connecting",
+                "detail" to "Conectando Modo Auto…",
+                "route" to "bluetooth",
+            ),
+        )
+        NativeBridge.carStartCall(
+            applicationContext,
+            session = session,
+            title = title,
+            pane = pane,
+        ) { ok, err ->
+            if (!ok && err != null) {
+                publishState(
+                    mapOf(
+                        "active" to false,
+                        "sessionTitle" to title,
+                        "detail" to err,
+                        "error" to err,
+                    ),
+                )
+            }
+        }
     }
 
     private val sessionCallback = object : MediaSessionCompat.Callback() {
@@ -279,6 +475,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
             val id = mediaId ?: return
             if (id == ITEM_REFRESH || id == ITEM_EMPTY) {
                 notifyChildrenChanged(TAB_SESSIONS)
+                notifyChildrenChanged(TAB_ALERTS)
                 notifyChildrenChanged(TAB_CONTROLS)
                 return
             }
@@ -288,46 +485,41 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
             }
             if (!id.startsWith(PREFIX_SESSION)) return
 
-            val cached = sessionMeta[id]
-            val session: String
-            val title: String
-            val pane: String?
+            val cached = sessionMap[id]
             if (cached != null) {
-                session = cached.first
-                title = cached.second
-                pane = cached.third
+                startSessionCall(cached.session, cached.title, cached.pane)
             } else {
                 val body = id.removePrefix(PREFIX_SESSION)
                 val parts = body.split("|", limit = 2)
-                session = parts[0]
-                pane = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
-                title = session
+                startSessionCall(parts[0], parts[0], parts.getOrNull(1)?.takeIf { it.isNotBlank() })
             }
+        }
 
-            publishState(
-                mapOf(
-                    "active" to true,
-                    "sessionTitle" to title,
-                    "state" to "connecting",
-                    "detail" to "Conectando Modo Auto…",
-                    "route" to "bluetooth",
-                ),
-            )
-            NativeBridge.carStartCall(
-                applicationContext,
-                session = session,
-                title = title,
-                pane = pane,
-            ) { ok, err ->
-                if (!ok && err != null) {
-                    publishState(
-                        mapOf(
-                            "active" to false,
-                            "sessionTitle" to title,
-                            "detail" to err,
-                            "error" to err,
-                        ),
-                    )
+        override fun onSkipToQueueItem(id: Long) {
+            val entry = queueMap[id] ?: return
+            startSessionCall(entry.session, entry.title, entry.pane)
+        }
+
+        override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+            val q = query?.trim().orEmpty().lowercase()
+            val match = if (q.isNotEmpty()) {
+                cachedSessions.firstOrNull {
+                    it.title.lowercase().contains(q) || it.session.lowercase().contains(q)
+                }
+            } else {
+                cachedSessions.firstOrNull()
+            }
+            if (match != null) {
+                startSessionCall(match.session, match.title, match.pane)
+            } else {
+                NativeBridge.carListSessions(applicationContext) { raw, _ ->
+                    val parsed = parseSessions(raw)
+                    val target = parsed.firstOrNull {
+                        q.isNotEmpty() && (it.title.lowercase().contains(q) || it.session.lowercase().contains(q))
+                    } ?: parsed.firstOrNull()
+                    if (target != null) {
+                        startSessionCall(target.session, target.title, target.pane)
+                    }
                 }
             }
         }
@@ -389,6 +581,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         val isActive = st["active"] == true
         val title = (st["sessionTitle"] as? String)?.takeIf { it.isNotBlank() } ?: "ComandOS"
         val callState = st["state"] as? String ?: "idle"
+        val route = st["route"] as? String ?: "bluetooth"
         val detail = (st["detail"] as? String)?.takeIf { it.isNotBlank() }
             ?: if (isActive) "Modo Auto activo" else "Abre la pestaña Sesiones"
         val draft = (st["draft"] as? String)?.trim().orEmpty()
@@ -399,7 +592,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         val isSpeaking = callState == "speaking"
         val isAsk = callState == "askPending"
 
-        val subtitle = when {
+        val bodyText = when {
             error.isNotEmpty() -> error
             isAsk && askText.isNotEmpty() -> "Permiso: $askText"
             hasDraft -> "Borrador: $draft"
@@ -407,10 +600,23 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
             else -> detail
         }
 
+        val artUri = CarArtProvider.nowPlayingUri(
+            context = this,
+            title = title,
+            state = if (isActive) callState else "idle",
+            detail = detail,
+            body = bodyText,
+            route = route,
+            version = artVersion.incrementAndGet(),
+        ).toString()
+
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, detail)
-            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, subtitle.take(160))
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, bodyText.take(160))
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI, artUri)
+            .putString(MediaMetadataCompat.METADATA_KEY_ART_URI, artUri)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON_URI, artUri)
             .build()
         mediaSession.setMetadata(metadata)
 
@@ -425,6 +631,8 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
             PlaybackStateCompat.ACTION_PLAY_PAUSE or
             PlaybackStateCompat.ACTION_STOP or
             PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or
+            PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH or
+            PlaybackStateCompat.ACTION_SKIP_TO_QUEUE_ITEM or
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
 
@@ -434,43 +642,19 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
 
         if (isActive) {
             if (isAsk) {
-                stateBuilder.addCustomAction(
-                    ACTION_APPROVE,
-                    "Aprobar",
-                    android.R.drawable.ic_input_add,
-                )
-                stateBuilder.addCustomAction(
-                    ACTION_REJECT,
-                    "Rechazar",
-                    android.R.drawable.ic_delete,
-                )
+                stateBuilder.addCustomAction(ACTION_APPROVE, "Aprobar", R.drawable.ic_car_approve)
+                stateBuilder.addCustomAction(ACTION_REJECT, "Rechazar", R.drawable.ic_car_reject)
             } else {
                 if (hasDraft) {
-                    stateBuilder.addCustomAction(
-                        ACTION_SEND,
-                        "Enviar",
-                        android.R.drawable.ic_menu_send,
-                    )
+                    stateBuilder.addCustomAction(ACTION_SEND, "Enviar", R.drawable.ic_car_send)
                 }
                 if (isSpeaking) {
-                    stateBuilder.addCustomAction(
-                        ACTION_INTERRUPT,
-                        "Interrumpir",
-                        android.R.drawable.ic_media_pause,
-                    )
+                    stateBuilder.addCustomAction(ACTION_INTERRUPT, "Interrumpir", R.drawable.ic_car_stop_voice)
                 } else {
-                    stateBuilder.addCustomAction(
-                        ACTION_REPEAT,
-                        "Repetir",
-                        android.R.drawable.ic_menu_revert,
-                    )
+                    stateBuilder.addCustomAction(ACTION_REPEAT, "Repetir", R.drawable.ic_car_repeat)
                 }
             }
-            stateBuilder.addCustomAction(
-                ACTION_HANGUP,
-                "Colgar",
-                android.R.drawable.ic_menu_close_clear_cancel,
-            )
+            stateBuilder.addCustomAction(ACTION_HANGUP, "Colgar", R.drawable.ic_car_hangup)
         }
 
         mediaSession.setPlaybackState(stateBuilder.build())

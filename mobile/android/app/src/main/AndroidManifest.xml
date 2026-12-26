@@ -106,12 +106,20 @@
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc"/>
 
+        <!-- Dynamic artwork & status cards provider for Android Auto. -->
+        <provider
+            android:name=".CarArtProvider"
+            android:authorities="${applicationId}.carart"
+            android:exported="true"
+            android:grantUriPermissions="true"/>
+
         <!-- Android Auto MediaBrowserService: honored by "Unknown sources" on
              sideloaded APKs so ComandOS appears in the car launcher, lists
              active AI sessions, and starts/controls Modo Auto with one tap. -->
         <service
             android:name=".ComandosCarMediaService"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.media.browse.MediaBrowserService"/>

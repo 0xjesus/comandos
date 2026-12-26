@@ -59,6 +59,11 @@ class CarAutoBridge {
             'session': s.session,
             'title': s.label.isNotEmpty ? s.label : s.session,
             if (s.pane != null && s.pane!.isNotEmpty) 'pane': s.pane!,
+            'agent': s.agent,
+            'state': s.state.name,
+            'unread': s.unread ? '1' : '0',
+            if (s.ask != null && s.ask!.question.trim().isNotEmpty)
+              'askQuestion': s.ask!.question.trim(),
             'subtitle': _sessionSubtitle(s),
           },
       ];
@@ -75,7 +80,10 @@ class CarAutoBridge {
       SessionState.idle => s.unread ? 'Respuesta nueva' : 'Lista',
     };
     final String who = s.agent.isNotEmpty ? s.agent : 'IA';
-    return '$stateLabel · $who';
+    final String preview = (s.ask?.question ?? s.reply).replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (preview.isEmpty) return '$stateLabel · $who';
+    final String clip = preview.length > 56 ? '${preview.substring(0, 55)}…' : preview;
+    return '$stateLabel · $who · $clip';
   }
 
   Future<bool> _startFromCar({
