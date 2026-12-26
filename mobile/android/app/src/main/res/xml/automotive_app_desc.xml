@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android Auto: MessagingStyle notifications AND native Car App Library templates. -->
+<!-- Android Auto: MessagingStyle notifications + MediaBrowserService (honored by Unknown sources). -->
 <automotiveApp>
     <uses name="notification"/>
-    <uses name="template"/>
+    <uses name="media"/>
 </automotiveApp>

@@ -40,7 +40,7 @@ object EngineHolder {
     /** Releases the engine when nothing needs it (service stopped, no activity, no car UI). */
     fun releaseIfIdle() {
         val e = engine ?: return
-        if (!activityAttached && !WatchService.isRunning && !VoiceCallService.running && !ComandosCarAppService.active) {
+        if (!activityAttached && !WatchService.isRunning && !VoiceCallService.running && !ComandosCarMediaService.active) {
             e.destroy()
         }
     }
