@@ -26,7 +26,7 @@ pub struct RecordCache {
     entries: HashMap<PathBuf, (Signature, Option<Record>)>,
     /// Archivos parseados (las pruebas comprueban que un acierto no reparsea).
     parses: usize,
-    domain_entries: HashMap<String, (Vec<u8>, Option<Record>)>,
+    domain_entries: HashMap<String, (i64, i64, Option<Record>)>,
 }
 
 /// Un archivo como lo trata el `try` del bucle: `Ok(None)` = el `except`
@@ -73,18 +73,38 @@ impl RecordCache {
 
     pub fn scan_domain(&mut self, home: &Path, dir: &Path) -> Result<Vec<Record>, StateFault> {
         crate::dash::native::files::read_domain(home, "session-status", |mode, db| {
-            if !matches!(mode, comandos_store::unified::Mode::Unified | comandos_store::unified::Mode::Sealed) { return Ok(self.scan(dir)); }
-            let Some(db) = db else { return Ok(Err(StateFault::Decline)); };
-            let rows = db.prepare("SELECT file_key,body FROM session_status WHERE file_key NOT LIKE '.%' AND substr(file_key,-5)='.json' ORDER BY file_key")?.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut seen = HashSet::new(); let mut out = Vec::new();
-            for (key, body) in rows {
-                seen.insert(key.clone());
-                if let Some((old, record)) = self.domain_entries.get(&key) && old == &body { out.extend(record.clone()); continue; }
-                self.parses += 1;
-                let record = match parse_record_bytes(&body) { Ok(r) => r, Err(e) => return Ok(Err(e)) };
-                out.extend(record.clone()); self.domain_entries.insert(key, (body,record));
+            if !matches!(mode, comandos_store::unified::Mode::Unified | comandos_store::unified::Mode::Sealed) {
+                return Ok(self.scan(dir));
             }
-            self.domain_entries.retain(|key,_| seen.contains(key));
+            let Some(db) = db else { return Ok(Err(StateFault::Decline)); };
+            // Fetch only `(file_key, mtime_ns, length(body))` for all rows; read `body`
+            // only for rows whose `(mtime_ns, len)` actually changed since the last scan.
+            let meta_rows = db
+                .prepare("SELECT file_key, mtime_ns, length(body) FROM session_status WHERE file_key NOT LIKE '.%' AND substr(file_key,-5)='.json' ORDER BY file_key")?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut body_stmt = db.prepare("SELECT body FROM session_status WHERE file_key=?1")?;
+            let mut seen = HashSet::with_capacity(meta_rows.len());
+            let mut out = Vec::with_capacity(meta_rows.len());
+            for (key, mtime_ns, body_len) in meta_rows {
+                seen.insert(key.clone());
+                if let Some((old_mtime, old_len, record)) = self.domain_entries.get(&key)
+                    && *old_mtime == mtime_ns
+                    && *old_len == body_len
+                {
+                    out.extend(record.clone());
+                    continue;
+                }
+                let body: Vec<u8> = body_stmt.query_row([&key], |r| r.get(0))?;
+                self.parses += 1;
+                let record = match parse_record_bytes(&body) {
+                    Ok(r) => r,
+                    Err(e) => return Ok(Err(e)),
+                };
+                out.extend(record.clone());
+                self.domain_entries.insert(key, (mtime_ns, body_len, record));
+            }
+            self.domain_entries.retain(|key, _| seen.contains(key));
             Ok(Ok(out))
         }).map_err(|_| StateFault::Decline)?
     }

@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::sync::watch;
 
-pub const TTL_MS: i64 = 1200;
+pub const TTL_MS: i64 = 2200;
 
 /// Reloj en milisegundos que puede cruzar `.await` en un futuro `Send`.
 pub type NowMs = dyn Fn() -> i64 + Send + Sync;

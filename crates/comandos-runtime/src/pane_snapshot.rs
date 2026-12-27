@@ -73,6 +73,9 @@ pub struct PaneInspector {
     acp: Value,
     /// `acp-panes.json` tenía sustitutos sueltos (se mira al emitir).
     acp_touched: bool,
+    /// Snapshot de la tabla `native_processes` tomado una sola vez por `PaneInspector`
+    /// en modo Unified/Sealed (evita abrir 60 conexiones SQLite por cada `/state`).
+    native_procs: Option<HashMap<i64, Vec<u8>>>,
 }
 
 /// Clave de un `dict` de Python para un `pid` leído de JSON.
@@ -451,6 +454,34 @@ impl PaneInspector {
         }
         let (acp, acp_touched) = load_json(&home.join(".claude/hooks/acp-panes.json"))?
             .unwrap_or_else(|| (Value::Object(Map::new()), false));
+        // Preload `native_processes` once per inspector snapshot in Unified/Sealed mode
+        // so `native_metadata(pid, ...)` does an O(1) lookup instead of opening SQLite per pane.
+        let native_procs = match comandos_store::domains::caller::CallerAccess::open_read(home, "processes") {
+            Ok(access)
+                if matches!(
+                    access.mode(),
+                    comandos_store::unified::Mode::Unified | comandos_store::unified::Mode::Sealed
+                ) =>
+            {
+                let Some(db) = access.db() else {
+                    return Err(Unsure);
+                };
+                let mut stmt = db
+                    .prepare("SELECT pid, body FROM native_processes WHERE length(body) <= 16384")
+                    .map_err(|_| Unsure)?;
+                let mut map = HashMap::new();
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
+                    .map_err(|_| Unsure)?;
+                for row in rows {
+                    let (pid, body) = row.map_err(|_| Unsure)?;
+                    map.insert(pid, body);
+                }
+                Some(map)
+            }
+            Ok(_) => None,
+            Err(_) => None,
+        };
         Ok(Self {
             home: home.to_path_buf(),
             proc: proc_root.to_path_buf(),
@@ -461,6 +492,7 @@ impl PaneInspector {
             grok,
             acp,
             acp_touched,
+            native_procs,
         })
     }
 
@@ -527,36 +559,19 @@ impl PaneInspector {
         let Some(started) = started else {
             return empty;
         };
-        let path = self
-            .home
-            .join(".claude/hooks/native-processes")
-            .join(format!("{pid}.json"));
-        let access = comandos_store::domains::caller::CallerAccess::open(&self.home, "processes")
-            .map_err(|_| Unsure)?;
-        let parsed = if matches!(
-            access.mode(),
-            comandos_store::unified::Mode::Unified | comandos_store::unified::Mode::Sealed
-        ) {
-            let Some(db) = access.db() else {
-                return Err(Unsure);
-            };
-            use rusqlite::OptionalExtension;
-            let raw = db
-                .query_row(
-                    "SELECT body FROM native_processes WHERE pid=?1",
-                    [pid],
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()
-                .map_err(|_| Unsure)?;
-            let Some(raw) = raw.filter(|b| b.len() <= 16384) else {
+        let parsed = if let Some(map) = &self.native_procs {
+            let Some(raw) = map.get(&pid) else {
                 return empty;
             };
-            match String::from_utf8(raw) {
-                Ok(text) => loads_text(&text)?,
+            match std::str::from_utf8(raw) {
+                Ok(text) => loads_text(text)?,
                 Err(_) => None,
             }
         } else {
+            let path = self
+                .home
+                .join(".claude/hooks/native-processes")
+                .join(format!("{pid}.json"));
             match fs::metadata(&path) {
                 Ok(m) if m.len() <= 16384 => {}
                 _ => return empty,

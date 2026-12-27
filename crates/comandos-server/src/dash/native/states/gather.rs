@@ -293,12 +293,34 @@ async fn steps(native: &Native, phase: &mut &'static str) -> Result<States, Stat
     };
     *phase = "lecturas de tmux por pane";
     let prefetched = prefetch(&opts.tmux, &inputs.maps).await?;
+    // Batch-read latest `usage_session_configs` for all live panes in ONE SQLite lock
+    // instead of N+1 roundtrips through the usage lane.
+    let config_keys: Vec<(String, String)> = {
+        let mut seen = HashSet::with_capacity(inputs.panes.len());
+        let mut keys = Vec::with_capacity(inputs.panes.len());
+        for p in &inputs.panes {
+            let k = (p.session.clone(), p.pane.clone());
+            if seen.insert(k.clone()) {
+                keys.push(k);
+            }
+            let session_only = (p.session.clone(), String::new());
+            if seen.insert(session_only.clone()) {
+                keys.push(session_only);
+            }
+        }
+        keys
+    };
+    let session_configs = native
+        .usage
+        .with(move |b| batch_latest_session_configs(&b.conn, &config_keys))
+        .await??;
     let effects = RealEffects {
         native,
         inspector: Arc::new(scanned.inspector),
         registry: registry.clone(),
         tracker: Mutex::new(lock(&native.states.tracker).clone()),
         prefetched,
+        session_configs,
     };
     *phase = "tarjetas (pantalla, transcripts, cuentas, observación)";
     let mut items = cards::build(&inputs, &effects).await?;
@@ -408,6 +430,8 @@ struct RealEffects<'a> {
     tracker: Mutex<StateTracker>,
     /// Lecturas de tmux de este cómputo ya hechas en lote, por argumentos.
     prefetched: HashMap<Vec<String>, Output>,
+    /// Última fila de `usage_session_configs` por `(session, pane)`, leída en lote.
+    session_configs: HashMap<(String, String), Option<Map<String, Value>>>,
 }
 
 /// Las lecturas de tmux que las tarjetas hacen pane a pane (identidad,
@@ -547,8 +571,13 @@ impl CardEffects for RealEffects<'_> {
         session: &str,
         pane: &str,
     ) -> impl Future<Output = Result<Option<Map<String, Value>>, StateFault>> + Send {
-        let (session, pane) = (session.to_owned(), pane.to_owned());
+        let key = (session.to_owned(), pane.to_owned());
+        let cached = self.session_configs.get(&key).cloned();
+        let (session, pane) = (key.0, key.1);
         async move {
+            if let Some(hit) = cached {
+                return Ok(hit);
+            }
             self.native
                 .usage
                 .with(move |b| latest_session_config(&b.conn, &session, &pane))
@@ -576,6 +605,54 @@ impl CardEffects for RealEffects<'_> {
             )
         }
     }
+}
+
+/// Batch variant of [`latest_session_config`]: prepares the SQL statement once
+/// inside a single usage-lane lock for all live `(session, pane)` keys.
+fn batch_latest_session_configs(
+    conn: &Connection,
+    keys: &[(String, String)],
+) -> Result<HashMap<(String, String), Option<Map<String, Value>>>, StateFault> {
+    let failure = |_| StateFault::Failure;
+    let mut stmt = conn
+        .prepare(
+            "SELECT * FROM usage_session_configs WHERE tmux_session=? \
+             AND (tmux_pane=? OR (?='' AND tmux_pane='')) \
+             ORDER BY effective_at DESC LIMIT 1",
+        )
+        .map_err(failure)?;
+    let names: Vec<String> = stmt
+        .column_names()
+        .iter()
+        .map(|n| (*n).to_owned())
+        .collect();
+    let mut out = HashMap::with_capacity(keys.len());
+    for (session, pane) in keys {
+        let mut rows = stmt
+            .query((session.as_str(), pane.as_str(), pane.as_str()))
+            .map_err(failure)?;
+        let val = match rows.next().map_err(failure)? {
+            None => None,
+            Some(row) => {
+                let mut map = Map::new();
+                for (index, name) in names.iter().enumerate() {
+                    let value = match row.get_ref(index).map_err(failure)? {
+                        ValueRef::Null => Value::Null,
+                        ValueRef::Integer(n) => Value::from(n),
+                        ValueRef::Real(f) if f.is_finite() => float_value(f),
+                        ValueRef::Real(_) | ValueRef::Blob(_) => return Err(StateFault::Decline),
+                        ValueRef::Text(raw) => Value::from(
+                            std::str::from_utf8(raw).map_err(|_| StateFault::Decline)?,
+                        ),
+                    };
+                    map.insert(name.clone(), value);
+                }
+                Some(map)
+            }
+        };
+        out.insert((session.clone(), pane.clone()), val);
+    }
+    Ok(out)
 }
 
 /// `cc_usage.latest_session_config` (`bin/cc_usage.py:2370`): la última fila
