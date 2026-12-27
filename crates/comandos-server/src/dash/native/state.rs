@@ -81,6 +81,8 @@ pub struct StateBackend {
     /// `focus_progress.ensure_policy` de `pomodoro_store()` ya se hizo en este
     /// proceso (el Python lo repite por hilo; es idempotente).
     pub(crate) pomodoro_policy: bool,
+    /// Incremental cache of unread notice IDs to avoid scanning the full `events` table.
+    pub(crate) notice_cache: comandos_store::notifications::NoticeUnreadCache,
 }
 
 enum CachedEvents {
@@ -103,6 +105,7 @@ impl StateBackend {
                 unified,
                 events: None,
                 pomodoro_policy: false,
+                notice_cache: Default::default(),
             };
             backend.admit()?;
             match state::migrate(&backend.conn, MIGRATIONS, now_seconds) {

@@ -18,6 +18,8 @@ use tokio::sync::OnceCell;
 pub trait LaneBackend: Sized + Send + 'static {
     /// Rutas que dependen del carril, para la línea de stderr.
     const ROUTES: &'static str;
+    /// Nombre corto del hilo OS del carril (hasta 15 bytes en Linux).
+    const THREAD_NAME: &'static str = "comandos-handler";
     /// Abre y migra; la puerta va ANTES de tocar una base más nueva.
     fn open(path: &Path) -> Result<Self, Refusal>;
     /// Se evalúa antes de cada trabajo. Solo `Refusal::Newer` e
@@ -78,7 +80,8 @@ impl<B: LaneBackend> Lane<B> {
             .get_or_try_init(|| async {
                 let path = self.path.clone();
                 match tokio::task::spawn_blocking(move || B::open(&path)).await {
-                    Ok(Ok(backend)) => match BackendWorker::start(WORKER_CAPACITY, backend) {
+                    Ok(Ok(backend)) => {
+                        match BackendWorker::start_named(B::THREAD_NAME, WORKER_CAPACITY, backend) {
                         Ok(worker) => {
                             let caller = worker.caller();
                             *self.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(worker);
@@ -89,7 +92,8 @@ impl<B: LaneBackend> Lane<B> {
                             self.transient(&error.to_string());
                             Err(())
                         }
-                    },
+                        }
+                    }
                     Ok(Err(refusal @ (Refusal::Newer { .. } | Refusal::Incompatible(_)))) => {
                         self.disable(&refusal);
                         Err(())
@@ -219,6 +223,7 @@ pub struct UsageBackend {
 
 impl LaneBackend for UsageBackend {
     const ROUTES: &'static str = "GET /pomodoro, GET /sovereignty, GET /state, GET /analytics/week, GET /accounts, GET /extension-usage y GET /usage/state";
+    const THREAD_NAME: &'static str = "comandos-usage";
 
     fn open(path: &Path) -> Result<Self, Refusal> {
         let location = comandos_store::migrate::resolve_configured(path)
@@ -278,6 +283,7 @@ impl UsageImportBackend {
 
 impl LaneBackend for UsageImportBackend {
     const ROUTES: &'static str = "GET /usage/state y su importación de uso";
+    const THREAD_NAME: &'static str = "comandos-import";
 
     fn open(path: &Path) -> Result<Self, Refusal> {
         UsageBackend::open(path).map(|b| Self { conn: b.conn })
@@ -347,6 +353,7 @@ const JOURNAL_COLUMNS: [&str; 9] = [
 
 impl LaneBackend for JournalBackend {
     const ROUTES: &'static str = "GET /model/status";
+    const THREAD_NAME: &'static str = "comandos-journ";
 
     fn open(path: &Path) -> Result<Self, Refusal> {
         let location = comandos_store::migrate::resolve_configured(path)

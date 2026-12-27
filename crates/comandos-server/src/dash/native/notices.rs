@@ -10,11 +10,8 @@ use super::{
     tmux::Tmux,
 };
 use crate::{HandlerError, Reply, Request};
-use comandos_core::{
-    json::truthy,
-    notifications::{LiveCheck, live_pending},
-};
-use comandos_store::{Error as StoreError, latest_sequence, notifications as nd};
+use comandos_core::{json::truthy, notifications::LiveCheck};
+use comandos_store::{Error as StoreError, notifications as nd};
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 use std::{
@@ -339,7 +336,7 @@ pub async fn answer(native: &Native, route: NoticesRoute, request: &Request) -> 
                             }
                             page["prefs"] = prefs;
                             // El mismo número de la campana en todas las superficies.
-                            let badge = nd::badge_count(&b.conn, check)?;
+                            let badge = nd::badge_count_cached(&b.conn, &mut b.notice_cache, check)?;
                             if let Some(map) = page.as_object_mut() {
                                 map.insert("badge".into(), json!(badge));
                             }
@@ -372,14 +369,14 @@ pub async fn answer(native: &Native, route: NoticesRoute, request: &Request) -> 
                 native
                     .with_state(move |b| {
                         with_live(&live, |check| {
-                            let history = nd::recent(&b.conn)?;
-                            let badge = nd::badge_count(&b.conn, check)?;
-                            let mut unread = nd::unread_notice_ids(&b.conn, None)?;
-                            let tail = unread.split_off(unread.len().saturating_sub(2000));
-                            let pending = live_pending(&history, check);
-                            let latest = latest_sequence(&b.conn)?;
-                            Ok(json!({"rev": rev, "badge": badge, "unread": tail,
-                                      "pending": pending, "latest": latest}))
+                            let snap = nd::watch_snapshot_cached(
+                                &b.conn,
+                                &mut b.notice_cache,
+                                check,
+                                2000,
+                            )?;
+                            Ok(json!({"rev": rev, "badge": snap.badge, "unread": snap.unread_tail,
+                                      "pending": snap.pending, "latest": snap.latest}))
                         })
                     })
                     .await?,
@@ -388,7 +385,11 @@ pub async fn answer(native: &Native, route: NoticesRoute, request: &Request) -> 
         NoticesRoute::Count => {
             let live = is_live(tmux).await;
             let count = match native
-                .with_state(move |b| with_live(&live, |check| nd::badge_count(&b.conn, check)))
+                .with_state(move |b| {
+                    with_live(&live, |check| {
+                        nd::badge_count_cached(&b.conn, &mut b.notice_cache, check)
+                    })
+                })
                 .await
             {
                 Ok(Ok(n)) => n,

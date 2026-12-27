@@ -48,6 +48,20 @@ fn opening_usage_lane_adds_covering_index_without_changing_records_or_version() 
             ),
             "usage summary must avoid loading the full history rows: {plans:?}"
         );
+        let interaction_plans: Vec<String> = lane
+            .conn
+            .prepare("EXPLAIN QUERY PLAN SELECT i.id FROM usage_interactions i WHERE i.finished_at_ms IS NOT NULL ORDER BY i.started_at_ms DESC LIMIT 1")
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            interaction_plans
+                .iter()
+                .any(|plan| plan.contains("idx_usage_interactions_started")),
+            "recent_interactions must use started_at_ms index instead of full table scan: {interaction_plans:?}"
+        );
         assert_eq!(
             usage::schema_version(&lane.conn).unwrap(),
             usage::SCHEMA_VERSION

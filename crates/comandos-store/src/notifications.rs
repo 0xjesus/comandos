@@ -140,63 +140,166 @@ fn event_id(event: &Value) -> Result<&str> {
         .ok_or_else(|| broken_row("event_id"))
 }
 
-fn each_notice(conn: &Connection, mut visit: impl FnMut(&Value, &str)) -> Result<()> {
-    let mut after = 0;
-    loop {
-        let page = list_events(conn, after, 500)?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        for event in &page {
-            if policy::classify(event)["notice"] == true {
-                visit(event, event_id(event)?);
-            }
-        }
-        after = last["sequence"]
-            .as_i64()
-            .ok_or_else(|| broken_row("sequence"))?;
-    }
-    Ok(())
+/// Incremental cache of unread notice IDs for a single `StateBackend` connection.
+/// Keyed by `(latest_sequence, notice_reads COUNT, notice_reads MAX(read_at_ms))`.
+/// Because `events` is append-only in normal operation, new events only query
+/// `WHERE sequence > last_seq`; any mark-read or rewind triggers a fast SQL rebuild.
+#[derive(Default)]
+pub struct NoticeUnreadCache {
+    populated: bool,
+    last_seq: i64,
+    reads_count: i64,
+    reads_max_ms: i64,
+    unread_ids: Vec<String>,
 }
 
-pub fn revision(conn: &Connection) -> Result<String> {
+/// Snapshot returned by `/notices/watch` in a single incremental pass.
+pub struct WatchSnapshot {
+    pub badge: i64,
+    pub unread_tail: Vec<String>,
+    pub pending: Vec<String>,
+    pub latest: i64,
+}
+
+fn revision_parts(conn: &Connection) -> Result<(i64, i64, i64)> {
     let sequence = latest_sequence(conn)?;
     let (reads, last): (i64, i64) = conn.query_row(
         "SELECT COUNT(*),COALESCE(MAX(read_at_ms),0) FROM notice_reads",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    Ok((sequence, reads, last))
+}
+
+fn read_pending_count(conn: &Connection, pending: &[String]) -> Result<i64> {
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let unique: BTreeSet<&str> = pending.iter().map(String::as_str).collect();
+    let mut stmt = conn.prepare("SELECT 1 FROM notice_reads WHERE event_id = ?1 LIMIT 1")?;
+    let mut extra = 0i64;
+    for id in unique {
+        if stmt.query_row([id], |_| Ok(())).optional()?.is_some() {
+            extra += 1;
+        }
+    }
+    Ok(extra)
+}
+
+fn sync_unread_cache(conn: &Connection, cache: &mut NoticeUnreadCache) -> Result<()> {
+    let (seq, reads, last) = revision_parts(conn)?;
+    if cache.populated
+        && cache.last_seq == seq
+        && cache.reads_count == reads
+        && cache.reads_max_ms == last
+    {
+        return Ok(());
+    }
+    if cache.populated
+        && seq > cache.last_seq
+        && cache.reads_count == reads
+        && cache.reads_max_ms == last
+    {
+        let mut stmt = conn.prepare(
+            "SELECT e.event_id FROM events e \
+             WHERE e.sequence > ?1 \
+               AND COALESCE(e.kind, '') NOT IN ('prompt_accepted', 'turn_started') \
+               AND NOT EXISTS (SELECT 1 FROM notice_reads r WHERE r.event_id = e.event_id) \
+             ORDER BY e.sequence ASC",
+        )?;
+        let appended = stmt
+            .query_map([cache.last_seq], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        cache.unread_ids.extend(appended);
+        cache.last_seq = seq;
+        return Ok(());
+    }
+    cache.unread_ids = unread_notice_ids(conn, None)?;
+    cache.last_seq = seq;
+    cache.reads_count = reads;
+    cache.reads_max_ms = last;
+    cache.populated = true;
+    Ok(())
+}
+
+pub fn revision(conn: &Connection) -> Result<String> {
+    let (sequence, reads, last) = revision_parts(conn)?;
     Ok(format!("{sequence}.{reads}.{last}"))
 }
 
 /// All-history unread count; pending requests use the same 500-event window as Python.
 pub fn badge_count(conn: &Connection, is_live: LiveCheck<'_>) -> Result<i64> {
-    let read = read_ids(conn)?;
-    let pending: BTreeSet<_> = policy::live_pending(&recent(conn)?, is_live)
-        .into_iter()
-        .collect();
-    let mut count = 0;
-    each_notice(conn, |_, id| {
-        if !read.contains(id) || pending.contains(id) {
-            count += 1;
-        }
-    })?;
-    Ok(count)
+    let unread: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM events e \
+         WHERE COALESCE(e.kind, '') NOT IN ('prompt_accepted', 'turn_started') \
+           AND NOT EXISTS (SELECT 1 FROM notice_reads r WHERE r.event_id = e.event_id)",
+        [],
+        |r| r.get(0),
+    )?;
+    let pending = policy::live_pending(&recent(conn)?, is_live);
+    Ok(unread + read_pending_count(conn, &pending)?)
+}
+
+/// Incremental cached variant of [`badge_count`] for long-lived `StateBackend` workers.
+pub fn badge_count_cached(
+    conn: &Connection,
+    cache: &mut NoticeUnreadCache,
+    is_live: LiveCheck<'_>,
+) -> Result<i64> {
+    sync_unread_cache(conn, cache)?;
+    let pending = policy::live_pending(&recent(conn)?, is_live);
+    Ok(cache.unread_ids.len() as i64 + read_pending_count(conn, &pending)?)
+}
+
+/// Single-pass cached snapshot for `/notices/watch` (avoids scanning `events` twice).
+pub fn watch_snapshot_cached(
+    conn: &Connection,
+    cache: &mut NoticeUnreadCache,
+    is_live: LiveCheck<'_>,
+    tail_limit: usize,
+) -> Result<WatchSnapshot> {
+    sync_unread_cache(conn, cache)?;
+    let history = recent(conn)?;
+    let pending = policy::live_pending(&history, is_live);
+    let badge = cache.unread_ids.len() as i64 + read_pending_count(conn, &pending)?;
+    let start = cache.unread_ids.len().saturating_sub(tail_limit);
+    let unread_tail = cache.unread_ids[start..].to_vec();
+    let latest = cache.last_seq;
+    Ok(WatchSnapshot {
+        badge,
+        unread_tail,
+        pending,
+        latest,
+    })
 }
 
 pub fn unread_notice_ids(conn: &Connection, project: Option<&str>) -> Result<Vec<String>> {
-    let read = read_ids(conn)?;
     let project = project.filter(|s| !s.is_empty());
-    let mut ids = vec![];
-    each_notice(conn, |e, id| {
-        if !read.contains(id)
-            && project
-                .is_none_or(|p| policy::classify(e)["category"] != "news" && e["projectKey"] == p)
-        {
-            ids.push(id.to_string());
+    match project {
+        None => {
+            let mut stmt = conn.prepare(
+                "SELECT e.event_id FROM events e \
+                 WHERE COALESCE(e.kind, '') NOT IN ('prompt_accepted', 'turn_started') \
+                   AND NOT EXISTS (SELECT 1 FROM notice_reads r WHERE r.event_id = e.event_id) \
+                 ORDER BY e.sequence ASC",
+            )?;
+            Ok(stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         }
-    })?;
-    Ok(ids)
+        Some(project) => {
+            let mut stmt = conn.prepare(
+                "SELECT e.event_id FROM events e \
+                 WHERE COALESCE(e.kind, '') NOT IN ('prompt_accepted', 'turn_started', 'news_edition', 'announcement') \
+                   AND e.project_key = ?1 \
+                   AND NOT EXISTS (SELECT 1 FROM notice_reads r WHERE r.event_id = e.event_id) \
+                 ORDER BY e.sequence ASC",
+            )?;
+            Ok(stmt
+                .query_map([project], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        }
+    }
 }
 
 pub fn list_notices(
@@ -301,5 +404,55 @@ mod tests {
             None,
         ));
         assert!(operational(&extended_busy));
+    }
+
+    #[test]
+    fn cached_notice_snapshot_matches_direct_queries_across_appends_and_reads() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../tests/fixtures/events.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../tests/notification_schema.sql"))
+            .unwrap();
+        let insert = |id: &str, kind: &str, proj: &str, pane: &str, seq_ms: i64| {
+            conn.execute(
+                "INSERT INTO events(event_id,source,project_key,session_key,pane_id,kind,evidence,correlation,occurred_at_ms,received_at_ms) \
+                 VALUES(?1,'hook',?2,'s',?3,?4,'{}','{}',?5,?5)",
+                params![id, proj, pane, kind, seq_ms],
+            )
+            .unwrap();
+        };
+        insert("e1", "prompt_accepted", "p1", "%1", 10);
+        insert("e2", "turn_completed", "p1", "%1", 20);
+        insert("e3", "permission_requested", "p1", "%1", 30);
+
+        let mut cache = NoticeUnreadCache::default();
+        let snap1 = watch_snapshot_cached(&conn, &mut cache, None, 2000).unwrap();
+        assert_eq!(snap1.badge, badge_count(&conn, None).unwrap());
+        assert_eq!(snap1.badge, 2);
+        assert_eq!(snap1.unread_tail, vec!["e2", "e3"]);
+        assert_eq!(snap1.pending, vec!["e3"]);
+
+        // Append a non-notice and a notice on another pane (incremental path: WHERE sequence > last_seq).
+        insert("e4", "turn_started", "p1", "%2", 40);
+        insert("e5", "announcement", "p1", "%2", 50);
+        let snap2 = watch_snapshot_cached(&conn, &mut cache, None, 2000).unwrap();
+        assert_eq!(snap2.badge, badge_count(&conn, None).unwrap());
+        assert_eq!(snap2.badge, 3);
+        assert_eq!(snap2.unread_tail, vec!["e2", "e3", "e5"]);
+        assert_eq!(
+            unread_notice_ids(&conn, Some("p1")).unwrap(),
+            vec!["e2", "e3"]
+        );
+
+        // Mark e3 read: still pending when live, not counted when dead.
+        mark_read(&conn, &[json!("e3")], 100).unwrap();
+        assert_eq!(badge_count_cached(&conn, &mut cache, None).unwrap(), 3);
+        assert_eq!(
+            badge_count_cached(&conn, &mut cache, Some(&|_, _| false)).unwrap(),
+            2
+        );
+        let snap3 = watch_snapshot_cached(&conn, &mut cache, None, 1).unwrap();
+        assert_eq!(snap3.unread_tail, vec!["e5"]);
+        assert_eq!(snap3.badge, 3);
     }
 }

@@ -298,7 +298,7 @@ impl Cycle {
             .into_iter()
             .map(|(_, home)| home)
             .collect();
-        usage_import::record_local_grok_updates(conn, &plan, &grok, &roots)?;
+        usage_import::record_local_grok_updates_seen(conn, &plan, &grok, seen, &roots)?;
         for (alias, home) in usage_import::account_homes(&self.home, ".claude", ".claude-accounts")
         {
             let projects = match (&plan.claude_projects_main, alias.as_str()) {
@@ -307,7 +307,7 @@ impl Cycle {
             };
             usage_import::record_local_claude_jsonl(conn, &plan, &projects, &alias, seen, &roots)?;
         }
-        usage_import::record_local_opencode_db(conn, &plan, &roots)?;
+        usage_import::record_local_opencode_db_seen(conn, &plan, seen, &roots)?;
         // Oh My Pi, Muse Code y Antigravity: sus sesiones locales también cuentan en Consumos.
         usage_import::record_local_omp_sessions(conn, &plan, seen, &roots)?;
         usage_import::record_local_muse_sessions(conn, &plan, seen, &roots)?;

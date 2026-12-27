@@ -208,7 +208,18 @@ impl ImportPlan<'_> {
 #[derive(Default, Clone)]
 pub struct ImportSeen {
     sources: BTreeMap<String, BTreeMap<PathBuf, f64>>,
+    /// Incremental byte-offset/line-number cursor for stateless append-only
+    /// transcripts (Claude JSONL): `(dev, ino, byte_offset, line_no)`.
+    offsets: BTreeMap<PathBuf, (u64, u64, u64, usize)>,
+    /// Last imported `(path, db_sig, wal_sig)` for `opencode.db`.
+    opencode_sig: Option<(PathBuf, Option<(f64, u64)>, Option<(f64, u64)>)>,
     reads: usize,
+}
+
+fn file_sig(path: &Path) -> Option<(f64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let m = meta.mtime() as f64 + meta.mtime_nsec() as f64 / 1e9;
+    Some((m, meta.len()))
 }
 
 impl ImportSeen {
@@ -240,12 +251,39 @@ impl ImportSeen {
             source.to_owned(),
             files.iter().map(|(m, p)| (p.clone(), *m)).collect(),
         );
+        self.prune_offsets();
         out
+    }
+
+    fn prune_offsets(&mut self) {
+        if self.offsets.is_empty() {
+            return;
+        }
+        let sources = &self.sources;
+        self.offsets
+            .retain(|p, _| sources.values().any(|map| map.contains_key(p)));
+    }
+
+    fn resume_cursor(&self, path: &Path, dev: u64, ino: u64, len: u64) -> (u64, usize) {
+        if let Some(&(p_dev, p_ino, p_pos, p_no)) = self.offsets.get(path)
+            && p_dev == dev
+            && p_ino == ino
+            && len >= p_pos
+        {
+            (p_pos, p_no)
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn save_cursor(&mut self, path: PathBuf, dev: u64, ino: u64, pos: u64, no: usize) {
+        self.offsets.insert(path, (dev, ino, pos, no));
     }
 
     fn retain_sources(&mut self, prefix: &str, keep: &HashSet<String>) {
         self.sources
             .retain(|k, _| !k.starts_with(prefix) || keep.contains(k));
+        self.prune_offsets();
     }
 }
 
@@ -448,21 +486,41 @@ fn sort_and_cut(mut files: Vec<(f64, PathBuf)>, max_files: Option<i64>) -> Vec<(
 fn each_line(
     file: fs::File,
     filter: Option<&LineFilter>,
-    mut visit: impl FnMut(usize, &str) -> Result<()>,
+    visit: impl FnMut(usize, &str) -> Result<()>,
 ) -> Result<()> {
+    each_line_from(file, 0, 0, filter, visit).map(|_| ())
+}
+
+/// Like [`each_line`], starting at a known complete-line `(start_offset, start_line_no)`
+/// and returning the `(byte_offset, line_no)` of the last cleanly newline-terminated line
+/// so append-only transcripts (e.g. Claude JSONL) never re-read hundreds of MiB on append.
+fn each_line_from(
+    mut file: fs::File,
+    mut start_offset: u64,
+    mut start_line_no: usize,
+    filter: Option<&LineFilter>,
+    mut visit: impl FnMut(usize, &str) -> Result<()>,
+) -> Result<(u64, usize)> {
+    if start_offset > 0 && file.seek(SeekFrom::Start(start_offset)).is_err() {
+        start_offset = 0;
+        start_line_no = 0;
+        let _ = file.seek(SeekFrom::Start(0));
+    }
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut buf: Vec<u8> = Vec::new();
     let mut scan: Option<LineScan> = None;
     let mut skip_lf = false;
-    let mut no = 0usize;
+    let mut no = start_line_no;
     // Bytes consumidos y principio de la línea en curso.
-    let mut pos: u64 = 0;
-    let mut start: u64 = 0;
+    let mut pos: u64 = start_offset;
+    let mut start: u64 = start_offset;
+    let mut complete_pos: u64 = start_offset;
+    let mut complete_no: usize = start_line_no;
     loop {
         let chunk = match reader.fill_buf() {
             Ok(chunk) => chunk,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Ok(()),
+            Err(_) => return Ok((complete_pos, complete_no)),
         };
         if chunk.is_empty() {
             if !buf.is_empty() || scan.is_some() {
@@ -478,7 +536,7 @@ fn each_line(
                     visit(no, &String::from_utf8_lossy(&buf))?;
                 }
             }
-            return Ok(());
+            return Ok((complete_pos, complete_no));
         }
         if skip_lf {
             skip_lf = false;
@@ -486,8 +544,12 @@ fn each_line(
                 reader.consume(1);
                 pos += 1;
                 start = pos;
+                complete_pos = pos;
+                complete_no = no;
                 continue;
             }
+            complete_pos = pos;
+            complete_no = no;
         }
         match chunk.iter().position(|b| *b == b'\n' || *b == b'\r') {
             Some(at) => {
@@ -520,13 +582,17 @@ fn each_line(
                     LineFate::Visit => visit(no, &String::from_utf8_lossy(&buf))?,
                     LineFate::Skip => {}
                     // La relectura falló: se corta el archivo, como un error de lectura.
-                    LineFate::Cut => return Ok(()),
+                    LineFate::Cut => return Ok((complete_pos, complete_no)),
                 }
                 buf.clear();
                 if buf.capacity() > LINE_KEEP {
                     buf = Vec::new();
                 }
                 start = pos;
+                if !skip_lf {
+                    complete_pos = pos;
+                    complete_no = no;
+                }
             }
             None => {
                 let len = chunk.len();
@@ -1186,6 +1252,10 @@ pub fn record_local_claude_jsonl(
         let Some(handle) = open_regular(&path) else {
             continue;
         };
+        let meta = handle.metadata().ok().map(|m| (m.dev(), m.ino(), m.len()));
+        let (start_pos, start_no) = meta
+            .map(|(dev, ino, len)| seen.resume_cursor(&path, dev, ino, len))
+            .unwrap_or((0, 0));
         seen.reads += 1;
         let info = ClaudeFile {
             account,
@@ -1193,9 +1263,16 @@ pub fn record_local_claude_jsonl(
             mtime: file_mtime,
             cutoff,
         };
-        each_line(handle, plan.filter(&CLAUDE_FILTER), |no, text| {
-            claude_line(conn, &mut sink, &info, no, text, plan.zone, roots).map(|_| ())
-        })?;
+        let (next_pos, next_no) = each_line_from(
+            handle,
+            start_pos,
+            start_no,
+            plan.filter(&CLAUDE_FILTER),
+            |no, text| claude_line(conn, &mut sink, &info, no, text, plan.zone, roots).map(|_| ()),
+        )?;
+        if let Some((dev, ino, _)) = meta {
+            seen.save_cursor(path, dev, ino, next_pos, next_no);
+        }
     }
     sink.finish(conn)
 }
@@ -1420,6 +1497,27 @@ pub fn record_local_grok_updates(
     homes: &[PathBuf],
     roots: &dyn GitRoots,
 ) -> Result<usize> {
+    record_local_grok_updates_inner(conn, plan, homes, None, roots)
+}
+
+/// Incremental variant of [`record_local_grok_updates`] skipping unchanged files via [`ImportSeen`].
+pub fn record_local_grok_updates_seen(
+    conn: &Connection,
+    plan: &ImportPlan<'_>,
+    homes: &[PathBuf],
+    seen: &mut ImportSeen,
+    roots: &dyn GitRoots,
+) -> Result<usize> {
+    record_local_grok_updates_inner(conn, plan, homes, Some(seen), roots)
+}
+
+fn record_local_grok_updates_inner(
+    conn: &Connection,
+    plan: &ImportPlan<'_>,
+    homes: &[PathBuf],
+    seen: Option<&mut ImportSeen>,
+    roots: &dyn GitRoots,
+) -> Result<usize> {
     let cutoff_ms = plan
         .cutoff()?
         .checked_mul(1000)
@@ -1432,11 +1530,19 @@ pub fn record_local_grok_updates(
             if let Some(m) = mtime(&path)
                 && m * 1000.0 >= cutoff_ms as f64
             {
-                files.push((m, path));
+                let summary_m = path
+                    .parent()
+                    .and_then(|dir| mtime(&dir.join("summary.json")))
+                    .unwrap_or(0.0);
+                files.push((m.max(summary_m), path));
             }
         }
     }
     let files = sort_and_cut(files, Some(GROK_MAX_FILES));
+    let files = match seen {
+        Some(seen) => seen.changed("grok:main", &files),
+        None => files,
+    };
     let mut sink = Sink::new(plan);
     let mut lookup = None;
     for (_mtime, path) in files {
@@ -1689,7 +1795,38 @@ pub fn record_local_opencode_db(
     plan: &ImportPlan<'_>,
     roots: &dyn GitRoots,
 ) -> Result<usize> {
+    record_local_opencode_db_inner(conn, plan, None, roots)
+}
+
+/// Incremental variant of [`record_local_opencode_db`] skipping the scan when
+/// neither `opencode.db` nor `opencode.db-wal` changed since the last cycle.
+pub fn record_local_opencode_db_seen(
+    conn: &Connection,
+    plan: &ImportPlan<'_>,
+    seen: &mut ImportSeen,
+    roots: &dyn GitRoots,
+) -> Result<usize> {
+    record_local_opencode_db_inner(conn, plan, Some(seen), roots)
+}
+
+fn record_local_opencode_db_inner(
+    conn: &Connection,
+    plan: &ImportPlan<'_>,
+    seen: Option<&mut ImportSeen>,
+    roots: &dyn GitRoots,
+) -> Result<usize> {
     if !plan.opencode_db.exists() {
+        return Ok(0);
+    }
+    let wal_path = PathBuf::from(format!("{}-wal", plan.opencode_db.display()));
+    let sig = (
+        plan.opencode_db.clone(),
+        file_sig(&plan.opencode_db),
+        file_sig(&wal_path),
+    );
+    if let Some(seen) = seen.as_ref()
+        && seen.opencode_sig.as_ref() == Some(&sig)
+    {
         return Ok(0);
     }
     let cutoff_ms = plan
@@ -1711,7 +1848,11 @@ pub fn record_local_opencode_db(
     for turn in turns {
         sink.turn(conn, turn)?;
     }
-    sink.finish(conn)
+    let written = sink.finish(conn)?;
+    if let Some(seen) = seen {
+        seen.opencode_sig = Some(sig);
+    }
+    Ok(written)
 }
 
 /// Lo que da la lectura de la base de OpenCode.
@@ -2462,6 +2603,57 @@ mod tests {
         assert!(seen.changed("s", std::slice::from_ref(&a)).is_empty());
         assert_eq!(seen.len(), 1);
         assert_eq!(seen.changed("s", &[a, b.clone()]), vec![b]);
+    }
+
+    #[test]
+    fn each_line_from_resumes_at_byte_offset_and_preserves_line_numbers() {
+        let dir = std::env::temp_dir().join(format!(
+            "comandos-import-cursor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("claude.jsonl");
+        // 2 complete lines + 1 partial line without trailing newline
+        fs::write(&path, "{\"a\":1}\n{\"a\":2}\n{\"a\":3").unwrap();
+        let mut seen1 = Vec::new();
+        let (pos1, no1) = each_line_from(fs::File::open(&path).unwrap(), 0, 0, None, |n, line| {
+            seen1.push((n, line.to_owned()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            seen1,
+            vec![
+                (1, "{\"a\":1}".to_owned()),
+                (2, "{\"a\":2}".to_owned()),
+                (3, "{\"a\":3".to_owned()),
+            ]
+        );
+        // Cursor must stop at the last newline-terminated line so the partial line is re-read once finished.
+        assert_eq!(pos1, 16);
+        assert_eq!(no1, 2);
+
+        // Complete the 3rd line and append a 4th line.
+        fs::write(&path, "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n{\"a\":4}\n").unwrap();
+        let mut seen2 = Vec::new();
+        let (pos2, no2) =
+            each_line_from(fs::File::open(&path).unwrap(), pos1, no1, None, |n, line| {
+                seen2.push((n, line.to_owned()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            seen2,
+            vec![(3, "{\"a\":3}".to_owned()), (4, "{\"a\":4}".to_owned())]
+        );
+        assert_eq!(pos2, 32);
+        assert_eq!(no2, 4);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

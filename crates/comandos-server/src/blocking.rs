@@ -81,6 +81,11 @@ impl<B: Send + 'static> BackendWorker<B> {
     /// Queue capacity excludes the currently executing job. Transport limits
     /// separately bound callers waiting for admission and their input bytes.
     pub fn start(capacity: usize, backend: B) -> io::Result<Self> {
+        Self::start_named("comandos-handler", capacity, backend)
+    }
+
+    /// Like [`Self::start`], with a distinct OS thread name for profiling.
+    pub fn start_named(name: &str, capacity: usize, backend: B) -> io::Result<Self> {
         if !(1..=65536).contains(&capacity) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -96,7 +101,7 @@ impl<B: Send + 'static> BackendWorker<B> {
         });
         let state = shared.clone();
         let thread = thread::Builder::new()
-            .name("comandos-handler".into())
+            .name(name.into())
             .spawn(move || {
                 let mut backend = backend;
                 while let Ok(Queued { task, permit }) = receiver.recv() {

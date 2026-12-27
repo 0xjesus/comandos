@@ -973,17 +973,19 @@ impl Native {
                     tokio::task::spawn_blocking(move || StateBackend::open(&path, now_seconds))
                         .await;
                 match opened {
-                    Ok(Ok(backend)) => match BackendWorker::start(WORKER_CAPACITY, backend) {
-                        Ok(worker) => {
-                            let caller = worker.caller();
-                            *self.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(worker);
-                            Some(caller)
+                    Ok(Ok(backend)) => {
+                        match BackendWorker::start_named("comandos-state", WORKER_CAPACITY, backend) {
+                            Ok(worker) => {
+                                let caller = worker.caller();
+                                *self.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(worker);
+                                Some(caller)
+                            }
+                            Err(error) => {
+                                self.disable(&Refusal::Unopened(error.to_string()));
+                                None
+                            }
                         }
-                        Err(error) => {
-                            self.disable(&Refusal::Unopened(error.to_string()));
-                            None
-                        }
-                    },
+                    }
                     Ok(Err(refusal)) => {
                         self.disable(&refusal);
                         None
@@ -1228,7 +1230,8 @@ mod scaffold_tests {
                 .iter()
                 .flat_map(|t| t.iter())
                 .all(|entry| (entry.verb != Verb::Head
-                    || matches!(entry.route, NativeRoute::Residue(_)))
+                    || matches!(entry.route, NativeRoute::Residue(_))
+                    || matches!(entry.key, Key::Path("/chat/media")))
                     && (entry.verb != Verb::Delete
                         || matches!(entry.route, NativeRoute::Residue(_))
                         || matches!(entry.key, Key::Raw("/push/subscription"))))

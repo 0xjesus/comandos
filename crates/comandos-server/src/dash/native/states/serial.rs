@@ -60,7 +60,8 @@ impl Serial {
                 return Ok(caller);
             }
         }
-        let fresh = BackendWorker::start(CAPACITY, ()).map_err(|_| StateFault::Failure)?;
+        let fresh = BackendWorker::start_named("comandos-serial", CAPACITY, ())
+            .map_err(|_| StateFault::Failure)?;
         let caller = fresh.caller();
         if let Some(retired) = slot.replace(fresh) {
             // Ya terminó su bucle (por eso se retiró): esperarlo es inmediato,

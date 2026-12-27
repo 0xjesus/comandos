@@ -440,7 +440,11 @@ pub fn ensure_read_indexes(conn: &Connection) -> Result<()> {
         }
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_usage_turns_provider_finished_tokens
-             ON usage_turns(provider, turn_finished_at, total_tokens)",
+             ON usage_turns(provider, turn_finished_at, total_tokens);
+             CREATE INDEX IF NOT EXISTS idx_usage_interactions_started
+             ON usage_interactions(started_at_ms DESC);
+             CREATE INDEX IF NOT EXISTS idx_usage_interactions_agent_session
+             ON usage_interactions(agent_session_id, started_at_ms DESC);",
         )?;
         Ok(())
     })
