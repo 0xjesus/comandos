@@ -210,7 +210,7 @@ class _SidebarBuildFooterState extends State<_SidebarBuildFooter> {
         ),
       DesktopBuildStatus.restartToUpdate => (
           pal.waiting,
-          'b${AppBuildInfo.build} · nueva versión',
+          'v${AppBuildInfo.version} · b${AppBuildInfo.build} · nueva versión',
           'Corriendo ${AppBuildInfo.compactLabel} · Instalada ${_snap.installedTag ?? 'nueva'} · Reinicia para actualizar',
         ),
       DesktopBuildStatus.behindRepo => (

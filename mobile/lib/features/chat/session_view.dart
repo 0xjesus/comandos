@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show RenderSliverMultiBoxAdaptor, ScrollDirection, SelectedContent, SliverMultiBoxAdaptorParentData;
@@ -316,6 +317,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   List<ChatMessage>? _indexed;
   Map<ChatMessage, int> _index = Map<ChatMessage, int>.identity();
   int _olderAskedMs = 0;
+  int _autoExpandAtMs = 0;
+  final ValueNotifier<({bool showUp, bool showDown})> _jumpNav =
+      ValueNotifier<({bool showUp, bool showDown})>((showUp: false, showDown: false));
 
   /// Closer than this to the top of what is loaded, the page above is asked for.
   static const double _olderNear = 600;
@@ -574,6 +578,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _keys.close();
     _slash.dispose();
     _armed.dispose();
+    _jumpNav.dispose();
     _text.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -970,6 +975,81 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     return p.pixels >= end - slop;
   }
 
+  bool _hasHiddenOlder() {
+    final List<ChatMessage> msgs = _chat.messages;
+    if (msgs.isEmpty) return _chat.hasOlder;
+    final _FeedShape? s = _shape;
+    final int from = s != null && identical(s.msgs, msgs) ? s.from : foldIndex(msgs);
+    return from > 0 || _chat.hasOlder;
+  }
+
+  void _maybeAutoExpandOnScrollUp() {
+    if (_expanded || !_hasHiddenOlder()) return;
+    final int now = WidgetsBinding.instance.currentSystemFrameTimeStamp.inMilliseconds;
+    if (_autoExpandAtMs != 0 && now - _autoExpandAtMs < 400) return;
+    _autoExpandAtMs = now;
+    _toggleMore();
+  }
+
+  void _syncJumpNav() {
+    if (!_scroll.hasClients) return;
+    final ScrollPosition p = _scroll.position;
+    if (!p.hasContentDimensions) return;
+    final double above = p.pixels - p.minScrollExtent;
+    final double below = _scroll.bottom - p.pixels;
+    final bool showDown = (!_stick && below > 180) || _chat.gapIndex != null;
+    final bool showUp = above > 240 || (!_expanded && _hasHiddenOlder());
+    final ({bool showUp, bool showDown}) next = (showUp: showUp, showDown: showDown);
+    if (_jumpNav.value != next) _jumpNav.value = next;
+  }
+
+  void _jumpToTop() {
+    _edits.finishOpen();
+    _stick = false;
+    if (!_expanded && _hasHiddenOlder()) {
+      _toggleMore();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        final ScrollPosition p = _scroll.position;
+        if (!p.hasContentDimensions) return;
+        unawaited(_scroll.animateTo(
+          p.minScrollExtent,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        ));
+        if (_chat.hasOlder && !_chat.loadingOlder) _loadOlder();
+      });
+      return;
+    }
+    if (!_scroll.hasClients) return;
+    final ScrollPosition p = _scroll.position;
+    if (!p.hasContentDimensions) return;
+    unawaited(_scroll.animateTo(
+      p.minScrollExtent,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    ));
+    if (_chat.hasOlder && !_chat.loadingOlder) _loadOlder();
+  }
+
+  void _jumpToBottomManual() {
+    if (_chat.gapIndex != null) {
+      _backToLatest();
+      return;
+    }
+    _edits.finishOpen();
+    _stick = true;
+    if (!_scroll.hasClients) return;
+    final ScrollPosition p = _scroll.position;
+    if (!p.hasContentDimensions) return;
+    unawaited(_scroll.animateTo(
+      _scroll.bottom,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    ));
+    _syncJumpNav();
+  }
+
   void _onScroll() {
     if (!_scroll.hasClients) return;
     final ScrollPosition p = _scroll.position;
@@ -978,8 +1058,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     } else {
       _stick = _atBottom;
     }
-    if (!_expanded || !p.hasContentDimensions) return;
+    _syncJumpNav();
+    if (!p.hasContentDimensions) return;
     final double above = p.pixels - p.minScrollExtent;
+    // Automatically unfold older buffered messages when the reader scrolls up
+    // near the top of a folded view, so pagination feels seamless without
+    // forcing a click on «Ver N mensajes anteriores».
+    if (!_expanded) {
+      if (above <= 220 && p.userScrollDirection != ScrollDirection.reverse) {
+        _maybeAutoExpandOnScrollUp();
+      }
+      return;
+    }
     // Which end gives way when the kept messages go over their bound.
     _chat.readingOlder = !_stick && above < p.maxScrollExtent - p.pixels;
     // Near the top of what is loaded and not going down: the page above, at
@@ -1011,6 +1101,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _seenVersion = v;
     _settleAnchor();
     if (_stick && _edits.editing == null) _jumpToBottomSoon();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncJumpNav();
+    });
   }
 
   // ---- Feed geometry: the centre follows the reader -------------------------
@@ -1692,7 +1785,20 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (n.metrics.axis == Axis.vertical && n is ScrollUpdateNotification && (n.scrollDelta?.abs() ?? 0) > 4) {
       _swipeCancelled = true;
     }
+    if (n.metrics.axis == Axis.vertical && n is OverscrollNotification && n.overscroll < -2) {
+      _maybeAutoExpandOnScrollUp();
+    }
     return false;
+  }
+
+  void _onPointerSignal(PointerSignalEvent e) {
+    if (e is PointerScrollEvent && e.scrollDelta.dy < -4 && !_expanded) {
+      if (!_scroll.hasClients) return;
+      final ScrollPosition p = _scroll.position;
+      if (!p.hasContentDimensions || (p.pixels - p.minScrollExtent) <= 220) {
+        _maybeAutoExpandOnScrollUp();
+      }
+    }
   }
 
   // ---- Build ---------------------------------------------------------------
@@ -1784,9 +1890,51 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                               fit: StackFit.expand,
                               children: <Widget>[
                                 ChatAutoReader(chat: _chat, session: session),
-                                ChatMediaScope(
-                                  server: _connection.server,
-                                  child: MarkdownLinkScope(handler: _links, child: _feed()),
+                                Listener(
+                                  behavior: HitTestBehavior.translucent,
+                                  onPointerSignal: _onPointerSignal,
+                                  child: ChatMediaScope(
+                                    server: _connection.server,
+                                    child: MarkdownLinkScope(handler: _links, child: _feed()),
+                                  ),
+                                ),
+                                Positioned(
+                                  right: isDesktop ? 18 : 12,
+                                  bottom: 12,
+                                  child: ValueListenableBuilder<({bool showUp, bool showDown})>(
+                                    valueListenable: _jumpNav,
+                                    builder: (BuildContext _, ({bool showUp, bool showDown}) nav, Widget? _) {
+                                      if (!nav.showUp && !nav.showDown) return const SizedBox.shrink();
+                                      final Color bg = (pal?.panel2 ?? Orbita.panel2).withValues(alpha: 0.92);
+                                      final Color border = pal?.line2 ?? Orbita.line;
+                                      final Color fg = pal?.text ?? Orbita.text;
+                                      final Color brand = pal?.brand ?? Orbita.brand;
+                                      return Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          if (nav.showUp)
+                                            _ScrollJumpButton(
+                                              icon: Icons.vertical_align_top_rounded,
+                                              tooltip: 'Ir al inicio (Page Start)',
+                                              bg: bg,
+                                              border: border,
+                                              fg: fg,
+                                              onTap: _jumpToTop,
+                                            ),
+                                          if (nav.showUp && nav.showDown) const SizedBox(height: 8),
+                                          if (nav.showDown)
+                                            _ScrollJumpButton(
+                                              icon: Icons.vertical_align_bottom_rounded,
+                                              tooltip: 'Ir al final (Page End)',
+                                              bg: bg,
+                                              border: brand.withValues(alpha: 0.55),
+                                              fg: brand,
+                                              onTap: _jumpToBottomManual,
+                                            ),
+                                        ],
+                                      );
+                                    },
+                                  ),
                                 ),
                               ],
                             ),
@@ -3248,6 +3396,48 @@ class _DesktopChatToolsRow extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Discreet floating Page Start (`↑`) / Page End (`↓`) jump button over the chat feed.
+class _ScrollJumpButton extends StatelessWidget {
+  const _ScrollJumpButton({
+    required this.icon,
+    required this.tooltip,
+    required this.bg,
+    required this.border,
+    required this.fg,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final Color bg;
+  final Color border;
+  final Color fg;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      waitDuration: const Duration(milliseconds: 350),
+      child: Material(
+        color: bg,
+        elevation: 3,
+        shadowColor: Colors.black.withValues(alpha: 0.35),
+        shape: CircleBorder(side: BorderSide(color: border)),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: Icon(icon, size: 19, color: fg),
+          ),
+        ),
+      ),
     );
   }
 }

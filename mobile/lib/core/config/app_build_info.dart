@@ -16,7 +16,7 @@ class AppBuildInfo {
   );
   static const String build = String.fromEnvironment(
     'COMANDOS_BUILD',
-    defaultValue: '2102',
+    defaultValue: '2103',
   );
   static const String sha = String.fromEnvironment(
     'COMANDOS_SHA',
@@ -29,10 +29,10 @@ class AppBuildInfo {
 
   static String get shortSha => sha.length > 8 ? sha.substring(0, 8) : sha;
 
-  /// Compact discreet label, e.g. `b2102 · a1b2c3d4`.
-  static String get compactLabel => 'b$build · $shortSha';
+  /// Compact discreet label, e.g. `v2.4.63 · b2103 · a1b2c3d4`.
+  static String get compactLabel => 'v$version · b$build · $shortSha';
 
-  /// Full copyable string, e.g. `ComandOS v2.4.63 · b2102 · a1b2c3d4`.
+  /// Full copyable string, e.g. `ComandOS v2.4.63 · b2103 · a1b2c3d4`.
   static String get fullLabel => 'ComandOS v$version · b$build · $shortSha';
 
   static DesktopBuildSnapshot probeDesktop({
