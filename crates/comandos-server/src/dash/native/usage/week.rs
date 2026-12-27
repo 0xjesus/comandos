@@ -27,6 +27,14 @@ use comandos_store::{
 };
 use http::StatusCode;
 use serde_json::Value;
+use std::{
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+};
+
+const BOARD_CACHE_TTL_MS: i64 = 25_000;
+static BOARD_CACHE: LazyLock<Mutex<Option<(PathBuf, i64, bytes::Bytes)>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 /// `ANALYTICS_LOOKBACK_S`: 8 días de la semana anterior + 8 de esta + margen.
 const LOOKBACK_S: f64 = 17.0 * 86400.0;
@@ -344,7 +352,17 @@ pub async fn board(native: &Native) -> Answer {
     if !native.usage.enabled() {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Consumos no disponible");
     }
-    let now = (native.options().clock)() as f64 / 1000.0;
+    let clock_ms = (native.options().clock)();
+    let cache_dir = native.options().hooks.clone();
+    let bucket = clock_ms.div_euclid(BOARD_CACHE_TTL_MS);
+    if let Ok(guard) = BOARD_CACHE.lock()
+        && let Some((dir, cached_bucket, body)) = guard.as_ref()
+        && *dir == cache_dir
+        && *cached_bucket == bucket
+    {
+        return Ok(Reply::bytes(StatusCode::OK, "application/json", body.clone()));
+    }
+    let now = clock_ms as f64 / 1000.0;
     // 14 días de la tabla; la semana de cada cuenta cabe dentro.
     let since = now - (DAYS as f64 + 1.0) * 86400.0;
     let sidebar_since = match analytics_week::sidebar_since(now, 0, analytics_week::TZ) {
@@ -377,7 +395,7 @@ pub async fn board(native: &Native) -> Answer {
     // Si el proveedor no contesta (p. ej. 429 tras un reinicio), la cuenta
     // conserva su última lectura en vez de desaparecer del tablero.
     add_stored(&mut limits, stored);
-    tokio::task::spawn_blocking(move || {
+    let reply = tokio::task::spawn_blocking(move || {
         let accounts = analytics_week::sidebar_week(&WeekInput {
             now,
             offset: 0,
@@ -398,5 +416,11 @@ pub async fn board(native: &Native) -> Answer {
         read_reply(&board)
     })
     .await
-    .map_err(|_| failure())?
+    .map_err(|_| failure())??;
+    if let crate::ReplyBody::Bytes(ref b) = reply.body
+        && let Ok(mut guard) = BOARD_CACHE.lock()
+    {
+        *guard = Some((cache_dir, bucket, b.clone()));
+    }
+    Ok(reply)
 }

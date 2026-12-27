@@ -305,6 +305,25 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   /// PTY and its screen up to date, but stops its cursor blink and its pane
   /// geometry poll, takes no focus and does not touch the clipboard.
   bool _shown = true;
+  bool _blinkListening = false;
+  final ValueNotifier<bool> _cursorDim = ValueNotifier<bool>(false);
+
+  void _onBlinkClock() {
+    final bool dim = ((SteppedPulseClock.instance.tick ~/ 2) % 2) == 1;
+    if (dim != _cursorDim.value) _cursorDim.value = dim;
+  }
+
+  void _setBlinkListening(bool active) {
+    if (active == _blinkListening) return;
+    _blinkListening = active;
+    if (active) {
+      SteppedPulseClock.instance.addListener(_onBlinkClock);
+      _onBlinkClock();
+    } else {
+      SteppedPulseClock.instance.removeListener(_onBlinkClock);
+      if (_cursorDim.value) _cursorDim.value = false;
+    }
+  }
 
   @override
   void initState() {
@@ -818,6 +837,8 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     _controller.dispose();
     _linkHot.dispose();
     _linkHint.dispose();
+    _setBlinkListening(false);
+    _cursorDim.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -1286,12 +1307,25 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         final DesktopTerminalPrefs prefs = DesktopPaletteController.instance.terminalPrefs.value;
         final TerminalVisualStyle vista = StylePrefs.instance.terminalStyle.value;
         final TerminalTheme baseTermTheme = _terminalTheme(pal);
+        final TerminalTheme dimTermTheme = _terminalTheme(pal, dimCursor: true);
         final TerminalCursorType cursorType = switch (prefs.cursorStyle) {
           DesktopCursorStyle.block => TerminalCursorType.block,
           DesktopCursorStyle.ibeam => TerminalCursorType.verticalBar,
           DesktopCursorStyle.underline => TerminalCursorType.underline,
         };
         final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+        final TerminalStyle termStyle = TerminalStyle(
+          fontFamily: prefs.fontFamily,
+          fontSize: prefs.fontSize,
+          height: vista.nativeLineHeight,
+          fontFamilyFallback: const <String>[
+            'JetBrainsMono Nerd Font Mono',
+            'JetBrains Mono',
+            'Ubuntu Mono',
+            'DejaVu Sans Mono',
+            'monospace',
+          ],
+        );
 
         Widget buildTerminalView(TerminalTheme activeTheme) => TerminalView(
               _terminal,
@@ -1305,18 +1339,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
               cursorType: cursorType,
               hardwareKeyboardOnly: true,
               keyboardAppearance: pal.brightness,
-              textStyle: TerminalStyle(
-                fontFamily: prefs.fontFamily,
-                fontSize: prefs.fontSize,
-                height: vista.nativeLineHeight,
-                fontFamilyFallback: const <String>[
-                  'JetBrainsMono Nerd Font Mono',
-                  'JetBrains Mono',
-                  'Ubuntu Mono',
-                  'DejaVu Sans Mono',
-                  'monospace',
-                ],
-              ),
+              textStyle: termStyle,
               onKeyEvent: _handleKeyEvent,
               onSecondaryTapUp: (TapUpDetails d, CellOffset cell) => unawaited(_showContextMenu(d.globalPosition, cell)),
             );
@@ -1325,6 +1348,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         // hidden must not remount the view). Hidden, still or with blink off
         // it listens to nothing, so the shared clock can stop.
         final bool blinking = prefs.cursorBlink && !still && _shown;
+        _setBlinkListening(blinking);
         // [_linkHot] flips the mouse cursor, a property of the view itself.
         final Widget view = MouseRegion(
           onEnter: _onLinkEnter,
@@ -1337,12 +1361,9 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
             // The wheel moves the text under a pointer that stays put.
             onPointerSignal: (_) => _queueLinkCheck(),
             child: ListenableBuilder(
-              listenable:
-                  blinking ? Listenable.merge(<Listenable>[SteppedPulseClock.instance, _linkHot]) : _linkHot,
+              listenable: blinking ? Listenable.merge(<Listenable>[_cursorDim, _linkHot]) : _linkHot,
               builder: (BuildContext _, Widget? _) {
-                if (!blinking) return buildTerminalView(baseTermTheme);
-                final bool dimCursor = ((SteppedPulseClock.instance.tick ~/ 2) % 2) == 1;
-                return buildTerminalView(_terminalTheme(pal, dimCursor: dimCursor));
+                return buildTerminalView(blinking && _cursorDim.value ? dimTermTheme : baseTermTheme);
               },
             ),
           ),

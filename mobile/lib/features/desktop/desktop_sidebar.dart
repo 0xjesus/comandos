@@ -169,14 +169,18 @@ class _SidebarBuildFooter extends StatefulWidget {
 }
 
 class _SidebarBuildFooterState extends State<_SidebarBuildFooter> {
-  DesktopBuildSnapshot _snap = AppBuildInfo.probeDesktop();
+  DesktopBuildSnapshot _snap = const DesktopBuildSnapshot(
+    status: DesktopBuildStatus.upToDate,
+    compiledSha: AppBuildInfo.sha,
+  );
   Timer? _timer;
   bool _copied = false;
 
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 45), (_) => _refresh());
+    unawaited(_refresh());
+    _timer = Timer.periodic(const Duration(seconds: 45), (_) => unawaited(_refresh()));
   }
 
   @override
@@ -185,9 +189,9 @@ class _SidebarBuildFooterState extends State<_SidebarBuildFooter> {
     super.dispose();
   }
 
-  void _refresh() {
+  Future<void> _refresh() async {
+    final DesktopBuildSnapshot next = await AppBuildInfo.probeDesktopAsync();
     if (!mounted) return;
-    final DesktopBuildSnapshot next = AppBuildInfo.probeDesktop();
     if (next != _snap) setState(() => _snap = next);
   }
 

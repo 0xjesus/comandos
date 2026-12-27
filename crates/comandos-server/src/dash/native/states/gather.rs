@@ -365,15 +365,29 @@ async fn steps(native: &Native, phase: &mut &'static str) -> Result<States, Stat
         .into_inner()
         .unwrap_or_else(|p| p.into_inner());
     // 8. `write_app_tab_models`: un fallo se ignora, como su `except`.
+    // Solo toca disco si el JSON realmente cambió o si el archivo no existe todavía.
     let doc = files::DomainDocument::new(&opts.home, &opts.hooks, "app-tab-models.json");
+    let models_path = opts.hooks.join("app-tab-models.json");
     let now_ms = (opts.clock)();
-    // En el pool y no en `serial`: un trabajo de `serial` en cola se descarta si
-    // el cómputo se abandona, y esta escritura, como la del Python, se completa
-    // aunque el cliente se vaya.
     let _ = tokio::task::spawn_blocking(move || {
+        static LAST_TAB_MODELS: std::sync::LazyLock<Mutex<HashMap<PathBuf, String>>> =
+            std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
         let doc = doc?;
         let body = response_dumps(&models).map_err(std::io::Error::other)?;
-        doc.write_bytes(body.as_bytes(), now_ms)
+        if models_path.is_file()
+            && let Ok(guard) = LAST_TAB_MODELS.lock()
+            && guard.get(&models_path).is_some_and(|prev| prev == &body)
+        {
+            return Ok::<(), std::io::Error>(());
+        }
+        doc.write_bytes(body.as_bytes(), now_ms)?;
+        if let Ok(mut guard) = LAST_TAB_MODELS.lock() {
+            if guard.len() >= 16 && !guard.contains_key(&models_path) {
+                guard.clear();
+            }
+            guard.insert(models_path, body);
+        }
+        Ok(())
     })
     .await;
     let Value::Array(items) = items else {

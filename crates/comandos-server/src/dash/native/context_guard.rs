@@ -1129,23 +1129,107 @@ fn sum_context_usage(usage: &Map<String, Value>) -> Option<u64> {
     }
 }
 
+const JSONL_TOKEN_CACHE_CAP: usize = 512;
+const PATH_LOCATE_CACHE_CAP: usize = 256;
+const PATH_LOCATE_TTL: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    mtime_ns: u128,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some(FileStamp {
+        len: meta.len(),
+        mtime_ns,
+    })
+}
+
+static JSONL_TOKEN_CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, Option<u64>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static PATH_LOCATE_CACHE: LazyLock<
+    Mutex<HashMap<(String, String, String, String), (Instant, Option<PathBuf>)>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static PROVIDERS_JSON_CACHE: LazyLock<Mutex<Option<(PathBuf, FileStamp, Value)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
 /// Progressive tail scan (128 KiB -> 512 KiB -> 2 MiB) so large tool results at the
 /// tail of a transcript never hide the latest assistant usage record.
+/// Cached by `(path, len, mtime_ns)` so unchanged transcripts cost 0 reads and 0 JSON parses.
 fn read_jsonl_tokens_progressive(path: &Path) -> Option<u64> {
-    let len = fs::metadata(path).ok()?.len();
-    if len == 0 {
+    let stamp = file_stamp(path)?;
+    if stamp.len == 0 {
         return None;
     }
+    if let Ok(guard) = JSONL_TOKEN_CACHE.lock()
+        && let Some((cached_stamp, cached_val)) = guard.get(path)
+        && *cached_stamp == stamp
+    {
+        return *cached_val;
+    }
+    let mut found = None;
     for cap in [JSONL_TAIL_BYTES, 512 * 1024, 2 * 1024 * 1024] {
-        let tail = read_tail_string(path, cap)?;
+        let Some(tail) = read_tail_string(path, cap) else {
+            break;
+        };
         if let Some(tokens) = extract_jsonl_context_tokens(&tail) {
-            return Some(tokens);
+            found = Some(tokens);
+            break;
         }
-        if len <= cap {
+        if stamp.len <= cap {
             break;
         }
     }
-    None
+    if let Ok(mut guard) = JSONL_TOKEN_CACHE.lock() {
+        if guard.len() >= JSONL_TOKEN_CACHE_CAP && !guard.contains_key(path) {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), (stamp, found));
+    }
+    found
+}
+
+fn locate_transcript_cached(
+    source: &str,
+    sid: &str,
+    cwd: &str,
+    account: &str,
+    finder: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let key = (
+        source.to_owned(),
+        sid.to_owned(),
+        cwd.to_owned(),
+        account.to_owned(),
+    );
+    let now = Instant::now();
+    if let Ok(guard) = PATH_LOCATE_CACHE.lock()
+        && let Some((at, cached)) = guard.get(&key)
+        && now.duration_since(*at) < PATH_LOCATE_TTL
+    {
+        match cached {
+            Some(p) if p.is_file() => return Some(p.clone()),
+            None => return None,
+            Some(_) => {}
+        }
+    }
+    let found = finder();
+    if let Ok(mut guard) = PATH_LOCATE_CACHE.lock() {
+        if guard.len() >= PATH_LOCATE_CACHE_CAP && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        guard.insert(key, (now, found.clone()));
+    }
+    found
 }
 
 fn read_tail_string(path: &Path, max_bytes: u64) -> Option<String> {
@@ -1265,12 +1349,16 @@ pub fn read_pane_context_tokens_and_mtime(
             if sid.is_empty() {
                 return None;
             }
-            let path = find_claude_transcript(home, cwd, account, sid)?;
+            let path = locate_transcript_cached("claude_jsonl", sid, cwd, account, || {
+                find_claude_transcript(home, cwd, account, sid)
+            })?;
             let t = read_jsonl_tokens_progressive(&path)?;
             Some((t, file_mtime_secs(&path).unwrap_or_else(now_epoch_secs)))
         }
         "codex_rollout" => {
-            let path = find_codex_rollout(home, sid)?;
+            let path = locate_transcript_cached("codex_rollout", sid, cwd, account, || {
+                find_codex_rollout(home, sid)
+            })?;
             let t = read_jsonl_tokens_progressive(&path)?;
             Some((t, file_mtime_secs(&path).unwrap_or_else(now_epoch_secs)))
         }
@@ -1715,10 +1803,25 @@ fn load_providers_json(opts: &NativeOptions) -> Value {
     let Some(repo) = &opts.repo_root else {
         return Value::Null;
     };
-    fs::read_to_string(repo.join("config/providers.json"))
+    let path = repo.join("config/providers.json");
+    let Some(stamp) = file_stamp(&path) else {
+        return Value::Null;
+    };
+    if let Ok(guard) = PROVIDERS_JSON_CACHE.lock()
+        && let Some((cached_path, cached_stamp, cached_val)) = guard.as_ref()
+        && *cached_path == path
+        && *cached_stamp == stamp
+    {
+        return cached_val.clone();
+    }
+    let val = fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Value::Null)
+        .unwrap_or(Value::Null);
+    if let Ok(mut guard) = PROVIDERS_JSON_CACHE.lock() {
+        *guard = Some((path, stamp, val.clone()));
+    }
+    val
 }
 
 /// Runs one context check pass (throttled to `POLL_MIN_INTERVAL`).
@@ -5011,6 +5114,24 @@ mod tests {
         assert_eq!(items[0]["guardHealth"]["sleepActive"], false);
         assert_eq!(items[0]["guardHealth"]["status"], "ok");
         assert_eq!(models["demo"]["panes"][0]["guardHealth"]["sleepActive"], false);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jsonl_token_cache_hits_on_unchanged_file_and_invalidates_on_append() {
+        let dir = temp_dir("jsonl-cache");
+        let p = dir.join("transcript.jsonl");
+        let line1 = "{\"message\":{\"usage\":{\"input_tokens\":12000,\"cache_read_input_tokens\":3000}}}\n";
+        fs::write(&p, line1).unwrap();
+        assert_eq!(read_jsonl_tokens_progressive(&p), Some(15000));
+        // Second call hits cache with identical result
+        assert_eq!(read_jsonl_tokens_progressive(&p), Some(15000));
+        // Appending a new turn changes len (and mtime) -> cache invalidates immediately
+        let line2 = "{\"message\":{\"usage\":{\"input_tokens\":40000,\"cache_read_input_tokens\":5000}}}\n";
+        let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(line2.as_bytes()).unwrap();
+        f.flush().unwrap();
+        assert_eq!(read_jsonl_tokens_progressive(&p), Some(45000));
         let _ = fs::remove_dir_all(&dir);
     }
 }

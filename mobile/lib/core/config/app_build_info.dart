@@ -16,7 +16,7 @@ class AppBuildInfo {
   );
   static const String build = String.fromEnvironment(
     'COMANDOS_BUILD',
-    defaultValue: '2105',
+    defaultValue: '2106',
   );
   static const String sha = String.fromEnvironment(
     'COMANDOS_SHA',
@@ -62,6 +62,46 @@ class AppBuildInfo {
     final String repoDir =
         repoDirOverride ?? (home.isEmpty ? '' : '$home/codebase/0xJesus/ComandOS');
     final String? repoSha = repoDir.isEmpty ? null : readGitHeadShortSha(repoDir);
+
+    return evaluateDesktopStatus(
+      runningExe: running,
+      deletedExe: deletedExe,
+      installedExe: installed,
+      installedTag: installedTag,
+      compiledSha: compiledSha,
+      repoSha: repoSha,
+    );
+  }
+
+  /// Async version of [probeDesktop] that performs all filesystem metadata and
+  /// `.git/HEAD` reads off the synchronous UI build frame.
+  static Future<DesktopBuildSnapshot> probeDesktopAsync({
+    String? runningExeOverride,
+    String? installedLinkOverride,
+    String? repoDirOverride,
+    String compiledSha = sha,
+  }) async {
+    if (kIsWeb || !Platform.isLinux) {
+      return DesktopBuildSnapshot(
+        status: DesktopBuildStatus.upToDate,
+        compiledSha: compiledSha,
+      );
+    }
+    final String home = Platform.environment['HOME'] ?? '';
+    final String runningRaw = runningExeOverride ?? await _readProcSelfExeAsync();
+    final bool deletedExe = runningRaw.endsWith(' (deleted)');
+    final String running = deletedExe
+        ? runningRaw.substring(0, runningRaw.length - ' (deleted)'.length)
+        : runningRaw;
+
+    final String installedLink =
+        installedLinkOverride ?? (home.isEmpty ? '' : '$home/.local/bin/cc-app');
+    final String? installed = await _resolvePathAsync(installedLink);
+    final String? installedTag = _extractReleaseTag(installed);
+
+    final String repoDir =
+        repoDirOverride ?? (home.isEmpty ? '' : '$home/codebase/0xJesus/ComandOS');
+    final String? repoSha = repoDir.isEmpty ? null : await _readGitHeadShortShaAsync(repoDir);
 
     return evaluateDesktopStatus(
       runningExe: running,
@@ -164,6 +204,57 @@ class AppBuildInfo {
       exit(0);
     } catch (_) {
       return false;
+    }
+  }
+
+  static Future<String> _readProcSelfExeAsync() async {
+    try {
+      return await Link('/proc/self/exe').target();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static Future<String?> _resolvePathAsync(String p) async {
+    if (p.isEmpty) return null;
+    try {
+      return await File(p).resolveSymbolicLinks();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String?> _readGitHeadShortShaAsync(String repoDir) async {
+    try {
+      final File headFile = File('$repoDir/.git/HEAD');
+      if (!await headFile.exists()) return null;
+      final String head = (await headFile.readAsString()).trim();
+      String? fullHash;
+      if (head.startsWith('ref:')) {
+        final String ref = head.substring(4).trim();
+        final File refFile = File('$repoDir/.git/$ref');
+        if (await refFile.exists()) {
+          fullHash = (await refFile.readAsString()).trim();
+        } else {
+          final File packed = File('$repoDir/.git/packed-refs');
+          if (await packed.exists()) {
+            for (final String line in await packed.readAsLines()) {
+              if (line.isEmpty || line.startsWith('#') || line.startsWith('^')) continue;
+              final int sp = line.indexOf(' ');
+              if (sp > 0 && line.substring(sp + 1).trim() == ref) {
+                fullHash = line.substring(0, sp).trim();
+                break;
+              }
+            }
+          }
+        }
+      } else if (head.length >= 7) {
+        fullHash = head;
+      }
+      if (fullHash == null || fullHash.length < 7) return null;
+      return fullHash.length >= 8 ? fullHash.substring(0, 8) : fullHash;
+    } catch (_) {
+      return null;
     }
   }
 

@@ -2717,8 +2717,7 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                       )
                     : null;
 
-        return RepaintBoundary(
-          child: Tooltip(
+        final Widget chipBody = Tooltip(
             message: widget.tooltip,
             waitDuration: const Duration(milliseconds: 400),
             child: MouseRegion(
@@ -2862,8 +2861,8 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                 ),
               ),
             ),
-          ),
         );
+        return working ? RepaintBoundary(child: chipBody) : chipBody;
       },
     );
   }
