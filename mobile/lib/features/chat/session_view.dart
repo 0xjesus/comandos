@@ -318,8 +318,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   Map<ChatMessage, int> _index = Map<ChatMessage, int>.identity();
   int _olderAskedMs = 0;
   int _autoExpandAtMs = 0;
-  final ValueNotifier<({bool showUp, bool showDown})> _jumpNav =
-      ValueNotifier<({bool showUp, bool showDown})>((showUp: false, showDown: false));
+  int _unreadWhileUp = 0;
+  int _lastSeenMsgCount = 0;
+  bool _manualFold = false;
+  Timer? _railIdleTimer;
+  final ValueNotifier<({bool showUp, bool showDown, bool hasLiveBelow, bool quiet})> _jumpNav =
+      ValueNotifier<({bool showUp, bool showDown, bool hasLiveBelow, bool quiet})>(
+    (showUp: false, showDown: false, hasLiveBelow: false, quiet: false),
+  );
 
   /// Closer than this to the top of what is loaded, the page above is asked for.
   static const double _olderNear = 600;
@@ -578,6 +584,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _keys.close();
     _slash.dispose();
     _armed.dispose();
+    _railIdleTimer?.cancel();
     _jumpNav.dispose();
     _text.dispose();
     _focus.dispose();
@@ -984,27 +991,60 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   void _maybeAutoExpandOnScrollUp() {
-    if (_expanded || !_hasHiddenOlder()) return;
+    if (_expanded || _manualFold || !_hasHiddenOlder()) return;
     final int now = WidgetsBinding.instance.currentSystemFrameTimeStamp.inMilliseconds;
     if (_autoExpandAtMs != 0 && now - _autoExpandAtMs < 400) return;
     _autoExpandAtMs = now;
     _toggleMore();
   }
 
-  void _syncJumpNav() {
+  void _scheduleRailQuiet() {
+    _railIdleTimer?.cancel();
+    _railIdleTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (!mounted) return;
+      final ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet}) cur = _jumpNav.value;
+      if (!cur.quiet && (cur.showUp || cur.showDown) && !cur.hasLiveBelow) {
+        _jumpNav.value = (
+          showUp: cur.showUp,
+          showDown: cur.showDown,
+          hasLiveBelow: cur.hasLiveBelow,
+          quiet: true,
+        );
+      }
+    });
+  }
+
+  void _syncJumpNav({bool activeScroll = false}) {
     if (!_scroll.hasClients) return;
     final ScrollPosition p = _scroll.position;
     if (!p.hasContentDimensions) return;
     final double above = p.pixels - p.minScrollExtent;
     final double below = _scroll.bottom - p.pixels;
+    if (_stick || below <= 48) {
+      _unreadWhileUp = 0;
+    }
+    // Never float controls when sitting comfortably at the bottom of the chat.
     final bool showDown = (!_stick && below > 180) || _chat.gapIndex != null;
-    final bool showUp = above > 240 || (!_expanded && _hasHiddenOlder());
-    final ({bool showUp, bool showDown}) next = (showUp: showUp, showDown: showDown);
+    final bool showUp = showDown && (above > 280 || (!_expanded && _hasHiddenOlder()));
+    final bool hasLiveBelow = _unreadWhileUp > 0 || _chat.gapIndex != null;
+    final bool quiet = activeScroll ? false : (_jumpNav.value.quiet && !hasLiveBelow);
+    final ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet}) next = (
+      showUp: showUp,
+      showDown: showDown,
+      hasLiveBelow: hasLiveBelow,
+      quiet: quiet,
+    );
     if (_jumpNav.value != next) _jumpNav.value = next;
+    if ((showUp || showDown) && activeScroll && !hasLiveBelow) {
+      _scheduleRailQuiet();
+    } else if (!showUp && !showDown) {
+      _railIdleTimer?.cancel();
+    }
   }
 
   void _jumpToTop() {
     _edits.finishOpen();
+    _manualFold = false;
     _stick = false;
     if (!_expanded && _hasHiddenOlder()) {
       _toggleMore();
@@ -1033,6 +1073,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   void _jumpToBottomManual() {
+    _unreadWhileUp = 0;
     if (_chat.gapIndex != null) {
       _backToLatest();
       return;
@@ -1047,7 +1088,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
     ));
-    _syncJumpNav();
+    _syncJumpNav(activeScroll: true);
   }
 
   void _onScroll() {
@@ -1058,7 +1099,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     } else {
       _stick = _atBottom;
     }
-    _syncJumpNav();
+    _syncJumpNav(activeScroll: true);
     if (!p.hasContentDimensions) return;
     final double above = p.pixels - p.minScrollExtent;
     // Automatically unfold older buffered messages when the reader scrolls up
@@ -1099,6 +1140,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final int v = _chat.listVersion.value;
     if (v == _seenVersion) return;
     _seenVersion = v;
+    final int count = _chat.messages.length;
+    if (!_stick && _lastSeenMsgCount > 0 && count > _lastSeenMsgCount) {
+      _unreadWhileUp += count - _lastSeenMsgCount;
+    }
+    _lastSeenMsgCount = count;
     _settleAnchor();
     if (_stick && _edits.editing == null) _jumpToBottomSoon();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1742,7 +1788,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           if (near == null || _indexIn(msgs, near) < 0 || !_recentreOn(near)) _anchor = top;
         }
       }
-      setState(() => _expanded = true);
+      setState(() {
+        _expanded = true;
+        _manualFold = false;
+      });
       // Nothing kept above the first message shown: the first page comes now.
       if (folded == 0 && _chat.hasOlder) _loadOlder();
       return;
@@ -1750,6 +1799,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     // Folded again: the feed starts at the pill above the last answer. Not
     // pinned while it changes shape: the offset set here is the one.
     _stick = false;
+    _manualFold = true;
     _chat.readingOlder = false;
     if (_scroll.hasClients) _scroll.position.correctPixels(0);
     setState(() {
@@ -1898,43 +1948,37 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                     child: MarkdownLinkScope(handler: _links, child: _feed()),
                                   ),
                                 ),
-                                Positioned(
-                                  right: isDesktop ? 18 : 12,
-                                  bottom: 12,
-                                  child: ValueListenableBuilder<({bool showUp, bool showDown})>(
-                                    valueListenable: _jumpNav,
-                                    builder: (BuildContext _, ({bool showUp, bool showDown}) nav, Widget? _) {
-                                      if (!nav.showUp && !nav.showDown) return const SizedBox.shrink();
-                                      final Color bg = (pal?.panel2 ?? Orbita.panel2).withValues(alpha: 0.92);
-                                      final Color border = pal?.line2 ?? Orbita.line;
-                                      final Color fg = pal?.text ?? Orbita.text;
-                                      final Color brand = pal?.brand ?? Orbita.brand;
-                                      return Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: <Widget>[
-                                          if (nav.showUp)
-                                            _ScrollJumpButton(
-                                              icon: Icons.vertical_align_top_rounded,
-                                              tooltip: 'Ir al inicio (Page Start)',
-                                              bg: bg,
-                                              border: border,
-                                              fg: fg,
-                                              onTap: _jumpToTop,
-                                            ),
-                                          if (nav.showUp && nav.showDown) const SizedBox(height: 8),
-                                          if (nav.showDown)
-                                            _ScrollJumpButton(
-                                              icon: Icons.vertical_align_bottom_rounded,
-                                              tooltip: 'Ir al final (Page End)',
-                                              bg: bg,
-                                              border: brand.withValues(alpha: 0.55),
-                                              fg: brand,
-                                              onTap: _jumpToBottomManual,
-                                            ),
-                                        ],
-                                      );
-                                    },
-                                  ),
+                                Builder(
+                                  builder: (BuildContext ctx) {
+                                    final double railW = isDesktop ? 34.0 : 44.0;
+                                    final double gutter = (box.maxWidth - 730.0) / 2.0;
+                                    final double rightOffset = isDesktop
+                                        ? (gutter >= railW + 32.0 ? gutter - railW - 14.0 : 18.0)
+                                        : 12.0 + MediaQuery.paddingOf(ctx).right;
+                                    return Positioned(
+                                      right: rightOffset,
+                                      bottom: isDesktop ? 14.0 : 12.0,
+                                      child: ValueListenableBuilder<
+                                          ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet})>(
+                                        valueListenable: _jumpNav,
+                                        builder: (
+                                          BuildContext c,
+                                          ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet}) nav,
+                                          Widget? _,
+                                        ) =>
+                                            _ScrollRail(
+                                          showUp: nav.showUp,
+                                          showDown: nav.showDown,
+                                          hasLiveBelow: nav.hasLiveBelow,
+                                          quiet: nav.quiet,
+                                          isDesktop: isDesktop,
+                                          palette: pal,
+                                          onTop: _jumpToTop,
+                                          onBottom: _jumpToBottomManual,
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                               ],
                             ),
@@ -3400,41 +3444,247 @@ class _DesktopChatToolsRow extends StatelessWidget {
   }
 }
 
-/// Discreet floating Page Start (`↑`) / Page End (`↓`) jump button over the chat feed.
-class _ScrollJumpButton extends StatelessWidget {
-  const _ScrollJumpButton({
-    required this.icon,
-    required this.tooltip,
-    required this.bg,
-    required this.border,
-    required this.fg,
-    required this.onTap,
+/// Monolithic segmented scroll rail aligned to ComandOS's reading column.
+/// Hidden at the bottom of the chat; smoothly enters when scrolled up, dims
+/// quietly when idle, and lights up `brand` only when new activity waits below.
+class _ScrollRail extends StatefulWidget {
+  const _ScrollRail({
+    required this.showUp,
+    required this.showDown,
+    required this.hasLiveBelow,
+    required this.quiet,
+    required this.isDesktop,
+    required this.palette,
+    required this.onTop,
+    required this.onBottom,
   });
 
-  final IconData icon;
-  final String tooltip;
-  final Color bg;
-  final Color border;
-  final Color fg;
-  final VoidCallback onTap;
+  final bool showUp;
+  final bool showDown;
+  final bool hasLiveBelow;
+  final bool quiet;
+  final bool isDesktop;
+  final DesktopPalette? palette;
+  final VoidCallback onTop;
+  final VoidCallback onBottom;
+
+  @override
+  State<_ScrollRail> createState() => _ScrollRailState();
+}
+
+class _ScrollRailState extends State<_ScrollRail> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      waitDuration: const Duration(milliseconds: 350),
-      child: Material(
-        color: bg,
-        elevation: 3,
-        shadowColor: Colors.black.withValues(alpha: 0.35),
-        shape: CircleBorder(side: BorderSide(color: border)),
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: onTap,
-          child: SizedBox(
-            width: 36,
-            height: 36,
-            child: Icon(icon, size: 19, color: fg),
+    final bool visible = widget.showUp || widget.showDown;
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final Duration dur = reduceMotion ? Duration.zero : const Duration(milliseconds: 160);
+    final DesktopPalette? pal = widget.palette;
+    final bool isLight = pal?.brightness == Brightness.light;
+
+    final Color bg = (pal?.panel ?? Orbita.panel).withValues(alpha: pal?.isGlass == true ? 0.88 : 0.96);
+    final Color line = pal?.line ?? Orbita.line;
+    final Color line2 = pal?.line2 ?? Orbita.line;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color text = pal?.text ?? Orbita.text;
+    final Color brand = pal?.brand ?? Orbita.brand;
+    final Color border = Color.lerp(line2, dim, 0.28) ?? line2;
+
+    final double width = widget.isDesktop ? 34.0 : 44.0;
+    final double segHeight = widget.isDesktop ? 32.0 : 44.0;
+    final double targetOpacity = !visible ? 0.0 : (_hovered || !widget.quiet || widget.hasLiveBelow ? 1.0 : 0.56);
+
+    return IgnorePointer(
+      ignoring: !visible,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: AnimatedOpacity(
+          opacity: targetOpacity,
+          duration: dur,
+          curve: Curves.easeOutCubic,
+          child: AnimatedSlide(
+            offset: visible ? Offset.zero : const Offset(0, 0.22),
+            duration: dur,
+            curve: Curves.easeOutCubic,
+            child: AnimatedSize(
+              duration: dur,
+              alignment: Alignment.bottomCenter,
+              curve: Curves.easeOutCubic,
+              child: visible
+                  ? Container(
+                      width: width,
+                      decoration: BoxDecoration(
+                        color: bg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: widget.hasLiveBelow ? brand.withValues(alpha: 0.65) : border,
+                          width: 1,
+                        ),
+                        boxShadow: isLight
+                            ? <BoxShadow>[
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.10),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 3),
+                                ),
+                              ]
+                            : const <BoxShadow>[],
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (widget.showUp)
+                            _ScrollRailSegment(
+                              width: width,
+                              height: segHeight,
+                              icon: Icons.arrow_upward_rounded,
+                              iconOffset: const Offset(0, -0.5),
+                              tooltip: 'Ir al inicio',
+                              fg: dim,
+                              hoverFg: text,
+                              hoverBg: pal?.panel2 ?? Orbita.panel2,
+                              focusColor: brand,
+                              onTap: widget.onTop,
+                            ),
+                          if (widget.showUp && widget.showDown)
+                            Container(
+                              height: 1,
+                              margin: const EdgeInsets.symmetric(horizontal: 6),
+                              color: line,
+                            ),
+                          if (widget.showDown)
+                            _ScrollRailSegment(
+                              width: width,
+                              height: segHeight,
+                              icon: Icons.arrow_downward_rounded,
+                              iconOffset: const Offset(0, 0.5),
+                              tooltip: widget.hasLiveBelow ? 'Ir al final · nuevos mensajes' : 'Ir al final',
+                              fg: widget.hasLiveBelow ? brand : text,
+                              hoverFg: widget.hasLiveBelow ? brand : text,
+                              restBg: widget.hasLiveBelow ? brand.withValues(alpha: 0.14) : Colors.transparent,
+                              hoverBg: widget.hasLiveBelow
+                                  ? brand.withValues(alpha: 0.22)
+                                  : (pal?.panel2 ?? Orbita.panel2),
+                              focusColor: brand,
+                              showLiveDot: widget.hasLiveBelow,
+                              onTap: widget.onBottom,
+                            ),
+                        ],
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ScrollRailSegment extends StatefulWidget {
+  const _ScrollRailSegment({
+    required this.width,
+    required this.height,
+    required this.icon,
+    required this.iconOffset,
+    required this.tooltip,
+    required this.fg,
+    required this.hoverFg,
+    required this.hoverBg,
+    required this.focusColor,
+    required this.onTap,
+    this.restBg = Colors.transparent,
+    this.showLiveDot = false,
+  });
+
+  final double width;
+  final double height;
+  final IconData icon;
+  final Offset iconOffset;
+  final String tooltip;
+  final Color fg;
+  final Color hoverFg;
+  final Color restBg;
+  final Color hoverBg;
+  final Color focusColor;
+  final bool showLiveDot;
+  final VoidCallback onTap;
+
+  @override
+  State<_ScrollRailSegment> createState() => _ScrollRailSegmentState();
+}
+
+class _ScrollRailSegmentState extends State<_ScrollRailSegment> {
+  bool _hover = false;
+  bool _pressed = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: widget.tooltip,
+      child: Tooltip(
+        message: widget.tooltip,
+        waitDuration: const Duration(milliseconds: 350),
+        child: Focus(
+          onFocusChange: (bool f) => setState(() => _focused = f),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() {
+              _hover = false;
+              _pressed = false;
+            }),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (_) => setState(() => _pressed = true),
+              onTapUp: (_) => setState(() => _pressed = false),
+              onTapCancel: () => setState(() => _pressed = false),
+              onTap: widget.onTap,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 100),
+                width: widget.width,
+                height: widget.height,
+                decoration: BoxDecoration(
+                  color: _hover ? widget.hoverBg : widget.restBg,
+                  border: _focused ? Border.all(color: widget.focusColor, width: 1.5) : null,
+                ),
+                child: AnimatedScale(
+                  scale: _pressed ? 0.90 : 1.0,
+                  duration: const Duration(milliseconds: 90),
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: <Widget>[
+                      Transform.translate(
+                        offset: widget.iconOffset,
+                        child: Icon(
+                          widget.icon,
+                          size: 16,
+                          color: _hover ? widget.hoverFg : widget.fg,
+                        ),
+                      ),
+                      if (widget.showLiveDot)
+                        Positioned(
+                          top: 5,
+                          right: 5,
+                          child: Container(
+                            width: 5,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: widget.focusColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),

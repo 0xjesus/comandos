@@ -16,7 +16,7 @@ class AppBuildInfo {
   );
   static const String build = String.fromEnvironment(
     'COMANDOS_BUILD',
-    defaultValue: '2103',
+    defaultValue: '2104',
   );
   static const String sha = String.fromEnvironment(
     'COMANDOS_SHA',
