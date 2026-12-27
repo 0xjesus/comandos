@@ -479,12 +479,13 @@ class _DesktopNativeMediaViewer extends StatelessWidget {
 
   Future<void> _openSystem(String target) async {
     try {
+      final String resolvedTarget = _localDiskPathOf(target) ?? target;
       final String cmd = Platform.isMacOS
           ? 'open'
           : Platform.isWindows
               ? 'cmd'
               : 'xdg-open';
-      final List<String> args = Platform.isWindows ? <String>['/c', 'start', '', target] : <String>[target];
+      final List<String> args = Platform.isWindows ? <String>['/c', 'start', '', resolvedTarget] : <String>[resolvedTarget];
       await Process.start(cmd, args, mode: ProcessStartMode.detached);
     } catch (_) {
       // Best-effort system open.
@@ -1098,9 +1099,29 @@ class _InlineImageSlotState extends State<_InlineImageSlot> {
   }
 }
 
-/// Native inline audio player powered by `just_audio`: loads on-demand on tap,
-/// supports authenticated `/chat/media` headers, scrubbing, speed toggle, and
-/// pauses other playing clips automatically.
+/// Extracts an existing local filesystem path from a `/chat/media?path=...` URL
+/// (expanding `~/`) so desktop playback/openers can read directly without HTTP overhead.
+String? _localDiskPathOf(String rawUrl) {
+  final Uri? uri = Uri.tryParse(rawUrl.startsWith('/') ? 'http://local$rawUrl' : rawUrl);
+  if (uri == null || uri.path != '/chat/media') return null;
+  String p = uri.queryParameters['path'] ?? '';
+  if (p.isEmpty) return null;
+  if (p.startsWith('~/')) {
+    final String home = Platform.environment['HOME'] ?? '';
+    if (home.isNotEmpty) p = '$home/${p.substring(2)}';
+  }
+  try {
+    return File(p).existsSync() ? p : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Native inline audio player:
+/// - On Android/iOS: powered by `just_audio` with auth headers.
+/// - On Linux/Desktop (where `just_audio` has no native plugin): powered by
+///   `ffprobe` + `ffplay` (`-ss`, `-af atempo=...`) with `pw-play`/`paplay` fallback,
+///   giving real Play/Pause, Seek, Speed (`1x–2x`), and duration with zero extra plugins.
 class _InlineAudioPlayer extends StatefulWidget {
   const _InlineAudioPlayer({required this.resolved, required this.name});
   final ResolvedMedia resolved;
@@ -1113,10 +1134,19 @@ class _InlineAudioPlayer extends StatefulWidget {
 class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
   static const List<double> _speeds = <double>[1.0, 1.25, 1.5, 2.0];
 
+  // Mobile (`just_audio`) state
   AudioPlayer? _player;
   StreamSubscription<PlayerState>? _stateSub;
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration?>? _durSub;
+
+  // Desktop (`ffplay` / `pw-play` / `paplay`) state
+  Process? _desktopProc;
+  Timer? _desktopTick;
+  DateTime? _desktopTickAt;
+  String? _desktopFilePath;
+  File? _desktopTempFile;
+  int _desktopGen = 0;
 
   bool _loading = false;
   bool _playing = false;
@@ -1126,14 +1156,222 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
   String? _error;
 
   void _pauseFromBus() {
+    if (_isDesktopNoWebView) {
+      if (_playing) _pauseDesktop();
+      return;
+    }
     final AudioPlayer? p = _player;
     if (p != null && p.playing) {
       unawaited(p.pause());
     }
   }
 
+  // ---- Desktop native process backend (ffprobe + ffplay / pw-play / paplay) ----
+
+  Future<String?> _ensureDesktopAudioFile() async {
+    if (_desktopFilePath != null && File(_desktopFilePath!).existsSync()) {
+      return _desktopFilePath;
+    }
+    final String? direct = _localDiskPathOf(widget.resolved.url);
+    if (direct != null) {
+      _desktopFilePath = direct;
+      return direct;
+    }
+    // Remote URL or paired remote server `/chat/media`: download once to temp file.
+    final http.Client client = http.Client();
+    try {
+      final http.Request req = http.Request('GET', Uri.parse(widget.resolved.url));
+      if (widget.resolved.headers.isNotEmpty) req.headers.addAll(widget.resolved.headers);
+      final http.StreamedResponse res = await client.send(req).timeout(const Duration(seconds: 30));
+      if (res.statusCode < 200 || res.statusCode >= 300) return null;
+      final String ext = _extOf(widget.name);
+      final String suffix = ext.isEmpty ? 'audio' : ext;
+      final File tmp = File(
+        '${Directory.systemTemp.path}/comandos-audio-${DateTime.now().microsecondsSinceEpoch}.$suffix',
+      );
+      final IOSink sink = tmp.openWrite();
+      await res.stream.pipe(sink);
+      await sink.close();
+      _desktopTempFile = tmp;
+      _desktopFilePath = tmp.path;
+      return tmp.path;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<Duration?> _probeDesktopDuration(String path) async {
+    try {
+      final ProcessResult r = await Process.run(
+        'ffprobe',
+        <String>[
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration',
+          '-of',
+          'default=noprint_wrappers=1:nokey=1',
+          path,
+        ],
+      ).timeout(const Duration(seconds: 5));
+      if (r.exitCode == 0) {
+        final double? secs = double.tryParse((r.stdout as String).trim());
+        if (secs != null && secs.isFinite && secs > 0) {
+          return Duration(milliseconds: (secs * 1000).round());
+        }
+      }
+    } catch (_) {
+      // Optional: duration stays unknown and playback still works.
+    }
+    return null;
+  }
+
+  void _killDesktopProc() {
+    _desktopGen++;
+    _desktopTick?.cancel();
+    _desktopTick = null;
+    _desktopTickAt = null;
+    final Process? proc = _desktopProc;
+    _desktopProc = null;
+    if (proc != null) {
+      try {
+        proc.kill(ProcessSignal.sigterm);
+      } catch (_) {}
+    }
+  }
+
+  void _pauseDesktop() {
+    _killDesktopProc();
+    _ChatMediaBus.release(_pauseFromBus);
+    if (mounted) {
+      setState(() {
+        _playing = false;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _startDesktopFrom(Duration offset) async {
+    _ChatMediaBus.claim(_pauseFromBus);
+    _killDesktopProc();
+    final int myGen = _desktopGen;
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    final String? path = await _ensureDesktopAudioFile();
+    if (!mounted || myGen != _desktopGen) return;
+    if (path == null) {
+      setState(() {
+        _loading = false;
+        _playing = false;
+        _error = 'No se encontró o no se pudo cargar el archivo de audio.';
+      });
+      return;
+    }
+
+    if (_duration == Duration.zero) {
+      final Duration? probed = await _probeDesktopDuration(path);
+      if (!mounted || myGen != _desktopGen) return;
+      if (probed != null) setState(() => _duration = probed);
+    }
+
+    final double startSecs = offset.inMilliseconds / 1000.0;
+    final String startStr = startSecs.toStringAsFixed(2);
+    final List<String> ffplayArgs = <String>[
+      '-nodisp',
+      '-autoexit',
+      '-loglevel',
+      'error',
+      if (startSecs > 0.05) ...<String>['-ss', startStr],
+      if ((_speed - 1.0).abs() > 0.01) ...<String>['-af', 'atempo=$_speed'],
+      path,
+    ];
+
+    Process? proc;
+    for (final (String cmd, List<String> args) in <(String, List<String>)>[
+      ('ffplay', ffplayArgs),
+      ('pw-play', <String>[path]),
+      ('paplay', <String>[path]),
+    ]) {
+      try {
+        proc = await Process.start(cmd, args);
+        break;
+      } on ProcessException {
+        continue;
+      }
+    }
+
+    if (!mounted || myGen != _desktopGen) {
+      proc?.kill(ProcessSignal.sigterm);
+      return;
+    }
+    if (proc == null) {
+      setState(() {
+        _loading = false;
+        _playing = false;
+        _error = 'Instala ffplay, pw-play o paplay para reproducir audio.';
+      });
+      return;
+    }
+
+    _desktopProc = proc;
+    _desktopTickAt = DateTime.now();
+    setState(() {
+      _position = offset;
+      _loading = false;
+      _playing = true;
+    });
+
+    _desktopTick = Timer.periodic(const Duration(milliseconds: 120), (_) {
+      if (!mounted || myGen != _desktopGen || !_playing) return;
+      final DateTime now = DateTime.now();
+      final DateTime prev = _desktopTickAt ?? now;
+      _desktopTickAt = now;
+      final int deltaMs = ((now.difference(prev).inMilliseconds) * _speed).round();
+      Duration nextPos = _position + Duration(milliseconds: deltaMs);
+      if (_duration > Duration.zero && nextPos > _duration) nextPos = _duration;
+      setState(() => _position = nextPos);
+    });
+
+    unawaited(proc.exitCode.then((int code) {
+      if (!mounted || myGen != _desktopGen) return;
+      _desktopTick?.cancel();
+      _desktopTick = null;
+      _desktopProc = null;
+      _ChatMediaBus.release(_pauseFromBus);
+      if (code == 0) {
+        setState(() {
+          _playing = false;
+          _loading = false;
+          _position = Duration.zero;
+        });
+      } else {
+        setState(() {
+          _playing = false;
+          _loading = false;
+          _error = 'No se pudo reproducir este audio (código $code).';
+        });
+      }
+    }));
+  }
+
+  // ---- Unified controls (Desktop + Mobile) ----
+
   Future<void> _togglePlay() async {
     if (_loading) return;
+    if (_isDesktopNoWebView) {
+      if (_playing) {
+        _pauseDesktop();
+      } else {
+        await _startDesktopFrom(_position);
+      }
+      return;
+    }
     if (_playing && _player != null) {
       await _player!.pause();
       return;
@@ -1197,10 +1435,24 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
     }
   }
 
+  Future<void> _seekTo(Duration target) async {
+    setState(() => _position = target);
+    if (_isDesktopNoWebView) {
+      if (_playing) await _startDesktopFrom(target);
+      return;
+    }
+    final AudioPlayer? p = _player;
+    if (p != null) unawaited(p.seek(target));
+  }
+
   Future<void> _cycleSpeed() async {
     final int idx = _speeds.indexOf(_speed);
     final double next = _speeds[(idx + 1) % _speeds.length];
     setState(() => _speed = next);
+    if (_isDesktopNoWebView) {
+      if (_playing) await _startDesktopFrom(_position);
+      return;
+    }
     if (_player != null) {
       try {
         await _player!.setSpeed(next);
@@ -1210,6 +1462,12 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
 
   Future<void> _disposePlayer() async {
     _ChatMediaBus.release(_pauseFromBus);
+    _killDesktopProc();
+    final File? tmp = _desktopTempFile;
+    _desktopTempFile = null;
+    if (tmp != null) {
+      unawaited(tmp.delete().catchError((Object _) => tmp));
+    }
     await _stateSub?.cancel();
     await _posSub?.cancel();
     await _durSub?.cancel();
@@ -1298,7 +1556,7 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
                     Text(
                       _duration > Duration.zero
                           ? '${_fmt(_position)} / ${_fmt(_duration)}'
-                          : 'Audio · toca para escuchar',
+                          : (_playing ? 'Reproduciendo · ${_fmt(_position)}' : 'Audio · toca para escuchar'),
                       style: const TextStyle(
                         fontSize: 11.5,
                         color: Orbita.dim,
@@ -1344,8 +1602,7 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
                   setState(() => _position = Duration(milliseconds: v.round()));
                 },
                 onChangeEnd: (double v) {
-                  final AudioPlayer? p = _player;
-                  if (p != null) unawaited(p.seek(Duration(milliseconds: v.round())));
+                  unawaited(_seekTo(Duration(milliseconds: v.round())));
                 },
               ),
             ),
