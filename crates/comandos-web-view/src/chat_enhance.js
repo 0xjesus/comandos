@@ -29,6 +29,9 @@
       cl.contains("cv-tbl-head") ||
       cl.contains("cv-list-head") ||
       cl.contains("cv-link-copy") ||
+      cl.contains("cv-media-slot") ||
+      cl.contains("cv-media-drawer") ||
+      cl.contains("cv-video-bar") ||
       cl.contains("cv-acts") ||
       cl.contains("cv-tsum")
     );

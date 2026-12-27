@@ -1,7 +1,9 @@
 import '../webpanel/web_panel.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_navigator.dart';
+import '../../core/config/app_build_info.dart';
 import '../../core/config/paired_server.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
@@ -116,11 +118,30 @@ class SettingsScreen extends StatelessWidget {
             ),
             const VoiceSettingsSection(),
             const Padding(
-              padding: EdgeInsets.fromLTRB(16, 24, 16, 24),
+              padding: EdgeInsets.fromLTRB(16, 24, 16, 8),
               child: Text(
                 'El token se guarda cifrado en el almacén seguro de Android y solo '
                 'viaja a tu equipo por Tailscale.',
                 style: TextStyle(color: Orbita.faint, fontSize: 13),
+              ),
+            ),
+            InkWell(
+              onTap: () {
+                Clipboard.setData(ClipboardData(text: AppBuildInfo.fullLabel));
+                ScaffoldMessenger.maybeOf(context)
+                  ?..hideCurrentSnackBar()
+                  ..showSnackBar(SnackBar(content: Text('Copiado: ${AppBuildInfo.fullLabel}')));
+              },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                child: Text(
+                  AppBuildInfo.fullLabel,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    color: Orbita.faint,
+                    fontSize: 11.5,
+                  ),
+                ),
               ),
             ),
           ],

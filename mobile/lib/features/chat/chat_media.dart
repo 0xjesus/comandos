@@ -9,8 +9,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
+import 'package:just_audio/just_audio.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../../core/config/paired_server.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 
@@ -19,43 +21,177 @@ import '../../ui/theme.dart';
 bool get _isDesktopNoWebView =>
     !kIsWeb && (Platform.isLinux || Platform.isMacOS || Platform.isWindows);
 
-/// What an internet address can be drawn as in the chat
+/// What an internet or local chat address can be drawn/played as
 /// (`comandos_core::chat_markdown::Media`).
-enum MediaKind { image, video, pdf }
+enum MediaKind { image, audio, video, pdf }
 
-/// The media an http(s) address points to, by its extension (query and
-/// fragment aside), as the web and the desktop decide it. Files on the computer
-/// are never drawn: only internet addresses (and local `/chat/media?path=` URLs).
+MediaKind? _mediaOfExt(String ext) => switch (ext) {
+      'png' || 'jpg' || 'jpeg' || 'gif' || 'webp' || 'avif' || 'svg' || 'bmp' => MediaKind.image,
+      'mp3' || 'wav' || 'ogg' || 'opus' || 'm4a' || 'aac' || 'flac' => MediaKind.audio,
+      'mp4' || 'webm' || 'mov' || 'm4v' || 'ogv' => MediaKind.video,
+      'pdf' => MediaKind.pdf,
+      _ => null,
+    };
+
+String _extOf(String path) {
+  final String clean = path.trim().toLowerCase().split(RegExp(r'[?#]')).first;
+  final int dot = clean.lastIndexOf('.');
+  return dot < 0 ? '' : clean.substring(dot + 1);
+}
+
+/// The media an http(s) or `/chat/media?path=` address points to, by extension.
 MediaKind? mediaOf(String url) {
-  final String lower = url.trim().toLowerCase();
-  if (!(lower.startsWith('https://') ||
-      lower.startsWith('http://') ||
-      lower.startsWith('/chat/media?'))) {
+  final String trimmed = url.trim();
+  final String lower = trimmed.toLowerCase();
+  if (lower.startsWith('/chat/media?')) {
+    final Uri? parsed = Uri.tryParse('http://local$trimmed');
+    final String? p = parsed?.queryParameters['path'];
+    if (p != null && p.isNotEmpty) {
+      return _mediaOfExt(_extOf(p)) ?? MediaKind.image;
+    }
+    return MediaKind.image;
+  }
+  if (!(lower.startsWith('https://') || lower.startsWith('http://'))) {
     return null;
   }
-  final String path = lower.split(RegExp(r'[?#]')).first;
-  if (lower.startsWith('/chat/media?')) return MediaKind.image;
-  final int dot = path.lastIndexOf('.');
-  final String ext = dot < 0 ? '' : path.substring(dot + 1);
-  return switch (ext) {
-    'png' || 'jpg' || 'jpeg' || 'gif' || 'webp' || 'avif' || 'svg' || 'bmp' => MediaKind.image,
-    'mp4' || 'webm' || 'mov' || 'm4v' || 'ogv' => MediaKind.video,
-    'pdf' => MediaKind.pdf,
-    _ => null,
-  };
+  return _mediaOfExt(_extOf(lower));
+}
+
+/// The media a local path (`/abs/...`, `~/...`, `file:///...`) points to.
+MediaKind? localMediaOf(String rawPath) {
+  String p = rawPath.trim();
+  if (p.startsWith('file://')) {
+    p = p.substring(7);
+    if (p.startsWith('localhost')) p = p.substring(9);
+  } else if (p.contains('://')) {
+    return null;
+  }
+  final bool okRoot = (p.startsWith('/') && p.length > 2) || (p.startsWith('~/') && p.length > 3);
+  if (!okRoot) return null;
+  return _mediaOfExt(_extOf(p));
+}
+
+/// Encodes a local path into the authenticated `/chat/media?path=...` route.
+String localMediaUrl(String rawPath) {
+  String p = rawPath.trim();
+  if (p.startsWith('file://')) {
+    p = p.substring(7);
+    if (p.startsWith('localhost')) p = p.substring(9);
+  }
+  return '/chat/media?path=${Uri.encodeQueryComponent(p)}';
+}
+
+/// Resolved media URL plus optional authentication headers for the paired server.
+class ResolvedMedia {
+  const ResolvedMedia({
+    required this.url,
+    required this.headers,
+    this.server,
+    this.isLocal = false,
+  });
+
+  final String url;
+  final Map<String, String> headers;
+  final PairedServer? server;
+  final bool isLocal;
+
+  bool get isSvg {
+    final Uri? u = Uri.tryParse(url);
+    final String target = u != null && u.path == '/chat/media'
+        ? (u.queryParameters['path'] ?? '')
+        : url;
+    return _extOf(target) == 'svg';
+  }
+}
+
+/// Exposes the paired ComandOS server to chat media widgets so `/chat/media`
+/// previews and players attach `X-Comandos-Token` without leaking tokens in URLs.
+class ChatMediaScope extends InheritedWidget {
+  const ChatMediaScope({super.key, required this.server, required super.child});
+
+  final PairedServer? server;
+
+  static PairedServer? serverOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<ChatMediaScope>()?.server;
+
+  static ResolvedMedia resolve(BuildContext context, String rawUrl) =>
+      resolveWith(serverOf(context), rawUrl);
+
+  static ResolvedMedia resolveWith(PairedServer? server, String rawUrl) {
+    final String trimmed = rawUrl.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return ResolvedMedia(url: trimmed, headers: const <String, String>{});
+    }
+    String mediaPath = trimmed;
+    if (!mediaPath.startsWith('/chat/media?')) {
+      mediaPath = localMediaUrl(trimmed);
+    }
+    if (server == null) {
+      return ResolvedMedia(url: mediaPath, headers: const <String, String>{}, isLocal: true);
+    }
+    final Uri parsed = Uri.parse('http://local$mediaPath');
+    final Uri full = server.baseUri.replace(
+      path: parsed.path,
+      queryParameters: parsed.queryParameters,
+    );
+    return ResolvedMedia(
+      url: full.toString(),
+      headers: <String, String>{'X-Comandos-Token': server.token},
+      server: server,
+      isLocal: true,
+    );
+  }
+
+  @override
+  bool updateShouldNotify(ChatMediaScope oldWidget) => server != oldWidget.server;
+}
+
+/// Coordinates single active inline playback across audio/video widgets in chat.
+class _ChatMediaBus {
+  static VoidCallback? _activePause;
+
+  static void claim(VoidCallback pauseMe) {
+    if (_activePause != null && _activePause != pauseMe) {
+      try {
+        _activePause!();
+      } catch (_) {}
+    }
+    _activePause = pauseMe;
+  }
+
+  static void release(VoidCallback pauseMe) {
+    if (_activePause == pauseMe) _activePause = null;
+  }
 }
 
 /// Media found in a block of text: what it is, where, and its alt/link text.
 class MediaRef {
-  const MediaRef(this.kind, this.url, this.alt);
+  const MediaRef(this.kind, this.url, this.alt, {this.inlineByDefault = true});
   final MediaKind kind;
   final String url;
   final String alt;
+
+  /// When true (explicit `![alt](...)`), images render expanded right away.
+  /// When false (path/link/code ref), images render as a compact button that
+  /// toggles an inline preview on demand.
+  final bool inlineByDefault;
 }
 
 String _fileName(String url) {
-  final String last = url.split(RegExp(r'[?#]')).first.split('/').last;
-  return last.isEmpty ? url : Uri.decodeComponent(last.replaceAll('+', ' '));
+  final String trimmed = url.trim();
+  if (trimmed.startsWith('/chat/media?')) {
+    final String? p = Uri.tryParse('http://local$trimmed')?.queryParameters['path'];
+    if (p != null && p.isNotEmpty) {
+      final String last = p.split('/').last;
+      if (last.isNotEmpty) return last;
+    }
+  }
+  final String last = trimmed.split(RegExp(r'[?#]')).first.split('/').last;
+  try {
+    return last.isEmpty ? trimmed : Uri.decodeComponent(last.replaceAll('+', ' '));
+  } catch (_) {
+    return last.isEmpty ? trimmed : last;
+  }
 }
 
 /// Pinned libraries (cdnjs, exact version, SRI), used ONLY on Android/iOS mobile.
@@ -98,14 +234,19 @@ video{width:100%;max-height:92vh;background:#000}
 
 /// The page a mobile WebView shows (kept for Android/iOS tests; NEVER used on desktop).
 @visibleForTesting
-String viewerHtml(MediaKind? kind, {String url = '', String mermaid = ''}) {
+String viewerHtml(MediaKind? kind, {String url = '', String mermaid = '', bool autoplay = false}) {
+  final String ap = autoplay ? ' autoplay' : '';
   if (kind == MediaKind.image) {
     return '<!doctype html><html><head>$_style</head><body><div id="out">'
         '<img src="${_attr(url)}" referrerpolicy="no-referrer" style="max-width:100%;height:auto"></div></body></html>';
   }
+  if (kind == MediaKind.audio) {
+    return '<!doctype html><html><head>$_style</head><body><div id="out">'
+        '<audio src="${_attr(url)}" controls$ap preload="metadata" style="width:100%;max-width:520px"></audio></div></body></html>';
+  }
   if (kind == MediaKind.video) {
     return '<!doctype html><html><head>$_style</head><body><div id="out">'
-        '<video src="${_attr(url)}" controls playsinline preload="metadata"></video></div></body></html>';
+        '<video src="${_attr(url)}" controls$ap playsinline preload="metadata"></video></div></body></html>';
   }
   if (kind == MediaKind.pdf) {
     return '<!doctype html><html><head>$_style${_script(_pdf)}</head><body><div id="out"><div class="msg">Abriendo PDF…</div></div>'
@@ -144,7 +285,15 @@ String viewerHtml(MediaKind? kind, {String url = '', String mermaid = ''}) {
 ///   * Video: native card with `xdg-open` system player + Copy URL.
 /// - **On Android/iOS mobile:** keeps existing pinned WebView viewer.
 class MediaViewerPage extends StatefulWidget {
-  const MediaViewerPage({super.key, required this.title, this.kind, this.url = '', this.mermaid = ''});
+  const MediaViewerPage({
+    super.key,
+    required this.title,
+    this.kind,
+    this.url = '',
+    this.mermaid = '',
+    this.server,
+    this.headers = const <String, String>{},
+  });
 
   final String title;
 
@@ -152,6 +301,8 @@ class MediaViewerPage extends StatefulWidget {
   final MediaKind? kind;
   final String url;
   final String mermaid;
+  final PairedServer? server;
+  final Map<String, String> headers;
 
   static Future<void> open(
     BuildContext context, {
@@ -159,9 +310,18 @@ class MediaViewerPage extends StatefulWidget {
     MediaKind? kind,
     String url = '',
     String mermaid = '',
+    PairedServer? server,
+    Map<String, String> headers = const <String, String>{},
   }) =>
       Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => MediaViewerPage(title: title, kind: kind, url: url, mermaid: mermaid),
+        builder: (_) => MediaViewerPage(
+          title: title,
+          kind: kind,
+          url: url,
+          mermaid: mermaid,
+          server: server,
+          headers: headers,
+        ),
       ));
 
   @override
@@ -189,9 +349,23 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
     await c.setBackgroundColor(Orbita.bg);
     await c.enableZoom(true);
     await c.setOnConsoleMessage((JavaScriptConsoleMessage _) {});
+    final PairedServer? srv = widget.server;
+    if (srv != null) {
+      await WebViewCookieManager().setCookie(WebViewCookie(
+        name: 'cc_token',
+        value: srv.token,
+        domain: srv.host,
+        path: '/',
+      ));
+    }
+    final String? baseUrl = srv?.baseUri.toString();
     await c.setNavigationDelegate(NavigationDelegate(
       onNavigationRequest: (NavigationRequest r) =>
-          r.url == 'about:blank' || r.url.startsWith('data:') ? NavigationDecision.navigate : NavigationDecision.prevent,
+          r.url == 'about:blank' ||
+                  r.url.startsWith('data:') ||
+                  (baseUrl != null && r.url.startsWith(baseUrl))
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent,
       onPageFinished: (String _) {
         if (!_loaded) {
           _loaded = true;
@@ -201,7 +375,15 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
       onSslAuthError: (SslAuthError e) => e.cancel(),
       onHttpAuthRequest: (HttpAuthRequest r) => r.onCancel(),
     ));
-    await c.loadHtmlString(viewerHtml(widget.kind, url: widget.url, mermaid: widget.mermaid));
+    await c.loadHtmlString(
+      viewerHtml(
+        widget.kind,
+        url: widget.url,
+        mermaid: widget.mermaid,
+        autoplay: widget.kind == MediaKind.video || widget.kind == MediaKind.audio,
+      ),
+      baseUrl: baseUrl,
+    );
   }
 
   Future<void> _sendPdfToMobileWebView() async {
@@ -211,8 +393,9 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
     try {
       final http.Client client = http.Client();
       try {
-        final http.StreamedResponse r =
-            await client.send(http.Request('GET', Uri.parse(widget.url))).timeout(const Duration(seconds: 30));
+        final http.Request req = http.Request('GET', Uri.parse(widget.url));
+        if (widget.headers.isNotEmpty) req.headers.addAll(widget.headers);
+        final http.StreamedResponse r = await client.send(req).timeout(const Duration(seconds: 30));
         if (r.statusCode != 200) {
           why = 'El servidor respondió ${r.statusCode}.';
         } else if ((r.contentLength ?? 0) > kPdfLimit) {
@@ -255,6 +438,7 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
         kind: widget.kind,
         url: widget.url,
         mermaid: widget.mermaid,
+        headers: widget.headers,
       );
     }
     return Scaffold(
@@ -284,12 +468,14 @@ class _DesktopNativeMediaViewer extends StatelessWidget {
     required this.kind,
     required this.url,
     required this.mermaid,
+    this.headers = const <String, String>{},
   });
 
   final String title;
   final MediaKind? kind;
   final String url;
   final String mermaid;
+  final Map<String, String> headers;
 
   Future<void> _openSystem(String target) async {
     try {
@@ -341,9 +527,26 @@ class _DesktopNativeMediaViewer extends StatelessWidget {
         MediaKind.image => InteractiveViewer(
             maxScale: 8,
             child: Center(
-              child: url.toLowerCase().split(RegExp(r'[?#]')).first.endsWith('.svg')
-                  ? SvgPicture.network(url, fit: BoxFit.contain)
-                  : Image.network(url, fit: BoxFit.contain, errorBuilder: (_, _, _) => const _Broken('No se pudo cargar la imagen.')),
+              child: _extOf(url) == 'svg'
+                  ? SvgPicture.network(url, headers: headers.isEmpty ? null : headers, fit: BoxFit.contain)
+                  : Image.network(
+                      url,
+                      headers: headers.isEmpty ? null : headers,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const _Broken('No se pudo cargar la imagen.'),
+                    ),
+            ),
+          ),
+        MediaKind.audio => Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: _InlineAudioPlayer(
+                  resolved: ResolvedMedia(url: url, headers: headers),
+                  name: title,
+                ),
+              ),
             ),
           ),
         MediaKind.video => Center(
@@ -643,25 +846,45 @@ class _NativeMermaidViewer extends StatelessWidget {
 
 /// Full screen image with pinch/wheel zoom (100% native Flutter Lightbox).
 class ImageViewerPage extends StatelessWidget {
-  const ImageViewerPage({super.key, required this.url, required this.title});
+  const ImageViewerPage({
+    super.key,
+    required this.url,
+    required this.title,
+    this.headers = const <String, String>{},
+  });
   final String url;
   final String title;
+  final Map<String, String> headers;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final bool isSvg = _extOf(Uri.tryParse(url)?.queryParameters['path'] ?? url) == 'svg';
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
         backgroundColor: Colors.black,
-        appBar: AppBar(
-          backgroundColor: Colors.black,
-          foregroundColor: Colors.white,
-          title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15)),
+        foregroundColor: Colors.white,
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15)),
+      ),
+      body: InteractiveViewer(
+        maxScale: 8,
+        child: Center(
+          child: isSvg
+              ? SvgPicture.network(
+                  url,
+                  headers: headers.isEmpty ? null : headers,
+                  fit: BoxFit.contain,
+                )
+              : Image.network(
+                  url,
+                  headers: headers.isEmpty ? null : headers,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => const _Broken('No se pudo cargar la imagen.'),
+                ),
         ),
-        body: InteractiveViewer(
-          maxScale: 8,
-          child: Center(
-            child: Image.network(url, fit: BoxFit.contain, errorBuilder: (_, _, _) => const _Broken('No se pudo cargar la imagen.')),
-          ),
-        ),
-      );
+      ),
+    );
+  }
 }
 
 class _Broken extends StatelessWidget {
@@ -672,9 +895,13 @@ class _Broken extends StatelessWidget {
       Padding(padding: const EdgeInsets.all(12), child: Text(text, style: const TextStyle(color: Orbita.dim, fontSize: 13)));
 }
 
-/// One piece of media under the text that names it: internet images (GIFs
-/// move) drawn in place and decoded at the size they are shown; videos, PDFs
-/// and SVGs as a card that opens them full screen.
+/// One piece of media inside the chat:
+/// - Images (`![alt](...)`): inline preview (tap opens pinch-zoom lightbox);
+///   file/link image refs render a sleek toggle button that expands inline.
+/// - Audio: comfortable native `just_audio` inline player (play/pause, scrub, speed).
+/// - Video: sleek button that expands an inline player right inside the chat
+///   (with Expandir fullscreen + Ocultar controls) on mobile, or system player on desktop.
+/// - PDF: card opening the PDF viewer.
 class MediaPreview extends StatelessWidget {
   const MediaPreview(this.media, {super.key});
   final MediaRef media;
@@ -682,33 +909,646 @@ class MediaPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final MediaRef m = media;
+    final ResolvedMedia resolved = ChatMediaScope.resolve(context, m.url);
     final String name = m.alt.isNotEmpty && m.alt != m.url ? m.alt : _fileName(m.url);
-    if (m.kind == MediaKind.image && !m.url.toLowerCase().split(RegExp(r'[?#]')).first.endsWith('.svg')) {
-      return _NetImage(url: m.url, name: name);
+
+    switch (m.kind) {
+      case MediaKind.image:
+        if (m.inlineByDefault && !resolved.isSvg) {
+          return _NetImage(resolved: resolved, name: name);
+        }
+        return _InlineImageSlot(resolved: resolved, name: name);
+      case MediaKind.audio:
+        return _InlineAudioPlayer(resolved: resolved, name: name);
+      case MediaKind.video:
+        return _InlineVideoSlot(resolved: resolved, name: name);
+      case MediaKind.pdf:
+        return _MediaCard(
+          icon: Icons.picture_as_pdf_rounded,
+          kind: 'PDF',
+          name: name,
+          action: 'Abrir',
+          onTap: () => MediaViewerPage.open(
+            context,
+            title: name,
+            kind: MediaKind.pdf,
+            url: resolved.url,
+            server: resolved.server,
+            headers: resolved.headers,
+          ),
+        );
     }
-    final (IconData icon, String label, String action) = switch (m.kind) {
-      MediaKind.video => (Icons.play_circle_fill_rounded, 'Video', 'Reproducir'),
-      MediaKind.pdf => (Icons.picture_as_pdf_rounded, 'PDF', 'Abrir'),
-      MediaKind.image => (Icons.image_rounded, 'Imagen SVG', 'Ver'),
-    };
-    return _MediaCard(
-      icon: icon,
-      kind: label,
-      name: name,
-      action: action,
-      onTap: () => MediaViewerPage.open(
-        context,
-        title: name,
-        kind: m.kind,
-        url: m.url,
+  }
+}
+
+class _MediaTriggerPill extends StatelessWidget {
+  const _MediaTriggerPill({
+    required this.icon,
+    required this.label,
+    required this.name,
+    required this.open,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final String name;
+  final bool open;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: open ? Orbita.brand.withValues(alpha: 0.18) : Orbita.panel2,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 36),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: open ? Orbita.brand : Orbita.brand.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(icon, size: 18, color: Orbita.brand),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  open ? 'Ocultar · $name' : '$label · $name',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Orbita.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
+class _InlineImageSlot extends StatefulWidget {
+  const _InlineImageSlot({required this.resolved, required this.name});
+  final ResolvedMedia resolved;
+  final String name;
+
+  @override
+  State<_InlineImageSlot> createState() => _InlineImageSlotState();
+}
+
+class _InlineImageSlotState extends State<_InlineImageSlot> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        _MediaTriggerPill(
+          icon: Icons.image_rounded,
+          label: 'Ver imagen',
+          name: widget.name,
+          open: _open,
+          onTap: () => setState(() => _open = !_open),
+        ),
+        if (_open) ...<Widget>[
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: Orbita.panel,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Orbita.line),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  color: Orbita.panel2,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          widget.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Orbita.text),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(44, 30),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => ImageViewerPage(
+                              url: widget.resolved.url,
+                              title: widget.name,
+                              headers: widget.resolved.headers,
+                            ),
+                          ),
+                        ),
+                        child: const Text('Zoom', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                      IconButton(
+                        tooltip: 'Ocultar',
+                        icon: const Icon(Icons.close_rounded, size: 18, color: Orbita.dim),
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        padding: EdgeInsets.zero,
+                        onPressed: () => setState(() => _open = false),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: widget.resolved.isSvg
+                      ? SizedBox(
+                          height: 220,
+                          child: SvgPicture.network(
+                            widget.resolved.url,
+                            headers: widget.resolved.headers.isEmpty ? null : widget.resolved.headers,
+                            fit: BoxFit.contain,
+                          ),
+                        )
+                      : _NetImage(resolved: widget.resolved, name: widget.name),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Native inline audio player powered by `just_audio`: loads on-demand on tap,
+/// supports authenticated `/chat/media` headers, scrubbing, speed toggle, and
+/// pauses other playing clips automatically.
+class _InlineAudioPlayer extends StatefulWidget {
+  const _InlineAudioPlayer({required this.resolved, required this.name});
+  final ResolvedMedia resolved;
+  final String name;
+
+  @override
+  State<_InlineAudioPlayer> createState() => _InlineAudioPlayerState();
+}
+
+class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
+  static const List<double> _speeds = <double>[1.0, 1.25, 1.5, 2.0];
+
+  AudioPlayer? _player;
+  StreamSubscription<PlayerState>? _stateSub;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<Duration?>? _durSub;
+
+  bool _loading = false;
+  bool _playing = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  double _speed = 1.0;
+  String? _error;
+
+  void _pauseFromBus() {
+    final AudioPlayer? p = _player;
+    if (p != null && p.playing) {
+      unawaited(p.pause());
+    }
+  }
+
+  Future<void> _togglePlay() async {
+    if (_loading) return;
+    if (_playing && _player != null) {
+      await _player!.pause();
+      return;
+    }
+    _ChatMediaBus.claim(_pauseFromBus);
+    if (_player == null) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+      final AudioPlayer p = AudioPlayer();
+      _player = p;
+      _stateSub = p.playerStateStream.listen((PlayerState s) {
+        if (!mounted) return;
+        if (s.processingState == ProcessingState.completed) {
+          unawaited(p.seek(Duration.zero));
+          unawaited(p.pause());
+          setState(() {
+            _playing = false;
+            _loading = false;
+          });
+          return;
+        }
+        setState(() {
+          _playing = s.playing;
+          _loading = s.processingState == ProcessingState.loading ||
+              s.processingState == ProcessingState.buffering;
+        });
+      });
+      _posSub = p.positionStream.listen((Duration pos) {
+        if (mounted) setState(() => _position = pos);
+      });
+      _durSub = p.durationStream.listen((Duration? d) {
+        if (mounted && d != null) setState(() => _duration = d);
+      });
+      try {
+        final AudioSource src = AudioSource.uri(
+          Uri.parse(widget.resolved.url),
+          headers: widget.resolved.headers.isEmpty ? null : widget.resolved.headers,
+        );
+        final Duration? d = await p.setAudioSource(src);
+        if (!mounted) return;
+        if (d != null) setState(() => _duration = d);
+        await p.setSpeed(_speed);
+        unawaited(p.play());
+      } on Object {
+        if (!mounted) return;
+        await _disposePlayer();
+        setState(() {
+          _loading = false;
+          _playing = false;
+          _error = 'No se pudo reproducir este audio.';
+        });
+      }
+      return;
+    }
+    try {
+      unawaited(_player!.play());
+    } on Object {
+      if (mounted) setState(() => _error = 'Error al reanudar el audio.');
+    }
+  }
+
+  Future<void> _cycleSpeed() async {
+    final int idx = _speeds.indexOf(_speed);
+    final double next = _speeds[(idx + 1) % _speeds.length];
+    setState(() => _speed = next);
+    if (_player != null) {
+      try {
+        await _player!.setSpeed(next);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _disposePlayer() async {
+    _ChatMediaBus.release(_pauseFromBus);
+    await _stateSub?.cancel();
+    await _posSub?.cancel();
+    await _durSub?.cancel();
+    _stateSub = null;
+    _posSub = null;
+    _durSub = null;
+    final AudioPlayer? p = _player;
+    _player = null;
+    if (p != null) {
+      try {
+        await p.dispose();
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_disposePlayer());
+    super.dispose();
+  }
+
+  String _fmt(Duration d) {
+    final int totalSec = d.inSeconds;
+    final int m = totalSec ~/ 60;
+    final int s = totalSec % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+
+  String _fmtSpeed(double s) => '${s == s.roundToDouble() ? s.toInt() : s}x';
+
+  @override
+  Widget build(BuildContext context) {
+    final double maxMs = _duration.inMilliseconds > 0 ? _duration.inMilliseconds.toDouble() : 1.0;
+    final double curMs = _position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: Orbita.panel2,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _playing ? Orbita.brand.withValues(alpha: 0.6) : Orbita.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              SizedBox(
+                width: 42,
+                height: 42,
+                child: Material(
+                  color: Orbita.brand.withValues(alpha: 0.16),
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: _togglePlay,
+                    child: Center(
+                      child: _loading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Orbita.brand),
+                            )
+                          : Icon(
+                              _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                              color: Orbita.brand,
+                              size: 24,
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      widget.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: Orbita.text),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _duration > Duration.zero
+                          ? '${_fmt(_position)} / ${_fmt(_duration)}'
+                          : 'Audio · toca para escuchar',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: Orbita.dim,
+                        fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: _cycleSpeed,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Orbita.panel,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Orbita.line),
+                  ),
+                  child: Text(
+                    _fmtSpeed(_speed),
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Orbita.dim),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_duration > Duration.zero) ...<Widget>[
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                activeTrackColor: Orbita.brand,
+                inactiveTrackColor: Orbita.line,
+                thumbColor: Orbita.brand,
+              ),
+              child: Slider(
+                value: curMs,
+                max: maxMs,
+                onChanged: (double v) {
+                  setState(() => _position = Duration(milliseconds: v.round()));
+                },
+                onChangeEnd: (double v) {
+                  final AudioPlayer? p = _player;
+                  if (p != null) unawaited(p.seek(Duration(milliseconds: v.round())));
+                },
+              ),
+            ),
+          ],
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(_error!, style: const TextStyle(fontSize: 12, color: Orbita.dim)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Inline video button + comfortable expandable player right inside the chat.
+/// On mobile: expands an inline authenticated HTML5 `<video>` player with
+/// Expandir (fullscreen) and Ocultar controls.
+/// On desktop (0% WebView): opens the native desktop viewer/system player.
+class _InlineVideoSlot extends StatefulWidget {
+  const _InlineVideoSlot({required this.resolved, required this.name});
+  final ResolvedMedia resolved;
+  final String name;
+
+  @override
+  State<_InlineVideoSlot> createState() => _InlineVideoSlotState();
+}
+
+class _InlineVideoSlotState extends State<_InlineVideoSlot> {
+  bool _open = false;
+  WebViewController? _web;
+
+  void _closeInline() {
+    _ChatMediaBus.release(_closeInline);
+    final WebViewController? c = _web;
+    _web = null;
+    if (c != null) {
+      unawaited(c.loadHtmlString('<!doctype html><title></title>'));
+    }
+    if (mounted) setState(() => _open = false);
+  }
+
+  Future<void> _openInline() async {
+    if (_isDesktopNoWebView) {
+      unawaited(MediaViewerPage.open(
+        context,
+        title: widget.name,
+        kind: MediaKind.video,
+        url: widget.resolved.url,
+        server: widget.resolved.server,
+        headers: widget.resolved.headers,
+      ));
+      return;
+    }
+    _ChatMediaBus.claim(_closeInline);
+    final WebViewController c = WebViewController(
+      onPermissionRequest: (WebViewPermissionRequest r) => r.deny(),
+    );
+    await c.setJavaScriptMode(JavaScriptMode.unrestricted);
+    await c.setBackgroundColor(Colors.black);
+    await c.setOnConsoleMessage((JavaScriptConsoleMessage _) {});
+    final PairedServer? srv = widget.resolved.server;
+    if (srv != null) {
+      await WebViewCookieManager().setCookie(WebViewCookie(
+        name: 'cc_token',
+        value: srv.token,
+        domain: srv.host,
+        path: '/',
+      ));
+    }
+    final String? baseUrl = srv?.baseUri.toString();
+    await c.setNavigationDelegate(NavigationDelegate(
+      onNavigationRequest: (NavigationRequest r) =>
+          r.url == 'about:blank' ||
+                  r.url.startsWith('data:') ||
+                  (baseUrl != null && r.url.startsWith(baseUrl))
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent,
+      onSslAuthError: (SslAuthError e) => e.cancel(),
+      onHttpAuthRequest: (HttpAuthRequest r) => r.onCancel(),
+    ));
+    final String html = '<!doctype html><html><head>'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<style>html,body{margin:0;width:100%;height:100%;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden}'
+        'video{width:100%;height:100%;object-fit:contain;background:#000}</style>'
+        '</head><body>'
+        '<video src="${_attr(widget.resolved.url)}" controls autoplay playsinline preload="metadata"></video>'
+        '</body></html>';
+    await c.loadHtmlString(html, baseUrl: baseUrl);
+    if (!mounted) {
+      unawaited(c.loadHtmlString('<!doctype html><title></title>'));
+      return;
+    }
+    setState(() {
+      _web = c;
+      _open = true;
+    });
+  }
+
+  @override
+  void dispose() {
+    _ChatMediaBus.release(_closeInline);
+    if (_web != null) {
+      unawaited(_web!.loadHtmlString('<!doctype html><title></title>'));
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        _MediaTriggerPill(
+          icon: Icons.play_circle_fill_rounded,
+          label: 'Reproducir video',
+          name: widget.name,
+          open: _open,
+          onTap: () {
+            if (_open) {
+              _closeInline();
+            } else {
+              unawaited(_openInline());
+            }
+          },
+        ),
+        if (_open && _web != null) ...<Widget>[
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.black,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Orbita.line),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  color: Orbita.panel2,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          widget.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Orbita.text),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(44, 30),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () {
+                          _closeInline();
+                          unawaited(MediaViewerPage.open(
+                            context,
+                            title: widget.name,
+                            kind: MediaKind.video,
+                            url: widget.resolved.url,
+                            server: widget.resolved.server,
+                            headers: widget.resolved.headers,
+                          ));
+                        },
+                        child: const Text('Expandir', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                      IconButton(
+                        tooltip: 'Ocultar',
+                        icon: const Icon(Icons.close_rounded, size: 18, color: Orbita.dim),
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        padding: EdgeInsets.zero,
+                        onPressed: _closeInline,
+                      ),
+                    ],
+                  ),
+                ),
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: WebViewWidget(
+                    controller: _web!,
+                    gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                      Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class _NetImage extends StatelessWidget {
-  const _NetImage({required this.url, required this.name});
-  final String url;
+  const _NetImage({required this.resolved, required this.name});
+  final ResolvedMedia resolved;
   final String name;
 
   @override
@@ -721,7 +1561,15 @@ class _NetImage extends StatelessWidget {
         label: name,
         button: true,
         child: GestureDetector(
-          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ImageViewerPage(url: url, title: name))),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => ImageViewerPage(
+                url: resolved.url,
+                title: name,
+                headers: resolved.headers,
+              ),
+            ),
+          ),
           child: Align(
             alignment: Alignment.centerLeft,
             child: ConstrainedBox(
@@ -729,7 +1577,8 @@ class _NetImage extends StatelessWidget {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
                 child: Image.network(
-                  url,
+                  resolved.url,
+                  headers: resolved.headers.isEmpty ? null : resolved.headers,
                   cacheWidth: (w * dpr).round(),
                   fit: BoxFit.contain,
                   gaplessPlayback: true,

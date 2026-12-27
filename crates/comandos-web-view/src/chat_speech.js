@@ -22,8 +22,8 @@
     const extract = (stripTables) => {
       const clone = body.cloneNode(true);
       const skip = stripTables
-        ? ".cv-code,pre,table,.cv-table,svg,img,button,.cv-acts,.cv-pdf,.mermaid"
-        : ".cv-code,pre,svg,img,button,.cv-acts,.cv-pdf,.mermaid";
+        ? ".cv-code,pre,table,.cv-table,svg,img,button,.cv-acts,.cv-pdf,.mermaid,.cv-media-slot,.cv-media-drawer,.cv-video,.cv-video-bar,.cv-audio"
+        : ".cv-code,pre,svg,img,button,.cv-acts,.cv-pdf,.mermaid,.cv-media-slot,.cv-media-drawer,.cv-video,.cv-video-bar,.cv-audio";
       clone.querySelectorAll(skip).forEach((n) => n.remove());
       if (!stripTables) {
         clone.querySelectorAll("th,td").forEach((n) => n.append(", "));

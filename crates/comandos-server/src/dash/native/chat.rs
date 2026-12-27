@@ -52,6 +52,11 @@ pub const ROUTES: &[Entry] = &[
         route: NativeRoute::ChatMedia,
     },
     Entry {
+        verb: Verb::Head,
+        key: Key::Path("/chat/media"),
+        route: NativeRoute::ChatMedia,
+    },
+    Entry {
         verb: Verb::Post,
         key: Key::Path("/chat/open-file"),
         route: NativeRoute::ChatOpenFile,
@@ -860,6 +865,9 @@ fn file_before(home: &Path, path: &str, before: &str, limit: usize) -> Option<Pa
 
 const BUBBLE_CACHE_CAP: usize = 512;
 const MAX_MEDIA_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_STREAM_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
+const MEDIA_STREAM_THRESHOLD: u64 = 1024 * 1024;
+const MEDIA_STREAM_CHUNK: usize = 64 * 1024;
 
 struct BubbleCache {
     map: HashMap<(u64, u8, usize), String>,
@@ -1213,22 +1221,127 @@ fn expand_home(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-fn media_mime(path: &Path) -> Option<&'static str> {
+/// Returns `(mime_type, is_streamable_av)` for allowed chat media files.
+fn media_mime(path: &Path) -> Option<(&'static str, bool)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "avif" => Some("image/avif"),
-        "svg" => Some("image/svg+xml"),
-        "bmp" => Some("image/bmp"),
-        "pdf" => Some("application/pdf"),
+        "png" => Some(("image/png", false)),
+        "jpg" | "jpeg" => Some(("image/jpeg", false)),
+        "gif" => Some(("image/gif", false)),
+        "webp" => Some(("image/webp", false)),
+        "avif" => Some(("image/avif", false)),
+        "svg" => Some(("image/svg+xml", false)),
+        "bmp" => Some(("image/bmp", false)),
+        "pdf" => Some(("application/pdf", false)),
+        "mp3" => Some(("audio/mpeg", true)),
+        "wav" => Some(("audio/wav", true)),
+        "ogg" => Some(("audio/ogg", true)),
+        "opus" => Some(("audio/opus", true)),
+        "m4a" => Some(("audio/mp4", true)),
+        "aac" => Some(("audio/aac", true)),
+        "flac" => Some(("audio/flac", true)),
+        "mp4" | "m4v" => Some(("video/mp4", true)),
+        "webm" => Some(("video/webm", true)),
+        "mov" => Some(("video/quicktime", true)),
+        "ogv" => Some(("video/ogg", true)),
         _ => None,
     }
 }
 
-/// `GET /chat/media?path=/abs/path/image.png`: authenticated local image/PDF preview for chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteRange {
+    None,
+    Satisfiable { start: u64, end: u64 },
+    Unsatisfiable,
+}
+
+/// Parses a single HTTP `Range: bytes=...` header (RFC 9110 §14.1.2).
+/// Multi-range specs return `ByteRange::None` so the server falls back to full 200 OK.
+fn parse_byte_range(header: &str, total: u64) -> ByteRange {
+    let trimmed = header.trim();
+    let Some(spec) = trimmed
+        .strip_prefix("bytes=")
+        .or_else(|| trimmed.strip_prefix("BYTES="))
+    else {
+        return ByteRange::None;
+    };
+    let spec = spec.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return ByteRange::None;
+    }
+    if total == 0 {
+        return ByteRange::Unsatisfiable;
+    }
+    let Some((raw_start, raw_end)) = spec.split_once('-') else {
+        return ByteRange::None;
+    };
+    let raw_start = raw_start.trim();
+    let raw_end = raw_end.trim();
+    if raw_start.is_empty() {
+        let Ok(suffix) = raw_end.parse::<u64>() else {
+            return ByteRange::None;
+        };
+        if suffix == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        let start = total.saturating_sub(suffix);
+        return ByteRange::Satisfiable {
+            start,
+            end: total - 1,
+        };
+    }
+    let Ok(start) = raw_start.parse::<u64>() else {
+        return ByteRange::None;
+    };
+    if start >= total {
+        return ByteRange::Unsatisfiable;
+    }
+    if raw_end.is_empty() {
+        return ByteRange::Satisfiable {
+            start,
+            end: total - 1,
+        };
+    }
+    let Ok(end_req) = raw_end.parse::<u64>() else {
+        return ByteRange::None;
+    };
+    if end_req < start {
+        return ByteRange::Unsatisfiable;
+    }
+    ByteRange::Satisfiable {
+        start,
+        end: end_req.min(total - 1),
+    }
+}
+
+fn attach_media_headers(
+    headers: &mut http::HeaderMap,
+    mime: &'static str,
+    content_range: Option<String>,
+) {
+    headers.insert(
+        http::header::ACCEPT_RANGES,
+        http::HeaderValue::from_static("bytes"),
+    );
+    headers.insert(
+        http::header::X_CONTENT_TYPE_OPTIONS,
+        http::HeaderValue::from_static("nosniff"),
+    );
+    if mime == "image/svg+xml" {
+        headers.insert(
+            http::header::CONTENT_SECURITY_POLICY,
+            http::HeaderValue::from_static("sandbox"),
+        );
+    }
+    if let Some(cr) = content_range
+        && let Ok(val) = http::HeaderValue::from_str(&cr)
+    {
+        headers.insert(http::header::CONTENT_RANGE, val);
+    }
+}
+
+/// `GET` / `HEAD /chat/media?path=/abs/path/file.ext`: authenticated local image,
+/// audio, video, or PDF preview/streaming for chat with RFC 9110 `Range` (`206`).
 pub async fn media_answer(request: &Request) -> Answer {
     let raw = request
         .target
@@ -1247,7 +1360,7 @@ pub async fn media_answer(request: &Request) -> Answer {
     if !path.is_absolute() {
         return error(StatusCode::BAD_REQUEST, "ruta absoluta requerida");
     }
-    let Some(mime) = media_mime(&path) else {
+    let Some((mime, is_streamable)) = media_mime(&path) else {
         return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "tipo de archivo no permitido");
     };
     let Ok(canon) = std::fs::canonicalize(&path) else {
@@ -1256,22 +1369,118 @@ pub async fn media_answer(request: &Request) -> Answer {
     let Ok(meta) = std::fs::metadata(&canon) else {
         return error(StatusCode::NOT_FOUND, "archivo no encontrado");
     };
-    if !meta.is_file() || meta.len() > MAX_MEDIA_BYTES {
-        return error(StatusCode::BAD_REQUEST, "archivo inválido o demasiado grande");
+    if !meta.is_file() {
+        return error(StatusCode::BAD_REQUEST, "archivo inválido");
     }
-    let Ok(bytes) = tokio::fs::read(&canon).await else {
+    let total = meta.len();
+    let max_bytes = if is_streamable {
+        MAX_STREAM_MEDIA_BYTES
+    } else {
+        MAX_MEDIA_BYTES
+    };
+    if total > max_bytes {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "archivo demasiado grande");
+    }
+
+    let range_hdr = request
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("range"))
+        .map(|(_, v)| v.as_str());
+    let (status, start, content_len, content_range) = match range_hdr.map(|h| parse_byte_range(h, total)) {
+        Some(ByteRange::Unsatisfiable) => {
+            let mut r = crate::Reply::bytes(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "text/plain; charset=utf-8",
+                Vec::new(),
+            );
+            attach_media_headers(&mut r.headers, "text/plain", Some(format!("bytes */{total}")));
+            return Ok(r);
+        }
+        Some(ByteRange::Satisfiable { start, end }) => (
+            StatusCode::PARTIAL_CONTENT,
+            start,
+            end - start + 1,
+            Some(format!("bytes {start}-{end}/{total}")),
+        ),
+        Some(ByteRange::None) | None => (StatusCode::OK, 0, total, None),
+    };
+
+    if request.method == http::Method::HEAD || content_len == 0 {
+        let mut r = crate::Reply::bytes(status, mime, Vec::new());
+        attach_media_headers(&mut r.headers, mime, content_range);
+        return Ok(r);
+    }
+
+    if content_len <= MEDIA_STREAM_THRESHOLD {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let Ok(mut file) = tokio::fs::File::open(&canon).await else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "no se pudo leer el archivo");
+        };
+        if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "no se pudo leer el archivo");
+        }
+        let mut buf = Vec::with_capacity(content_len as usize);
+        if file.take(content_len).read_to_end(&mut buf).await.is_err() {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "no se pudo leer el archivo");
+        }
+        let mut r = crate::Reply::bytes(status, mime, buf);
+        attach_media_headers(&mut r.headers, mime, content_range);
+        return Ok(r);
+    }
+
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let Ok(mut file) = tokio::fs::File::open(&canon).await else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "no se pudo leer el archivo");
     };
-    let mut r = crate::Reply::bytes(StatusCode::OK, mime, bytes);
-    r.headers.insert(
-        http::header::X_CONTENT_TYPE_OPTIONS,
-        http::HeaderValue::from_static("nosniff"),
+    if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "no se pudo leer el archivo");
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(async move {
+        let mut remaining = content_len;
+        let mut buf = vec![0u8; MEDIA_STREAM_CHUNK];
+        while remaining > 0 {
+            let want = (remaining as usize).min(buf.len());
+            match file.read(&mut buf[..want]).await {
+                Ok(0) => {
+                    let _ = tx
+                        .send(Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "media truncated",
+                        )))
+                        .await;
+                    break;
+                }
+                Ok(n) => {
+                    remaining -= n as u64;
+                    let chunk = bytes::Bytes::copy_from_slice(&buf[..n]);
+                    if tx.send(Ok(chunk)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e)).await;
+                    break;
+                }
+            }
+        }
+    });
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static(mime),
     );
-    r.headers.insert(
-        http::header::CACHE_CONTROL,
-        http::HeaderValue::from_static("private, max-age=300"),
-    );
-    Ok(r)
+    attach_media_headers(&mut headers, mime, content_range);
+    Ok(crate::Reply {
+        status,
+        headers,
+        body: crate::ReplyBody::SizedStream {
+            length: content_len,
+            receiver: rx,
+        },
+        cache: crate::ReplyCache::NoStore,
+    })
 }
 
 /// `POST /chat/open-file`: opens a referenced local file on the desktop with `xdg-open`.
@@ -1323,7 +1532,9 @@ pub async fn open_file_answer(request: &Request) -> Answer {
 
 #[cfg(test)]
 mod tests {
-    use super::{bubble, parse};
+    use super::{
+        ByteRange, Request, StatusCode, bubble, media_answer, media_mime, parse, parse_byte_range,
+    };
     #[test]
     fn only_an_answer_can_be_read_aloud() {
         assert!(bubble("a", "Hola").contains("data-cv-act=\"read\" aria-label=\"Leer en voz alta\""));
@@ -1798,6 +2009,90 @@ mod tests {
         assert!(!file_window(&home, forged.to_str().unwrap(), 80).more);
         std::fs::remove_dir_all(&home).unwrap();
     }
+    #[test]
+    fn media_mime_supports_images_audio_video_and_pdf() {
+        assert_eq!(media_mime(Path::new("/tmp/a.mp3")), Some(("audio/mpeg", true)));
+        assert_eq!(media_mime(Path::new("/tmp/a.WAV")), Some(("audio/wav", true)));
+        assert_eq!(media_mime(Path::new("/tmp/a.m4a")), Some(("audio/mp4", true)));
+        assert_eq!(media_mime(Path::new("/tmp/a.ogg")), Some(("audio/ogg", true)));
+        assert_eq!(media_mime(Path::new("/tmp/a.opus")), Some(("audio/opus", true)));
+        assert_eq!(media_mime(Path::new("/tmp/a.mp4")), Some(("video/mp4", true)));
+        assert_eq!(media_mime(Path::new("/tmp/a.webm")), Some(("video/webm", true)));
+        assert_eq!(media_mime(Path::new("/tmp/a.mov")), Some(("video/quicktime", true)));
+        assert_eq!(media_mime(Path::new("/tmp/a.png")), Some(("image/png", false)));
+        assert_eq!(media_mime(Path::new("/tmp/a.pdf")), Some(("application/pdf", false)));
+        assert_eq!(media_mime(Path::new("/tmp/a.rs")), None);
+    }
+
+    #[test]
+    fn parse_byte_range_covers_rfc_cases() {
+        assert_eq!(parse_byte_range("bytes=0-9", 100), ByteRange::Satisfiable { start: 0, end: 9 });
+        assert_eq!(parse_byte_range("bytes=50-", 100), ByteRange::Satisfiable { start: 50, end: 99 });
+        assert_eq!(parse_byte_range("bytes=50-500", 100), ByteRange::Satisfiable { start: 50, end: 99 });
+        assert_eq!(parse_byte_range("bytes=-10", 100), ByteRange::Satisfiable { start: 90, end: 99 });
+        assert_eq!(parse_byte_range("bytes=-500", 100), ByteRange::Satisfiable { start: 0, end: 99 });
+        assert_eq!(parse_byte_range("bytes=100-", 100), ByteRange::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=20-10", 100), ByteRange::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=-0", 100), ByteRange::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=0-0", 0), ByteRange::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=0-5, 10-15", 100), ByteRange::None);
+        assert_eq!(parse_byte_range("items=0-5", 100), ByteRange::None);
+    }
+
+    #[tokio::test]
+    async fn media_answer_serves_206_range_and_head_and_svg_sandbox() {
+        let dir = std::env::temp_dir().join(format!("cc-media-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mp4 = dir.join("clip.mp4");
+        std::fs::write(&mp4, b"0123456789abcdef").unwrap();
+        let svg = dir.join("icon.svg");
+        std::fs::write(&svg, b"<svg/>").unwrap();
+
+        let mk_req = |method: http::Method, path: &Path, range: Option<&str>| {
+            let mut headers = Vec::new();
+            if let Some(r) = range {
+                headers.push(("range".to_owned(), r.to_owned()));
+            }
+            Request {
+                method,
+                target: format!("/chat/media?path={}", path.display()),
+                peer: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                headers,
+                data: None,
+                body: bytes::Bytes::new(),
+                internal_producer: false,
+            }
+        };
+
+        // 206 Partial Content
+        let r206 = media_answer(&mk_req(http::Method::GET, &mp4, Some("bytes=4-9"))).await.ok().unwrap();
+        assert_eq!(r206.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r206.headers.get(http::header::CONTENT_TYPE).unwrap(), "video/mp4");
+        assert_eq!(r206.headers.get(http::header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert_eq!(r206.headers.get(http::header::CONTENT_RANGE).unwrap(), "bytes 4-9/16");
+        match r206.body {
+            crate::ReplyBody::Bytes(b) => assert_eq!(&b[..], b"456789"),
+            _ => panic!("expected bytes for small range"),
+        }
+
+        // 416 Range Not Satisfiable
+        let r416 = media_answer(&mk_req(http::Method::GET, &mp4, Some("bytes=99-"))).await.ok().unwrap();
+        assert_eq!(r416.status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(r416.headers.get(http::header::CONTENT_RANGE).unwrap(), "bytes */16");
+
+        // HEAD
+        let rhead = media_answer(&mk_req(http::Method::HEAD, &mp4, None)).await.ok().unwrap();
+        assert_eq!(rhead.status, StatusCode::OK);
+        assert_eq!(rhead.headers.get(http::header::ACCEPT_RANGES).unwrap(), "bytes");
+
+        // SVG gets sandbox CSP
+        let rsvg = media_answer(&mk_req(http::Method::GET, &svg, None)).await.ok().unwrap();
+        assert_eq!(rsvg.status, StatusCode::OK);
+        assert_eq!(rsvg.headers.get(http::header::CONTENT_SECURITY_POLICY).unwrap(), "sandbox");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Read-only timing on a real transcript, nothing of its text printed:
     /// `COMANDOS_REAL_TRANSCRIPT=<file.jsonl> cargo test -- --ignored real_transcript_pages --nocapture`.
     #[test]

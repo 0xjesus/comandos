@@ -236,7 +236,10 @@ String _inlineNodesToMd(List<md.Node>? nodes) {
           final String c = _unescapeHtml(n.textContent);
           final int ticks = RegExp(r'`+').allMatches(c).fold<int>(0, (int m, RegExpMatch x) => math.max(m, x.group(0)!.length));
           final String f = '`' * (ticks + 1);
-          final String pad = c.startsWith('`') || c.endsWith('`') ? ' ' : '';
+          final bool needsPad = c.startsWith('`') ||
+              c.endsWith('`') ||
+              (c.startsWith(' ') && c.endsWith(' ') && c.trim().isNotEmpty);
+          final String pad = needsPad ? ' ' : '';
           out.write('$f$pad$c$pad$f');
         case 'a':
           final String href = _unescapeHtml(n.attributes['href'] ?? '');
@@ -668,19 +671,31 @@ String formatMathText(String tex) {
   return s;
 }
 
+/// Strips one leading & one trailing space from a CommonMark §6.1 code span
+/// when both ends are spaces and the span is not all spaces.
+String _unwrapCodeSpan(String raw) {
+  if (raw.length >= 2 &&
+      raw.startsWith(' ') &&
+      raw.endsWith(' ') &&
+      raw.trim().isNotEmpty) {
+    return raw.substring(1, raw.length - 1);
+  }
+  return raw;
+}
+
 final RegExp _inline = RegExp(
   r'\\([\\`*_{}\[\]()#+\-.!|])' // 1: backslash escape
-  r'|`([^`\n]+)`' // 2: inline code
-  r'|\$([^\$\n]+)\$' // 3: inline LaTeX math
-  r'|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__' // 4,5: bold
-  r'|~~([^~\n]+?)~~' // 6: strike
-  r'|\*([^*\n]+?)\*|(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])' // 7,8: italic
-  r'|(!?)\[([^\]]*)\]\(([^)\s]+)\)' // 9,10,11: image or link
-  r'|\[\^([^\]]+)\]' // 12: footnote ref
-  r'|<((?:https?://|mailto:)[^>\s]+)>' // 13: autolink
-  r'|(https?://[^\s<>`"]+)' // 14: bare URL
-  r'|(file://[^\s<>`"]+)' // 15: bare file:// link
-  r'|(?<![A-Za-z0-9_./:-])((?:/[A-Za-z0-9._-]+/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10}|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}):\d+(?:[:\-]\d+)?|/(?:home|tmp|etc|var|usr|opt|srv)/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?|~/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?)', // 16: bare local path(:line)
+  r'|(?<!`)(`+)(?!`)((?:(?!(?<!`)\2(?!`))[^\n])+?)(?<!`)\2(?!`)' // 2: code fence, 3: inline code body
+  r'|\$([^\$\n]+)\$' // 4: inline LaTeX math
+  r'|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__' // 5,6: bold
+  r'|~~([^~\n]+?)~~' // 7: strike
+  r'|\*([^*\n]+?)\*|(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])' // 8,9: italic
+  r'|(!?)\[([^\]]*)\]\(([^)\s]+)\)' // 10,11,12: image or link
+  r'|\[\^([^\]]+)\]' // 13: footnote ref
+  r'|<((?:https?://|mailto:)[^>\s]+)>' // 14: autolink
+  r'|(https?://[^\s<>`"]+)' // 15: bare URL
+  r'|(file://[^\s<>`"]+)' // 16: bare file:// link
+  r'|(?<![A-Za-z0-9_./:-])((?:/[A-Za-z0-9._-]+/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10}|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}):\d+(?:[:\-]\d+)?|/(?:home|tmp|etc|var|usr|opt|srv)/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?|~/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?)', // 17: bare local path(:line)
 );
 
 /// Strips markdown markers from inline text for the clipboard.
@@ -691,33 +706,33 @@ String inlinePlain(String text) {
     if (m.start > at) out.write(text.substring(at, m.start));
     if (m.group(1) != null) {
       out.write(m.group(1));
-    } else if (m.group(2) != null) {
-      out.write(m.group(2));
     } else if (m.group(3) != null) {
-      out.write(m.group(3));
-    } else if (m.group(4) != null || m.group(5) != null) {
-      out.write(inlinePlain((m.group(4) ?? m.group(5))!));
-    } else if (m.group(6) != null) {
-      out.write(inlinePlain(m.group(6)!));
-    } else if (m.group(7) != null || m.group(8) != null) {
-      out.write(inlinePlain((m.group(7) ?? m.group(8))!));
-    } else if (m.group(10) != null) {
-      final String label = inlinePlain(m.group(10)!);
-      final String target = m.group(11)!;
+      out.write(_unwrapCodeSpan(m.group(3)!));
+    } else if (m.group(4) != null) {
+      out.write(m.group(4));
+    } else if (m.group(5) != null || m.group(6) != null) {
+      out.write(inlinePlain((m.group(5) ?? m.group(6))!));
+    } else if (m.group(7) != null) {
+      out.write(inlinePlain(m.group(7)!));
+    } else if (m.group(8) != null || m.group(9) != null) {
+      out.write(inlinePlain((m.group(8) ?? m.group(9))!));
+    } else if (m.group(11) != null) {
+      final String label = inlinePlain(m.group(11)!);
+      final String target = m.group(12)!;
       final String? href = safeHref(target);
       final FileRef? fref = href == null ? parseFileRef(target) : null;
       final String? shown = href ?? fref?.copyTarget;
       out.write(shown != null && label.isNotEmpty && label != shown ? '$label ($shown)' : (label.isNotEmpty ? label : (shown ?? target)));
-    } else if (m.group(12) != null) {
-      out.write('[${m.group(12)}]');
     } else if (m.group(13) != null) {
-      out.write(m.group(13));
+      out.write('[${m.group(13)}]');
     } else if (m.group(14) != null) {
       out.write(m.group(14));
     } else if (m.group(15) != null) {
       out.write(m.group(15));
     } else if (m.group(16) != null) {
       out.write(m.group(16));
+    } else if (m.group(17) != null) {
+      out.write(m.group(17));
     }
     at = m.end;
   }
@@ -725,25 +740,82 @@ String inlinePlain(String text) {
   return out.toString();
 }
 
-/// Internet media (images, videos, PDFs) named inside inline text.
+/// Media (images, audio, videos, PDFs) named inside inline text — both internet
+/// URLs and local paths (`/abs/...`, `~/...`, `file://...`, `/chat/media?path=`).
 List<MediaRef> mediaIn(String text) {
   final List<MediaRef> out = <MediaRef>[];
   final Set<String> seen = <String>{};
-  void add(String url, String alt) {
-    final String? href = safeHref(url);
+
+  void addWeb(String raw, String alt, {required bool inlineByDefault}) {
+    final String trimmed = raw.trim();
+    if (trimmed.startsWith('/chat/media?')) {
+      final MediaKind? kind = mediaOf(trimmed);
+      if (kind == null || !seen.add(trimmed)) return;
+      out.add(MediaRef(kind, trimmed, alt, inlineByDefault: inlineByDefault));
+      return;
+    }
+    final String? href = safeHref(trimmed);
     if (href == null) return;
     final MediaKind? kind = mediaOf(href);
     if (kind == null || !seen.add(href)) return;
-    out.add(MediaRef(kind, href, alt));
+    out.add(MediaRef(kind, href, alt, inlineByDefault: inlineByDefault));
+  }
+
+  void addLocal(String rawPath, String alt, {required bool inlineByDefault}) {
+    final MediaKind? kind = localMediaOf(rawPath);
+    if (kind == null || kind == MediaKind.pdf) return;
+    final String url = localMediaUrl(rawPath);
+    if (!seen.add(url)) return;
+    out.add(MediaRef(kind, url, alt, inlineByDefault: inlineByDefault));
+  }
+
+  bool isSafeCodeMediaPath(String code) {
+    final String s = code.trim();
+    if (s.isEmpty ||
+        s.contains('\n') ||
+        s.contains('<') ||
+        s.contains('>') ||
+        s.contains('"') ||
+        s.contains('&&') ||
+        s.contains('||') ||
+        s.contains(';') ||
+        s.contains('|') ||
+        s.contains(' -')) {
+      return false;
+    }
+    return s.startsWith('/') || s.startsWith('~/') || s.startsWith('file://');
   }
 
   for (final RegExpMatch m in _inline.allMatches(text)) {
-    if (m.group(11) != null) {
-      add(m.group(11)!, m.group(10) ?? '');
-    } else if (m.group(13) != null) {
-      add(m.group(13)!, '');
+    if (m.group(3) != null) {
+      final String code = _unwrapCodeSpan(m.group(3)!).trim();
+      if (isSafeCodeMediaPath(code)) {
+        addLocal(code, '', inlineByDefault: false);
+      }
+    } else if (m.group(12) != null) {
+      final bool isBang = m.group(10) == '!';
+      final String target = m.group(12)!;
+      final String alt = m.group(11) ?? '';
+      if (safeHref(target) != null || target.trim().startsWith('/chat/media?')) {
+        addWeb(target, alt, inlineByDefault: isBang);
+      } else {
+        final FileRef? fref = parseFileRef(target);
+        if (fref != null) {
+          addLocal(fref.path, alt, inlineByDefault: isBang);
+        }
+      }
     } else if (m.group(14) != null) {
-      add(_trimUrl(m.group(14)!).$1, '');
+      addWeb(m.group(14)!, '', inlineByDefault: true);
+    } else if (m.group(15) != null) {
+      addWeb(_trimUrl(m.group(15)!).$1, '', inlineByDefault: true);
+    } else if (m.group(16) != null) {
+      final (String raw, _) = _trimUrl(m.group(16)!);
+      final FileRef? fref = parseFileRef(raw);
+      if (fref != null) addLocal(fref.path, '', inlineByDefault: false);
+    } else if (m.group(17) != null) {
+      final (String raw, _) = _trimUrl(m.group(17)!);
+      final FileRef? fref = parseFileRef(raw);
+      if (fref != null) addLocal(fref.path, '', inlineByDefault: false);
     }
   }
   return out;
@@ -965,8 +1037,8 @@ List<InlineSpan> inlineSpans(
     if (m.start > at) spans.add(TextSpan(text: text.substring(at, m.start)));
     if (m.group(1) != null) {
       spans.add(TextSpan(text: m.group(1)));
-    } else if (m.group(2) != null) {
-      final String code = m.group(2)!;
+    } else if (m.group(3) != null) {
+      final String code = _unwrapCodeSpan(m.group(3)!);
       final FileRef? codeFile = (code.startsWith('/') || code.startsWith('~/') || code.startsWith('file://'))
           ? parseFileRef(code)
           : null;
@@ -982,24 +1054,27 @@ List<InlineSpan> inlineSpans(
             ? (Offset? at) => handler().file(file, at)
             : (web != null ? (Offset? at) => handler().web(web, at) : null),
       ));
-    } else if (m.group(3) != null) {
-      spans.add(_mathChip(formatMathText(m.group(3)!), base, ink));
-    } else if (m.group(4) != null || m.group(5) != null) {
+    } else if (m.group(4) != null) {
+      spans.add(_mathChip(formatMathText(m.group(4)!), base, ink));
+    } else if (m.group(5) != null || m.group(6) != null) {
       final TextStyle bold = base.copyWith(fontWeight: FontWeight.w700);
-      spans.add(TextSpan(style: bold, children: inlineSpans((m.group(4) ?? m.group(5))!, bold, ink, disposables: disposables, links: links)));
-    } else if (m.group(6) != null) {
+      spans.add(TextSpan(style: bold, children: inlineSpans((m.group(5) ?? m.group(6))!, bold, ink, disposables: disposables, links: links)));
+    } else if (m.group(7) != null) {
       final TextStyle del = base.copyWith(decoration: TextDecoration.lineThrough);
-      spans.add(TextSpan(style: del, children: inlineSpans(m.group(6)!, del, ink, disposables: disposables, links: links)));
-    } else if (m.group(7) != null || m.group(8) != null) {
+      spans.add(TextSpan(style: del, children: inlineSpans(m.group(7)!, del, ink, disposables: disposables, links: links)));
+    } else if (m.group(8) != null || m.group(9) != null) {
       final TextStyle it = base.copyWith(fontStyle: FontStyle.italic);
-      spans.add(TextSpan(style: it, children: inlineSpans((m.group(7) ?? m.group(8))!, it, ink, disposables: disposables, links: links)));
-    } else if (m.group(10) != null) {
-      final bool img = m.group(9) == '!';
-      final String label = m.group(10)!.isEmpty ? m.group(11)! : m.group(10)!;
-      final String target = m.group(11)!;
+      spans.add(TextSpan(style: it, children: inlineSpans((m.group(8) ?? m.group(9))!, it, ink, disposables: disposables, links: links)));
+    } else if (m.group(11) != null) {
+      final bool img = m.group(10) == '!';
+      final String label = m.group(11)!.isEmpty ? m.group(12)! : m.group(11)!;
+      final String target = m.group(12)!;
       final String? href = safeHref(target);
       final FileRef? fref = href == null ? parseFileRef(target) : null;
-      if (img && href != null && mediaOf(href) != null) {
+      if (img &&
+          ((href != null && mediaOf(href) != null) ||
+              (target.trim().startsWith('/chat/media?') && mediaOf(target) != null) ||
+              (fref != null && localMediaOf(fref.path) != null))) {
         // Rendered by `_withMedia` below.
       } else if (href != null) {
         addWebLink(label, href);
@@ -1008,20 +1083,20 @@ List<InlineSpan> inlineSpans(
       } else {
         spans.add(TextSpan(text: label));
       }
-    } else if (m.group(12) != null) {
+    } else if (m.group(13) != null) {
       spans.add(TextSpan(
-        text: '[${m.group(12)}]',
+        text: '[${m.group(13)}]',
         style: base.copyWith(fontSize: (base.fontSize ?? 14) * 0.78, color: Orbita.dim, fontWeight: FontWeight.w600),
       ));
-    } else if (m.group(13) != null) {
-      final String? href = safeHref(m.group(13)!);
+    } else if (m.group(14) != null) {
+      final String? href = safeHref(m.group(14)!);
       if (href != null) {
-        addWebLink(m.group(13)!, href);
+        addWebLink(m.group(14)!, href);
       } else {
         spans.add(TextSpan(text: m.group(0)));
       }
-    } else if (m.group(14) != null) {
-      final (String url, String tail) = _trimUrl(m.group(14)!);
+    } else if (m.group(15) != null) {
+      final (String url, String tail) = _trimUrl(m.group(15)!);
       final String? href = safeHref(url);
       if (href != null) {
         addWebLink(url, href);
@@ -1029,8 +1104,8 @@ List<InlineSpan> inlineSpans(
         spans.add(TextSpan(text: url));
       }
       if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
-    } else if (m.group(15) != null || m.group(16) != null) {
-      final (String rawPath, String tail) = _trimUrl((m.group(15) ?? m.group(16))!);
+    } else if (m.group(16) != null || m.group(17) != null) {
+      final (String rawPath, String tail) = _trimUrl((m.group(16) ?? m.group(17))!);
       final FileRef? fref = parseFileRef(rawPath);
       if (fref != null) {
         addFileLink(rawPath, fref.copyTarget);

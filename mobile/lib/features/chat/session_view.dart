@@ -37,6 +37,7 @@ import '../voice/chat_voice.dart';
 import '../webpanel/terminal_pane.dart';
 import 'ask_dock.dart';
 import 'chat_controller.dart';
+import 'chat_media.dart';
 import 'composer.dart';
 import 'dock.dart';
 import 'markdown.dart';
@@ -599,12 +600,42 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// the phone opens the address or copies the path.
   late final MarkdownLinkHandler _links = MarkdownLinkHandler(web: _onWebLink, file: _onFileLink);
 
+  bool _openMediaInApp(String rawTarget, {required bool isFile}) {
+    final MediaKind? kind = isFile ? localMediaOf(rawTarget) : mediaOf(rawTarget);
+    if (kind == null) return false;
+    final String url = isFile ? localMediaUrl(rawTarget) : rawTarget;
+    final ResolvedMedia resolved = ChatMediaScope.resolveWith(_connection.server, url);
+    final String title = rawTarget.split(RegExp(r'[?#]')).first.split('/').last;
+    if (kind == MediaKind.image) {
+      unawaited(Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ImageViewerPage(
+            url: resolved.url,
+            title: title.isEmpty ? 'Imagen' : title,
+            headers: resolved.headers,
+          ),
+        ),
+      ));
+      return true;
+    }
+    unawaited(MediaViewerPage.open(
+      context,
+      title: title.isEmpty ? 'Multimedia' : title,
+      kind: kind,
+      url: resolved.url,
+      server: resolved.server,
+      headers: resolved.headers,
+    ));
+    return true;
+  }
+
   void _onWebLink(String url, Offset? at) {
     if (!mounted) return;
     if (isDesktopPlatform) {
       unawaited(_showRenderedLinkMenu(target: url, isFile: false, at: at));
       return;
     }
+    if (_openMediaInApp(url, isFile: false)) return;
     unawaited(
       NativeChannel.instance.openUrl(url).then((bool opened) {
         if (!opened) {
@@ -621,6 +652,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       unawaited(_showRenderedLinkMenu(target: pathTarget, isFile: true, at: at));
       return;
     }
+    if (_openMediaInApp(pathTarget, isFile: true)) return;
     unawaited(Clipboard.setData(ClipboardData(text: pathTarget)));
     _say('Ruta copiada: $pathTarget');
   }
@@ -1752,7 +1784,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                               fit: StackFit.expand,
                               children: <Widget>[
                                 ChatAutoReader(chat: _chat, session: session),
-                                MarkdownLinkScope(handler: _links, child: _feed()),
+                                ChatMediaScope(
+                                  server: _connection.server,
+                                  child: MarkdownLinkScope(handler: _links, child: _feed()),
+                                ),
                               ],
                             ),
                           ),

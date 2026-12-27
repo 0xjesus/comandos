@@ -22,6 +22,12 @@ const COPY_ICO_SVG: &str = "<svg width=\"11\" height=\"11\" viewBox=\"0 0 24 24\
 
 const IMG_ICO_SVG: &str = "<svg class=\"cv-img-ico\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><path d=\"M21 15l-5-5L5 21\"/></svg>";
 
+const PLAY_ICO_SVG: &str = "<svg class=\"cv-media-ico\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><polygon points=\"6,4 20,12 6,20\"/></svg>";
+
+const AUDIO_ICO_SVG: &str = "<svg class=\"cv-media-ico\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><polygon points=\"11 5 6 9 2 9 2 15 6 15 11 19 11 5\"/><path d=\"M15.54 8.46a5 5 0 0 1 0 7.07\"/><path d=\"M19.07 4.93a10 10 0 0 1 0 14.14\"/></svg>";
+
+const VIEW_IMG_ICO_SVG: &str = "<svg class=\"cv-media-ico\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><path d=\"M21 15l-5-5L5 21\"/></svg>";
+
 /// Escapes text for HTML content and attribute values.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
@@ -261,16 +267,82 @@ pub fn is_local_path_candidate(raw: &str) -> bool {
     false
 }
 
-fn is_local_image_path(path: &str) -> bool {
-    if !(path.starts_with('/') && path.len() > 2) {
-        return false;
+fn media_of_ext(ext: &str) -> Option<Media> {
+    match ext {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "bmp" => Some(Media::Image),
+        "mp3" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "flac" => Some(Media::Audio),
+        "mp4" | "webm" | "mov" | "m4v" | "ogv" => Some(Media::Video),
+        "pdf" => Some(Media::Pdf),
+        _ => None,
+    }
+}
+
+fn local_media_of(path: &str) -> Option<Media> {
+    let ok_root = (path.starts_with('/') && path.len() > 2)
+        || (path.starts_with("~/") && path.len() > 3);
+    if !ok_root {
+        return None;
     }
     let lower = path.to_ascii_lowercase();
     let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
-    matches!(
-        ext,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "bmp"
-    )
+    media_of_ext(ext)
+}
+
+fn parse_code_media_path(cand: &str) -> Option<(Media, String)> {
+    let raw = cand.trim();
+    if raw.is_empty()
+        || raw.chars().any(char::is_control)
+        || raw.contains('<')
+        || raw.contains('>')
+        || raw.contains('"')
+        || raw.contains("&&")
+        || raw.contains("||")
+        || raw.contains(';')
+        || raw.contains('|')
+        || raw.contains(" -")
+    {
+        return None;
+    }
+    let path = if let Some(rest) = raw.strip_prefix("file://") {
+        rest.strip_prefix("localhost").unwrap_or(rest)
+    } else if raw.contains("://") {
+        return None;
+    } else {
+        raw
+    };
+    let kind = local_media_of(path)?;
+    if matches!(kind, Media::Image | Media::Audio | Media::Video) {
+        Some((kind, path.to_owned()))
+    } else {
+        None
+    }
+}
+
+fn media_basename(target: &str) -> &str {
+    let clean = target.split(['?', '#']).next().unwrap_or(target);
+    clean.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(clean)
+}
+
+fn local_media_url(path: &str) -> String {
+    format!("/chat/media?path={}", url_encode_query(path))
+}
+
+fn media_trigger_html(kind: Media, url: &str, name: &str, local_path: Option<&str>, out: &mut String) {
+    let (kind_str, verb, ico) = match kind {
+        Media::Image => ("image", "Ver imagen", VIEW_IMG_ICO_SVG),
+        Media::Audio => ("audio", "Escuchar audio", AUDIO_ICO_SVG),
+        Media::Video => ("video", "Reproducir video", PLAY_ICO_SVG),
+        Media::Pdf => return,
+    };
+    let src = escape(url);
+    let label_name = if name.is_empty() { media_basename(url) } else { name };
+    let esc_name = escape(label_name);
+    let fp_attr = local_path
+        .map(|p| format!(" data-file-path=\"{}\"", escape(p)))
+        .unwrap_or_default();
+    out.push_str(&format!(
+        " <span class=\"cv-media-slot\" data-cv-media-slot=\"1\" data-media-kind=\"{kind_str}\" data-media-src=\"{src}\" data-media-name=\"{esc_name}\"{fp_attr}><button type=\"button\" class=\"cv-media-btn cv-media-btn-{kind_str}\" data-cv-media-toggle=\"1\" aria-expanded=\"false\" title=\"{verb}: {esc_name}\">{ico}<span>{verb}</span></button></span>"
+    ));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,6 +499,12 @@ fn linkify(text: &str, out: &mut String) {
                     out.push_str(&anchor_file(&f, ""));
                     out.push_str(&escape(token));
                     out.push_str("</a>");
+                    if let Some(mk) = local_media_of(&f.path)
+                        && matches!(mk, Media::Image | Media::Audio | Media::Video)
+                    {
+                        let url = local_media_url(&f.path);
+                        media_trigger_html(mk, &url, media_basename(&f.path), Some(&f.path), out);
+                    }
                 } else {
                     out.push_str(&escape(token));
                 }
@@ -555,6 +633,7 @@ fn code_block(lang: &str, body: &str, out: &mut String) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Media {
     Image,
+    Audio,
     Video,
     Pdf,
 }
@@ -567,12 +646,7 @@ pub fn media_of(url: &str) -> Option<Media> {
     }
     let path = lower.split(['?', '#']).next().unwrap_or("");
     let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
-    match ext {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "bmp" => Some(Media::Image),
-        "mp4" | "webm" | "mov" | "m4v" | "ogv" => Some(Media::Video),
-        "pdf" => Some(Media::Pdf),
-        _ => None,
-    }
+    media_of_ext(ext)
 }
 
 /// The element for media at `url` (already a safe http(s) address).
@@ -583,6 +657,10 @@ fn media_html(kind: Media, url: &str, alt: &str, out: &mut String) {
             "<a class=\"cv-img\" href=\"{src}\" data-lightbox-src=\"{src}\" target=\"_blank\" rel=\"noopener noreferrer\"><img src=\"{src}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></a>",
             escape(alt)
         )),
+        Media::Audio => {
+            let name = if alt.is_empty() { media_basename(url) } else { alt };
+            media_trigger_html(Media::Audio, url, name, None, out);
+        }
         Media::Video => out.push_str(&format!(
             "<video class=\"cv-video\" src=\"{src}\" controls preload=\"metadata\" playsinline referrerpolicy=\"no-referrer\"></video>"
         )),
@@ -603,7 +681,7 @@ fn media_html(kind: Media, url: &str, alt: &str, out: &mut String) {
 }
 
 fn local_image_html(path: &str, alt: &str, out: &mut String) {
-    let media_url = format!("/chat/media?path={}", url_encode_query(path));
+    let media_url = local_media_url(path);
     let src = escape(&media_url);
     out.push_str(&format!(
         "<a class=\"cv-img cv-img-local\" href=\"{src}\" data-lightbox-src=\"{src}\" data-file-path=\"{}\"><img src=\"{src}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\"></a>",
@@ -631,8 +709,8 @@ pub fn to_html(text: &str) -> String {
     let mut tables: Vec<Table> = Vec::new();
     let mut links: Vec<OpenLink> = Vec::new();
     let mut media: Option<(Media, String, String)> = None;
-    let mut local_img: Option<(String, String)> = None;
-    let mut link_media: Vec<Option<(Media, String)>> = Vec::new();
+    let mut local_media: Option<(Media, String, String)> = None;
+    let mut link_media: Vec<Option<(Media, String, Option<String>)>> = Vec::new();
 
     for event in TextMergeStream::new(Parser::new_ext(text, options())) {
         if let Some((_, _, alt)) = &mut media {
@@ -647,12 +725,19 @@ pub fn to_html(text: &str) -> String {
             }
             continue;
         }
-        if let Some((_, alt)) = &mut local_img {
+        if let Some((_, _, alt)) = &mut local_media {
             match event {
                 Event::Text(t) | Event::Code(t) => alt.push_str(&t),
                 Event::End(TagEnd::Image) => {
-                    let (path, alt) = local_img.take().unwrap_or_default();
-                    local_image_html(&path, &alt, &mut out);
+                    let (kind, path, alt) =
+                        local_media.take().unwrap_or((Media::Image, String::new(), String::new()));
+                    if kind == Media::Image {
+                        local_image_html(&path, &alt, &mut out);
+                    } else {
+                        let url = local_media_url(&path);
+                        let name = if alt.is_empty() { media_basename(&path) } else { &alt };
+                        media_trigger_html(kind, &url, name, Some(&path), &mut out);
+                    }
                 }
                 _ => {}
             }
@@ -747,11 +832,14 @@ pub fn to_html(text: &str) -> String {
                 } => {
                     if let Some(href) = safe_href(&dest_url, link_type) {
                         out.push_str(&anchor_web(&href, &title));
-                        link_media.push(media_of(&href).map(|m| (m, href)));
+                        link_media.push(media_of(&href).map(|m| (m, href, None)));
                         links.push(OpenLink::Anchor);
                     } else if let Some(f) = parse_file_ref(&dest_url) {
                         out.push_str(&anchor_file(&f, &title));
-                        link_media.push(None);
+                        let lm = local_media_of(&f.path)
+                            .filter(|k| matches!(k, Media::Image | Media::Audio | Media::Video))
+                            .map(|k| (k, local_media_url(&f.path), Some(f.path.clone())));
+                        link_media.push(lm);
                         links.push(OpenLink::Anchor);
                     } else {
                         out.push_str(&format!(
@@ -774,9 +862,10 @@ pub fn to_html(text: &str) -> String {
                         continue;
                     }
                     if let Some(f) = parse_file_ref(&dest_url)
-                        && is_local_image_path(&f.path)
+                        && let Some(kind) = local_media_of(&f.path)
+                        && matches!(kind, Media::Image | Media::Audio | Media::Video)
                     {
-                        local_img = Some((f.path, String::new()));
+                        local_media = Some((kind, f.path, String::new()));
                         continue;
                     }
                     match safe_href(&dest_url, link_type) {
@@ -835,8 +924,12 @@ pub fn to_html(text: &str) -> String {
                         OpenLink::Inert => out.push_str("</span>"),
                         OpenLink::ImageFallback { tag } => out.push_str(&format!("</{tag}>")),
                     }
-                    if let Some(Some((kind, href))) = link_media.pop() {
-                        media_html(kind, &href, "", &mut out);
+                    if let Some(Some((kind, href, local_path))) = link_media.pop() {
+                        if let Some(lp) = local_path {
+                            media_trigger_html(kind, &href, media_basename(&lp), Some(&lp), &mut out);
+                        } else {
+                            media_html(kind, &href, "", &mut out);
+                        }
                     }
                 }
                 TagEnd::Image => {
@@ -861,6 +954,18 @@ pub fn to_html(text: &str) -> String {
                 out.push_str("<code>");
                 out.push_str(&escape(&t));
                 out.push_str("</code>");
+                if links.is_empty() {
+                    let cand = t.trim();
+                    if let Some(href) = safe_href(cand, LinkType::Inline)
+                        && let Some(kind) = media_of(&href)
+                        && matches!(kind, Media::Image | Media::Audio | Media::Video)
+                    {
+                        media_trigger_html(kind, &href, media_basename(&href), None, &mut out);
+                    } else if let Some((kind, path)) = parse_code_media_path(cand) {
+                        let url = local_media_url(&path);
+                        media_trigger_html(kind, &url, media_basename(&path), Some(&path), &mut out);
+                    }
+                }
             }
             Event::InlineMath(t) => {
                 let esc = escape(&t);
@@ -1784,6 +1889,36 @@ mod tests {
 
         let evil = to_html("![x\" onerror=\"alert(1)](https://example.com/a.png)");
         assert!(!evil.contains("onerror=\"alert"), "{evil}");
+    }
+
+    #[test]
+    fn inline_media_buttons_render_for_local_and_remote_image_audio_video() {
+        let local_vid = to_html("Listo en /tmp/demo/clip.mp4");
+        assert!(local_vid.contains("data-media-kind=\"video\""), "{local_vid}");
+        assert!(local_vid.contains("data-media-src=\"/chat/media?path=/tmp/demo/clip.mp4\""), "{local_vid}");
+        assert!(local_vid.contains("Reproducir video"), "{local_vid}");
+
+        let home_aud = to_html("Audio guardado: ~/notas/voz.mp3");
+        assert!(home_aud.contains("data-media-kind=\"audio\""), "{home_aud}");
+        assert!(home_aud.contains("data-media-src=\"/chat/media?path=~/notas/voz.mp3\""), "{home_aud}");
+        assert!(home_aud.contains("Escuchar audio"), "{home_aud}");
+
+        let code_img = to_html("Captura en `/tmp/captura final.png`");
+        assert!(code_img.contains("data-media-kind=\"image\""), "{code_img}");
+        assert!(code_img.contains("data-media-src=\"/chat/media?path=/tmp/captura%20final.png\""), "{code_img}");
+        assert!(code_img.contains("Ver imagen"), "{code_img}");
+
+        let link_aud = to_html("[Escuchar](https://example.com/sample.wav)");
+        assert!(link_aud.contains("data-media-kind=\"audio\""), "{link_aud}");
+        assert!(link_aud.contains("data-media-src=\"https://example.com/sample.wav\""), "{link_aud}");
+
+        // Non-media files and shell commands in backticks do NOT get media buttons
+        let code_rs = to_html("Edité `/tmp/main.rs` y corrí `ffplay /tmp/a.mp4`");
+        assert!(!code_rs.contains("cv-media-btn"), "{code_rs}");
+
+        // Link wrapping code span does NOT duplicate or nest a button inside <a>
+        let link_code = to_html("[`/tmp/clip.mp4`](/tmp/clip.mp4)");
+        assert_eq!(link_code.matches("data-cv-media-toggle").count(), 1, "{link_code}");
     }
 
     #[test]

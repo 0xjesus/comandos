@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../core/api/api_client.dart';
@@ -8,6 +9,7 @@ import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/json_read.dart';
+import '../../core/config/app_build_info.dart';
 import '../../core/models/session_feed.dart';
 import '../../core/models/usage_limits.dart';
 import '../../core/polling/app_visibility.dart';
@@ -147,8 +149,140 @@ class _DesktopSidebarState extends State<DesktopSidebar> {
                   ),
               },
             ),
+            const _SidebarBuildFooter(),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Discreet 24 px version/build footer at the bottom of the desktop sidebar.
+/// Shows build number + short SHA and automatically detects if a newer `cc-app`
+/// build was installed on disk (offering a 1-click relaunch) or if the local
+/// repository has newer commits.
+class _SidebarBuildFooter extends StatefulWidget {
+  const _SidebarBuildFooter();
+
+  @override
+  State<_SidebarBuildFooter> createState() => _SidebarBuildFooterState();
+}
+
+class _SidebarBuildFooterState extends State<_SidebarBuildFooter> {
+  DesktopBuildSnapshot _snap = AppBuildInfo.probeDesktop();
+  Timer? _timer;
+  bool _copied = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 45), (_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _refresh() {
+    if (!mounted) return;
+    final DesktopBuildSnapshot next = AppBuildInfo.probeDesktop();
+    if (next != _snap) setState(() => _snap = next);
+  }
+
+  void _copyBuild() {
+    unawaited(Clipboard.setData(ClipboardData(text: AppBuildInfo.fullLabel)));
+    setState(() => _copied = true);
+    Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final (Color dot, String text, String tip) = switch (_snap.status) {
+      DesktopBuildStatus.upToDate => (
+          pal.done.withValues(alpha: 0.72),
+          AppBuildInfo.compactLabel,
+          '${AppBuildInfo.fullLabel} · Al día (clic para copiar)',
+        ),
+      DesktopBuildStatus.restartToUpdate => (
+          pal.waiting,
+          'b${AppBuildInfo.build} · nueva versión',
+          'Corriendo ${AppBuildInfo.compactLabel} · Instalada ${_snap.installedTag ?? 'nueva'} · Reinicia para actualizar',
+        ),
+      DesktopBuildStatus.behindRepo => (
+          pal.waiting.withValues(alpha: 0.78),
+          '${AppBuildInfo.compactLabel} · repo ${_snap.repoSha}',
+          'Corriendo ${AppBuildInfo.compactLabel} · Último commit en repo: ${_snap.repoSha} (falta compilar)',
+        ),
+    };
+
+    return Container(
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: pal.bg,
+        border: Border(top: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Tooltip(
+              message: tip,
+              waitDuration: const Duration(milliseconds: 350),
+              child: InkWell(
+                onTap: _copyBuild,
+                borderRadius: BorderRadius.circular(4),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _copied ? 'Copiado · ${AppBuildInfo.compactLabel}' : text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 10.5,
+                            color: _snap.status == DesktopBuildStatus.restartToUpdate ? pal.waiting : pal.faint,
+                            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (_snap.status == DesktopBuildStatus.restartToUpdate)
+            InkWell(
+              onTap: () => unawaited(AppBuildInfo.relaunchDesktop()),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                child: Text(
+                  '↻ Reiniciar',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: pal.waiting,
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

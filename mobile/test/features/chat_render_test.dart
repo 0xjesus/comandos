@@ -1,3 +1,4 @@
+import 'package:comandos_mobile/core/config/paired_server.dart';
 import 'package:comandos_mobile/core/models/ask_prompt.dart';
 import 'package:comandos_mobile/core/models/transcript.dart';
 import 'package:comandos_mobile/features/chat/ask_card.dart';
@@ -181,11 +182,33 @@ void main() {
   group('media', () {
     test('only internet images, videos and PDFs are media', () {
       expect(mediaOf('https://x.io/a.GIF?x=1'), MediaKind.image);
+      expect(mediaOf('https://x.io/nota.mp3'), MediaKind.audio);
+      expect(mediaOf('https://x.io/voz.wav?v=1'), MediaKind.audio);
       expect(mediaOf('http://x.io/v.mp4#t=3'), MediaKind.video);
       expect(mediaOf('https://x.io/doc.pdf'), MediaKind.pdf);
+      expect(mediaOf('/chat/media?path=%2Ftmp%2Fclip.mp4'), MediaKind.video);
+      expect(mediaOf('/chat/media?path=%2Ftmp%2Fvoz.mp3'), MediaKind.audio);
+      expect(mediaOf('/chat/media?path=%2Ftmp%2Fshot.png'), MediaKind.image);
       expect(mediaOf('https://x.io/page'), isNull);
       expect(mediaOf('/srv/demo/a.png'), isNull);
       expect(mediaOf('file:///srv/demo/a.png'), isNull);
+      expect(localMediaOf('/srv/demo/a.png'), MediaKind.image);
+      expect(localMediaOf('~/notas/voz.mp3'), MediaKind.audio);
+      expect(localMediaOf('file:///tmp/demo.mp4'), MediaKind.video);
+      expect(localMediaOf('/tmp/main.rs'), isNull);
+    });
+
+    test('detects local image, audio, and video paths in prose, links and backticks', () {
+      final List<MediaRef> m = mediaIn(
+        'Mira /tmp/shot.png, audio ~/voz.mp3, video `/tmp/mi clip.mp4` y [escuchar](https://x.io/a.ogg). No `/tmp/main.rs` ni `ffplay /tmp/x.mp4`.',
+      );
+      expect(m.map((MediaRef r) => (r.kind, r.url)), <(MediaKind, String)>[
+        (MediaKind.image, '/chat/media?path=%2Ftmp%2Fshot.png'),
+        (MediaKind.audio, '/chat/media?path=~%2Fvoz.mp3'),
+        (MediaKind.video, '/chat/media?path=%2Ftmp%2Fmi+clip.mp4'),
+        (MediaKind.audio, 'https://x.io/a.ogg'),
+      ]);
+      expect(m.first.inlineByDefault, isFalse);
     });
 
     test('each address once, in order, from images, links and bare addresses', () {
@@ -220,6 +243,60 @@ void main() {
       expect(find.textContaining('🖼'), findsNothing);
       expect(find.byType(MermaidCard), findsOneWidget);
       expect(find.text('Ver diagrama'), findsOneWidget);
+    });
+
+    test('ChatMediaScope attaches token only to paired server local media, never external URLs', () {
+      const PairedServer srv = PairedServer(host: 'box.ts.net', token: 'secret-tok', port: 4777, scheme: 'http');
+      final ResolvedMedia local = ChatMediaScope.resolveWith(srv, '/chat/media?path=%2Ftmp%2Fclip.mp4');
+      expect(local.url, 'http://box.ts.net:4777/chat/media?path=%2Ftmp%2Fclip.mp4');
+      expect(local.headers, <String, String>{'X-Comandos-Token': 'secret-tok'});
+      expect(local.url, isNot(contains('secret-tok')));
+
+      final ResolvedMedia ext = ChatMediaScope.resolveWith(srv, 'https://example.com/clip.mp4');
+      expect(ext.url, 'https://example.com/clip.mp4');
+      expect(ext.headers, isEmpty);
+    });
+
+    testWidgets('inline media buttons render for local image, audio, and video paths', (WidgetTester t) async {
+      const PairedServer srv = PairedServer(host: '127.0.0.1', token: 'tok', port: 4777, scheme: 'http');
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: ChatMediaScope(
+            server: srv,
+            child: SingleChildScrollView(
+              child: MarkdownView(parseMarkdown(
+                'Archivos listos: `/tmp/captura.png`, `/tmp/nota.mp3` y `/tmp/demo.mp4`',
+              )),
+            ),
+          ),
+        ),
+      ));
+      expect(find.textContaining('Ver imagen'), findsOneWidget);
+      expect(find.textContaining('nota.mp3'), findsWidgets);
+      expect(find.textContaining('Reproducir video'), findsOneWidget);
+    });
+
+    testWidgets('multi-backtick inline code spans render cleanly without eating following bold/code', (WidgetTester t) async {
+      const String sample =
+          'e incluso dentro de backticks `` `/tmp/mi clip.mp4` ``) como en **URLs `http(s)://`**, cubriendo **Backend, Web y App Móvil**.';
+      final List<MdBlock> blocks = parseMarkdown(sample);
+      expect(blocks, hasLength(1));
+      expect(
+        inlinePlain((blocks.first as MdParagraph).text),
+        'e incluso dentro de backticks `/tmp/mi clip.mp4`) como en URLs http(s)://, cubriendo Backend, Web y App Móvil.',
+      );
+
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MarkdownView(blocks),
+          ),
+        ),
+      ));
+      expect(find.text('`/tmp/mi clip.mp4`'), findsOneWidget);
+      expect(find.text('http(s)://'), findsOneWidget);
+      expect(find.textContaining('**URLs'), findsNothing);
+      expect(find.textContaining('Móvil**'), findsNothing);
     });
   });
 
