@@ -17,9 +17,15 @@ Por defecto:
 from __future__ import annotations
 
 import argparse
+import errno
+import fcntl
 import json
 import os
+import re
 import shlex
+import signal
+import socket as socklib
+import stat as statlib
 import subprocess
 import sys
 import time
@@ -29,8 +35,10 @@ from pathlib import Path
 
 HOME = Path.home()
 DASH_URL = os.environ.get("COMANDOS_DASH_URL", "http://127.0.0.1:4777")
-SNAP_DIR = HOME / ".local/state/comandos/clean-restart-snapshots"
-RC_DIR = HOME / ".local/state/comandos/clean-restart-rc"
+BASE_STATE_DIR = Path(os.environ.get("COMANDOS_CLEAN_RESTART_STATE_DIR") or (HOME / ".local/state/comandos"))
+SNAP_DIR = BASE_STATE_DIR / "clean-restart-snapshots"
+RC_DIR = BASE_STATE_DIR / "clean-restart-rc"
+AUX_SERVICES = ("cc-dash.service", "comandos-broker-v2.service", "comandos-voice-gpu.service")
 
 AGENT_RESUME = {
     "claude": "claude --continue 2>/dev/null || claude",
@@ -56,17 +64,388 @@ AGENT_FRESH = {
 }
 
 
+def _safe_name(value: str) -> str:
+    return "".join(c if (c.isalnum() or c in "-_") else "_" for c in value) or "default"
+
+
+def _state_paths(tmux_socket: str | None = None) -> tuple[Path, Path, Path]:
+    base = Path(os.environ.get("COMANDOS_CLEAN_RESTART_STATE_DIR") or BASE_STATE_DIR)
+    if tmux_socket:
+        iso = base / "isolated" / _safe_name(tmux_socket)
+        return iso / "snapshots", iso / "rc", iso / "clean-restart.lock"
+    return base / "clean-restart-snapshots", base / "clean-restart-rc", base / "clean-restart.lock"
+
+
 def _http_json(path: str, timeout: float = 5.0):
     with urllib.request.urlopen(f"{DASH_URL}{path}", timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
-def _tmux(args: list[str], socket: str | None = None, check: bool = False) -> subprocess.CompletedProcess:
+def _tmux(
+    args: list[str],
+    socket: str | None = None,
+    check: bool = False,
+    timeout: float = 15.0,
+    strip_tmux_env: bool = False,
+) -> subprocess.CompletedProcess:
     cmd = ["/usr/bin/tmux"]
     if socket:
         cmd += ["-L", socket]
     cmd += args
-    return subprocess.run(cmd, text=True, capture_output=True, check=check)
+    env = None
+    if socket or strip_tmux_env:
+        env = os.environ.copy()
+        env.pop("TMUX", None)
+    try:
+        return subprocess.run(cmd, text=True, capture_output=True, check=check, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired as exc:
+        if check:
+            raise
+        out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", "replace") if exc.stdout else "")
+        err = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr.decode("utf-8", "replace") if exc.stderr else "")
+        suffix = f"tmux command timed out after {timeout}s"
+        return subprocess.CompletedProcess(cmd, 124, stdout=out, stderr=(err + "\n" + suffix).strip())
+
+
+def _default_socket_path(socket: str | None = None) -> Path:
+    tmpdir = os.environ.get("TMUX_TMPDIR") or "/tmp"
+    name = socket or "default"
+    return Path(tmpdir) / f"tmux-{os.getuid()}" / name
+
+
+def _is_tmux_pid_alive(pid: int | None) -> bool:
+    if not pid or pid <= 0:
+        return False
+    proc = Path(f"/proc/{pid}")
+    try:
+        stat_text = (proc / "stat").read_text(encoding="utf-8", errors="replace")
+        after_comm = stat_text.rsplit(")", 1)[1].strip()
+        state = after_comm.split()[0] if after_comm else ""
+        if state in ("Z", "X", "x"):
+            return False
+    except (OSError, IndexError):
+        return False
+
+    try:
+        comm = (proc / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        if comm.startswith("tmux"):
+            return True
+    except OSError:
+        return False
+
+    try:
+        cmdline = (proc / "cmdline").read_bytes()
+        argv0 = cmdline.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+        return os.path.basename(argv0).startswith("tmux")
+    except OSError:
+        return False
+
+
+def _socket_state(sock_path: Path) -> str:
+    try:
+        st = os.lstat(sock_path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "error"
+    if not statlib.S_ISSOCK(st.st_mode):
+        return "not_socket"
+
+    s = socklib.socket(socklib.AF_UNIX, socklib.SOCK_STREAM)
+    s.settimeout(0.5)
+    try:
+        s.connect(str(sock_path))
+        return "listening"
+    except FileNotFoundError:
+        return "missing"
+    except ConnectionRefusedError:
+        return "stale"
+    except (BlockingIOError, TimeoutError):
+        return "busy"
+    except OSError as exc:
+        if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):
+            return "stale" if exc.errno == errno.ECONNREFUSED else "missing"
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINPROGRESS):
+            return "busy"
+        return "error"
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def _find_socket_listener_pid(sock_path: Path) -> int | None:
+    try:
+        r = subprocess.run(["ss", "-H", "-xlp"], text=True, capture_output=True, timeout=3.0)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    target = str(sock_path)
+    for line in r.stdout.splitlines():
+        if "tmux" not in line or target not in line.split():
+            continue
+        for m in re.finditer(r"\bpid=(\d+)\b", line):
+            pid = int(m.group(1))
+            if _is_tmux_pid_alive(pid):
+                return pid
+    return None
+
+
+def _query_tmux_server(socket: str | None = None, timeout: float = 5.0) -> tuple[int | None, Path]:
+    r = _tmux(
+        ["display-message", "-p", "#{pid}\t#{socket_path}"],
+        socket=socket,
+        timeout=timeout,
+        strip_tmux_env=True,
+    )
+    if r.returncode == 0:
+        line = r.stdout.strip().splitlines()
+        if line:
+            parts = line[0].split("\t")
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1]:
+                return int(parts[0]), Path(parts[1])
+    sock_path = _default_socket_path(socket)
+    pid = _find_socket_listener_pid(sock_path) if _socket_state(sock_path) in ("listening", "busy") else None
+    return pid, sock_path
+
+
+def _cleanup_stale_socket(sock_path: Path) -> bool:
+    if _socket_state(sock_path) != "stale":
+        return False
+    try:
+        sock_path.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        print(f"[comandos-clean-restart] aviso: no se pudo borrar socket huérfano {sock_path}: {exc}", file=sys.stderr)
+        return False
+
+
+def _wait_until_tmux_gone(
+    old_pid: int | None,
+    sock_path: Path,
+    timeout: float,
+    poll_interval: float = 0.15,
+    log_label: str = "kill-server",
+) -> bool:
+    deadline = time.monotonic() + max(0.0, timeout)
+    start = time.monotonic()
+    next_log = start + 3.0
+    while True:
+        pid_alive = _is_tmux_pid_alive(old_pid) if old_pid else False
+        s_state = _socket_state(sock_path)
+        if not pid_alive and s_state in ("missing", "stale"):
+            return True
+        now = time.monotonic()
+        if now >= deadline:
+            return False
+        if now >= next_log:
+            elapsed = now - start
+            print(
+                f"[comandos-clean-restart] esperando salida de tmux ({log_label}, {elapsed:.1f}s; pid={old_pid} alive={pid_alive} socket={s_state})...",
+                file=sys.stderr,
+                flush=True,
+            )
+            next_log = now + 5.0
+        time.sleep(min(poll_interval, max(0.01, deadline - now)))
+
+
+def _kill_tmux_and_wait(
+    socket: str | None = None,
+    *,
+    kill_timeout: float = 45.0,
+    term_timeout: float = 10.0,
+    kill9_timeout: float = 5.0,
+    poll_interval: float = 0.15,
+) -> int | None:
+    old_pid, sock_path = _query_tmux_server(socket=socket, timeout=5.0)
+    s_state = _socket_state(sock_path)
+    if old_pid is None and s_state in ("missing", "stale"):
+        _cleanup_stale_socket(sock_path)
+        return None
+    if old_pid is None and s_state in ("not_socket", "error"):
+        raise RuntimeError(f"Ruta de socket tmux inválida ({sock_path}, estado={s_state}).")
+
+    kill_deadline = time.monotonic() + max(0.0, kill_timeout)
+    cmd_timeout = min(10.0, max(0.5, kill_timeout))
+    _tmux(["kill-server"], socket=socket, timeout=cmd_timeout, strip_tmux_env=True)
+    remaining_kill = max(0.0, kill_deadline - time.monotonic())
+
+    if not _wait_until_tmux_gone(old_pid, sock_path, remaining_kill, poll_interval=poll_interval, log_label="kill-server"):
+        if old_pid is None:
+            old_pid = _find_socket_listener_pid(sock_path)
+        if old_pid and _is_tmux_pid_alive(old_pid):
+            print(
+                f"[comandos-clean-restart] aviso: tmux (PID {old_pid}) sigue vivo tras {kill_timeout:.1f}s; enviando SIGTERM...",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                os.kill(old_pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            if not _wait_until_tmux_gone(old_pid, sock_path, term_timeout, poll_interval=poll_interval, log_label="SIGTERM"):
+                if _is_tmux_pid_alive(old_pid):
+                    print(
+                        f"[comandos-clean-restart] aviso: tmux (PID {old_pid}) no respondió a SIGTERM; enviando SIGKILL...",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    try:
+                        os.kill(old_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    _wait_until_tmux_gone(old_pid, sock_path, kill9_timeout, poll_interval=poll_interval, log_label="SIGKILL")
+
+    still_alive = _is_tmux_pid_alive(old_pid) if old_pid else False
+    final_state = _socket_state(sock_path)
+    if still_alive or final_state not in ("missing", "stale"):
+        raise RuntimeError(
+            f"El servidor tmux anterior (pid={old_pid}, socket={sock_path}, estado={final_state}) no terminó de salir."
+        )
+
+    _cleanup_stale_socket(sock_path)
+    return old_pid
+
+
+def _verify_new_tmux_server(socket: str | None, old_pid: int | None, wait_seconds: float = 5.0) -> int | None:
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while True:
+        new_pid, _ = _query_tmux_server(socket=socket, timeout=3.0)
+        if new_pid is not None and (old_pid is None or new_pid != old_pid):
+            time.sleep(0.15)
+            if _is_tmux_pid_alive(new_pid):
+                return new_pid
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.15)
+
+
+def _start_tmux_clean(socket: str | None = None, *, old_pid: int | None = None, attempts: int = 2) -> int:
+    last_err = ""
+    sock_path = _default_socket_path(socket)
+    for attempt in range(1, max(1, attempts) + 1):
+        _cleanup_stale_socket(sock_path)
+        start_ok = False
+        timed_out = False
+        if socket:
+            r = _tmux(
+                ["start-server", ";", "set-option", "-s", "exit-empty", "off", ";", "set-option", "-s", "exit-unattached", "off"],
+                socket=socket,
+                timeout=15.0,
+                strip_tmux_env=True,
+            )
+            start_ok = r.returncode == 0
+            timed_out = r.returncode == 124
+            if not start_ok:
+                last_err = (r.stderr or r.stdout or f"exit status {r.returncode}").strip()
+        else:
+            try:
+                subprocess.run(
+                    ["systemctl", "--user", "reset-failed", "tmux.service"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=10.0,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(f"[comandos-clean-restart] aviso: reset-failed tmux.service falló ({exc}); continuando...", file=sys.stderr)
+            try:
+                r = subprocess.run(
+                    ["systemctl", "--user", "restart", "tmux.service"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=30.0,
+                )
+                start_ok = r.returncode == 0
+                if not start_ok:
+                    last_err = (r.stderr or r.stdout or f"exit status {r.returncode}").strip()
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                last_err = f"systemctl restart tmux.service timed out after {exc.timeout}s"
+            except OSError as exc:
+                last_err = str(exc)
+
+        if start_ok or timed_out:
+            new_pid = _verify_new_tmux_server(socket, old_pid, wait_seconds=5.0 if start_ok else 1.5)
+            if new_pid is not None:
+                return new_pid
+            if start_ok:
+                last_err = f"tmux arrancó (rc=0) pero no respondió un servidor nuevo estable (old_pid={old_pid})"
+
+        if attempt < attempts:
+            print(
+                f"[comandos-clean-restart] intento {attempt}/{attempts} al levantar tmux falló ({last_err}); reintentando...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(1.0)
+
+    raise RuntimeError(f"No se pudo arrancar un servidor tmux limpio tras {attempts} intento(s): {last_err}")
+
+
+def _ensure_tmux_running(socket: str | None = None) -> int:
+    pid, _ = _query_tmux_server(socket=socket, timeout=5.0)
+    if pid is not None and _is_tmux_pid_alive(pid):
+        return pid
+    return _start_tmux_clean(socket=socket)
+
+
+def _acquire_lock(lock_path: Path, *, wait_seconds: float = 0.0):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while True:
+        f = lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            f.seek(0)
+            f.truncate()
+            f.write(f"pid={os.getpid()} started={int(time.time())}\n")
+            f.flush()
+            return f
+        except BlockingIOError:
+            f.close()
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
+
+
+def _release_lock(lock_file) -> None:
+    if lock_file is None:
+        return
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        lock_file.close()
+    except OSError:
+        pass
+
+
+def _restart_aux_services(services: tuple[str, ...] = AUX_SERVICES) -> list[tuple[str, str]]:
+    failures: list[tuple[str, str]] = []
+    for svc in services:
+        try:
+            r = subprocess.run(
+                ["systemctl", "--user", "restart", svc],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30.0,
+            )
+            if r.returncode != 0:
+                msg = (r.stderr or r.stdout or f"exit status {r.returncode}").strip()
+                failures.append((svc, msg))
+                print(f"[comandos-clean-restart] aviso: fallo al reiniciar {svc}: {msg}", file=sys.stderr)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            failures.append((svc, str(exc)))
+            print(f"[comandos-clean-restart] aviso: fallo al reiniciar {svc}: {exc}", file=sys.stderr)
+    return failures
 
 
 def _account_env_prefix(agent: str | None, account: str | None) -> str:
@@ -108,8 +487,10 @@ def capture_snapshot(socket: str | None = None) -> dict:
             "#{session_name}\t#{pane_id}\t#{pane_current_path}\t#{window_activity}\t#{pane_current_command}",
         ],
         socket=socket,
+        strip_tmux_env=True,
     )
     tmux_by_sess: dict[str, list[dict]] = {}
+    tmux_error: str | None = None
     if panes_out.returncode == 0:
         for line in panes_out.stdout.splitlines():
             parts = line.split("\t")
@@ -124,56 +505,81 @@ def capture_snapshot(socket: str | None = None) -> dict:
                     "cmd": cmd,
                 }
             )
+    else:
+        err_msg = (panes_out.stderr or panes_out.stdout or f"rc={panes_out.returncode}").strip()
+        err_low = err_msg.lower()
+        benign_empty = (
+            "no server running" in err_low
+            or "failed to connect to server" in err_low
+            or "no current client" in err_low
+            or "can't find" in err_low
+            or "error connecting to" in err_low and "no such file" in err_low
+        )
+        if panes_out.returncode == 124 or not benign_empty:
+            tmux_error = err_msg
 
-    # 2. Enrich from live cc-dash (/tabs, /session-feed, /state) if reachable
+    # 2. Enrich from live cc-dash (/tabs, /session-feed, /state) if reachable (real socket only)
     tabs: list[dict] = []
     feed_by_sess: dict[str, dict] = {}
     state_by_pane: dict[tuple[str, str], dict] = {}
     working: list[dict] = []
+    dash_errors: dict[str, str] = {}
     live_panes: set[tuple[str, str]] = {
         (s, p["pane"]) for s, plist in tmux_by_sess.items() for p in plist
     }
 
-    try:
-        raw_tabs = _http_json("/tabs")
-        if isinstance(raw_tabs, list):
-            tabs = [t for t in raw_tabs if isinstance(t, dict) and t.get("session")]
-    except Exception:
-        pass
+    if not socket:
+        try:
+            raw_tabs = _http_json("/tabs")
+            if isinstance(raw_tabs, list):
+                tabs = [t for t in raw_tabs if isinstance(t, dict) and t.get("session")]
+            else:
+                dash_errors["/tabs"] = f"respuesta inesperada ({type(raw_tabs).__name__})"
+        except Exception as exc:
+            dash_errors["/tabs"] = str(exc)
 
-    try:
-        feed = _http_json("/session-feed")
-        for s in feed.get("sessions", []) if isinstance(feed, dict) else []:
-            sess = s.get("session")
-            if not sess:
-                continue
-            feed_by_sess[sess] = s
-            if s.get("state") == "work":
-                working.append(
-                    {
-                        "session": sess,
-                        "label": s.get("label") or sess,
-                        "agent": s.get("agent") or "",
-                    }
-                )
-    except Exception:
-        pass
+        try:
+            feed = _http_json("/session-feed")
+            if not isinstance(feed, dict):
+                dash_errors["/session-feed"] = f"respuesta inesperada ({type(feed).__name__})"
+            else:
+                for s in feed.get("sessions", []):
+                    if not isinstance(s, dict):
+                        continue
+                    sess = s.get("session")
+                    if not sess:
+                        continue
+                    feed_by_sess[sess] = s
+                    if sess in tmux_by_sess and s.get("state") == "work":
+                        working.append(
+                            {
+                                "session": sess,
+                                "label": s.get("label") or sess,
+                                "agent": s.get("agent") or "",
+                            }
+                        )
+        except Exception as exc:
+            dash_errors["/session-feed"] = str(exc)
 
-    try:
-        cards = _http_json("/state")
-        if isinstance(cards, list):
-            for c in cards:
-                sess = c.get("session")
-                pane = c.get("pane")
-                if not sess or not pane or c.get("external") is True:
-                    continue
-                if (sess, pane) not in live_panes:
-                    continue
-                # Keep the first (highest-priority live) card per exact (session, pane)
-                if (sess, pane) not in state_by_pane:
-                    state_by_pane[(sess, pane)] = c
-    except Exception:
-        pass
+        try:
+            cards = _http_json("/state")
+            if isinstance(cards, list):
+                for c in cards:
+                    if not isinstance(c, dict):
+                        continue
+                    sess = c.get("session")
+                    pane = c.get("pane")
+                    if not sess or not pane or c.get("external") is True:
+                        continue
+                    if (sess, pane) not in live_panes:
+                        continue
+                    # Keep the first (highest-priority live) card per exact (session, pane)
+                    if (sess, pane) not in state_by_pane:
+                        state_by_pane[(sess, pane)] = c
+            else:
+                dash_errors["/state"] = f"respuesta inesperada ({type(cards).__name__})"
+        except Exception as exc:
+            dash_errors["/state"] = str(exc)
 
     # Build ordered session list: /tabs order first, then any extra live tmux sessions
     ordered_names: list[str] = []
@@ -223,21 +629,28 @@ def capture_snapshot(socket: str | None = None) -> dict:
             }
         )
 
-    return {
+    result = {
         "captured_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "working": working,
         "sessions": entries,
     }
+    if tmux_error:
+        result["tmux_error"] = tmux_error
+    if dash_errors:
+        result["dash_errors"] = dash_errors
+    return result
 
 
-def _write_rc_file(entry: dict) -> Path:
-    RC_DIR.mkdir(parents=True, exist_ok=True)
-    safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in entry["session"])
-    rc_path = RC_DIR / f"{safe}.bashrc"
-    label = entry["label"]
+def _write_rc_file(entry: dict, rc_dir: Path | None = None) -> Path:
+    target_dir = rc_dir or RC_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    sess = str(entry["session"])
+    safe = _safe_name(sess)
+    rc_path = target_dir / f"{safe}.bashrc"
+    label = str(entry.get("label") or sess)
     agent = entry.get("agent") or "shell"
     account = entry.get("account") or "main"
-    cwd = entry["cwd"]
+    cwd = str(entry.get("cwd") or HOME)
     resume_cmd = entry.get("resume_cmd") or ""
     banner_line = f"[ComandOS limpio] {label} ({agent}/{account}) · {cwd}"
 
@@ -263,65 +676,140 @@ def restore_sessions(
     socket: str | None = None,
     blank: bool = False,
     auto_resume: int = 0,
-) -> int:
-    sessions = snapshot.get("sessions", [])
+    rc_dir: Path | None = None,
+) -> tuple[int, int, list[str]]:
+    raw_sessions = snapshot.get("sessions", [])
+    sessions = [s for s in raw_sessions if isinstance(s, dict)]
+    malformed = len(raw_sessions) - len(sessions)
     if blank:
-        sessions = [s for s in sessions if s["session"] == "local"] or [
+        sessions = [s for s in sessions if s.get("session") == "local"] or [
             {"session": "local", "label": "⌂ local", "cwd": str(HOME), "agent": None, "account": "main", "resume_cmd": None, "activity": 0}
         ]
+        malformed = 0
+
+    if rc_dir is None:
+        _, rc_dir, _ = _state_paths(socket)
 
     # Pick top-N most recently active agent sessions for optional auto-resume
     auto_set: set[str] = set()
     if auto_resume > 0:
         ranked = sorted(
-            [s for s in sessions if s.get("resume_cmd")],
+            [s for s in sessions if s.get("session") and s.get("resume_cmd")],
             key=lambda x: x.get("activity", 0),
             reverse=True,
         )
-        auto_set = {s["session"] for s in ranked[:auto_resume]}
+        auto_set = {str(s["session"]) for s in ranked[:auto_resume]}
+
+    existing: set[str] = set()
+    ls_res = _tmux(["list-sessions", "-F", "#{session_name}"], socket=socket, strip_tmux_env=True)
+    if ls_res.returncode == 0:
+        existing = {line.strip() for line in ls_res.stdout.splitlines() if line.strip()}
 
     created = 0
-    for entry in sessions:
-        sess = entry["session"]
-        cwd = entry["cwd"] if os.path.isdir(entry["cwd"]) else str(HOME)
-        rc_path = _write_rc_file(entry)
+    skipped = 0
+    failed_names: list[str] = [f"<invalid#{i}>" for i in range(malformed)]
+    for idx, entry in enumerate(sessions):
+        sess = entry.get("session")
+        if not isinstance(sess, str) or not sess.strip():
+            failed_names.append(f"<missing-session#{idx}>")
+            print(f"[comandos-clean-restart] aviso: entrada #{idx} sin nombre de sesión válido; omitida.", file=sys.stderr)
+            continue
+        if sess in existing:
+            skipped += 1
+            continue
+        raw_cwd = entry.get("cwd")
+        cwd = raw_cwd if isinstance(raw_cwd, str) and os.path.isdir(raw_cwd) else str(HOME)
+        try:
+            rc_path = _write_rc_file(entry, rc_dir=rc_dir)
+        except OSError as exc:
+            failed_names.append(sess)
+            print(f"[comandos-clean-restart] aviso: no se pudo escribir rcfile para '{sess}': {exc}", file=sys.stderr)
+            continue
         shell_cmd = f"exec bash --rcfile {shlex.quote(str(rc_path))} -i"
-        r = _tmux(["new-session", "-d", "-s", sess, "-c", cwd, shell_cmd], socket=socket)
+        r = _tmux(["new-session", "-d", "-s", sess, "-c", cwd, shell_cmd], socket=socket, strip_tmux_env=True)
         if r.returncode == 0:
             created += 1
+            existing.add(sess)
             if sess in auto_set:
                 time.sleep(0.08)
-                _tmux(["send-keys", "-t", sess, "r", "Enter"], socket=socket)
-    return created
+                _tmux(["send-keys", "-t", sess, "r", "Enter"], socket=socket, strip_tmux_env=True)
+        else:
+            failed_names.append(sess)
+            err = (r.stderr or r.stdout or f"rc={r.returncode}").strip()
+            print(f"[comandos-clean-restart] aviso: no se pudo restaurar sesión '{sess}': {err}", file=sys.stderr)
+    if skipped or failed_names:
+        print(
+            f"[comandos-clean-restart] restauración: {created} creadas, {skipped} ya existían, {len(failed_names)} fallidas.",
+            file=sys.stderr,
+        )
+    return created, skipped, failed_names
 
 
-def _stop_cc_app() -> None:
-    p = subprocess.run(["pgrep", "-x", "cc-app"], text=True, capture_output=True)
-    pids = [x.strip() for x in p.stdout.splitlines() if x.strip().isdigit()]
-    if pids:
-        subprocess.run(["kill", *pids], check=False)
-        time.sleep(1.0)
+def _stop_cc_app(wait_timeout: float = 3.0) -> None:
+    try:
+        p = subprocess.run(
+            ["pgrep", "-u", str(os.getuid()), "-x", "cc-app"],
+            text=True,
+            capture_output=True,
+            timeout=5.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    pids = [int(x.strip()) for x in p.stdout.splitlines() if x.strip().isdigit()]
+    if not pids:
+        return
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + max(0.0, wait_timeout)
+    while time.monotonic() < deadline:
+        alive = []
+        for pid in pids:
+            try:
+                os.kill(pid, 0)
+                alive.append(pid)
+            except ProcessLookupError:
+                pass
+        if not alive:
+            return
+        time.sleep(0.1)
 
 
-def _start_cc_app() -> None:
+def _start_cc_app() -> tuple[bool, str]:
     cc_app = HOME / ".local/bin/cc-app"
     if not cc_app.exists():
-        return
+        msg = f"no se encontró ejecutable {cc_app}"
+        print(f"[comandos-clean-restart] aviso: {msg}", file=sys.stderr)
+        return False, msg
     display = os.environ.get("DISPLAY") or ":1"
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     dbus = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={runtime_dir}/bus"
-    subprocess.run(
-        [
-            "systemd-run",
-            "--user",
-            f"--unit=cc-app-desktop-{int(time.time())}",
-            f"--setenv=DISPLAY={display}",
-            f"--setenv=XDG_RUNTIME_DIR={runtime_dir}",
-            f"--setenv=DBUS_SESSION_BUS_ADDRESS={dbus}",
-            str(cc_app),
-        ],
-        check=False,
-    )
+    cmd = [
+        "systemd-run",
+        "--user",
+        f"--unit=cc-app-desktop-{int(time.time())}-{os.getpid()}",
+        f"--setenv=DISPLAY={display}",
+        f"--setenv=XDG_RUNTIME_DIR={runtime_dir}",
+        f"--setenv=DBUS_SESSION_BUS_ADDRESS={dbus}",
+    ]
+    for env_key in ("WAYLAND_DISPLAY", "XAUTHORITY"):
+        env_val = os.environ.get(env_key)
+        if env_val:
+            cmd.append(f"--setenv={env_key}={env_val}")
+    cmd.append(str(cc_app))
+    try:
+        r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=15.0)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        msg = str(exc)
+        print(f"[comandos-clean-restart] aviso: fallo al abrir cc-app: {msg}", file=sys.stderr)
+        return False, msg
+    if r.returncode != 0:
+        msg = (r.stderr or r.stdout or f"exit status {r.returncode}").strip()
+        print(f"[comandos-clean-restart] aviso: fallo al abrir cc-app: {msg}", file=sys.stderr)
+        return False, msg
+    return True, ""
 
 
 def main() -> int:
@@ -332,24 +820,56 @@ def main() -> int:
     ap.add_argument("--auto-resume", type=int, default=0, metavar="N", help="Reanuda automáticamente las N pestañas más recientes.")
     ap.add_argument("--restore-only", metavar="SNAPSHOT_JSON", help="Solo restaura sesiones desde un snapshot JSON existente.")
     ap.add_argument("--tmux-socket", metavar="NAME", help="Socket tmux alternativo (para pruebas aisladas; nunca toca tu tmux real).")
+    ap.add_argument(
+        "--kill-timeout",
+        type=float,
+        default=45.0,
+        metavar="SECONDS",
+        help="Segundos máximos de espera a que tmux termine de salir tras kill-server antes de escalar a SIGTERM/SIGKILL (default: 45).",
+    )
     ap.add_argument("--_detached", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--_snapshot", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
-    if args.restore_only:
-        snap = json.loads(Path(args.restore_only).read_text(encoding="utf-8"))
-        n = restore_sessions(snap, socket=args.tmux_socket, blank=args.blank, auto_resume=args.auto_resume)
-        print(f"[comandos-clean-restart] restauradas {n} sesiones en tmux{f' (-L {args.tmux_socket})' if args.tmux_socket else ''}")
-        return 0
+    snap_dir, rc_dir, lock_path = _state_paths(args.tmux_socket)
 
-    if args._detached and args._snapshot:
-        snap = json.loads(Path(args._snapshot).read_text(encoding="utf-8"))
-    else:
-        snap = capture_snapshot(socket=args.tmux_socket)
-    working = snap["working"]
-    sessions = snap["sessions"]
+    if args.restore_only:
+        snap_file = Path(args.restore_only)
+        try:
+            snap = json.loads(snap_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"ERROR: no se pudo leer el snapshot '{snap_file}': {exc}", file=sys.stderr)
+            return 1
+        if not isinstance(snap, dict) or not isinstance(snap.get("sessions"), list):
+            print(f"ERROR: formato inválido en snapshot '{snap_file}' (falta lista 'sessions').", file=sys.stderr)
+            return 1
+        lock_file = _acquire_lock(lock_path)
+        if lock_file is None:
+            print("ABORTADO: ya hay un comandos-clean-restart en progreso.", file=sys.stderr)
+            return 1
+        try:
+            _ensure_tmux_running(socket=args.tmux_socket)
+            created, _skipped, failed_names = restore_sessions(
+                snap, socket=args.tmux_socket, blank=args.blank, auto_resume=args.auto_resume, rc_dir=rc_dir
+            )
+            print(f"[comandos-clean-restart] restauradas {created} sesiones en tmux{f' (-L {args.tmux_socket})' if args.tmux_socket else ''}")
+            if failed_names:
+                print(f"ERROR: falló la restauración de {len(failed_names)} sesión(es): {', '.join(failed_names)}", file=sys.stderr)
+                return 1
+            return 0
+        finally:
+            _release_lock(lock_file)
 
     if args.dry_run:
+        snap = capture_snapshot(socket=args.tmux_socket)
+        if snap.get("tmux_error"):
+            print(f"ERROR: no se pudo consultar tmux ({snap['tmux_error']}).", file=sys.stderr)
+            return 1
+        if snap.get("dash_errors"):
+            errs = "; ".join(f"{k}: {v}" for k, v in snap["dash_errors"].items())
+            print(f"AVISO: cc-dash respondió con errores ({errs}); estado WORK/agentes puede estar incompleto.", file=sys.stderr)
+        working = snap["working"]
+        sessions = snap["sessions"]
         print(f"Sesiones capturadas: {len(sessions)}")
         print(f"En estado WORK ahorita: {len(working)}")
         for w in working:
@@ -360,72 +880,201 @@ def main() -> int:
             print(f"  - {s['session']:<14} | {s['label']:<20} | {str(s['agent'] or 'shell'):<8} ({s['account']}) | {s['cwd']} [{mode}]")
         return 0
 
-    if working and not args.force:
-        print("ABORTADO: hay agentes trabajando activamente (`work`). Usa --force si quieres reiniciar de todos modos:", file=sys.stderr)
-        for w in working:
-            print(f"  - {w['session']} ({w['label']} · {w['agent']})", file=sys.stderr)
-        return 2
+    # Acquire exclusive lock BEFORE capturing/writing snapshots or touching latest.json.
+    # A detached worker waits up to 20s for the parent's lock handoff after systemd-run returns.
+    lock_file = _acquire_lock(lock_path, wait_seconds=20.0 if args._detached else 0.0)
+    if lock_file is None:
+        print("ABORTADO: ya hay un comandos-clean-restart en progreso.", file=sys.stderr)
+        return 1
 
-    # Save snapshot BEFORE detaching or killing anything (unless already saved by parent)
-    if not (args._detached and args._snapshot):
-        SNAP_DIR.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-        snap_path = SNAP_DIR / f"clean-restart-{ts}.json"
-        snap_path.write_text(json.dumps(snap, indent=2, ensure_ascii=False), encoding="utf-8")
-        latest_link = SNAP_DIR / "latest.json"
+    try:
+        if args._detached and args._snapshot:
+            snap_file = Path(args._snapshot)
+            try:
+                snap = json.loads(snap_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"ERROR: no se pudo leer el snapshot '{snap_file}': {exc}", file=sys.stderr)
+                return 1
+            if not isinstance(snap, dict) or not isinstance(snap.get("sessions"), list):
+                print(f"ERROR: formato inválido en snapshot '{snap_file}' (falta lista 'sessions').", file=sys.stderr)
+                return 1
+        else:
+            snap = capture_snapshot(socket=args.tmux_socket)
+
+        tmux_error = snap.get("tmux_error")
+        if tmux_error and not (args.blank and args.force):
+            print(f"ERROR: no se pudo consultar tmux ({tmux_error}). Usa --blank --force si deseas reiniciar en blanco.", file=sys.stderr)
+            return 1
+
+        dash_errors = snap.get("dash_errors") or {}
+        if dash_errors and not args._detached:
+            errs = "; ".join(f"{k}: {v}" for k, v in dash_errors.items())
+            if "/session-feed" in dash_errors and not args.force:
+                print(
+                    f"ABORTADO: no se pudo consultar cc-dash (/session-feed: {dash_errors['/session-feed']}); "
+                    "no se puede verificar si hay agentes en estado `work`. Usa --force si quieres continuar de todos modos.",
+                    file=sys.stderr,
+                )
+                return 2
+            print(
+                f"[comandos-clean-restart] aviso: cc-dash falló al enriquecer snapshot ({errs}); "
+                "se conservará latest.json previo si ya existe.",
+                file=sys.stderr,
+            )
+
+        working = snap.get("working", [])
+        sessions = snap["sessions"]
+
+        if working and not args.force:
+            print("ABORTADO: hay agentes trabajando activamente (`work`). Usa --force si quieres reiniciar de todos modos:", file=sys.stderr)
+            for w in working:
+                print(f"  - {w['session']} ({w['label']} · {w['agent']})", file=sys.stderr)
+            return 2
+
+        if not args._detached and not args.blank and not sessions:
+            latest_link = snap_dir / "latest.json"
+            hint = f" Usa --restore-only {latest_link}" if latest_link.exists() else ""
+            print(
+                f"ABORTADO: no hay sesiones tmux activas para capturar (se evitó sobrescribir latest.json con un snapshot vacío).{hint} o pasa --blank.",
+                file=sys.stderr,
+            )
+            return 1
+
+        # Save snapshot atomically BEFORE detaching or killing anything (unless already saved by parent)
+        if not (args._detached and args._snapshot):
+            snap_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+            snap_path = snap_dir / f"clean-restart-{ts}-{os.getpid()}.json"
+            tmp_snap = snap_dir / f".clean-restart-{ts}-{os.getpid()}.tmp"
+            payload = json.dumps(snap, indent=2, ensure_ascii=False)
+            tmp_snap.write_text(payload, encoding="utf-8")
+            os.replace(tmp_snap, snap_path)
+            latest_link = snap_dir / "latest.json"
+            dash_degraded = bool(dash_errors)
+            if sessions and (not dash_degraded or not latest_link.exists()):
+                tmp_link = snap_dir / f".latest.{os.getpid()}.tmp"
+                try:
+                    if tmp_link.is_symlink() or tmp_link.exists():
+                        tmp_link.unlink()
+                    tmp_link.symlink_to(snap_path)
+                    os.replace(tmp_link, latest_link)
+                except OSError as exc:
+                    print(f"[comandos-clean-restart] aviso: no se pudo actualizar {latest_link}: {exc}", file=sys.stderr)
+                    try:
+                        if tmp_link.is_symlink() or tmp_link.exists():
+                            tmp_link.unlink()
+                    except OSError:
+                        pass
+            print(f"[comandos-clean-restart] snapshot guardado en {snap_path} ({len(sessions)} sesiones)")
+        else:
+            snap_path = Path(args._snapshot)
+
+        # If invoked from inside tmux (real socket), detach via systemd-run while still holding lock.
+        if not args.tmux_socket and os.environ.get("TMUX") and not args._detached:
+            unit_name = f"comandos-clean-restart-{int(time.time())}-{os.getpid()}"
+            cmd = [
+                "systemd-run",
+                "--user",
+                f"--unit={unit_name}",
+            ]
+            for env_key in (
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XAUTHORITY",
+                "XDG_RUNTIME_DIR",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "TMUX_TMPDIR",
+                "COMANDOS_CLEAN_RESTART_STATE_DIR",
+            ):
+                env_val = os.environ.get(env_key)
+                if env_val:
+                    cmd.append(f"--setenv={env_key}={env_val}")
+            cmd += [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--_detached",
+                "--_snapshot",
+                str(snap_path),
+                "--force",
+                "--kill-timeout",
+                str(args.kill_timeout),
+            ]
+            if args.blank:
+                cmd.append("--blank")
+            if args.auto_resume:
+                cmd += ["--auto-resume", str(args.auto_resume)]
+            try:
+                subprocess.run(cmd, check=True, timeout=15.0)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(
+                    f"ERROR: no se pudo lanzar el reinicio desacoplado ({exc}). "
+                    f"Snapshot intacto en: {snap_path}",
+                    file=sys.stderr,
+                )
+                return 1
+            print(
+                f"[comandos-clean-restart] lanzado en segundo plano ({unit_name}.service); "
+                f"log: journalctl --user -u {unit_name}.service | recuperación: comandos-clean-restart --restore-only {snap_path}"
+            )
+            return 0
+
+        # Real restart sequence (skipped systemd/cc-app if --tmux-socket is set for isolated test)
+        if args.tmux_socket:
+            old_pid = _kill_tmux_and_wait(socket=args.tmux_socket, kill_timeout=args.kill_timeout)
+            _start_tmux_clean(socket=args.tmux_socket, old_pid=old_pid)
+            created, _skipped, failed_names = restore_sessions(
+                snap, socket=args.tmux_socket, blank=args.blank, auto_resume=args.auto_resume, rc_dir=rc_dir
+            )
+            print(f"[comandos-clean-restart] socket aislado '{args.tmux_socket}': {created} sesiones restauradas.")
+            if failed_names:
+                print(f"ERROR: falló la restauración de {len(failed_names)} sesión(es): {', '.join(failed_names)}", file=sys.stderr)
+                return 1
+            return 0
+
+        if args._detached:
+            time.sleep(1.0)
+
         try:
-            if latest_link.is_symlink() or latest_link.exists():
-                latest_link.unlink()
-            latest_link.symlink_to(snap_path)
-        except OSError:
-            pass
-        print(f"[comandos-clean-restart] snapshot guardado en {snap_path} ({len(sessions)} sesiones)")
-    else:
-        snap_path = Path(args._snapshot)
+            _stop_cc_app()
+            old_pid = _kill_tmux_and_wait(socket=None, kill_timeout=args.kill_timeout)
+            _start_tmux_clean(socket=None, old_pid=old_pid)
+            created, _skipped, failed_names = restore_sessions(
+                snap, blank=args.blank, auto_resume=args.auto_resume, rc_dir=rc_dir
+            )
+        except Exception as exc:
+            print(
+                f"ERROR: falló el reinicio limpio ({exc}). "
+                f"Recupera tus pestañas con: comandos-clean-restart --restore-only {snap_path}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
 
-    # If invoked from inside tmux (real socket), detach via systemd-run so killing tmux doesn't kill us!
-    if not args.tmux_socket and os.environ.get("TMUX") and not args._detached:
-        cmd = [
-            "systemd-run",
-            "--user",
-            f"--unit=comandos-clean-restart-{int(time.time())}",
-            sys.executable,
-            os.path.abspath(__file__),
-            "--_detached",
-            "--_snapshot",
-            str(snap_path),
-            "--force",
-        ]
-        if args.blank:
-            cmd.append("--blank")
-        if args.auto_resume:
-            cmd += ["--auto-resume", str(args.auto_resume)]
-        subprocess.run(cmd, check=True)
-        print("[comandos-clean-restart] lanzado en segundo plano vía systemd-run; en ~5s reabre ComandOS limpio.")
+        service_failures = _restart_aux_services()
+        time.sleep(2.0)
+        cc_app_ok, cc_app_err = _start_cc_app()
+
+        problems: list[str] = []
+        if failed_names:
+            problems.append(f"sesiones fallidas ({len(failed_names)}): {', '.join(failed_names)}")
+        if service_failures:
+            problems.append(f"servicios fallidos: {', '.join(svc for svc, _ in service_failures)}")
+        if not cc_app_ok:
+            problems.append(f"cc-app: {cc_app_err}")
+
+        if problems:
+            print(
+                f"[comandos-clean-restart] parcial ({created} pestañas restauradas; snapshot: {snap_path}): "
+                + " | ".join(problems),
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
+
+        print(f"[comandos-clean-restart] listo: tmux limpio + {created} pestañas restauradas + cc-dash/broker/voice-gpu/cc-app arriba.")
         return 0
-
-    # Real restart sequence (skipped if --tmux-socket is set for isolated test)
-    if args.tmux_socket:
-        _tmux(["kill-server"], socket=args.tmux_socket)
-        _tmux(["start-server", ";", "set-option", "-s", "exit-empty", "off"], socket=args.tmux_socket)
-        n = restore_sessions(snap, socket=args.tmux_socket, blank=args.blank, auto_resume=args.auto_resume)
-        print(f"[comandos-clean-restart] socket aislado '{args.tmux_socket}': {n} sesiones restauradas.")
-        return 0
-
-    _stop_cc_app()
-    _tmux(["kill-server"])
-    time.sleep(1.0)
-    subprocess.run(["systemctl", "--user", "restart", "tmux.service"], check=True)
-    time.sleep(0.5)
-    n = restore_sessions(snap, blank=args.blank, auto_resume=args.auto_resume)
-    subprocess.run(
-        ["systemctl", "--user", "restart", "cc-dash.service", "comandos-broker-v2.service", "comandos-voice-gpu.service"],
-        check=True,
-    )
-    time.sleep(2.0)
-    _start_cc_app()
-    print(f"[comandos-clean-restart] listo: tmux limpio + {n} pestañas restauradas + cc-dash/broker/voice-gpu/cc-app arriba.")
-    return 0
+    finally:
+        _release_lock(lock_file)
 
 
 if __name__ == "__main__":
