@@ -1,4 +1,6 @@
 import '../webpanel/web_panel.dart';
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import '../../app_navigator.dart';
@@ -131,12 +133,15 @@ class PhoneSettingsBody extends StatelessWidget {
           },
         ),
         const VoiceSettingsSection(),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 24, 16, 8),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
           child: Text(
-            'El token se guarda cifrado en el almacén seguro de Android y solo '
-            'viaja a tu equipo por Tailscale.',
-            style: TextStyle(color: Orbita.faint, fontSize: 13),
+            Platform.isIOS
+                ? 'El token se guarda cifrado en el Keychain de iOS y solo '
+                    'viaja a tu equipo por Tailscale.'
+                : 'El token se guarda cifrado en el almacén seguro de Android y solo '
+                    'viaja a tu equipo por Tailscale.',
+            style: const TextStyle(color: Orbita.faint, fontSize: 13),
           ),
         ),
         const MobileBuildStatusTile(),

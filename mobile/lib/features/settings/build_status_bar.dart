@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -38,7 +39,7 @@ import '../shell/mobile_native_routes.dart';
         footerText: r?.apkBuild != null
             ? 'v${AppBuildInfo.version} · b${AppBuildInfo.build} · nueva b${r!.apkBuild}'
             : '${AppBuildInfo.compactLabel} · nueva versión',
-        detail: 'Hay un APK más reciente en tu equipo'
+        detail: '${Platform.isIOS ? 'Hay una build móvil más reciente en tu equipo' : 'Hay un APK más reciente en tu equipo'}'
             '${r?.apkVersion != null ? ' (v${r!.apkVersion}' : ''}'
             '${r?.apkBuild != null ? ' · b${r!.apkBuild}' : ''}'
             '${r?.apkSha != null ? ' · ${r!.apkSha}' : ''}'
@@ -49,7 +50,9 @@ import '../shell/mobile_native_routes.dart';
         dot: Orbita.waiting.withValues(alpha: 0.85),
         badge: 'Repo ${r?.mobileSha ?? r?.repoSha ?? ''}'.trim(),
         footerText: '${AppBuildInfo.compactLabel} · repo ${r?.mobileSha ?? r?.repoSha ?? ''}'.trim(),
-        detail: 'Hay cambios nuevos en móvil (${r?.mobileSha ?? r?.repoSha}) pendientes de compilar APK',
+        detail: Platform.isIOS
+            ? 'Hay cambios nuevos en móvil (${r?.mobileSha ?? r?.repoSha}) pendientes de compilar'
+            : 'Hay cambios nuevos en móvil (${r?.mobileSha ?? r?.repoSha}) pendientes de compilar APK',
         highlight: true,
       ),
     MobileBuildStatus.unknown => (

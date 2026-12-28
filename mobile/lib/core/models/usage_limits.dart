@@ -135,20 +135,35 @@ class UsageAccount {
   }
 
   /// The big number: the weekly limit, the one that matters most; without one,
-  /// the monthly (Codex Free); else the highest. Null on a free card.
+  /// the monthly (Codex Free); if that primary window is 0% (e.g. just reset on
+  /// a huge Ultra pool) while another active meter (like 5h) is >0%, surface
+  /// the active peak so the card never looks stuck at 0%. Null on a free card.
   UsageLimit? get main {
+    UsageLimit? primary;
     for (final UsageKind k in const <UsageKind>[UsageKind.week, UsageKind.month]) {
       for (final UsageLimit l in limits) {
-        if (l.kind == k) return l;
+        if (l.kind == k) {
+          primary = l;
+          break;
+        }
       }
+      if (primary != null) break;
+    }
+    if (primary != null) {
+      if (primary.used == 0) {
+        final UsageLimit? p = peak;
+        if (p != null && p.used > 0) return p;
+      }
+      return primary;
     }
     return peak;
   }
 
-  /// The caption under the big number: «semana», «mes» or «más alto».
+  /// The caption under the big number: «semana», «mes», «5 h» or «más alto».
   String get mainCaption => switch (main?.kind) {
         UsageKind.week => 'semana',
         UsageKind.month => 'mes',
+        UsageKind.h5 => '5 h',
         null => '',
         _ => 'más alto',
       };

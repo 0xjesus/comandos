@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import '../../core/platform/native_channel.dart';
@@ -45,7 +47,8 @@ class _QrScanScreenState extends State<QrScanScreen> {
       case QrScanFailed(reason: 'cancelled'):
         Navigator.of(context).pop();
       case QrScanFailed(reason: 'denied'):
-        setState(() => _problem = 'Sin permiso de cámara. Actívalo en los ajustes de Android, '
+        final String osName = Platform.isIOS ? 'iOS' : 'Android';
+        setState(() => _problem = 'Sin permiso de cámara. Actívalo en los ajustes de $osName, '
             'o vuelve y pega el enlace.');
       case QrScanFailed():
         setState(() => _problem = widget.fallback);
@@ -73,7 +76,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
                     OutlinedButton(onPressed: _scan, child: const Text('Intentar de nuevo')),
                     TextButton(
                       onPressed: () => NativeChannel.instance.openSettings(),
-                      child: const Text('Abrir ajustes de Android'),
+                      child: Text(Platform.isIOS ? 'Abrir ajustes de iOS' : 'Abrir ajustes de Android'),
                     ),
                   ],
                 ),

@@ -19,7 +19,7 @@ dependencies:
   http: ^1.6.0
   flutter_secure_storage: ^11.2.0
   path_provider: ^2.1.6
-  connectivity_plus: ^7.3.1
+  connectivity_plus: ^6.1.5
   uuid: ^4.6.0
   # Voice and car mode.
   record: ^6.2.1

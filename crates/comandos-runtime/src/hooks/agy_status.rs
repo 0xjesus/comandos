@@ -86,6 +86,46 @@ fn save_data(home: &std::path::Path, data: &Value, now: f64) -> Option<()> {
         if let Some(old) = old.and_then(py::json_load)
             && let Some(old) = old.as_object()
         {
+            // Multiple concurrent `agy` sessions repaint their statusline with
+            // independent in-memory quota snapshots. An idle session can emit
+            // a stale higher `remaining_fraction` (or an older `reset_time`)
+            // and overwrite a fresher, lower remaining value from an active
+            // session. Merge monotonically per bucket so consumption never
+            // rolls backwards within the same reset window.
+            if let Some(old_quota) = old.get("quota").and_then(Value::as_object)
+                && let Some(new_quota) = out.get_mut("quota").and_then(Value::as_object_mut)
+            {
+                for (name, old_b) in old_quota {
+                    let Some(old_obj) = old_b.as_object() else {
+                        continue;
+                    };
+                    let old_reset = old_obj.get("reset_time").and_then(Value::as_str).unwrap_or("");
+                    let Some(old_frac) = old_obj.get("remaining_fraction").and_then(Value::as_f64) else {
+                        continue;
+                    };
+                    if old_reset.is_empty() {
+                        continue;
+                    }
+                    if let Some(new_obj) = new_quota.get_mut(name).and_then(Value::as_object_mut) {
+                        let new_reset = new_obj.get("reset_time").and_then(Value::as_str).unwrap_or("");
+                        let Some(new_frac) = new_obj.get("remaining_fraction").and_then(Value::as_f64) else {
+                            continue;
+                        };
+                        let keep_old = if new_reset.is_empty() || old_reset > new_reset {
+                            // Old snapshot belongs to a newer quota cycle than incoming idle session.
+                            true
+                        } else if old_reset == new_reset && old_frac < new_frac {
+                            // Same quota cycle: lower remaining_fraction = more up-to-date consumption.
+                            true
+                        } else {
+                            false
+                        };
+                        if keep_old {
+                            *new_obj = old_obj.clone();
+                        }
+                    }
+                }
+            }
             let same = out
                 .iter()
                 .all(|(k, v)| py::eq(old.get(k).unwrap_or(&Value::Null), v));
@@ -197,5 +237,62 @@ mod domain_tests {
             );
         }
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn stale_idle_agy_session_cannot_roll_quota_backwards_in_same_window() {
+        let home = std::env::temp_dir().join(format!("agy-quota-mono-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&home)
+            .unwrap();
+        let path = home.join(".claude/hooks/agy-quota.json");
+
+        // 1) Active session reports 7.2% used (0.9275 remaining) in window ending 00:43:34Z.
+        let active = json!({
+            "plan_tier": "Google AI Ultra",
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.9275, "reset_time": "2026-12-29T00:43:34Z"},
+                "gemini-weekly": {"remaining_fraction": 0.9994, "reset_time": "2027-01-04T18:14:06Z"}
+            }
+        });
+        assert!(save_data(&home, &active, 1000.0).is_some());
+
+        // 2) Idle session repaints with stale higher remaining (0.9395 / 1.0010) for the SAME reset_time.
+        let stale_idle = json!({
+            "plan_tier": "Google AI Ultra",
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.9395, "reset_time": "2026-12-29T00:43:34Z"},
+                "gemini-weekly": {"remaining_fraction": 1.0010, "reset_time": "2027-01-04T18:14:06Z"}
+            }
+        });
+        assert!(save_data(&home, &stale_idle, 1010.0).is_some());
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["quota"]["gemini-5h"]["remaining_fraction"].as_f64().unwrap(), 0.9275);
+        assert_eq!(saved["quota"]["gemini-weekly"]["remaining_fraction"].as_f64().unwrap(), 0.9994);
+
+        // 3) Genuine quota reset (newer reset_time) resets remaining_fraction cleanly back to 1.0.
+        let reset_cycle = json!({
+            "plan_tier": "Google AI Ultra",
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 1.0, "reset_time": "2026-12-29T05:43:34Z"},
+                "gemini-weekly": {"remaining_fraction": 0.9950, "reset_time": "2027-01-04T18:14:06Z"}
+            }
+        });
+        assert!(save_data(&home, &reset_cycle, 2000.0).is_some());
+        let after_reset: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after_reset["quota"]["gemini-5h"]["remaining_fraction"].as_f64().unwrap(), 1.0);
+        assert_eq!(after_reset["quota"]["gemini-weekly"]["remaining_fraction"].as_f64().unwrap(), 0.9950);
+
+        // 4) Stale idle session from BEFORE the 5h reset cannot overwrite the new cycle.
+        assert!(save_data(&home, &active, 2010.0).is_some());
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["quota"]["gemini-5h"]["reset_time"].as_str().unwrap(), "2026-12-29T05:43:34Z");
+        assert_eq!(kept["quota"]["gemini-5h"]["remaining_fraction"].as_f64().unwrap(), 1.0);
+        assert_eq!(kept["quota"]["gemini-weekly"]["remaining_fraction"].as_f64().unwrap(), 0.9950);
+
+        let _ = std::fs::remove_dir_all(home);
     }
 }

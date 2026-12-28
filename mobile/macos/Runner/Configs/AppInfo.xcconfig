@@ -1,0 +1,3 @@
+PRODUCT_NAME = ComandOS
+PRODUCT_BUNDLE_IDENTIFIER = app.comandos.desktop
+PRODUCT_COPYRIGHT = Copyright © 2026 app.comandos. All rights reserved.
