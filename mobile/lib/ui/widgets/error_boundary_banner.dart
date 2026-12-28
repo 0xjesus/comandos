@@ -28,11 +28,14 @@ class ErrorBoundaryBanner extends StatelessWidget {
               top: 0,
               child: SafeArea(
                 bottom: false,
-                child: BannerStrip(
-                  text: text,
-                  color: Orbita.waiting,
-                  icon: Icons.info_outline,
-                  onClose: reporter.dismiss,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: BannerStrip(
+                    text: text,
+                    color: Orbita.waiting,
+                    icon: Icons.info_outline,
+                    onClose: reporter.dismiss,
+                  ),
                 ),
               ),
             );

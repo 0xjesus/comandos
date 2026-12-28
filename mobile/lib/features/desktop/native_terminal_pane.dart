@@ -522,12 +522,21 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   static const Duration _hiddenFlushEvery = Duration(milliseconds: 400);
   static const int _hiddenFlushChars = 256 * 1024;
 
+  void _safeWriteTerminal(String text) {
+    if (text.isEmpty) return;
+    try {
+      _terminal.write(text);
+    } on RangeError {
+      // Transient xterm buffer index mismatch during rapid tmux resize/redraw.
+    }
+  }
+
   void _flushHiddenOutput() {
     _hiddenFlush?.cancel();
     _hiddenFlush = null;
     final StringBuffer? held = _hiddenOut;
     _hiddenOut = null;
-    if (held != null && held.isNotEmpty) _terminal.write(held.toString());
+    if (held != null && held.isNotEmpty) _safeWriteTerminal(held.toString());
   }
 
   void _dropHiddenOutput() {
@@ -539,7 +548,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   void _onPtyText(String text) {
     if (_shown || !_connected) {
       _flushHiddenOutput();
-      _terminal.write(text);
+      _safeWriteTerminal(text);
     } else {
       final StringBuffer held = _hiddenOut ??= StringBuffer();
       held.write(text);
@@ -966,6 +975,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       }
     }
     final int row = y - first;
+    if (row < 0 || row >= rows.length) return null;
     final int col = rows[row].indexOfCell(cell.x);
     final TerminalLink? link = terminalLinkAt(texts, row, col, moreBelow: moreBelow);
     return (rows: rows, first: first, row: row, col: col, link: link);
@@ -1123,8 +1133,21 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       return;
     }
     final lines = _terminal.buffer.lines;
-    final BufferLine from = lines[scan.first + link.startRow];
-    final BufferLine to = lines[scan.first + link.endRow];
+    final int fromIdx = scan.first + link.startRow;
+    final int toIdx = scan.first + link.endRow;
+    if (fromIdx < 0 ||
+        fromIdx >= lines.length ||
+        toIdx < 0 ||
+        toIdx >= lines.length ||
+        link.startRow < 0 ||
+        link.startRow >= scan.rows.length ||
+        link.endRow < 0 ||
+        link.endRow >= scan.rows.length) {
+      _dropLinkMark();
+      return;
+    }
+    final BufferLine from = lines[fromIdx];
+    final BufferLine to = lines[toIdx];
     final int fromX = scan.rows[link.startRow].cellOfIndex(link.startCol);
     final int toX = scan.rows[link.endRow].cellOfIndex(link.endCol);
     final CellAnchor? a = _hoverA;

@@ -384,15 +384,19 @@ class Buffer {
   }
 
   void insertLines(int count) {
-    if (!isInVerticalMargin) {
+    if (!isInVerticalMargin || count <= 0 || lines.length == 0) {
       return;
     }
 
     setCursorX(0);
 
+    final marginBottom = min(absoluteMarginBottom, lines.length - 1);
+    final cursorY = absoluteCursorY.clamp(0, marginBottom);
+
     // Number of lines from the cursor to the bottom of the scrollable region
     // including the cursor itself.
-    final linesBelow = absoluteMarginBottom - absoluteCursorY + 1;
+    final linesBelow = marginBottom - cursorY + 1;
+    if (linesBelow <= 0) return;
 
     // Number of empty lines to insert.
     final linesToInsert = min(count, linesBelow);
@@ -401,12 +405,18 @@ class Buffer {
     final linesToMove = linesBelow - linesToInsert;
 
     for (var i = 0; i < linesToMove; i++) {
-      final index = absoluteMarginBottom - i;
-      lines[index] = lines.swap(index - linesToInsert, _newEmptyLine());
+      final index = marginBottom - i;
+      final src = index - linesToInsert;
+      if (index >= 0 && index < lines.length && src >= 0 && src < lines.length) {
+        lines[index] = lines.swap(src, _newEmptyLine());
+      }
     }
 
     for (var i = linesToMove; i < linesToInsert; i++) {
-      lines[absoluteCursorY + i] = _newEmptyLine();
+      final target = cursorY + i;
+      if (target >= 0 && target < lines.length) {
+        lines[target] = _newEmptyLine();
+      }
     }
   }
 
@@ -414,23 +424,33 @@ class Buffer {
   /// the removed lines are shifted up. This only affects the scrollable region.
   /// Lines outside the scrollable region are not affected.
   void deleteLines(int count) {
-    if (!isInVerticalMargin) {
+    if (!isInVerticalMargin || count <= 0 || lines.length == 0) {
       return;
     }
 
     setCursorX(0);
 
-    count = min(count, absoluteMarginBottom - absoluteCursorY + 1);
+    final marginBottom = min(absoluteMarginBottom, lines.length - 1);
+    final cursorY = absoluteCursorY.clamp(0, marginBottom);
 
-    final linesToMove = absoluteMarginBottom - absoluteCursorY + 1 - count;
+    count = min(count, marginBottom - cursorY + 1);
+    if (count <= 0) return;
+
+    final linesToMove = marginBottom - cursorY + 1 - count;
 
     for (var i = 0; i < linesToMove; i++) {
-      final index = absoluteCursorY + i;
-      lines[index] = lines[index + count];
+      final index = cursorY + i;
+      final src = index + count;
+      if (index >= 0 && index < lines.length && src >= 0 && src < lines.length) {
+        lines[index] = lines[src];
+      }
     }
 
     for (var i = 0; i < count; i++) {
-      lines[absoluteMarginBottom - i] = _newEmptyLine();
+      final target = marginBottom - i;
+      if (target >= 0 && target < lines.length) {
+        lines[target] = _newEmptyLine();
+      }
     }
   }
 
