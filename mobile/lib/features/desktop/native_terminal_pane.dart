@@ -163,6 +163,7 @@ class NativeTerminalPane extends StatefulWidget {
     this.onStartAiHere,
     this.onOpenExtensions,
     this.onActionDone,
+    this.onPtyExit,
     this.openTarget,
   });
 
@@ -200,6 +201,11 @@ class NativeTerminalPane extends StatefulWidget {
   final VoidCallback? onStartAiHere;
   final VoidCallback? onOpenExtensions;
   final VoidCallback? onActionDone;
+
+  /// Fired when the live tmux attach PTY exits on its own (not on widget
+  /// dispose or manual reconnect). Lets the host refresh `/tabs` & `/session-feed`
+  /// immediately so a terminated session does not stay stuck on `[exited]`.
+  final VoidCallback? onPtyExit;
 
   @override
   State<NativeTerminalPane> createState() => _NativeTerminalPaneState();
@@ -500,6 +506,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       unawaited(pty.exitCode.then((int code) {
         if (gen != _attachGen) return;
         _markLost(code == 0 ? 'Sesión desacoplada (exit 0)' : 'tmux terminó con código $code');
+        widget.onPtyExit?.call();
       }));
       if (widget.pane != null && widget.pane!.startsWith('%') && widget.canCloseSplit) {
         unawaited(_focusTmuxPane(widget.pane!));

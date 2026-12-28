@@ -11,6 +11,7 @@ import '../../app_navigator.dart';
 import '../../core/api/api_client.dart';
 import '../../core/api/api_errors.dart';
 import '../notifications/handoff_controller.dart';
+import '../notifications/handoff_job.dart';
 import 'split_close_key.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
@@ -135,6 +136,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   // same instance means a hidden surface costs no rebuild on feed ticks.
   final Map<String, Widget> _surfaceCache = <String, Widget>{};
   String? _seenFor;
+  // Last tab order while the active session was present, so closing or
+  // terminating it jumps to its neighbor instead of always back to tab #0.
+  List<String> _lastTabOrder = const <String>[];
+  // Short grace window after opening a newly created session before `/tabs`
+  // and `/session-feed` have had a chance to observe it.
+  String? _graceSession;
+  DateTime? _graceUntil;
 
   bool get _isNewsOpen => widget.newsOpen || _newsOpenLocal;
 
@@ -267,16 +275,72 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   }
 
   void _onFeed() {
-    _autoSelectInitialSession();
+    _reconcileActiveSession();
     _syncSeen(force: false);
   }
 
   void _onTabs() {
-    _autoSelectInitialSession();
+    _reconcileActiveSession();
   }
 
   void _onPanePicks() {
     if (mounted) setState(() {});
+  }
+
+  void _updateLastTabOrder() {
+    final List<TabEntry> tabs = _tabs.tabs;
+    if (tabs.isEmpty) return;
+    final String? active = _shell.active;
+    if (active == null || _tabs.find(active) != null) {
+      _lastTabOrder = <String>[for (final TabEntry t in tabs) t.session];
+    }
+  }
+
+  /// Drops an active session that has disappeared from both `/tabs` and
+  /// `/session-feed` (e.g., terminal closed via `exit`, `Ctrl+D`, or
+  /// «Terminar y cerrar terminal») so the workspace never stays stuck on
+  /// `[exited] / Sesión desacoplada (exit 0)`.
+  void _reconcileActiveSession() {
+    final String? active = _shell.active;
+    if (active != null && active.isNotEmpty) {
+      final bool inTabs = _tabs.find(active) != null;
+      final bool inFeed = _feed.entry(active) != null;
+      if (inTabs || inFeed) {
+        if (_graceSession == active) {
+          _graceSession = null;
+          _graceUntil = null;
+        }
+      } else if (_tabs.loaded && _feed.loadedOnce && _feed.error == null) {
+        final bool inGrace =
+            _graceSession == active && _graceUntil != null && DateTime.now().isBefore(_graceUntil!);
+        final bool hasActiveHandoff = (_feed.feed?.handoffJobs ?? const <Map<String, Object?>>[])
+            .any((Map<String, Object?> raw) {
+          final HandoffJob? j = HandoffJob.tryParse(raw);
+          return j != null && j.session == active && j.isActive && j.kind != 'exit';
+        });
+        if (!inGrace && !hasActiveHandoff) {
+          final int prevIdx = _lastTabOrder.indexOf(active);
+          _live.forget(active).forEach(_surfaceCache.remove);
+          _shell.forget(active);
+          _selectNeighborOrInitial(prevIdx);
+          _updateLastTabOrder();
+          return;
+        }
+      }
+    }
+    _updateLastTabOrder();
+    _autoSelectInitialSession();
+  }
+
+  void _selectNeighborOrInitial(int prevIdx) {
+    if (_shell.active != null) return;
+    final List<TabEntry> tabs = _tabs.tabs;
+    if (tabs.isNotEmpty) {
+      final int idx = prevIdx >= 0 ? prevIdx.clamp(0, tabs.length - 1) : 0;
+      _shell.open(tabs[idx].session);
+      return;
+    }
+    _autoSelectInitialSession();
   }
 
   void _autoSelectInitialSession() {
@@ -389,6 +453,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     int closed = 0;
     for (final TabEntry t in shellTabs) {
       if (await _tabs.close(t.session)) {
+        _live.forget(t.session).forEach(_surfaceCache.remove);
         _shell.forget(t.session);
         closed++;
       }
@@ -406,6 +471,8 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     }
     final String? s = await showDesktopNewSessionWizard(context);
     if (s == null || !mounted) return;
+    _graceSession = s;
+    _graceUntil = DateTime.now().add(const Duration(seconds: 5));
     _tabs.poke();
     _feed.poke();
     _openSession(s);
@@ -730,6 +797,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       ),
     );
     if (yes != true || !mounted) return;
+    final int prevIdx = _tabs.tabs.indexWhere((TabEntry t) => t.session == tab.session);
     final bool ok = await _tabs.close(tab.session);
     if (!mounted) return;
     if (ok) {
@@ -737,7 +805,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       // live on, so nothing else would unmount them).
       _live.forget(tab.session).forEach(_surfaceCache.remove);
       _shell.forget(tab.session);
-      _autoSelectInitialSession();
+      _selectNeighborOrInitial(prevIdx);
     } else {
       _toast('No se pudo cerrar la pestaña');
     }
@@ -1685,6 +1753,15 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
               onActionDone: () {
                 _feed.poke();
                 _tabs.poke();
+              },
+              onPtyExit: () {
+                if (!mounted) return;
+                if (_graceSession == session) {
+                  _graceSession = null;
+                  _graceUntil = null;
+                }
+                _tabs.poke();
+                _feed.poke();
               },
             ),
           ),

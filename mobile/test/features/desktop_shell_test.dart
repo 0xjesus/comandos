@@ -44,6 +44,11 @@ class _FakePty implements DesktopPtyHandle {
     if (!_out.isClosed) _out.add(Uint8List.fromList(utf8.encode(text)));
   }
 
+  void completeExit(int code) {
+    if (!_out.isClosed) unawaited(_out.close());
+    if (!_exit.isCompleted) _exit.complete(code);
+  }
+
   @override
   Stream<Uint8List> get output => _out.stream;
 
@@ -110,6 +115,7 @@ void main() {
     late DraftStore drafts;
     late List<String> postedPaths;
     late List<_FakePty> spawnedPtys;
+    late bool termPermAlive;
 
     setUp(() async {
       sl.reset();
@@ -117,6 +123,7 @@ void main() {
       tmpDir = await Directory.systemTemp.createTemp('comandos-desk-shell-');
       postedPaths = <String>[];
       spawnedPtys = <_FakePty>[];
+      termPermAlive = true;
 
       final http.Client mockHttp = MockClient((http.Request req) async {
         final String p = req.url.path;
@@ -138,30 +145,31 @@ void main() {
                 'reply': 'Compilando Flutter desktop…',
                 'workSince': 1700000040.0,
               },
-              <String, Object?>{
-                'session': 'term-perm',
-                'label': 'pagos',
-                'state': 'ask',
-                'unread': true,
-                'ts': 1700000050.0,
-                'pane': '%2',
-                'agent': 'claude',
-                'model': 'claude-opus-4',
-                'reply': '¿Ejecutar migración?',
-                'ask': <String, Object?>{
-                  'sig': 'sig1',
-                  'question': '¿Permitir comando?',
-                  'options': <Object?>[
-                    <String, Object?>{'row': 0, 'key': '1', 'label': 'Sí, continuar'},
-                  ],
+              if (termPermAlive)
+                <String, Object?>{
+                  'session': 'term-perm',
+                  'label': 'pagos',
+                  'state': 'ask',
+                  'unread': true,
+                  'ts': 1700000050.0,
+                  'pane': '%2',
+                  'agent': 'claude',
+                  'model': 'claude-opus-4',
+                  'reply': '¿Ejecutar migración?',
+                  'ask': <String, Object?>{
+                    'sig': 'sig1',
+                    'question': '¿Permitir comando?',
+                    'options': <Object?>[
+                      <String, Object?>{'row': 0, 'key': '1', 'label': 'Sí, continuar'},
+                    ],
+                  },
                 },
-              },
             ],
           };
         } else if (p == '/tabs') {
           body = <Object?>[
             <String, Object?>{'session': 'local', 'label': '⌂ local', 'closable': false},
-            <String, Object?>{'session': 'term-perm', 'label': 'pagos', 'closable': true},
+            if (termPermAlive) <String, Object?>{'session': 'term-perm', 'label': 'pagos', 'closable': true},
           ];
         } else if (p == '/prefs') {
           body = <String, Object?>{'favorites': <String>[]};
@@ -422,6 +430,47 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(spawnedPtys[1].killed, isTrue);
+    });
+
+    testWidgets('auto-closes terminated terminal tab when session disappears, but keeps detached live session',
+        (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1440, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(wrapShell(liveSurfaceCap: 4));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Switch to terminal mode and open term-perm.
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-mode-toggle')));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.byKey(const ValueKey<String>('desktop-row-term-perm')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(spawnedPtys, hasLength(2));
+
+      // 1) Detach (Ctrl+B d): PTY exits 0, but session is STILL alive in /tabs & /session-feed.
+      spawnedPtys[1].completeExit(0);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Sesión desacoplada (exit 0)'), findsOneWidget);
+      expect(find.text('Reconectar'), findsOneWidget);
+
+      // 2) Reconnect, then terminate session (disappears from /tabs & /session-feed) + PTY exits 0.
+      await tester.tap(find.text('Reconectar'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(spawnedPtys, hasLength(3));
+
+      termPermAlive = false;
+      spawnedPtys[2].completeExit(0);
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // Dead tab must be evicted cleanly and focus returned to `local` (no stuck `[exited]` screen).
+      expect(find.text('Sesión desacoplada (exit 0)'), findsNothing);
+      expect(find.byKey(const ValueKey<String>('desktop-term:term-perm'), skipOffstage: false), findsNothing);
+      expect(find.byKey(const ValueKey<String>('desktop-term:local')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
   });
 }
