@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""
+comandos-clean-restart — Reinicio limpio de tmux + ComandOS preservando todas
+tus pestañas (orden, etiquetas, carpetas, agente y cuenta) en modo ligero.
+
+Por defecto:
+- Se niega a correr si algún agente está en estado `work` (salvo `--force`).
+- Guarda snapshot JSON completo en `~/.local/state/comandos/clean-restart-snapshots/`.
+- Si se invoca desde dentro de `tmux`, se relanza desacoplado vía `systemd-run --user`
+  para no cortarse a mitad al reiniciar el servidor `tmux`.
+- Recrea todas tus pestañas exactas en sus carpetas con un shell ultraligero (~3 MiB)
+  y el comando `r` listo para reanudar el agente/cuenta con `--continue` / `resume --last`.
+- Con `--auto-resume N` reanuda automáticamente las N pestañas más recientes.
+- Con `--blank` arranca tmux limpio sin re-abrir pestañas viejas (salvo `local`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+HOME = Path.home()
+DASH_URL = os.environ.get("COMANDOS_DASH_URL", "http://127.0.0.1:4777")
+SNAP_DIR = HOME / ".local/state/comandos/clean-restart-snapshots"
+RC_DIR = HOME / ".local/state/comandos/clean-restart-rc"
+
+AGENT_RESUME = {
+    "claude": "claude --continue 2>/dev/null || claude",
+    "codex": "codex resume --last 2>/dev/null || codex",
+    "grok": "grok --continue 2>/dev/null || grok",
+    "opencode": "opencode --continue 2>/dev/null || opencode",
+    "gemini": "gemini",
+    "agy": "agy --continue 2>/dev/null || agy",
+    "omp": "omp --continue 2>/dev/null || omp",
+    "muse": "muse resume --last 2>/dev/null || muse",
+    "aider": "aider",
+    "acp": "cc-acp",
+}
+
+AGENT_FRESH = {
+    "claude": "claude",
+    "codex": "codex",
+    "grok": "grok",
+    "opencode": "opencode",
+    "agy": "agy",
+    "omp": "omp",
+    "muse": "muse",
+}
+
+
+def _http_json(path: str, timeout: float = 5.0):
+    with urllib.request.urlopen(f"{DASH_URL}{path}", timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _tmux(args: list[str], socket: str | None = None, check: bool = False) -> subprocess.CompletedProcess:
+    cmd = ["/usr/bin/tmux"]
+    if socket:
+        cmd += ["-L", socket]
+    cmd += args
+    return subprocess.run(cmd, text=True, capture_output=True, check=check)
+
+
+def _account_env_prefix(agent: str | None, account: str | None) -> str:
+    if not agent or not account or account in ("main", "default", "unknown"):
+        return ""
+    if agent == "claude":
+        cfg = HOME / ".claude-accounts" / account
+        if cfg.is_dir():
+            return f"CLAUDE_CONFIG_DIR={shlex.quote(str(cfg))} "
+    elif agent == "codex":
+        cfg = HOME / ".codex-accounts" / account
+        if cfg.is_dir():
+            return f"CODEX_HOME={shlex.quote(str(cfg))} "
+    elif agent == "grok":
+        cfg = HOME / ".grok-accounts" / account
+        if cfg.is_dir():
+            return f"GROK_HOME={shlex.quote(str(cfg))} "
+    return ""
+
+
+def _build_resume_cmd(agent: str | None, account: str | None, *, duplicate_cwd: bool) -> str | None:
+    if not agent:
+        return None
+    base = AGENT_FRESH.get(agent) if duplicate_cwd else AGENT_RESUME.get(agent)
+    if not base:
+        return None
+    env_pre = _account_env_prefix(agent, account)
+    providers = 'set -a; . "$HOME/.claude/hooks/providers.env" 2>/dev/null; set +a; '
+    return f"{providers}{env_pre}{base}"
+
+
+def capture_snapshot(socket: str | None = None) -> dict:
+    # 1. Read live tmux panes
+    panes_out = _tmux(
+        [
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_name}\t#{pane_id}\t#{pane_current_path}\t#{window_activity}\t#{pane_current_command}",
+        ],
+        socket=socket,
+    )
+    tmux_by_sess: dict[str, list[dict]] = {}
+    if panes_out.returncode == 0:
+        for line in panes_out.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 5:
+                continue
+            sess, pane_id, cwd, activity, cmd = parts[:5]
+            tmux_by_sess.setdefault(sess, []).append(
+                {
+                    "pane": pane_id,
+                    "cwd": cwd or str(HOME),
+                    "activity": int(activity) if activity.isdigit() else 0,
+                    "cmd": cmd,
+                }
+            )
+
+    # 2. Enrich from live cc-dash (/tabs, /session-feed, /state) if reachable
+    tabs: list[dict] = []
+    feed_by_sess: dict[str, dict] = {}
+    state_by_pane: dict[tuple[str, str], dict] = {}
+    working: list[dict] = []
+    live_panes: set[tuple[str, str]] = {
+        (s, p["pane"]) for s, plist in tmux_by_sess.items() for p in plist
+    }
+
+    try:
+        raw_tabs = _http_json("/tabs")
+        if isinstance(raw_tabs, list):
+            tabs = [t for t in raw_tabs if isinstance(t, dict) and t.get("session")]
+    except Exception:
+        pass
+
+    try:
+        feed = _http_json("/session-feed")
+        for s in feed.get("sessions", []) if isinstance(feed, dict) else []:
+            sess = s.get("session")
+            if not sess:
+                continue
+            feed_by_sess[sess] = s
+            if s.get("state") == "work":
+                working.append(
+                    {
+                        "session": sess,
+                        "label": s.get("label") or sess,
+                        "agent": s.get("agent") or "",
+                    }
+                )
+    except Exception:
+        pass
+
+    try:
+        cards = _http_json("/state")
+        if isinstance(cards, list):
+            for c in cards:
+                sess = c.get("session")
+                pane = c.get("pane")
+                if not sess or not pane or c.get("external") is True:
+                    continue
+                if (sess, pane) not in live_panes:
+                    continue
+                # Keep the first (highest-priority live) card per exact (session, pane)
+                if (sess, pane) not in state_by_pane:
+                    state_by_pane[(sess, pane)] = c
+    except Exception:
+        pass
+
+    # Build ordered session list: /tabs order first, then any extra live tmux sessions
+    ordered_names: list[str] = []
+    label_by_sess: dict[str, str] = {}
+    for t in tabs:
+        s = t["session"]
+        if s in tmux_by_sess and s not in ordered_names:
+            ordered_names.append(s)
+            label_by_sess[s] = str(t.get("label") or s)
+    for s in tmux_by_sess:
+        if s not in ordered_names:
+            ordered_names.append(s)
+            label_by_sess[s] = feed_by_sess.get(s, {}).get("label") or s
+
+    # Detect duplicate (cwd, agent) pairs to avoid two panes resuming the same conversation
+    seen_cwd_agent: set[tuple[str, str]] = set()
+    entries: list[dict] = []
+    for sess in ordered_names:
+        panes = tmux_by_sess.get(sess, [])
+        primary = panes[0] if panes else {"pane": "", "cwd": str(HOME), "activity": 0, "cmd": ""}
+        st = state_by_pane.get((sess, primary.get("pane", "")), {})
+        fd = feed_by_sess.get(sess, {})
+        # Live tmux pane_current_path is the exact active folder right now.
+        cwd = primary["cwd"] or st.get("cwd") or str(HOME)
+        if not os.path.isdir(cwd):
+            cwd = st.get("cwd") if st.get("cwd") and os.path.isdir(st["cwd"]) else str(HOME)
+        agent = st.get("agent") or fd.get("agent") or None
+        account = st.get("account") or fd.get("account") or "main"
+        dup = False
+        if agent:
+            key = (cwd, agent)
+            if key in seen_cwd_agent:
+                dup = True
+            seen_cwd_agent.add(key)
+        resume_cmd = _build_resume_cmd(agent, account, duplicate_cwd=dup)
+        entries.append(
+            {
+                "session": sess,
+                "label": label_by_sess.get(sess, sess),
+                "cwd": cwd,
+                "agent": agent,
+                "account": account,
+                "model": st.get("model") or "",
+                "activity": max((p["activity"] for p in panes), default=0),
+                "duplicate_cwd_agent": dup,
+                "resume_cmd": resume_cmd,
+            }
+        )
+
+    return {
+        "captured_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "working": working,
+        "sessions": entries,
+    }
+
+
+def _write_rc_file(entry: dict) -> Path:
+    RC_DIR.mkdir(parents=True, exist_ok=True)
+    safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in entry["session"])
+    rc_path = RC_DIR / f"{safe}.bashrc"
+    label = entry["label"]
+    agent = entry.get("agent") or "shell"
+    account = entry.get("account") or "main"
+    cwd = entry["cwd"]
+    resume_cmd = entry.get("resume_cmd") or ""
+    banner_line = f"[ComandOS limpio] {label} ({agent}/{account}) · {cwd}"
+
+    lines = [
+        'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi',
+        f"cd {shlex.quote(cwd)} 2>/dev/null || true",
+    ]
+    if resume_cmd:
+        lines += [
+            f"r() {{ {resume_cmd}; }}",
+            f"printf '\\033[2m%s\\n  Escribe \\033[0;1mr\\033[0;2m + Enter para reanudar (%s/%s)\\033[0m\\n' {shlex.quote(banner_line)} {shlex.quote(agent)} {shlex.quote(account)}",
+        ]
+    else:
+        lines.append(f"printf '\\033[2m%s\\033[0m\\n' {shlex.quote(banner_line)}")
+
+    rc_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return rc_path
+
+
+def restore_sessions(
+    snapshot: dict,
+    *,
+    socket: str | None = None,
+    blank: bool = False,
+    auto_resume: int = 0,
+) -> int:
+    sessions = snapshot.get("sessions", [])
+    if blank:
+        sessions = [s for s in sessions if s["session"] == "local"] or [
+            {"session": "local", "label": "⌂ local", "cwd": str(HOME), "agent": None, "account": "main", "resume_cmd": None, "activity": 0}
+        ]
+
+    # Pick top-N most recently active agent sessions for optional auto-resume
+    auto_set: set[str] = set()
+    if auto_resume > 0:
+        ranked = sorted(
+            [s for s in sessions if s.get("resume_cmd")],
+            key=lambda x: x.get("activity", 0),
+            reverse=True,
+        )
+        auto_set = {s["session"] for s in ranked[:auto_resume]}
+
+    created = 0
+    for entry in sessions:
+        sess = entry["session"]
+        cwd = entry["cwd"] if os.path.isdir(entry["cwd"]) else str(HOME)
+        rc_path = _write_rc_file(entry)
+        shell_cmd = f"exec bash --rcfile {shlex.quote(str(rc_path))} -i"
+        r = _tmux(["new-session", "-d", "-s", sess, "-c", cwd, shell_cmd], socket=socket)
+        if r.returncode == 0:
+            created += 1
+            if sess in auto_set:
+                time.sleep(0.08)
+                _tmux(["send-keys", "-t", sess, "r", "Enter"], socket=socket)
+    return created
+
+
+def _stop_cc_app() -> None:
+    p = subprocess.run(["pgrep", "-x", "cc-app"], text=True, capture_output=True)
+    pids = [x.strip() for x in p.stdout.splitlines() if x.strip().isdigit()]
+    if pids:
+        subprocess.run(["kill", *pids], check=False)
+        time.sleep(1.0)
+
+
+def _start_cc_app() -> None:
+    cc_app = HOME / ".local/bin/cc-app"
+    if not cc_app.exists():
+        return
+    display = os.environ.get("DISPLAY") or ":1"
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    dbus = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={runtime_dir}/bus"
+    subprocess.run(
+        [
+            "systemd-run",
+            "--user",
+            f"--unit=cc-app-desktop-{int(time.time())}",
+            f"--setenv=DISPLAY={display}",
+            f"--setenv=XDG_RUNTIME_DIR={runtime_dir}",
+            f"--setenv=DBUS_SESSION_BUS_ADDRESS={dbus}",
+            str(cc_app),
+        ],
+        check=False,
+    )
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Reinicio limpio de tmux + ComandOS con restauración ligera de pestañas.")
+    ap.add_argument("--dry-run", action="store_true", help="Muestra qué haría y qué sesiones están en work, sin tocar nada.")
+    ap.add_argument("--force", action="store_true", help="Continúa incluso si hay agentes en estado `work`.")
+    ap.add_argument("--blank", action="store_true", help="Arranca limpio solo con `local` (sin re-abrir las demás pestañas).")
+    ap.add_argument("--auto-resume", type=int, default=0, metavar="N", help="Reanuda automáticamente las N pestañas más recientes.")
+    ap.add_argument("--restore-only", metavar="SNAPSHOT_JSON", help="Solo restaura sesiones desde un snapshot JSON existente.")
+    ap.add_argument("--tmux-socket", metavar="NAME", help="Socket tmux alternativo (para pruebas aisladas; nunca toca tu tmux real).")
+    ap.add_argument("--_detached", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--_snapshot", help=argparse.SUPPRESS)
+    args = ap.parse_args()
+
+    if args.restore_only:
+        snap = json.loads(Path(args.restore_only).read_text(encoding="utf-8"))
+        n = restore_sessions(snap, socket=args.tmux_socket, blank=args.blank, auto_resume=args.auto_resume)
+        print(f"[comandos-clean-restart] restauradas {n} sesiones en tmux{f' (-L {args.tmux_socket})' if args.tmux_socket else ''}")
+        return 0
+
+    if args._detached and args._snapshot:
+        snap = json.loads(Path(args._snapshot).read_text(encoding="utf-8"))
+    else:
+        snap = capture_snapshot(socket=args.tmux_socket)
+    working = snap["working"]
+    sessions = snap["sessions"]
+
+    if args.dry_run:
+        print(f"Sesiones capturadas: {len(sessions)}")
+        print(f"En estado WORK ahorita: {len(working)}")
+        for w in working:
+            print(f"  - {w['session']} ({w['label']} · {w['agent']})")
+        print("Muestra de restauración (primeras 8):")
+        for s in sessions[:8]:
+            mode = "auto-resume" if args.auto_resume > 0 else "lazy 'r'"
+            print(f"  - {s['session']:<14} | {s['label']:<20} | {str(s['agent'] or 'shell'):<8} ({s['account']}) | {s['cwd']} [{mode}]")
+        return 0
+
+    if working and not args.force:
+        print("ABORTADO: hay agentes trabajando activamente (`work`). Usa --force si quieres reiniciar de todos modos:", file=sys.stderr)
+        for w in working:
+            print(f"  - {w['session']} ({w['label']} · {w['agent']})", file=sys.stderr)
+        return 2
+
+    # Save snapshot BEFORE detaching or killing anything (unless already saved by parent)
+    if not (args._detached and args._snapshot):
+        SNAP_DIR.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        snap_path = SNAP_DIR / f"clean-restart-{ts}.json"
+        snap_path.write_text(json.dumps(snap, indent=2, ensure_ascii=False), encoding="utf-8")
+        latest_link = SNAP_DIR / "latest.json"
+        try:
+            if latest_link.is_symlink() or latest_link.exists():
+                latest_link.unlink()
+            latest_link.symlink_to(snap_path)
+        except OSError:
+            pass
+        print(f"[comandos-clean-restart] snapshot guardado en {snap_path} ({len(sessions)} sesiones)")
+    else:
+        snap_path = Path(args._snapshot)
+
+    # If invoked from inside tmux (real socket), detach via systemd-run so killing tmux doesn't kill us!
+    if not args.tmux_socket and os.environ.get("TMUX") and not args._detached:
+        cmd = [
+            "systemd-run",
+            "--user",
+            f"--unit=comandos-clean-restart-{int(time.time())}",
+            sys.executable,
+            os.path.abspath(__file__),
+            "--_detached",
+            "--_snapshot",
+            str(snap_path),
+            "--force",
+        ]
+        if args.blank:
+            cmd.append("--blank")
+        if args.auto_resume:
+            cmd += ["--auto-resume", str(args.auto_resume)]
+        subprocess.run(cmd, check=True)
+        print("[comandos-clean-restart] lanzado en segundo plano vía systemd-run; en ~5s reabre ComandOS limpio.")
+        return 0
+
+    # Real restart sequence (skipped if --tmux-socket is set for isolated test)
+    if args.tmux_socket:
+        _tmux(["kill-server"], socket=args.tmux_socket)
+        _tmux(["start-server", ";", "set-option", "-s", "exit-empty", "off"], socket=args.tmux_socket)
+        n = restore_sessions(snap, socket=args.tmux_socket, blank=args.blank, auto_resume=args.auto_resume)
+        print(f"[comandos-clean-restart] socket aislado '{args.tmux_socket}': {n} sesiones restauradas.")
+        return 0
+
+    _stop_cc_app()
+    _tmux(["kill-server"])
+    time.sleep(1.0)
+    subprocess.run(["systemctl", "--user", "restart", "tmux.service"], check=True)
+    time.sleep(0.5)
+    n = restore_sessions(snap, blank=args.blank, auto_resume=args.auto_resume)
+    subprocess.run(
+        ["systemctl", "--user", "restart", "cc-dash.service", "comandos-broker-v2.service", "comandos-voice-gpu.service"],
+        check=True,
+    )
+    time.sleep(2.0)
+    _start_cc_app()
+    print(f"[comandos-clean-restart] listo: tmux limpio + {n} pestañas restauradas + cc-dash/broker/voice-gpu/cc-app arriba.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
