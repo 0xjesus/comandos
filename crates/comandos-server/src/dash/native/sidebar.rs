@@ -49,15 +49,27 @@ fn credit_data(value: &Value, at: i64) -> Result<Value, &'static str> {
     )
 }
 const CREDITS_URL: &str = "https://openrouter.ai/api/v1/credits";
+static OPENROUTER_CLIENT: std::sync::OnceLock<Result<reqwest::Client, &'static str>> =
+    std::sync::OnceLock::new();
+
+fn openrouter_client() -> Result<&'static reqwest::Client, &'static str> {
+    OPENROUTER_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(8))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| "Credits service unavailable")
+        })
+        .as_ref()
+        .map_err(|e| *e)
+}
+
 async fn fetch_credits(key: &str) -> Result<Value, &'static str> {
     if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_whitespace) {
         return Err("Enter a valid OpenRouter management key");
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "Credits service unavailable")?;
+    let client = openrouter_client()?;
     let mut response = client
         .get(CREDITS_URL)
         .bearer_auth(key)
@@ -142,12 +154,13 @@ fn save_key(path: &Path, key: &str) -> Result<(), &'static str> {
     result
 }
 pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
-    let mut cache = native.credits.0.lock().await;
-    if request.method == Method::GET
-        && let Some((at, value)) = &*cache
-        && at.elapsed() < Duration::from_secs(60)
-    {
-        return reply(StatusCode::OK, value);
+    if request.method == Method::GET {
+        let cache = native.credits.0.lock().await;
+        if let Some((at, value)) = &*cache
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return reply(StatusCode::OK, value);
+        }
     }
     let path = key_path(&native.options().home);
     let posted = request.method == Method::POST;
@@ -170,12 +183,12 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             Ok(Ok(None)) => {
                 let v =
                     disconnected("Connect an OpenRouter management key to view account credits");
-                *cache = Some((Instant::now(), v.clone()));
+                *native.credits.0.lock().await = Some((Instant::now(), v.clone()));
                 return reply(StatusCode::OK, &v);
             }
             _ => {
                 let v = disconnected("Cannot read private OpenRouter management key");
-                *cache = Some((Instant::now(), v.clone()));
+                *native.credits.0.lock().await = Some((Instant::now(), v.clone()));
                 return reply(StatusCode::OK, &v);
             }
         }
@@ -185,7 +198,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         Err(e) => {
             let v = disconnected(e);
             if !posted {
-                *cache = Some((Instant::now(), v.clone()));
+                *native.credits.0.lock().await = Some((Instant::now(), v.clone()));
             }
             return reply(
                 if posted {
@@ -206,7 +219,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             );
         }
     }
-    *cache = Some((Instant::now(), value.clone()));
+    *native.credits.0.lock().await = Some((Instant::now(), value.clone()));
     reply(StatusCode::OK, &value)
 }
 #[cfg(test)]

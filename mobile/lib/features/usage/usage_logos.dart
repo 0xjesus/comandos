@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 import '../../ui/web_kit.dart';
 
@@ -28,31 +28,38 @@ Widget? agentMark(String agent, {double size = 12}) =>
 
 /// [UsageLogo] in greyscale at 55 % opacity ([quietLogoFilter]).
 class QuietLogo extends StatelessWidget {
-  const QuietLogo(this.provider, {super.key, this.size = 12});
+  const QuietLogo(this.provider, {super.key, this.size = 12, this.ink});
 
   final String provider;
   final double size;
+  final Color? ink;
 
   @override
-  Widget build(BuildContext context) =>
-      ColorFiltered(colorFilter: quietLogoFilter, child: UsageLogo(provider, size: size));
+  Widget build(BuildContext context) => ColorFiltered(
+        colorFilter: quietLogoFilter,
+        child: UsageLogo(provider, size: size, ink: ink),
+      );
 }
 
 /// The logo of [provider] at [size] (14 in the cards).
 class UsageLogo extends StatelessWidget {
-  const UsageLogo(this.provider, {super.key, this.size = 14, this.ink = const Color(0xFFEAF0FB)});
+  const UsageLogo(this.provider, {super.key, this.size = 14, this.ink});
 
   final String provider;
   final double size;
 
-  /// `currentColor` (Grok's logo).
-  final Color ink;
+  /// `currentColor` (Grok's logo). Defaults to the active theme's onSurface ink
+  /// so light themes (`dia`) never render an invisible white-on-light glyph.
+  final Color? ink;
 
   @override
-  Widget build(BuildContext context) => SizedBox.square(
-        dimension: size,
-        child: CustomPaint(painter: _LogoPainter(provider, ink)),
-      );
+  Widget build(BuildContext context) {
+    final Color resolvedInk = ink ?? Theme.of(context).colorScheme.onSurface;
+    return SizedBox.square(
+      dimension: size,
+      child: CustomPaint(painter: _LogoPainter(provider, resolvedInk)),
+    );
+  }
 }
 
 const String _claude =

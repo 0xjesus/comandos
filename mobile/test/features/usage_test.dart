@@ -7,6 +7,8 @@ import 'package:comandos_mobile/core/connection.dart';
 import 'package:comandos_mobile/core/locator.dart';
 import 'package:comandos_mobile/core/models/usage_limits.dart';
 import 'package:comandos_mobile/core/polling/app_visibility.dart';
+import 'package:comandos_mobile/features/desktop/desktop_api.dart';
+import 'package:comandos_mobile/features/desktop/modals/settings_usage_tab.dart';
 import 'package:comandos_mobile/features/usage/usage_summary.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -110,6 +112,34 @@ void main() {
       expect(tokenText(null), '—');
       expect(hours(null), '—');
       expect(parseUsageAccounts(<String, Object?>{'accounts': <Object?>[<String, Object?>{'id': 3}]}), isEmpty);
+    });
+
+    test('SettingsUsageTab.extractByHour parses [epochSec, count] tuples into 48h buckets', () {
+      const int nowSec = 1798495200;
+      final int latestHour = (nowSec ~/ 3600) * 3600;
+      final List<Map<String, Object?>> projects = <Map<String, Object?>>[
+        <String, Object?>{
+          'name': 'ComandOS',
+          'rows': <Object?>[
+            <String, Object?>{
+              'byHour': <Object?>[
+                <Object?>[latestHour - 2 * 3600, 1200],
+                <Object?>[latestHour, 4500],
+                <Object?>[latestHour - 60 * 3600, 9999], // outside 48h window
+              ],
+            },
+          ],
+        },
+      ];
+      final List<double> buckets = SettingsUsageTab.extractByHour(
+        const <String, Object?>{},
+        projects,
+        nowEpochSec: nowSec,
+      );
+      expect(buckets.length, 48);
+      expect(buckets[45], 1200);
+      expect(buckets[47], 4500);
+      expect(buckets.reduce((double a, double b) => a + b), 5700);
     });
   });
 
@@ -263,11 +293,12 @@ void main() {
       expect(rebuilt, 0);
     });
 
-    testWidgets('a failure retries after 15 s; empty list says so', (WidgetTester tester) async {
+    testWidgets('a failure shows retry and auto-retries after 15 s; empty list says so', (WidgetTester tester) async {
       answer = () => http.Response('{"error":"Consumos no disponible"}', 503);
       await pump(tester);
       await tester.pumpAndSettle();
-      expect(find.text('Leyendo el uso…'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('usage-retry-btn')), findsOneWidget);
+      expect(find.text('Reintentar'), findsOneWidget);
       answer = () => http.Response('{"accounts":[]}', 200);
       await tester.pump(const Duration(seconds: 16));
       await tester.pumpAndSettle();
@@ -285,6 +316,119 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       expect(calls, 2);
+    });
+
+    testWidgets('SettingsUsageTab shows 30d monthly quota, honest metered card, 48h strip, and project search',
+        (WidgetTester tester) async {
+      final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final int h = (nowSec ~/ 3600) * 3600;
+      final Map<String, Object?> boardPayload = <String, Object?>{
+        'now': nowSec,
+        'days': List<String>.generate(14, (int i) => '2026-12-${(15 + i).toString().padLeft(2, '0')}'),
+        'accounts': <Object?>[
+          <String, Object?>{
+            'id': 'codex:main',
+            'cli': 'Codex',
+            'alias': 'main',
+            'color': '#10A37F',
+            'week': null,
+            'month': <String, Object?>{
+              'percent': 70,
+              'resetLabel': 'en 12d',
+              'curve': <double>[20, 45, 70],
+            },
+          },
+          <String, Object?>{
+            'id': 'opencode:main',
+            'cli': 'OpenCode',
+            'alias': 'main',
+            'color': '#38BDF8',
+            'week': null,
+            'month': null,
+            'metered': <String, Object?>{'tokens': 5100000, 'sessions': 12},
+          },
+        ],
+        'free': <Object?>[
+          <String, Object?>{'account': 'codex:main', 'left': 30, 'resetLabel': 'en 12d', 'blocked': false},
+        ],
+        'projects': <Object?>[
+          <String, Object?>{
+            'id': 'comandos',
+            'name': 'ComandOS',
+            'newTokens': 1200000,
+            'sessions': 4,
+            'turns': 18,
+            'hours': 2.5,
+            'spark': List<int>.filled(14, 100),
+            'share': <String, Object?>{'codex:main': 1200000},
+            'rows': <Object?>[
+              <String, Object?>{
+                'id': 's1',
+                'label': 'sesion-consumos',
+                'newTokens': 1200000,
+                'byHour': <Object?>[
+                  <Object?>[h - 3600, 300000],
+                  <Object?>[h, 900000],
+                ],
+                'spark': List<int>.filled(14, 100),
+                'share': <String, Object?>{'codex:main': 1200000},
+              },
+            ],
+          },
+          <String, Object?>{
+            'id': 'otro',
+            'name': 'OtroRepo',
+            'newTokens': 40000,
+            'sessions': 1,
+            'turns': 2,
+            'hours': 0.2,
+            'spark': List<int>.filled(14, 10),
+            'share': <String, Object?>{'opencode:main': 40000},
+            'rows': const <Object?>[],
+          },
+        ],
+      };
+
+      final MockClient boardClient = MockClient((http.Request r) async {
+        if (r.url.path == '/usage/board') {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode(boardPayload)),
+            200,
+            headers: <String, String>{'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 404);
+      });
+      final DesktopApi boardApi = DesktopApi(
+        ComandosApi(const PairedServer(host: 'mi-equipo.mi-red.ts.net', token: 'TOKEN'), client: boardClient),
+      );
+
+      tester.view.physicalSize = const Size(1100, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsUsageTab(api: boardApi),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Monthly quota & honest metered card (no fake 0%!)
+      expect(find.text('70%'), findsOneWidget);
+      expect(find.text('mes'), findsOneWidget);
+      expect(find.text('Sin cuota'), findsOneWidget);
+      expect(find.text('5.1M tokens · 12 sesiones'), findsOneWidget);
+      // 48h hourly strip rendered from [epochSec, count] tuples
+      expect(find.byKey(const ValueKey<String>('usage-hourly-48h')), findsOneWidget);
+      // Live project search filters table
+      expect(find.text('OtroRepo'), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey<String>('usage-project-search')), 'ComandOS');
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('usage-project-row-comandos')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('usage-project-row-otro')), findsNothing);
     });
   });
 }

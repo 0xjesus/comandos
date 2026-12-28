@@ -545,6 +545,10 @@ pub fn read_codex_rate_limits(
         if captured != 0 && age * 10 > i128::from(wm) * 60 * 15 {
             continue;
         }
+        let resets = usage_state::as_epoch(get(&item, "resets_at"), zone)?;
+        if resets > 0 && resets <= now {
+            continue;
+        }
         let mut row = Row::new();
         row.insert("id".into(), id.into());
         row.insert("provider".into(), "codex".into());
@@ -554,7 +558,6 @@ pub fn read_codex_rate_limits(
         row.insert("scope".into(), "".into());
         let percent = usage_state::as_float(get(&item, "used_percent"), 0.0)?;
         row.insert("percent".into(), float_value(round1(percent)));
-        let resets = usage_state::as_epoch(get(&item, "resets_at"), zone)?;
         row.insert("resets_at".into(), resets.into());
         row.insert("severity".into(), "normal".into());
         row.insert("is_active".into(), true.into());

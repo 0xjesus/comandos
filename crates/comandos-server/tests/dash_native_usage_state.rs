@@ -316,6 +316,30 @@ async fn git_root_for_path_falls_back_to_path() {
     assert_eq!(state::git_root_for_path(missing).await, "/no-existe/ustate");
 }
 
+#[tokio::test]
+async fn usage_state_summary_returns_compact_payload() {
+    let home = TestHome::new("ustate-summary");
+    seed_usage(&home, "");
+    let mut opts = home.options();
+    no_tmux(&mut opts);
+    let native = Native::new(opts);
+    let Ok(reply) = state::compute_with_options(&native, true).await else {
+        panic!("expected Ok(UsageBody) for summary=1");
+    };
+    let bytes = reply.body.to_vec();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let obj = body.as_object().unwrap();
+    assert!(obj.contains_key("totals"), "{body}");
+    assert!(obj.contains_key("providers"), "{body}");
+    assert!(obj.contains_key("limits"), "{body}");
+    assert!(obj.contains_key("credential_health"), "{body}");
+    assert!(obj.contains_key("lastInteraction"), "{body}");
+    assert!(!obj.contains_key("projects"), "summary must omit projects: {body}");
+    assert!(!obj.contains_key("sessions"), "summary must omit sessions: {body}");
+    assert!(!obj.contains_key("recentInteractions"), "summary must omit recentInteractions: {body}");
+    native.shutdown().await;
+}
+
 /// `git init` en `dir` con un HOME temporal (sin la configuración real).
 fn git_init(home: &TestHome, dir: &Path) -> bool {
     std::fs::create_dir_all(dir).unwrap();

@@ -678,3 +678,88 @@ async fn usage_board_lists_projects_from_the_turns() {
     assert_eq!(board["days"].as_array().unwrap().len(), 14);
     native.shutdown().await;
 }
+
+/// GET `/usage/board?days=7|30`: respeta la ventana solicitada, incluye cuotas
+/// mensuales (30d) y lee `agy-quota.json` fresco sin esperar al TTL de Claude.
+#[tokio::test]
+async fn usage_board_respects_days_query_and_live_agy_overlay() {
+    let home = TestHome::new("usage-board-days");
+    let now = NOW_MS / 1000;
+    seed_many_turns(&home, now, 80);
+    // Write a live agy-quota.json with non-zero weekly usage.
+    home.write(
+        "agy-quota.json",
+        &serde_json::json!({
+            "captured_at": now - 10,
+            "plan_tier": "Google AI Pro",
+            "quota": {
+                "gemini-weekly": {
+                    "remaining_fraction": 0.72,
+                    "reset_time": "2026-10-10T18:00:00Z"
+                }
+            }
+        })
+        .to_string(),
+    );
+    let mut opts = home.options();
+    opts.clock = Arc::new(|| NOW_MS);
+    let native = Arc::new(Native::new(opts));
+
+    let b7 = reply_json(
+        native
+            .dispatch(
+                NativeRoute::Usage(UsageRoute::Board),
+                &week_request("/usage/board?days=7"),
+            )
+            .await
+            .unwrap(),
+        "board-7",
+    );
+    assert_eq!(b7["days"].as_array().unwrap().len(), 7);
+    for p in b7["projects"].as_array().unwrap() {
+        assert_eq!(p["spark"].as_array().unwrap().len(), 7);
+    }
+    let agy_7 = b7["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "agy:main")
+        .expect("agy:main present in board");
+    assert_eq!(agy_7["week"]["percent"], 28.0, "{agy_7}");
+
+    // Update agy-quota.json locally: next request must observe it immediately
+    // even inside BOARD_CACHE_TTL_MS because agy_cap is part of the cache key.
+    home.write(
+        "agy-quota.json",
+        &serde_json::json!({
+            "captured_at": now - 2,
+            "plan_tier": "Google AI Pro",
+            "quota": {
+                "gemini-weekly": {
+                    "remaining_fraction": 0.55,
+                    "reset_time": "2026-10-10T18:00:00Z"
+                }
+            }
+        })
+        .to_string(),
+    );
+    let b30 = reply_json(
+        native
+            .dispatch(
+                NativeRoute::Usage(UsageRoute::Board),
+                &week_request("/usage/board?days=30"),
+            )
+            .await
+            .unwrap(),
+        "board-30",
+    );
+    assert_eq!(b30["days"].as_array().unwrap().len(), 30);
+    let agy_30 = b30["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "agy:main")
+        .expect("agy:main updated in board");
+    assert_eq!(agy_30["week"]["percent"], 45.0, "{agy_30}");
+    native.shutdown().await;
+}

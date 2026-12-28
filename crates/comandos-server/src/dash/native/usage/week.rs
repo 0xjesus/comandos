@@ -33,8 +33,59 @@ use std::{
 };
 
 const BOARD_CACHE_TTL_MS: i64 = 25_000;
-static BOARD_CACHE: LazyLock<Mutex<Option<(PathBuf, i64, bytes::Bytes)>>> =
+const SIDEBAR_CACHE_TTL_MS: i64 = 15_000;
+
+type BoardCacheKey = (PathBuf, usize, i64, i64, i64);
+static BOARD_CACHE: LazyLock<Mutex<Option<(BoardCacheKey, bytes::Bytes)>>> =
     LazyLock::new(|| Mutex::new(None));
+
+type SidebarCacheKey = (PathBuf, i64, bool, i64, i64, i64, u64);
+static SIDEBAR_CACHE: LazyLock<Mutex<Option<(SidebarCacheKey, bytes::Bytes)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Reads fresh local `agy-quota.json` (<0.5 ms, zero network) so Antigravity
+/// quotas update immediately instead of waiting on Claude's 180 s OAuth TTL.
+fn read_fresh_local_agy(native: &Native, now: f64) -> (Vec<Value>, i64) {
+    let opts = native.options();
+    let bytes = files::DomainDocument::new(&opts.home, &opts.hooks, "agy-quota.json")
+        .ok()
+        .and_then(|d| d.read_bytes().ok().flatten());
+    let Some(bytes) = bytes else {
+        return (Vec::new(), 0);
+    };
+    let rows = comandos_runtime::limits::read_agy_quota_bytes(&bytes, now, opts.zone.as_ref());
+    let cap = rows
+        .first()
+        .and_then(|r| r.get("captured_at"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    (rows, cap)
+}
+
+fn overlay_agy_limits(limits: &mut Vec<Value>, fresh_agy: Vec<Value>) {
+    if fresh_agy.is_empty() {
+        return;
+    }
+    limits.retain(|r| r.get("provider").and_then(Value::as_str) != Some("agy"));
+    limits.extend(fresh_agy);
+}
+
+fn file_mtime_token(path: &std::path::Path) -> u64 {
+    let mut h = 0u64;
+    for candidate in [path.to_path_buf(), path.with_extension("sqlite-wal")] {
+        if let Ok(m) = std::fs::metadata(&candidate) {
+            let len = m.len();
+            let secs = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            h = h.wrapping_mul(131).wrapping_add(secs).wrapping_mul(31).wrapping_add(len);
+        }
+    }
+    h
+}
 
 /// `ANALYTICS_LOOKBACK_S`: 8 días de la semana anterior + 8 de esta + margen.
 const LOOKBACK_S: f64 = 17.0 * 86400.0;
@@ -223,7 +274,30 @@ async fn sidebar_payload(native: &Native, offset: i64, live: Option<bool>) -> An
             native.limits.settle(wait).await;
         }
     }
-    let now = (native.options().clock)() as f64 / 1000.0;
+    let clock_ms = (native.options().clock)();
+    let now = clock_ms as f64 / 1000.0;
+    let (fresh_agy, agy_cap) = read_fresh_local_agy(native, now);
+    let cache_dir = native.options().hooks.clone();
+    let limits_at = native.limits.claude_read().0;
+    let db_stamp = file_mtime_token(&native.options().usage_db);
+    let is_fresh_req = live == Some(true);
+    let sidebar_key: SidebarCacheKey = (
+        cache_dir.clone(),
+        offset,
+        live.is_some(),
+        clock_ms.div_euclid(SIDEBAR_CACHE_TTL_MS),
+        limits_at,
+        agy_cap,
+        db_stamp,
+    );
+    if !is_fresh_req
+        && !native.limits.refreshing()
+        && let Ok(guard) = SIDEBAR_CACHE.lock()
+        && let Some((k, body)) = guard.as_ref()
+        && *k == sidebar_key
+    {
+        return Ok(Reply::bytes(StatusCode::OK, "application/json", body.clone()));
+    }
     let since = match analytics_week::sidebar_since(now, offset, analytics_week::TZ) {
         // Nunca antes que la ventana de la semana entera: mismas filas o menos.
         Ok(at) => at.max(now - LOOKBACK_S),
@@ -260,6 +334,7 @@ async fn sidebar_payload(native: &Native, offset: i64, live: Option<bool>) -> An
         .await?;
     let (rows, snapshots, stored) = rows.map_err(read_fault)?;
     let mut limits: Vec<Value> = current.rows.into_iter().map(Value::Object).collect();
+    overlay_agy_limits(&mut limits, fresh_agy);
     add_stored(&mut limits, stored);
     let built = tokio::task::spawn_blocking(move || {
         // Live view: every per-model weekly limit and the monthly one, beside the
@@ -308,6 +383,13 @@ async fn sidebar_payload(native: &Native, offset: i64, live: Option<bool>) -> An
     if let Err(Fault::Decline) = built {
         return Err(Fault::Decline);
     }
+    if let Ok(ref rep) = built
+        && let crate::ReplyBody::Bytes(ref b) = rep.body
+        && !native.limits.refreshing()
+        && let Ok(mut guard) = SIDEBAR_CACHE.lock()
+    {
+        *guard = Some((sidebar_key, b.clone()));
+    }
     let _ = native.limits.get(&native.refresh_deps());
     built
 }
@@ -345,26 +427,33 @@ fn add_stored(limits: &mut Vec<Value>, stored: Vec<Value>) {
 }
 
 /// GET `/usage/board`: el tablero de Ajustes › Consumos (proyectos → sesiones
-/// y la semana de cada cuenta). Ruta solo nativa: sin carril de uso responde
-/// 503 en vez de declinar a un heredado que no la tiene.
-pub async fn board(native: &Native) -> Answer {
+/// y la semana/mes de cada cuenta). Acepta `?days=7|14|30` (por omisión 14).
+pub async fn board(native: &Native, request: &Request) -> Answer {
     use comandos_core::usage_board::{self, BoardInput, DAYS};
     if !native.usage.enabled() {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Consumos no disponible");
     }
+    let query = Query::parse(&request.target).ok();
+    let days: usize = query
+        .as_ref()
+        .and_then(|q| q.first("days"))
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|d| d.clamp(1, 30))
+        .unwrap_or(DAYS);
     let clock_ms = (native.options().clock)();
+    let now = clock_ms as f64 / 1000.0;
+    let (fresh_agy, agy_cap) = read_fresh_local_agy(native, now);
     let cache_dir = native.options().hooks.clone();
+    let limits_at = native.limits.claude_read().0;
     let bucket = clock_ms.div_euclid(BOARD_CACHE_TTL_MS);
+    let key: BoardCacheKey = (cache_dir, days, bucket, limits_at, agy_cap);
     if let Ok(guard) = BOARD_CACHE.lock()
-        && let Some((dir, cached_bucket, body)) = guard.as_ref()
-        && *dir == cache_dir
-        && *cached_bucket == bucket
+        && let Some((cached_key, body)) = guard.as_ref()
+        && *cached_key == key
     {
         return Ok(Reply::bytes(StatusCode::OK, "application/json", body.clone()));
     }
-    let now = clock_ms as f64 / 1000.0;
-    // 14 días de la tabla; la semana de cada cuenta cabe dentro.
-    let since = now - (DAYS as f64 + 1.0) * 86400.0;
+    let since = now - (days as f64 + 1.0) * 86400.0;
     let sidebar_since = match analytics_week::sidebar_since(now, 0, analytics_week::TZ) {
         Ok(at) => at.max(now - LOOKBACK_S),
         Err(_) => return Err(failure()),
@@ -392,6 +481,7 @@ pub async fn board(native: &Native) -> Answer {
         .into_iter()
         .map(Value::Object)
         .collect();
+    overlay_agy_limits(&mut limits, fresh_agy);
     // Si el proveedor no contesta (p. ej. 429 tras un reinicio), la cuenta
     // conserva su última lectura en vez de desaparecer del tablero.
     add_stored(&mut limits, stored);
@@ -406,13 +496,16 @@ pub async fn board(native: &Native) -> Answer {
             tz_name: analytics_week::TZ,
         })
         .map_err(|_| failure())?;
-        let board = usage_board::build(&BoardInput {
-            now,
-            limits: &limits,
-            accounts: &accounts,
-            turns: &turns,
-            spans: &spans,
-        });
+        let board = usage_board::build_for_days(
+            &BoardInput {
+                now,
+                limits: &limits,
+                accounts: &accounts,
+                turns: &turns,
+                spans: &spans,
+            },
+            days,
+        );
         read_reply(&board)
     })
     .await
@@ -420,7 +513,7 @@ pub async fn board(native: &Native) -> Answer {
     if let crate::ReplyBody::Bytes(ref b) = reply.body
         && let Ok(mut guard) = BOARD_CACHE.lock()
     {
-        *guard = Some((cache_dir, bucket, b.clone()));
+        *guard = Some((key, b.clone()));
     }
     Ok(reply)
 }

@@ -1244,6 +1244,7 @@ pub fn record_local_claude_jsonl(
     );
     let files = sort_and_cut(files, plan.claude_max_files);
     let mut sink = Sink::new(plan);
+    let mut pending_cursors: Vec<(PathBuf, u64, u64, u64, usize)> = Vec::new();
     for (file_mtime, path) in seen.changed(&format!("claude:{account}"), &files) {
         plan.check()?;
         let Some(path_str) = path_text(&path) else {
@@ -1271,10 +1272,14 @@ pub fn record_local_claude_jsonl(
             |no, text| claude_line(conn, &mut sink, &info, no, text, plan.zone, roots).map(|_| ()),
         )?;
         if let Some((dev, ino, _)) = meta {
-            seen.save_cursor(path, dev, ino, next_pos, next_no);
+            pending_cursors.push((path, dev, ino, next_pos, next_no));
         }
     }
-    sink.finish(conn)
+    let written = sink.finish(conn)?;
+    for (path, dev, ino, next_pos, next_no) in pending_cursors {
+        seen.save_cursor(path, dev, ino, next_pos, next_no);
+    }
+    Ok(written)
 }
 
 struct ClaudeFile<'x> {

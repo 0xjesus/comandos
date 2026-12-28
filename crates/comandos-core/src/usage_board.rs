@@ -11,11 +11,12 @@ use chrono::{Datelike, NaiveDate, TimeZone, Timelike};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
-/// Días que cubre la tabla y su tendencia.
+/// Días por omisión que cubre la tabla y su tendencia.
 pub const DAYS: usize = 14;
 const HOUR: f64 = 3600.0;
 const DAY: f64 = 86_400.0;
 const WEEK: f64 = 7.0 * DAY;
+const MONTH: f64 = 30.0 * DAY;
 /// Dos turnos separados por más de esto no cuentan como tiempo seguido.
 const GAP_S: f64 = 900.0;
 
@@ -178,10 +179,10 @@ fn windows(limits: &[Value], win: &str) -> HashMap<String, Window> {
     out
 }
 
-/// La semana de una cuenta: curva estimada, proyección y ejes.
-fn week_curve(w: &Window, turns: &[&Turn], now: f64) -> Value {
+/// La ventana (semanal 7d o mensual 30d) de una cuenta: curva estimada, proyección y ejes.
+fn window_curve(w: &Window, turns: &[&Turn], now: f64, span_secs: f64) -> Value {
     let reset = if w.reset > now { w.reset } else { now };
-    let start = reset - WEEK;
+    let start = reset - span_secs;
     let inside: Vec<&&Turn> = turns.iter().filter(|t| t.at >= start && t.at <= now).collect();
     let total: f64 = inside.iter().map(|t| t.weight()).sum();
     // Una cubeta por hora; el último punto es siempre el porcentaje real.
@@ -199,7 +200,7 @@ fn week_curve(w: &Window, turns: &[&Turn], now: f64) -> Value {
         }
     }
     curve.push(json!([now, round1(w.percent)]));
-    // Ritmo de las últimas 24 h (o desde que empezó la semana).
+    // Ritmo de las últimas 24 h (o desde que empezó la ventana).
     let from = (now - DAY).max(start);
     let recent: f64 = inside.iter().filter(|t| t.at >= from).map(|t| t.weight()).sum();
     let pace = if total > 0.0 && now > from {
@@ -215,9 +216,14 @@ fn week_curve(w: &Window, turns: &[&Turn], now: f64) -> Value {
         .filter(|at| *at < reset);
     let out = if w.percent >= 100.0 { Some(now) } else { out };
     let mut axis = Vec::new();
+    let total_days = ((span_secs / DAY).round() as usize).clamp(1, 31);
+    let step_days = if total_days > 10 { 5 } else { 1 };
     if let Some(mut d) = day_of(start) {
-        for _ in 0..8 {
+        for idx in 0..=total_days {
             d = d.succ_opt().unwrap_or(d);
+            if idx % step_days != 0 {
+                continue;
+            }
             if let Some(at) = midnight(d).filter(|at| *at > start && *at < reset) {
                 let i = d.weekday().num_days_from_monday() as usize;
                 axis.push(json!({
@@ -257,7 +263,7 @@ struct Tally {
     span_secs: f64,
     stamps: Vec<f64>,
     weight_by_acc: HashMap<String, f64>,
-    spark: [i64; DAYS],
+    spark: Vec<i64>,
     sessions: std::collections::BTreeSet<String>,
     first: f64,
     last: f64,
@@ -290,25 +296,36 @@ impl Tally {
     }
 }
 
-/// El tablero completo (ver el módulo).
+/// El tablero completo con 14 días por omisión (ver el módulo).
 pub fn build(input: &BoardInput<'_>) -> Value {
+    build_for_days(input, DAYS)
+}
+
+/// El tablero completo para una ventana de `days` días (`1..=30`, por omisión 14).
+pub fn build_for_days(input: &BoardInput<'_>, days_count: usize) -> Value {
+    let days_count = days_count.clamp(1, 30);
     let now = input.now;
     let week = windows(input.limits, "7d");
+    let month = windows(input.limits, "30d");
     let block = windows(input.limits, "5h");
-    let first_day = day_of(now).map(|d| d - chrono::Days::new(DAYS as u64 - 1));
+    let first_day = day_of(now).map(|d| d - chrono::Days::new(days_count as u64 - 1));
     let day_index = |at: f64| -> Option<usize> {
         let d = day_of(at)?;
         let i = d.signed_duration_since(first_day?).num_days();
-        (0..DAYS as i64).contains(&i).then_some(i as usize)
+        (0..days_count as i64).contains(&i).then_some(i as usize)
     };
-    let since = first_day.and_then(midnight).unwrap_or(now - DAYS as f64 * DAY);
+    let since = first_day.and_then(midnight).unwrap_or(now - days_count as f64 * DAY);
 
-    // Totales semanales por cuenta para repartir su porcentaje.
+    // Totales de la ventana principal (7d, o 30d si no hay 7d) para repartir su porcentaje.
     let mut acc_turns: HashMap<String, Vec<&Turn>> = HashMap::new();
     for t in input.turns {
         acc_turns.entry(acc_id(&t.provider, &t.account)).or_default().push(t);
     }
-    let window_of = |acc: &str| week.get(acc).map(|w| (w.reset.max(now) - WEEK, w));
+    let window_of = |acc: &str| {
+        week.get(acc)
+            .map(|w| (w.reset.max(now) - WEEK, w))
+            .or_else(|| month.get(acc).map(|m| (m.reset.max(now) - MONTH, m)))
+    };
     let acc_total: HashMap<String, f64> = acc_turns
         .iter()
         .filter_map(|(acc, ts)| {
@@ -330,7 +347,13 @@ pub fn build(input: &BoardInput<'_>) -> Value {
         session_project.insert(sess.clone(), proj.clone());
         let in_week = window_of(&acc).is_some_and(|(start, _)| t.at >= start);
         let (p, sessions) = projects.entry(proj).or_default();
+        if p.spark.len() != days_count {
+            p.spark.resize(days_count, 0);
+        }
         let s = sessions.entry(sess.clone()).or_default();
+        if s.spark.len() != days_count {
+            s.spark.resize(days_count, 0);
+        }
         for tally in [p, s] {
             tally.new_tokens += t.new_tokens();
             tally.responses += 1;
@@ -376,7 +399,7 @@ pub fn build(input: &BoardInput<'_>) -> Value {
             .iter()
             .filter_map(|(acc, weight)| {
                 let total = acc_total.get(acc).copied().filter(|v| *v > 0.0)?;
-                let w = week.get(acc)?;
+                let (_, w) = window_of(acc)?;
                 Some((acc.clone(), json!(round1(weight / total * w.percent))))
             })
             .filter(|(_, v)| v.as_f64().is_some_and(|v| v >= 0.1))
@@ -435,24 +458,37 @@ pub fn build(input: &BoardInput<'_>) -> Value {
         )
     });
 
-    // Cuentas con cupo semanal, en el orden de la columna de Consumos.
+    // Cuentas con cupo semanal (7d) o mensual (30d, p. ej. Codex), en el orden de Consumos.
     let mut accounts = Vec::new();
     for a in input.accounts {
         let id = a.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-        let Some(w) = week.get(&id) else {
+        let w_opt = week.get(&id);
+        let m_opt = month.get(&id);
+        if w_opt.is_none() && m_opt.is_none() {
             continue;
-        };
+        }
         let turns = acc_turns.get(&id).map(Vec::as_slice).unwrap_or_default();
         let h5 = block.get(&id).filter(|b| b.reset > now).map(|b| {
             json!({"percent": round1(b.percent), "reset": b.reset, "resetLabel": label(b.reset)})
         });
+        let week_val = w_opt
+            .map(|w| window_curve(w, turns, now, WEEK))
+            .unwrap_or(Value::Null);
+        let month_val = if w_opt.is_none() {
+            m_opt
+                .map(|m| window_curve(m, turns, now, MONTH))
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
         accounts.push(json!({
             "id": id,
             "alias": a.get("alias").cloned().unwrap_or(Value::Null),
             "cli": a.get("cli").cloned().unwrap_or(Value::Null),
             "color": a.get("color").cloned().unwrap_or(Value::Null),
             "plan": a.get("plan").cloned().unwrap_or(Value::Null),
-            "week": week_curve(w, turns, now),
+            "week": week_val,
+            "month": month_val,
             "h5": h5,
         }));
     }
@@ -501,11 +537,12 @@ pub fn build(input: &BoardInput<'_>) -> Value {
     metered.sort_by(|a, b| b.0.total_cmp(&a.0));
     accounts.extend(metered.into_iter().map(|(_, v)| v));
 
-    // Dónde hay cupo: la cuenta con más semana libre y sin el bloque agotado.
+    // Dónde hay cupo: la cuenta con más cupo principal (semana o mes) libre y sin bloque 5h agotado.
     let mut free: Vec<Value> = accounts
         .iter()
         .filter_map(|a| {
-            let w = a.get("week")?;
+            let w = a.get("week").filter(|v| v.is_object())
+                .or_else(|| a.get("month").filter(|v| v.is_object()))?;
             let left = 100.0 - w["percent"].as_f64()?;
             let blocked = a["h5"]["percent"].as_f64().is_some_and(|p| p >= 100.0);
             Some(json!({
@@ -525,7 +562,7 @@ pub fn build(input: &BoardInput<'_>) -> Value {
         bb.cmp(&ba).then(lb.total_cmp(&la))
     });
 
-    let days: Vec<Value> = (0..DAYS)
+    let days: Vec<Value> = (0..days_count)
         .filter_map(|i| {
             let d = first_day? + chrono::Days::new(i as u64);
             let w = d.weekday().num_days_from_monday() as usize;
@@ -885,5 +922,53 @@ mod tests {
         let l = label(NOW);
         assert_eq!(l["es"], "vie 20 nov 12:40");
         assert_eq!(l["en"], "Fri Nov 20 12:40");
+    }
+
+    #[test]
+    fn monthly_quota_and_custom_days_window_are_included() {
+        let limits = vec![json!({
+            "provider": "codex",
+            "account": "main",
+            "window": "30d",
+            "scope": "",
+            "percent": 70.0,
+            "resets_at": NOW + 10.0 * DAY,
+        })];
+        let accounts = vec![json!({
+            "id": "codex:main",
+            "alias": "main",
+            "cli": "Codex",
+            "color": "#10A37F",
+            "plan": "Plus",
+        })];
+        let turns = vec![Turn {
+            provider: "codex".into(),
+            account: "main".into(),
+            git_root: "/p/app".into(),
+            session: "s1".into(),
+            at: NOW - 2.0 * DAY,
+            input: 500_000,
+            output: 50_000,
+            model: "gpt-5".into(),
+            ..Default::default()
+        }];
+        let b7 = build_for_days(
+            &BoardInput { now: NOW, limits: &limits, accounts: &accounts, turns: &turns, spans: &[] },
+            7,
+        );
+        assert_eq!(b7["days"].as_array().unwrap().len(), 7);
+        assert_eq!(b7["projects"][0]["spark"].as_array().unwrap().len(), 7);
+        let acc = &b7["accounts"][0];
+        assert_eq!(acc["id"], "codex:main");
+        assert!(acc["week"].is_null());
+        assert_eq!(acc["month"]["percent"], 70.0);
+        assert_eq!(b7["free"][0]["account"], "codex:main");
+        assert_eq!(b7["free"][0]["left"], 30.0);
+
+        let b30 = build_for_days(
+            &BoardInput { now: NOW, limits: &limits, accounts: &accounts, turns: &turns, spans: &[] },
+            30,
+        );
+        assert_eq!(b30["days"].as_array().unwrap().len(), 30);
     }
 }

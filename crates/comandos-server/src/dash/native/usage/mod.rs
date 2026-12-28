@@ -76,13 +76,13 @@ pub const ROUTES: &[Entry] = &[
 pub async fn answer(native: &Arc<Native>, route: UsageRoute, request: &Request) -> Answer {
     match route {
         UsageRoute::Resources => super::resources::answer(native).await,
-        UsageRoute::State => usage_state(native).await,
+        UsageRoute::State => usage_state(native, request).await,
         UsageRoute::Week => week::answer(native, request).await,
         UsageRoute::Extensions => extensions::answer(native, request).await,
         UsageRoute::Providers => providers::answer_providers(native).await,
         UsageRoute::OptimizationPlans => providers::answer_plans(native).await,
         UsageRoute::Accounts => providers::answer_accounts(native, request).await,
-        UsageRoute::Board => week::board(native).await,
+        UsageRoute::Board => week::board(native, request).await,
     }
 }
 
@@ -92,7 +92,7 @@ pub async fn answer(native: &Arc<Native>, route: UsageRoute, request: &Request) 
 /// `pane-models.txt` y los avisos de nivel. Se declina antes de cualquier
 /// efecto: con la ruta apagada, con el carril de importación retirado (con
 /// efectos de uso) o en el primer trabajo del carril de uso.
-async fn usage_state(native: &Arc<Native>) -> Answer {
+async fn usage_state(native: &Arc<Native>, request: &Request) -> Answer {
     // Ruta apagada (`USAGE_STATE_NATIVE = false`): el Python responde y es dueño.
     if !native.options().usage_state_native {
         return Err(Fault::Decline);
@@ -103,7 +103,10 @@ async fn usage_state(native: &Arc<Native>) -> Answer {
     if native.options().usage_effects && !native.import_lane().enabled() {
         return Err(Fault::Decline);
     }
-    let reply = match state::compute(native).await {
+    let summary = super::query::Query::parse(&request.target)
+        .ok()
+        .is_some_and(|q| q.first("summary") == Some("1"));
+    let reply = match state::compute_with_options(native, summary).await {
         Ok(reply) => reply,
         Err(Fault::Decline) => {
             // El Python atiende esta vuelta y escribe sus bordes: la próxima

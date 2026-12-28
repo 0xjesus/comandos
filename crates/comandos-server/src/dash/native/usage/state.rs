@@ -180,6 +180,55 @@ impl UsageMemo {
         })
     }
 
+    /// Respuesta compacta para `GET /usage/state?summary=1` (~1 KB en vez de ~480 KB):
+    /// solo `totals`, `providers`, `limits`, `credential_health` y `lastInteraction`.
+    fn summary_body(&self, over: &[(&str, Value)]) -> Result<UsageBody, String> {
+        const KEEP: &[&str] = &[
+            "totals",
+            "providers",
+            "limits",
+            "credential_health",
+            "lastInteraction",
+        ];
+        let mut fresh: Vec<Vec<bytes::Bytes>> = Vec::with_capacity(over.len());
+        for (key, value) in over {
+            let chunks = response_dumps_entry_chunks(key, value, BODY_CHUNK)?;
+            fresh.push(chunks.into_iter().map(bytes::Bytes::from).collect());
+        }
+        let pick = |key: &str| over.iter().position(|(k, _)| *k == key);
+        let mut body = UsageBody::default();
+        body.push(bytes::Bytes::from_static(b"{"));
+        let mut first = true;
+        let mut entry = |body: &mut UsageBody, parts: &[bytes::Bytes]| {
+            if !first {
+                body.push(bytes::Bytes::from_static(b", "));
+            }
+            first = false;
+            for part in parts {
+                body.push(part.clone());
+            }
+        };
+        let mut emitted = vec![false; over.len()];
+        for (key, parts) in &self.entries {
+            if !KEEP.contains(&key.as_str()) {
+                continue;
+            }
+            if let Some(i) = pick(key) {
+                entry(&mut body, &fresh[i]);
+                emitted[i] = true;
+            } else {
+                entry(&mut body, parts);
+            }
+        }
+        for (i, (key, _)) in over.iter().enumerate() {
+            if !emitted[i] && KEEP.contains(key) {
+                entry(&mut body, &fresh[i]);
+            }
+        }
+        body.push(bytes::Bytes::from_static(b"}"));
+        Ok(body)
+    }
+
     /// El cuerpo de `dict(memo)` con `over` asignadas encima: las claves del
     /// memo en su sitio y las nuevas al final, en el orden en que se pusieron.
     fn body(&self, over: &[(&str, Value)]) -> Result<UsageBody, String> {
@@ -689,7 +738,19 @@ pub(crate) fn runtime_env(
 }
 
 /// GET `/usage/state` sin bordes ni importación (pasos 1–9 de la tarea).
+/// Ejecuta GET `/usage/state` (`summary=true` omite filas pesadas para clientes de sidebar).
+pub async fn compute_with_options(
+    native: &Native,
+    summary: bool,
+) -> Result<UsageStateReply, Fault> {
+    compute_inner(native, summary).await
+}
+
 pub async fn compute(native: &Native) -> Result<UsageStateReply, Fault> {
+    compute_inner(native, false).await
+}
+
+async fn compute_inner(native: &Native, summary: bool) -> Result<UsageStateReply, Fault> {
     let opts = native.options();
     // 1. Punto de declinar: `read_usage_settings` por el carril de uso.
     let settings = native
@@ -774,7 +835,11 @@ pub async fn compute(native: &Native) -> Result<UsageStateReply, Fault> {
     let last = recent.into_iter().next().map_or(Value::Null, Value::Object);
     put("lastInteraction", last);
     // 9. Cuerpo.
-    let body = memo.body(&over).map_err(|_| failure())?;
+    let body = if summary {
+        memo.summary_body(&over).map_err(|_| failure())?
+    } else {
+        memo.body(&over).map_err(|_| failure())?
+    };
     Ok(UsageStateReply {
         body,
         state: memo,

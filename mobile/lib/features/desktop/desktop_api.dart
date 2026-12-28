@@ -44,11 +44,19 @@ class AnalyticsWeekData {
   const AnalyticsWeekData({
     required this.accounts,
     this.fetchedAtEpochSec = 0,
+    this.limitsAgeSec = -1,
+    this.limitsNextSec = 0,
+    this.refreshing = false,
+    this.limitsError = '',
     this.raw = const <String, Object?>{},
   });
 
   final List<UsageAccount> accounts;
   final int fetchedAtEpochSec;
+  final int limitsAgeSec;
+  final int limitsNextSec;
+  final bool refreshing;
+  final String limitsError;
   final Map<String, Object?> raw;
 }
 
@@ -307,18 +315,23 @@ class DesktopApi {
       timeout: fresh ? ApiTimeouts.send : ApiTimeouts.get,
     );
     final Map<String, Object?> m = r.map;
-    final int fetchedAt = readInt(
-      m,
-      'limitsAt',
-      readInt(
-        m,
-        'updatedAt',
-        readInt(m, 'updated_at', readInt(m, 'ts', DateTime.now().millisecondsSinceEpoch ~/ 1000)),
-      ),
-    );
+    final int limitsAt = readInt(m, 'limitsAt', 0);
+    final int limitsAge = readInt(m, 'limitsAge', -1);
+    final int limitsNext = readInt(m, 'limitsNext', 0);
+    final bool refreshing = m['refreshing'] == true;
+    final String limitsError = readString(m, 'limitsError');
+    final int fetchedAt = limitsAt > 0
+        ? limitsAt
+        : (limitsAge >= 0
+            ? (DateTime.now().millisecondsSinceEpoch ~/ 1000) - limitsAge
+            : readInt(m, 'updatedAt', readInt(m, 'updated_at', readInt(m, 'ts', 0))));
     return AnalyticsWeekData(
       accounts: parseUsageAccounts(r.json) ?? const <UsageAccount>[],
       fetchedAtEpochSec: fetchedAt,
+      limitsAgeSec: limitsAge,
+      limitsNextSec: limitsNext,
+      refreshing: refreshing,
+      limitsError: limitsError,
       raw: m,
     );
   }
@@ -354,8 +367,12 @@ class DesktopApi {
     return r.map;
   }
 
-  Future<Map<String, Object?>> getUsageState() async {
-    final ApiResponse r = await _api.requestOk('GET', '/usage/state');
+  Future<Map<String, Object?>> getUsageState({bool summary = false}) async {
+    final ApiResponse r = await _api.requestOk(
+      'GET',
+      '/usage/state',
+      query: summary ? const <String, String>{'summary': '1'} : null,
+    );
     return r.map;
   }
 
