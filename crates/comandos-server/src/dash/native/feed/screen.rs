@@ -41,34 +41,21 @@ fn inner(line: &str) -> &str {
     body.trim_end().trim_end_matches(['│', '┃', '║']).trim_end()
 }
 
-/// Una línea de puro marco (`╭──╮`, `────`, `╰──╯`), sin texto.
+/// Una línea de puro marco (`╭──╮`, `────`, `╌╌╌╌`, `╰──╯`), sin texto.
+/// Incluye todas las líneas horizontales/discontinuas de Box Drawing (`U+2500..=U+257F`,
+/// como `╌` de los avisos de permiso de Claude Code) pero ignora bordes puramente
+/// verticales (`│`, `┃`, `║`, `┆`, `╎`…) para no cortar renglones en blanco dentro de cajas.
 fn is_rule(line: &str) -> bool {
     let t = line.trim();
-    !t.is_empty()
-        && t.chars().all(|c| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    '─' | '━'
-                        | '═'
-                        | '╭'
-                        | '╮'
-                        | '╰'
-                        | '╯'
-                        | '┌'
-                        | '┐'
-                        | '└'
-                        | '┘'
-                        | '│'
-                        | '┃'
-                        | '║'
-                        | '▔'
-                        | '▁'
-                        | '-'
-                )
-        })
-        && t.chars()
-            .any(|c| !matches!(c, '│' | '┃' | '║') && !c.is_whitespace())
+    if t.is_empty() {
+        return false;
+    }
+    let is_vert = |c: char| matches!(c, '│' | '┃' | '║' | '┆' | '┇' | '┊' | '┋' | '╎' | '╏');
+    let is_box = |c: char| ('\u{2500}'..='\u{257F}').contains(&c) || matches!(c, '▔' | '▁' | '—' | '―');
+    if !t.chars().all(|c| c.is_whitespace() || is_box(c) || c == '-') {
+        return false;
+    }
+    t.chars().any(|c| is_box(c) && !is_vert(c)) || t.chars().filter(|&c| c == '-').count() >= 3
 }
 
 /// Una opción de menú: `❯ 1. Yes` → (cursor, columna del dígito, "1", "Yes").
@@ -411,6 +398,37 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         let ask = s.ask.expect("ask");
         assert_eq!(ask["question"], "Hola · Do you want to overwrite a.rs? (y)");
         assert_eq!(ask["options"], json!([]));
+    }
+
+    #[test]
+    fn claude_dashed_permission_divider_does_not_leak_into_question() {
+        // Regresión real (27-dic-2026): Claude Code separa el comando del aviso de
+        // peligro con U+254C (`╌`), que antes no contaba como marco y contaminaba
+        // la vista previa de «TE ESPERA» con `E · ╌╌╌╌... · Dangerous rm...`.
+        let screen = "\
+ │   x,y=sorted((L(a),L(b)))
+ │ E
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ Dangerous rm operation on 'shots/q/*': Claude Code can't follow the
+ │ directory changes in this command, so it can't tell what that would remove
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 75 more lines
+ tab to amend · esc to cancel
+";
+        let ask = read(screen).ask.expect("ask");
+        assert_eq!(
+            ask["question"],
+            "Dangerous rm operation on 'shots/q/*': Claude Code can't follow the · directory changes in this command, so it can't tell what that would remove · Do you want to proceed?"
+        );
+        // Borde vertical vacío no es regla; `--` suelto tampoco; `┄┄┄` / `---` sí.
+        assert!(!is_rule("│        │"));
+        assert!(!is_rule("│ --"));
+        assert!(is_rule("╌╌╌╌╌╌"));
+        assert!(is_rule("│ ┄┄┄┄┄┄ │"));
+        assert!(is_rule("--------"));
     }
 
     #[test]

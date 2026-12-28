@@ -160,8 +160,15 @@ fn submit_line(line: &str) -> Option<(bool, String)> {
 
 fn is_rule(line: &str) -> bool {
     let t = line.trim();
-    t.chars().any(|c| matches!(c, '─' | '━' | '═' | '-' | '▔'))
-        && t.chars().all(|c| matches!(c, '─' | '━' | '═' | '▔' | '╭' | '╮' | '╰' | '╯' | '┌' | '┐' | '└' | '┘' | '-' | '│' | ' '))
+    if t.is_empty() {
+        return false;
+    }
+    let is_vert = |c: char| matches!(c, '│' | '┃' | '║' | '┆' | '┇' | '┊' | '┋' | '╎' | '╏');
+    let is_box = |c: char| ('\u{2500}'..='\u{257F}').contains(&c) || matches!(c, '▔' | '▁' | '—' | '―');
+    if !t.chars().all(|c| c.is_whitespace() || is_box(c) || c == '-') {
+        return false;
+    }
+    t.chars().any(|c| is_box(c) && !is_vert(c)) || t.chars().filter(|&c| c == '-').count() >= 3
 }
 
 /// Lines under a menu that are not its hints (a status line, a prompt) before it
@@ -2100,6 +2107,31 @@ Pick targets? (select all that apply)
         assert_eq!(m.detail, ["Frutas: Manita", "Color: Verde"]);
         assert!(m.rows.iter().all(|r| r.kind == Kind::Option));
         assert!(free_row(NEW_REVIEW).is_none());
+    }
+
+    #[test]
+    fn dashed_divider_stops_permission_detail_cleanly() {
+        let perm = "\
+ │   x,y=sorted((L(a),L(b)))
+ │ E
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ Dangerous rm operation on 'shots/q/*': Claude Code can't follow the
+ │ directory changes in this command, so it can't tell what that would remove
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ tab to amend · esc to cancel
+";
+        let m = parse(perm).expect("permission menu");
+        assert_eq!(m.question, "Do you want to proceed?");
+        assert_eq!(
+            m.detail,
+            [
+                "Dangerous rm operation on 'shots/q/*': Claude Code can't follow the",
+                "directory changes in this command, so it can't tell what that would remove",
+            ]
+        );
     }
 
     #[test]
