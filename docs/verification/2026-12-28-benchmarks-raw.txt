@@ -1,0 +1,43 @@
+# ComandOS Live Benchmarks Raw Capture — 2026-12-28
+# Commit (app): 95566d02 (v2.4.63 · b2113)
+# Release (server/cli/broker): 98d5815c613b
+# Hardware: 28 logical CPUs, 96,216 MiB RAM, NVIDIA RTX 2000 Ada Laptop GPU (8,188 MiB VRAM), Linux 6.8, tmux 3.2a
+# Conditions: loadavg 4.59 5.16 5.63, host uptime 20.3 d (1,756,055 s), 61 tmux sessions / 62 panes / 55 active agent CLIs
+# Note: read-only /proc, nvidia-smi, and 15-sample warm loopback curl measurements on 127.0.0.1:4777.
+
+[PROCESSES: MEMORY & 5s CPU WINDOW]
+cc-dash       RSS=100584 kB (98.2 MiB)   PSS=90702 kB (88.6 MiB)    HWM=105956 kB  Swap=0 kB    Threads=11  Uptime=4284s   CPU=6.19%
+cc-app        RSS=284108 kB (277.4 MiB)  PSS=204300 kB (199.5 MiB)  HWM=292968 kB  Swap=0 kB    Threads=68  Uptime=407s    CPU=4.40%
+notifyd       RSS=39568 kB (38.6 MiB)    PSS=12086 kB (11.8 MiB)    HWM=42784 kB   Swap=556 kB  Threads=8   Uptime=338798s CPU=0.00%
+broker-v2     RSS=16192 kB (15.8 MiB)    PSS=7691 kB (7.5 MiB)      HWM=17464 kB   Swap=0 kB    Threads=1   Uptime=4284s   CPU=0.00%
+voice-gpu     RSS=55360 kB (54.1 MiB)    PSS=51478 kB (50.3 MiB)    HWM=59240 kB   Swap=0 kB    Threads=30  Uptime=4284s   CPU=0.20%
+tmux-server   RSS=21000 kB (20.5 MiB)    PSS=18846 kB (18.4 MiB)    HWM=21000 kB   Swap=0 kB    Threads=1   Uptime=4295s   CPU=3.66%
+TOTAL_STACK   RSS=516812 kB (504.7 MiB)  PSS=385103 kB (376.1 MiB)  Swap=556 kB    VRAM_IDLE=0 MiB  CPU_1CORE=14.45% (0.52% of 28-core host)
+
+[GPU & VRAM]
+gpu=NVIDIA RTX 2000 Ada Generation Laptop GPU, mem_used=167 MiB / 8188 MiB, util=12%, temp=44C
+compute_apps=(none: 0 MiB used by voice-gpu while idle)
+
+[SAME-MACHINE EVERYDAY APPS (LIVE SNAPSHOT)]
+brave         procs=25  RSS=5127152 kB (5007.0 MiB)  PSS=2839207 kB (2772.7 MiB)
+chrome        procs=32  RSS=5459128 kB (5331.2 MiB)  PSS=2358145 kB (2302.9 MiB)
+
+[HTTP LATENCY (127.0.0.1:4777, 15 warm samples each)]
+/state                 status=200  bytes=1236009  p50=  0.7 ms  p95=  2.0 ms  max=  2.0 ms
+/tabs                  status=200  bytes=   4574  p50=  5.8 ms  p95= 11.4 ms  max= 11.4 ms
+/prefs                 status=200  bytes=   1730  p50=  1.1 ms  p95=  1.2 ms  max=  1.2 ms
+/accounts              status=200  bytes=    719  p50= 17.0 ms  p95= 22.4 ms  max= 22.4 ms
+/usage/state           status=200  bytes= 473024  p50= 30.9 ms  p95=767.0 ms  max=767.0 ms
+/notifs/count          status=200  bytes=     16  p50= 10.2 ms  p95= 14.7 ms  max= 14.7 ms
+/notices?limit=20      status=200  bytes=   7107  p50= 12.6 ms  p95= 15.4 ms  max= 15.4 ms
+/notices/watch         status=200  bytes=  83950  p50=  9.5 ms  p95= 13.0 ms  max= 13.0 ms
+/api/system-health     status=200  bytes=  32277  p50=  3.7 ms  p95=  4.7 ms  max=  4.7 ms
+/app/version           status=200  bytes=    247  p50=  0.6 ms  p95=  0.9 ms  max=  0.9 ms
+/                      status=200  bytes= 216306  p50=  5.8 ms  p95= 10.1 ms  max= 10.1 ms
+/web/status            status=200  bytes=    894  p50=  1.6 ms  p95=  1.9 ms  max=  1.9 ms
+
+[ARTIFACT SIZES]
+comandos_bin           51663032 B (49.27 MiB)
+notifyd_bin             1088648 B ( 1.04 MiB)
+flutter_linux_bundle   53556918 B (51.08 MiB)
+apk_arm64_split        26080602 B (24.87 MiB)

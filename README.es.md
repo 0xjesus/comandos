@@ -28,7 +28,7 @@ Cuando corres muchos agentes de programación a la vez, el problema no son las t
 
 **Vista de chat**
 
-- Cada sesión se puede leer como chat en vez de terminal: Markdown renderizado, el historial completo cargado por páginas, rutas y enlaces clicables dentro de backticks, y «Leer» para escuchar una respuesta en voz alta.
+- Cada sesión se puede leer como chat en vez de terminal: Markdown renderizado, paginación suave al hacer scroll, reproducción en línea de imágenes, audio y video dentro del chat, rutas y enlaces clicables dentro de backticks, y «Leer» para escuchar una respuesta en voz alta.
 - El compositor autocompleta `/` con un catálogo real (`GET /commands/slash`): los comandos del agente más tus propias skills y comandos. Un comando de barra que enviaste aparece como pill en el historial.
 
 **Saber quién te necesita**
@@ -66,14 +66,28 @@ ComandOS es un conjunto de procesos locales. La implementación anterior en Pyth
 | Proceso | Rol | Código | Escucha en |
 |---|---|---|---|
 | `comandos dash` (unidad `cc-dash.service`) | Servidor en Rust: lee las sesiones de tus agentes desde tmux y sus transcripts, y sirve la API, el tablero web y la terminal en `/term/` | `crates/comandos-server`, al que se entra por `crates/comandos-cli` | `127.0.0.1:4777` |
-| `comandos_desktop` (enlace `cc-app`) | App de escritorio en Flutter para Linux; la única interfaz de escritorio viva | `mobile/` | nada; es un cliente |
-| APK de Android | El mismo código Flutter, compilado para Android | `mobile/` | nada; llega al servidor por Tailscale Serve |
+| `comandos_desktop` (enlace `cc-app`) | App de escritorio 100% Flutter/GPU para Linux (cero WebView/Electron); terminal nativa `xterm` en Dart e indicador de versión en vivo (`GET /app/version`) | `mobile/` | nada; es un cliente |
+| APK de Android | El mismo código Flutter compilado para Android (`--split-per-abi`, `24.9 MiB` arm64); Ajustes, QR Remoto, Servidores y Noticias son 100% Flutter nativo | `mobile/` | nada; llega al servidor por Tailscale Serve |
 | `comandos-notifyd` | Daemon en Rust que pinta los popups. Sus ventanas siguen siendo widgets de GTK 3: es la única interfaz que todavía se escribe contra GTK (el runner de Flutter para Linux también enlaza GTK 3) | `crates/comandos-notifyd` | `127.0.0.1:4778` |
 | `comandos ext broker` | Broker MCP compartido por todas las sesiones | `crates/comandos-extensions` | socket Unix `broker-v2.sock` |
+| `comandos-voice-gpu` | Pasarela local de voz bajo demanda (`50 MiB` PSS, `0 MiB` VRAM en reposo): levanta un worker CUDA Whisper/Kokoro al pedir voz y lo apaga tras 15 min sin uso | `scripts/comandos-voice-gpu.py` | `127.0.0.1:4782` |
 | Tablero web y terminal WASM | Se conservan y los sirve el servidor; el APK abre su terminal en `/term/` | `crates/comandos-web*`, `crates/comandos-term-web` | por el puerto 4777 |
-| Servidor tmux | Guarda todas las sesiones y sobrevive a todo lo anterior | `systemd/tmux.service`, `config/tmux.conf` | socket Unix |
+| Servidor tmux | Guarda todas las sesiones y sobrevive a todo lo anterior (`GLIBC_TUNABLES` + `history-limit 15000` evitan inflación de arenas de malloc de varios GB) | `systemd/tmux.service`, `config/tmux.conf` | socket Unix |
 
 Los nombres de comando `cc-*` son alias del único binario `comandos`, que se resuelven por `argv[0]`.
+
+## Por qué esta tecnología
+
+Cada pieza se eligió para sostener decenas de agentes de IA en vivo consumiendo una fracción de la RAM de un solo navegador:
+
+| Capa | Tecnología | Por qué se eligió |
+|---|---|---|
+| **Plano de control y API** | Rust (`tokio`, SQLite, un solo binario) | Memoria baja y predecible (`89 MiB` de PSS), sin pausas de recolector de basura ni intérpretes Python/Node por daemon. Consultas SQLite indexadas, cachés incrementales y cursores por offset de bytes mantienen las rutas calientes en `0.7–12.6 ms` (p50) con más de 60 sesiones. `unsafe` está prohibido en el workspace principal. |
+| **UI de escritorio y Android** | Flutter puro / GPU (Dart, cero Electron, cero WebView) | Una sola base de código pinta escritorio Linux (`200 MiB` PSS) y Android (`24.9 MiB` APK arm64) directo en GPU con terminal nativa `xterm` en Dart, tope LRU de 4 superficies y respaldo `3×` de sondeo sin foco — evitando el peso de Chromium/WebKit (`6–7×` más ligero que Chrome o Brave). |
+| **Persistencia de sesiones** | `tmux` + `GLIBC_TUNABLES` | Los CLI de agentes viven dentro de `tmux`, así que sobreviven a reinicios, cierres o actualizaciones de la UI. Limitar arenas de `glibc malloc` (sin exportarlo a shells hijos) junto con `scripts/comandos-clean-restart` mantiene 61 sesiones en `18 MiB` de PSS en lugar de gigabytes de fragmentación. |
+| **Estado local e historial** | SQLite local + transcripts incrementales | Cero base de datos en la nube y cero latencia externa. Los índices de lectura y cursores por offset evitan releer cientos de megabytes de transcripts JSONL en cada sondeo. |
+| **Voz local (STT / TTS)** | Pasarela CUDA bajo demanda (`comandos-voice-gpu`) | Mantiene Whisper y Kokoro/Edge en local sin secuestrar ~3 GiB de VRAM todo el día: el worker CUDA arranca al pedir voz y se descarga tras 15 minutos sin uso (`0 MiB` de VRAM en reposo). |
+| **Acceso remoto** | Tailscale Serve (nunca Funnel) | Acceso cifrado punto a punto desde Android dentro de tu propia tailnet, sin abrir puertos públicos ni pasar por un proxy externo. |
 
 ## Requisitos
 
@@ -154,24 +168,48 @@ El teléfono recibe la lista de sesiones, el chat con AskCards, la voz, la franj
 
 ## Benchmarks
 
-Medido el 24-dic-2026 sobre la release viva `229ca0da` (28 CPU lógicas, carga media entre 2.6 y 5.0, 42 panes de tmux, 11 CLIs de agentes). Tablas completas, método y salvedades: [docs/BENCHMARKS.es.md](docs/BENCHMARKS.es.md).
+Medido el **28-dic-2026** sobre el sistema en vivo (servidor/cli/broker `98d5815c613b`, app de escritorio `95566d02` · `v2.4.63 · b2113`; 28 CPU lógicas, carga media `4.59`, **61 sesiones tmux / 62 panes / 55 CLIs de agentes activos**). Tablas completas, captura cruda, glosario sencillo y salvedades: [docs/BENCHMARKS.es.md](docs/BENCHMARKS.es.md).
 
-| Métrica | Hoy (Rust + Flutter) | Cifra anterior (Python + WebKit2/GTK3) | ¿Comparable? |
-|---|---|---|---|
-| Memoria de la app de escritorio (RSS) | 271,064 kB (265 MiB), un proceso, 9.7 h de uptime | 1,161 MB en tres procesos, 22.5 h (4-oct-2026) | A medias: los uptimes difieren |
-| Memoria del servidor (PSS) | 679,422 kB (663 MiB) a las 9.6 h | 688 MiB a las 4 h (4-oct-2026) | Sí: no es más ligero. Un bloque de 561,064 kB coincide con el tamaño del modelo de voz (probable, no demostrado) |
-| Daemon de avisos (RSS) | 43,096 kB (42 MiB) | «ronda 41 MB» | Sí: sin mejora |
-| `GET /state` | p50 1.3 ms, p95 42.9 ms (en vivo, en caché) | p50 171 ms, p95 276 ms (pila aislada) | No: método distinto |
-| `GET /notifs/count` | p50 349.6 ms para 16 bytes | 30 ms (4-oct-2026) | Sí: regresión abierta |
-| CPU de la app de escritorio | 0.9–1.3 % de un núcleo (ventanas de 6 a 265 s) | 5.2–5.7 % (14-sep-2026) | A medias: carga y número de panes distintos |
-| Binario `comandos` | 50,475,704 bytes | 44,315,576 bytes (7-oct-2026) | Sí |
-| Bundle de Flutter para Linux / APK arm64 | 53,171,894 / 75,685,277 bytes | no existe | Primera medición |
-| Arranque a ventana visible, latencia de tecla a pantalla, FPS, batería en Android | nunca medidos | nunca medidos | No existe ninguna cifra |
+**1. Huella en vivo por proceso (28-dic-2026, 61 sesiones / 55 CLIs activos)**
 
-Dos resultados que no favorecen a la reescritura:
+| Proceso | RSS | PSS (RAM proporcional real) | Swap | VRAM en reposo | CPU (1 núcleo) | % del equipo (28 CPUs) |
+|---|---|---|---|---|---|---|
+| `comandos dash` (`cc-dash.service`, Rust) | 98 MiB | **89 MiB** | 0 kB | 0 MiB | 6.19% | 0.22% |
+| `comandos_desktop` (`cc-app`, Flutter/GPU) | 277 MiB | **200 MiB** | 0 kB | 0 MiB | 4.40% | 0.16% |
+| `comandos-notifyd` (Rust + GTK 3) | 39 MiB | **12 MiB** | 556 kB | 0 MiB | 0.00% | 0.00% |
+| `comandos-broker-v2` (hub MCP Rust) | 16 MiB | **8 MiB** | 0 kB | 0 MiB | 0.00% | 0.00% |
+| `comandos-voice-gpu` (pasarela bajo demanda) | 54 MiB | **50 MiB** | 0 kB | **0 MiB** | 0.20% | 0.01% |
+| `tmux: server` (61 sesiones / 62 panes) | 21 MiB | **18 MiB** | 0 kB | 0 MiB | 3.66% | 0.13% |
+| **Pila completa ComandOS + tmux** | **505 MiB** | **376 MiB** | **556 kB** | **0 MiB** | **14.45%** | **0.52%** |
 
-- **El servidor Rust no es más ligero que el de Python.** La mayor parte de su memoria es un bloque del tamaño del modelo de voz Whisper que mantiene cargado para el dictado. Esa explicación es probable, pero no está demostrada.
-- **`GET /notifs/count` se volvió más lento**: pasó de 30 ms a un p50 de 349.6 ms para una respuesta de 16 bytes. No se ha investigado la causa.
+**2. Antes → Después de optimizar (24-dic → 28-dic-2026) y frente al baseline Python/WebKit2**
+
+| Métrica | Hoy (28-dic-2026) | Antes de optimizar (24-dic) | Baseline Python + WebKit2 | Mejora |
+|---|---|---|---|---|
+| Memoria del servidor (PSS) | **89 MiB** | 663 MiB | 688 MiB (4 h) | **7.5× más ligero** vs 24-dic (~7.7× vs Python) |
+| App de escritorio (RSS / PSS) | **277 MiB / 200 MiB** (1 proc) | 265 MiB / 176 MiB | 1,161 MB (3 procs) | **~4.2× menos RSS** vs Python/WebKit2 |
+| Servidor `tmux` (PSS + swap) | **18 MiB, 0 swap** (61 sesiones) | 4,949 MiB + 1,914 MiB swap | — | **~269× menos RSS/PSS** (fix de arenas malloc) |
+| VRAM de voz GPU (en reposo) | **0 MiB** (descarga tras 15 min) | ~3,050 MiB fija | — | **100% de VRAM libre en reposo** |
+| `GET /notifs/count` (p50) | **10.2 ms** (p95 14.7 ms) | 349.6 ms (regresión abierta) | 30 ms | **34× más rápido** vs 24-dic (~3× vs Python) |
+| `GET /notices?limit=20` (p50) | **12.6 ms** (p95 15.4 ms) | 334.5 ms | 33 ms | **26× más rápido** vs 24-dic |
+| `GET /usage/state` (p50) | **30.9 ms** (p95 767.0 ms) | 157.5 ms (máx 2,420.5 ms) | 144 ms (aislada) | **5.1× más rápido en p50** |
+| `GET /state` (p50 / p95, 1.24 MB) | **0.7 ms / 2.0 ms** (caché) | 1.3 ms / 42.9 ms | 171 / 276 ms (aislada) | Respuesta en caché bajo el milisegundo |
+| APK Android arm64 (`--split-per-abi`) | **24.9 MiB** (0% WebView) | 75.7 MB | no existe | **3× más pequeño** |
+
+**3. Comparativa en la misma máquina contra apps cotidianas (en vivo, 28-dic-2026)**
+
+| Aplicación (medida en vivo en el mismo equipo) | Procesos | RSS | PSS (RAM proporcional real) | Frente a ComandOS + tmux |
+|---|---|---|---|---|
+| **Pila completa ComandOS + `tmux` (61 sesiones, 55 CLIs)** | **6** | **505 MiB** | **376 MiB** | **1.0×** |
+| Google Chrome (sesión abierta de usuario) | 32 | 5,331 MiB | 2,303 MiB | **6.1× más pesado** |
+| Brave Browser (sesión abierta de usuario) | 25 | 5,007 MiB | 2,773 MiB | **7.4× más pesado** |
+
+Glosario rápido: **PSS** es la cifra honesta y sumable de RAM (memoria privada + parte justa de bibliotecas compartidas); **RSS** cuenta completas las bibliotecas compartidas en cada proceso; **p50/p95** son la mediana y el percentil 95 de tiempo de respuesta.
+
+Salvedades honestas:
+
+- **`/usage/state` aún tiene una cola fría de `767 ms`** (`p95`) cuando vence el caché y consulta la base SQLite viva de consumos (bajó de `2,420.5 ms` de máximo el 24-dic).
+- **Uptimes cortos tras el despliegue del 28-dic:** `cc-app` llevaba 7 min arriba y `tmux` 72 min tras el reinicio limpio; falta repetir la muestra tras 24 h (app) y 7 días (`tmux`) para confirmar estabilidad prolongada. Arranque a ventana visible, latencia de tecla a pantalla, FPS y batería en Android nunca se han medido.
 
 ## Guardas
 
@@ -234,7 +272,7 @@ ComandOS es la herramienta diaria de una persona, publicada tal como está.
 - Los snapshots de pestañas para recuperarlas tras un reinicio no los escribe la app actual ni el servidor; el servidor solo lee los viejos.
 - El servidor marca el nivel crítico en 420,000 tokens, pero los clientes todavía marcan un panel como crítico desde 250,000 y algunos textos muestran umbrales viejos.
 - La interfaz está solo en español, y no hay capturas de la app actual.
-- El servidor no es más ligero que el de Python y `GET /notifs/count` es más lento (consulta Benchmarks). El arranque a ventana visible, la latencia de tecla a pantalla, los FPS y el consumo de batería en Android nunca se han medido.
+- `/usage/state` todavía tiene una cola fría de `767 ms` y faltan mediciones tras varios días para `tmux` con `GLIBC_TUNABLES` y `cc-app` (consulta Benchmarks). El arranque a ventana visible, la latencia de tecla a pantalla, los FPS y el consumo de batería en Android nunca se han medido.
 - En el repositorio queda Python heredado como oráculo de las pruebas de paridad, y varias pruebas heredadas todavía describen el instalador anterior.
 - [docs/GUARDS.es.md](docs/GUARDS.es.md) lista 20 huecos conocidos y [SECURITY.md](SECURITY.md) lista los de seguridad.
 
