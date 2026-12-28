@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import '../locator.dart';
 import '../util/clock.dart';
+import 'app_visibility.dart';
 
 /// Runs [task] repeatedly, one call in flight at a time, with a one-shot
 /// timer between runs (never a periodic timer). [task] returns the delay
@@ -72,7 +74,15 @@ class Poller {
       _run();
       return;
     }
-    _next = _timer(delay ?? interval, () {
+    Duration nextDelay = delay ?? interval;
+    if (delay == null) {
+      final AppVisibility? vis = sl.maybe<AppVisibility>();
+      if (vis != null && !vis.focused.value) {
+        final Duration scaled = nextDelay * 3;
+        nextDelay = scaled > const Duration(seconds: 30) ? const Duration(seconds: 30) : scaled;
+      }
+    }
+    _next = _timer(nextDelay, () {
       _next = null;
       if (_running) _run();
     });

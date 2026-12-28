@@ -51,11 +51,19 @@ class _ComandosAppState extends State<ComandosApp> {
   }
 
   void _onLifecycle(AppLifecycleState state) {
-    // `inactive` (notification shade, app switcher animation) still counts
-    // as visible; polling stops on hidden/paused.
+    // `inactive` (notification shade, app switcher animation, or unfocused
+    // desktop window) still counts as visible; polling stops on hidden/paused.
     final bool resumed =
         state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
     final AppVisibility visibility = sl.get<AppVisibility>();
+    // On desktop, track active window focus separately so unfocused windows
+    // gently slow polling (3×) and snap back immediately when focused again.
+    if (isDesktopPlatform) {
+      final bool isFocused = state == AppLifecycleState.resumed;
+      if (visibility.focused.value != isFocused) {
+        visibility.focused.value = isFocused;
+      }
+    }
     if (visibility.value == resumed) return;
     visibility.value = resumed;
     final Outbox? outbox = sl.maybe<Outbox>();

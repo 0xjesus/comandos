@@ -155,6 +155,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     super.initState();
     ShellController.current = _shell;
     _appVisible.addListener(_syncVisible);
+    _appVisible.focused.addListener(_onFocusChanged);
     _shell.addListener(_onShell);
     _feed.addListener(_onFeed);
     _tabs.addListener(_onTabs);
@@ -221,6 +222,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _chatAskingRev.dispose();
     AppNavigator.routes.unsubscribe(this);
     _appVisible.removeListener(_syncVisible);
+    _appVisible.focused.removeListener(_onFocusChanged);
     _shell.removeListener(_onShell);
     _feed.removeListener(_onFeed);
     _tabs.removeListener(_onTabs);
@@ -251,6 +253,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _tabs.setVisible(_visible);
     _icons?.setVisible(_visible);
     _syncSeen(force: false);
+  }
+
+  void _onFocusChanged() {
+    if (_appVisible.focused.value && _visible) {
+      _feed.poke();
+      _tabs.poke();
+    }
   }
 
   void _onShell() {
