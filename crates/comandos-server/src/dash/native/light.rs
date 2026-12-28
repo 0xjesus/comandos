@@ -29,6 +29,7 @@ pub enum LightRoute {
     TmuxMouseGet,
     TmuxMouseSet,
     VoiceKey,
+    AppVersion,
 }
 
 const fn entry(verb: Verb, key: Key, route: LightRoute) -> Entry {
@@ -51,6 +52,7 @@ pub const ROUTES: &[Entry] = &[
         LightRoute::TmuxMouseGet,
     ),
     entry(Verb::Get, Key::Path("/voice/openai-key"), LightRoute::VoiceKey),
+    entry(Verb::Get, Key::Path("/app/version"), LightRoute::AppVersion),
     entry(Verb::Post, Key::Raw("/prefs-set"), LightRoute::PrefsSet),
     entry(
         Verb::Post,
@@ -88,6 +90,7 @@ pub async fn answer(native: &Native, route: LightRoute, request: &Request) -> An
             }
         }
         LightRoute::VoiceKey => voice_key(&native.options().home),
+        LightRoute::AppVersion => app_version(native).await,
         LightRoute::TmuxMouseSet => {
             let data = data(request)?;
             // `SESSION_RE.match(sess)` con un no-str es TypeError → 500.
@@ -1000,4 +1003,169 @@ async fn set_tmux_mouse(tmux: &Tmux, sess: &str, enabled: bool) -> Result<Option
         Err(e) => return Ok(Some(caught(&e)?)),
     };
     Ok((!set.ok).then(|| stderr_or(&set.stderr)))
+}
+
+static APP_VERSION_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<Option<(Option<std::path::PathBuf>, std::path::PathBuf, Instant, Value)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+const APP_VERSION_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// GET `/app/version`: versión y commits actuales del repo y del último APK
+/// compilado en este equipo, para que la app móvil pueda mostrar si está al día.
+async fn app_version(native: &Native) -> Answer {
+    let home = native.options().home.clone();
+    let repo = native
+        .options()
+        .repo_root
+        .clone()
+        .or_else(|| {
+            let candidate = home.join("codebase/0xJesus/ComandOS");
+            candidate.join(".git").exists().then_some(candidate)
+        });
+    if let Ok(guard) = APP_VERSION_CACHE.lock()
+        && let Some((c_repo, c_home, at, payload)) = guard.as_ref()
+        && *c_repo == repo
+        && *c_home == home
+        && at.elapsed() < APP_VERSION_CACHE_TTL
+    {
+        return app_version_reply(payload);
+    }
+    let repo_key = repo.clone();
+    let home_key = home.clone();
+    let payload = tokio::task::spawn_blocking(move || build_app_version_payload(&home, repo.as_deref()))
+        .await
+        .map_err(|_| Fault::Error(HandlerError::Failure))?;
+    if let Ok(mut guard) = APP_VERSION_CACHE.lock() {
+        *guard = Some((repo_key, home_key, Instant::now(), payload.clone()));
+    }
+    app_version_reply(&payload)
+}
+
+fn app_version_reply(payload: &Value) -> Answer {
+    let mut answer = Reply::json(StatusCode::OK, payload)
+        .map_err(|_| Fault::Error(HandlerError::Failure))?;
+    answer.headers.insert(
+        http::header::CACHE_CONTROL,
+        http::HeaderValue::from_static("no-store"),
+    );
+    Ok(answer)
+}
+
+fn build_app_version_payload(home: &Path, repo: Option<&Path>) -> Value {
+    let repo_sha = repo.and_then(read_git_head_short_sha);
+    let mobile_sha = repo
+        .and_then(read_mobile_git_short_sha)
+        .or_else(|| repo_sha.clone());
+    let version = repo.and_then(|r| read_pubspec_version(&r.join("mobile/pubspec.yaml")));
+    let server_release = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok().or(Some(p)))
+        .and_then(|p| extract_release_tag(&p));
+    let apk = read_latest_apk_manifest(&home.join(".local/share/comandos/mobile-latest.json"));
+    json!({
+        "version": version,
+        "repoSha": repo_sha,
+        "mobileSha": mobile_sha,
+        "serverRelease": server_release,
+        "apk": apk,
+    })
+}
+
+fn read_git_head_short_sha(repo_dir: &Path) -> Option<String> {
+    let git_dir = repo_dir.join(".git");
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    let full = if let Some(ref_name) = head.strip_prefix("ref:") {
+        let ref_name = ref_name.trim();
+        if let Ok(h) = std::fs::read_to_string(git_dir.join(ref_name)) {
+            h.trim().to_owned()
+        } else {
+            let packed = std::fs::read_to_string(git_dir.join("packed-refs")).ok()?;
+            packed
+                .lines()
+                .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('^'))
+                .find_map(|l| {
+                    let (hash, r) = l.split_once(' ')?;
+                    (r.trim() == ref_name).then(|| hash.trim().to_owned())
+                })?
+        }
+    } else {
+        head.to_owned()
+    };
+    if full.len() < 7 {
+        return None;
+    }
+    Some(full.chars().take(8).collect())
+}
+
+fn read_mobile_git_short_sha(repo_dir: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["-C", &repo_dir.to_string_lossy(), "log", "-n", "1", "--format=%h", "--", "mobile/"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8(out.stdout).ok()?;
+    let sha = s.trim();
+    if sha.len() < 7 {
+        return None;
+    }
+    Some(sha.chars().take(8).collect())
+}
+
+fn read_pubspec_version(pubspec: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(pubspec).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("version:") {
+            let raw = rest.trim().trim_matches('"').trim_matches('\'');
+            let base = raw.split('+').next().unwrap_or(raw).trim();
+            if !base.is_empty() {
+                return Some(base.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn extract_release_tag(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let (_, after) = text.split_once("/releases/")?;
+    let tag = after.split('/').next()?;
+    (!tag.is_empty()).then(|| tag.to_owned())
+}
+
+fn read_latest_apk_manifest(path: &Path) -> Value {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Value::Null;
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v @ Value::Object(_)) => v,
+        _ => Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod app_version_tests {
+    use super::*;
+
+    #[test]
+    fn parses_pubspec_and_release_tag() {
+        let dir = std::env::temp_dir().join(format!(
+            "comandos-app-ver-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let pubspec = dir.join("pubspec.yaml");
+        std::fs::write(&pubspec, "name: comandos_mobile\nversion: 2.4.63+81\n").unwrap();
+        assert_eq!(read_pubspec_version(&pubspec).as_deref(), Some("2.4.63"));
+        assert_eq!(
+            extract_release_tag(Path::new("/home/u/.local/share/comandos/releases/4e0f10c0de81/comandos"))
+                .as_deref(),
+            Some("4e0f10c0de81")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

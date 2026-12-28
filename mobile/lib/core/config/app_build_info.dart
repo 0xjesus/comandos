@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../api/api_client.dart';
+
 /// Build identity compiled into the binary via `--dart-define`:
 /// - `COMANDOS_VERSION` (e.g. `2.4.63`)
 /// - `COMANDOS_BUILD` (e.g. `2102`)
@@ -16,7 +18,7 @@ class AppBuildInfo {
   );
   static const String build = String.fromEnvironment(
     'COMANDOS_BUILD',
-    defaultValue: '2106',
+    defaultValue: '2108',
   );
   static const String sha = String.fromEnvironment(
     'COMANDOS_SHA',
@@ -280,6 +282,245 @@ class AppBuildInfo {
     final RegExpMatch? m = RegExp(r'/releases/([^/]+)/').firstMatch(resolvedPath);
     return m?.group(1);
   }
+
+  static ({DateTime at, String host, MobileBuildSnapshot snap})? _mobileCache;
+  static const Duration _mobileCacheTtl = Duration(seconds: 45);
+
+  /// Queries `GET /app/version` on the paired `cc-dash` server so mobile can
+  /// tell whether this APK is up to date, a newer APK was built on the host,
+  /// or `mobile/` has newer commits waiting for a build.
+  static Future<MobileBuildSnapshot> probeMobileAsync(
+    ComandosApi? api, {
+    bool forceRefresh = false,
+  }) async {
+    if (api == null) {
+      return const MobileBuildSnapshot(
+        status: MobileBuildStatus.unknown,
+        compiledVersion: version,
+        compiledBuild: build,
+        compiledSha: sha,
+      );
+    }
+    final String host = api.server.baseUri.toString();
+    final ({DateTime at, String host, MobileBuildSnapshot snap})? cached = _mobileCache;
+    if (!forceRefresh &&
+        cached != null &&
+        cached.host == host &&
+        DateTime.now().difference(cached.at) < _mobileCacheTtl) {
+      return cached.snap;
+    }
+    try {
+      final ApiResponse res = await api.request(
+        'GET',
+        '/app/version',
+        timeout: const Duration(seconds: 5),
+      );
+      if (res.status != 200 || res.json is! Map<Object?, Object?>) {
+        return const MobileBuildSnapshot(
+          status: MobileBuildStatus.unknown,
+          compiledVersion: version,
+          compiledBuild: build,
+          compiledSha: sha,
+        );
+      }
+      final Map<Object?, Object?> map = res.json! as Map<Object?, Object?>;
+      final RemoteAppVersion remote = RemoteAppVersion.fromJson(map);
+      final MobileBuildSnapshot snap = evaluateMobileStatus(
+        compiledVersion: version,
+        compiledBuild: build,
+        compiledSha: sha,
+        remote: remote,
+      );
+      _mobileCache = (at: DateTime.now(), host: host, snap: snap);
+      return snap;
+    } catch (_) {
+      return const MobileBuildSnapshot(
+        status: MobileBuildStatus.unknown,
+        compiledVersion: version,
+        compiledBuild: build,
+        compiledSha: sha,
+      );
+    }
+  }
+
+  @visibleForTesting
+  static bool shaMatches(String? a, String? b) {
+    final String na = (a ?? '').trim().toLowerCase();
+    final String nb = (b ?? '').trim().toLowerCase();
+    if (na.isEmpty || nb.isEmpty || na == 'dev' || nb == 'dev') return false;
+    return na.startsWith(nb) || nb.startsWith(na);
+  }
+
+  @visibleForTesting
+  static MobileBuildSnapshot evaluateMobileStatus({
+    required String compiledVersion,
+    required String compiledBuild,
+    required String compiledSha,
+    required RemoteAppVersion remote,
+  }) {
+    final int? curBuild = int.tryParse(compiledBuild.trim());
+    final int? apkBuild = int.tryParse((remote.apkBuild ?? '').trim());
+
+    final bool hasNewerApk = (apkBuild != null && curBuild != null && apkBuild > curBuild) ||
+        (remote.apkSha != null &&
+            remote.apkSha!.isNotEmpty &&
+            compiledSha.trim().toLowerCase() != 'dev' &&
+            !shaMatches(remote.apkSha, compiledSha) &&
+            (apkBuild == null || curBuild == null || apkBuild >= curBuild));
+
+    if (hasNewerApk) {
+      return MobileBuildSnapshot(
+        status: MobileBuildStatus.updateAvailable,
+        compiledVersion: compiledVersion,
+        compiledBuild: compiledBuild,
+        compiledSha: compiledSha,
+        remote: remote,
+      );
+    }
+
+    final String? targetSha = remote.mobileSha ?? remote.repoSha;
+    final String normCompiled = compiledSha.trim().toLowerCase();
+    if (targetSha != null &&
+        targetSha.isNotEmpty &&
+        normCompiled.isNotEmpty &&
+        normCompiled != 'dev' &&
+        !shaMatches(targetSha, normCompiled)) {
+      return MobileBuildSnapshot(
+        status: MobileBuildStatus.behindRepo,
+        compiledVersion: compiledVersion,
+        compiledBuild: compiledBuild,
+        compiledSha: compiledSha,
+        remote: remote,
+      );
+    }
+
+    if (targetSha == null && remote.apkBuild == null && remote.version == null) {
+      return MobileBuildSnapshot(
+        status: MobileBuildStatus.unknown,
+        compiledVersion: compiledVersion,
+        compiledBuild: compiledBuild,
+        compiledSha: compiledSha,
+        remote: remote,
+      );
+    }
+
+    return MobileBuildSnapshot(
+      status: MobileBuildStatus.upToDate,
+      compiledVersion: compiledVersion,
+      compiledBuild: compiledBuild,
+      compiledSha: compiledSha,
+      remote: remote,
+    );
+  }
+}
+
+enum MobileBuildStatus {
+  checking,
+  upToDate,
+  updateAvailable,
+  behindRepo,
+  unknown,
+}
+
+@immutable
+class RemoteAppVersion {
+  const RemoteAppVersion({
+    this.version,
+    this.repoSha,
+    this.mobileSha,
+    this.serverRelease,
+    this.apkVersion,
+    this.apkBuild,
+    this.apkSha,
+  });
+
+  factory RemoteAppVersion.fromJson(Map<Object?, Object?> map) {
+    String? str(Object? v) {
+      if (v is String) {
+        final String t = v.trim();
+        return t.isEmpty ? null : t;
+      }
+      if (v is num) return v.toString();
+      return null;
+    }
+
+    final Map<Object?, Object?>? apk =
+        map['apk'] is Map<Object?, Object?> ? map['apk']! as Map<Object?, Object?> : null;
+    return RemoteAppVersion(
+      version: str(map['version']),
+      repoSha: str(map['repoSha']),
+      mobileSha: str(map['mobileSha']),
+      serverRelease: str(map['serverRelease']),
+      apkVersion: apk == null ? null : str(apk['version']),
+      apkBuild: apk == null ? null : str(apk['build']),
+      apkSha: apk == null ? null : str(apk['sha']),
+    );
+  }
+
+  final String? version;
+  final String? repoSha;
+  final String? mobileSha;
+  final String? serverRelease;
+  final String? apkVersion;
+  final String? apkBuild;
+  final String? apkSha;
+
+  @override
+  bool operator ==(Object other) =>
+      other is RemoteAppVersion &&
+      other.version == version &&
+      other.repoSha == repoSha &&
+      other.mobileSha == mobileSha &&
+      other.serverRelease == serverRelease &&
+      other.apkVersion == apkVersion &&
+      other.apkBuild == apkBuild &&
+      other.apkSha == apkSha;
+
+  @override
+  int get hashCode => Object.hash(
+        version,
+        repoSha,
+        mobileSha,
+        serverRelease,
+        apkVersion,
+        apkBuild,
+        apkSha,
+      );
+}
+
+@immutable
+class MobileBuildSnapshot {
+  const MobileBuildSnapshot({
+    required this.status,
+    required this.compiledVersion,
+    required this.compiledBuild,
+    required this.compiledSha,
+    this.remote,
+  });
+
+  final MobileBuildStatus status;
+  final String compiledVersion;
+  final String compiledBuild;
+  final String compiledSha;
+  final RemoteAppVersion? remote;
+
+  @override
+  bool operator ==(Object other) =>
+      other is MobileBuildSnapshot &&
+      other.status == status &&
+      other.compiledVersion == compiledVersion &&
+      other.compiledBuild == compiledBuild &&
+      other.compiledSha == compiledSha &&
+      other.remote == remote;
+
+  @override
+  int get hashCode => Object.hash(
+        status,
+        compiledVersion,
+        compiledBuild,
+        compiledSha,
+        remote,
+      );
 }
 
 enum DesktopBuildStatus {

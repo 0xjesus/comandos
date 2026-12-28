@@ -6,6 +6,7 @@ import '../../ui/web_kit.dart';
 import '../sessions/feed_view.dart';
 import '../sessions/sections.dart';
 import '../sessions/sessions_controller.dart';
+import '../settings/build_status_bar.dart';
 
 /// `#command-sidebar .cs-tools` + content: «Sesiones» (with the violet «te
 /// espera» badge) | «Consumos» | the servers key, then the feed or [usage].
@@ -101,6 +102,7 @@ class SidePanelBody extends StatelessWidget {
                   ? usage
                   : FeedView(controller: feed, chip: chip, onOpen: onOpen, active: active),
             ),
+            const MobileBuildFooter(),
           ],
         ),
       ),
