@@ -13,6 +13,8 @@ import '../../../ui/widgets/async_view.dart';
 import '../../../ui/widgets/busy_button.dart';
 import '../../../ui/widgets/skeletons.dart';
 import '../desktop_api.dart';
+import '../../settings/settings_screen.dart';
+import 'remote_qr_dialog.dart';
 import 'settings_health_tab.dart';
 import 'settings_skills_tab.dart';
 import 'settings_themes_tab.dart';
@@ -52,13 +54,19 @@ class SettingsDialog extends StatefulWidget {
   const SettingsDialog({
     super.key,
     this.initialTab = 0,
+    this.initialTabId,
     this.sessions = const <SessionSummary>[],
     this.activeSession,
+    this.fullscreen = false,
+    this.includeMobileTabs = false,
   });
 
   final int initialTab;
+  final String? initialTabId;
   final List<SessionSummary> sessions;
   final String? activeSession;
+  final bool fullscreen;
+  final bool includeMobileTabs;
 
   @override
   State<SettingsDialog> createState() => _SettingsDialogState();
@@ -72,7 +80,7 @@ enum _Src { prefs, conf, notices, tmux }
 enum _Tone { ok, err }
 
 class _SettingsDialogState extends State<SettingsDialog> {
-  static const List<(String, String, IconData)> _tabs = <(String, String, IconData)>[
+  static const List<(String, String, IconData)> _desktopTabs = <(String, String, IconData)>[
     ('usage', 'Consumos', Icons.analytics_outlined),
     ('themes', 'Temas', Icons.palette_outlined),
     ('terminal', 'Terminal', Icons.terminal_rounded),
@@ -82,7 +90,26 @@ class _SettingsDialogState extends State<SettingsDialog> {
     ('skills', 'Skills · Forja', Icons.auto_awesome_outlined),
   ];
 
-  late int _tabIndex = widget.initialTab.clamp(0, _tabs.length - 1);
+  static const List<(String, String, IconData)> _mobileExtraTabs = <(String, String, IconData)>[
+    ('remote', 'Remoto', Icons.qr_code_2_rounded),
+    ('phone', 'Este teléfono', Icons.smartphone_rounded),
+  ];
+
+  List<(String, String, IconData)> get _tabs => widget.includeMobileTabs
+      ? <(String, String, IconData)>[..._desktopTabs, ..._mobileExtraTabs]
+      : _desktopTabs;
+
+  late int _tabIndex = _resolveInitialTab();
+
+  int _resolveInitialTab() {
+    final List<(String, String, IconData)> tabs = _tabs;
+    final String? wantId = widget.initialTabId;
+    if (wantId != null && wantId.isNotEmpty) {
+      final int idx = tabs.indexWhere(((String, String, IconData) t) => t.$1 == wantId);
+      if (idx >= 0) return idx;
+    }
+    return widget.initialTab.clamp(0, tabs.length - 1);
+  }
 
   // Estado leído del servidor para Terminal / Avisos / General. Los valores
   // iniciales son solo relleno: no se pintan hasta que su fuente está en
@@ -409,16 +436,22 @@ class _SettingsDialogState extends State<SettingsDialog> {
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
 
+    final List<(String, String, IconData)> tabs = _tabs;
+    final String activeId = tabs[_tabIndex.clamp(0, tabs.length - 1)].$1;
+    final bool compactWidth = MediaQuery.sizeOf(context).width < 480;
+
     // Material (no Container opaco) para que el hover/foco de pestañas, chips e
     // interruptores se pinte encima del fondo y sea visible.
     return Material(
       key: const ValueKey<String>('desktop-settings-dialog'),
       color: pal.panel,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: pal.line2),
-      ),
+      clipBehavior: widget.fullscreen ? Clip.none : Clip.antiAlias,
+      shape: widget.fullscreen
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: pal.line2),
+            ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -427,7 +460,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
             color: pal.bar,
             child: Container(
               height: 44,
-              padding: const EdgeInsets.only(left: 12, right: 8),
+              padding: const EdgeInsets.only(left: 8, right: 6),
               decoration: BoxDecoration(border: Border(bottom: BorderSide(color: pal.line))),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -438,9 +471,9 @@ class _SettingsDialogState extends State<SettingsDialog> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
-                          for (int i = 0; i < _tabs.length; i++)
+                          for (int i = 0; i < tabs.length; i++)
                             InkWell(
-                              key: ValueKey<String>('settings-nav-${_tabs[i].$1}'),
+                              key: ValueKey<String>('settings-nav-${tabs[i].$1}'),
                               onTap: () => setState(() => _tabIndex = i),
                               hoverColor: pal.text.withValues(alpha: 0.06),
                               focusColor: pal.brand.withValues(alpha: 0.18),
@@ -456,7 +489,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                                   ),
                                 ),
                                 child: Text(
-                                  _tabs[i].$2,
+                                  tabs[i].$2,
                                   style: TextStyle(
                                     fontFamily: Orbita.sans,
                                     fontSize: 12,
@@ -490,31 +523,35 @@ class _SettingsDialogState extends State<SettingsDialog> {
           // Active tab body
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: switch (_tabIndex) {
-                0 => SettingsUsageTab(api: _api, lang: _lang == 'en' ? 'en' : 'es'),
-                1 => SettingsThemesTab(api: _api, sessions: widget.sessions, initialSession: widget.activeSession),
-                2 => _buildTerminalTab(pal),
-                3 => _gated(
+              padding: activeId == 'phone' || activeId == 'remote'
+                  ? EdgeInsets.zero
+                  : EdgeInsets.all(compactWidth ? 12 : 16),
+              child: switch (activeId) {
+                'usage' => SettingsUsageTab(api: _api, lang: _lang == 'en' ? 'en' : 'es'),
+                'themes' => SettingsThemesTab(api: _api, sessions: widget.sessions, initialSession: widget.activeSession),
+                'terminal' => _buildTerminalTab(pal),
+                'notices' => _gated(
                     pal,
                     id: 'notices',
                     needs: const <_Src>{_Src.conf, _Src.notices, _Src.prefs},
                     what: 'los ajustes de avisos',
                     ready: () => _buildNoticesTab(pal),
                   ),
-                4 => SettingsHealthTab(api: _api),
-                5 => _gated(
+                'health' => SettingsHealthTab(api: _api),
+                'general' => _gated(
                     pal,
                     id: 'general',
                     needs: const <_Src>{_Src.conf, _Src.prefs},
                     what: 'los ajustes generales',
                     ready: () => _buildGeneralTab(pal),
                   ),
+                'remote' => const RemoteQrDialog(embedded: true),
+                'phone' => const PhoneSettingsBody(),
                 _ => SettingsSkillsTab(api: _api),
               },
             ),
           ),
-          _buildStatusFooter(pal),
+          if (activeId != 'phone' && activeId != 'remote') _buildStatusFooter(pal),
         ],
       ),
     );

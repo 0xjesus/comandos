@@ -793,28 +793,62 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
               final String verdict = readString(row, 'verdict', ok ? 'VERDE' : 'ROJO');
               final int toks = readInt(row, 'tokens_in') + readInt(row, 'tokens_out');
               return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: 120,
-                      child: Text(_shortTs(readString(row, 'ts')), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
-                    ),
-                    Expanded(
-                      child: Text(
-                        readString(row, 'kind', readString(row, 'models', readString(row, 'summary'))),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: pal.text),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 68,
-                      child: Text(_fmtK(toks), textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
-                    ),
-                    const SizedBox(width: 8),
-                    _badge(pal, verdict, ok: ok || verdict == 'VERDE'),
-                  ],
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: LayoutBuilder(
+                  builder: (BuildContext _, BoxConstraints box) {
+                    final String ts = _shortTs(readString(row, 'ts'));
+                    final String summary = readString(row, 'kind', readString(row, 'models', readString(row, 'summary')));
+                    if (box.maxWidth < 420) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  '$ts · ${_fmtK(toks)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              _badge(pal, verdict, ok: ok || verdict == 'VERDE'),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            summary,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, color: pal.text),
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: <Widget>[
+                        SizedBox(
+                          width: 120,
+                          child: Text(ts, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+                        ),
+                        Expanded(
+                          child: Text(
+                            summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, color: pal.text),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 68,
+                          child: Text(_fmtK(toks), textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+                        ),
+                        const SizedBox(width: 8),
+                        _badge(pal, verdict, ok: ok || verdict == 'VERDE'),
+                      ],
+                    );
+                  },
                 ),
               );
             }),
@@ -938,32 +972,36 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                 final String cid = readString(c, 'id');
                 final bool busy = _skillActionBusyId != null;
                 return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Row(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          '• $cid — ${readString(c, 'summary')}',
-                          style: TextStyle(fontSize: 11, color: pal.text),
-                        ),
+                      Text(
+                        '• $cid — ${readString(c, 'summary')}',
+                        style: TextStyle(fontSize: 11, color: pal.text),
                       ),
-                      const SizedBox(width: 8),
-                      BusyButton(
-                        key: ValueKey<String>('health-skill-forge-$cid'),
-                        dense: true,
-                        enabled: !busy && cid.isNotEmpty,
-                        onPressed: () => _forgeCandidate(cid),
-                        icon: Icons.auto_awesome_rounded,
-                        label: 'Forjar',
-                      ),
-                      const SizedBox(width: 6),
-                      BusyButton(
-                        key: ValueKey<String>('health-skill-dismiss-$cid'),
-                        dense: true,
-                        enabled: !busy && cid.isNotEmpty,
-                        onPressed: () => _dismissCandidate(cid),
-                        icon: Icons.archive_outlined,
-                        label: 'Archivar',
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          BusyButton(
+                            key: ValueKey<String>('health-skill-forge-$cid'),
+                            dense: true,
+                            enabled: !busy && cid.isNotEmpty,
+                            onPressed: () => _forgeCandidate(cid),
+                            icon: Icons.auto_awesome_rounded,
+                            label: 'Forjar',
+                          ),
+                          BusyButton(
+                            key: ValueKey<String>('health-skill-dismiss-$cid'),
+                            dense: true,
+                            enabled: !busy && cid.isNotEmpty,
+                            onPressed: () => _dismissCandidate(cid),
+                            icon: Icons.archive_outlined,
+                            label: 'Archivar',
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -980,13 +1018,15 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
                       Text(
                         'Radar Best Practices ($rChecked)',
                         style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
                       ),
-                      const SizedBox(width: 8),
                       _badge(
                         pal,
                         rStatus,

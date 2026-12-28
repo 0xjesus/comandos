@@ -567,22 +567,55 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
           for (final Map<String, Object?> p in providers)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: <Widget>[
-                  SizedBox(
-                    width: 72,
-                    child: Text(
-                      readString(p, 'provider'),
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.text),
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      '${readString(p, 'dir')} · ${readInt(p, 'ambient')} ambiente / ${readInt(p, 'total')} total',
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
-                    ),
-                  ),
-                  Text(
+              child: LayoutBuilder(
+                builder: (BuildContext _, BoxConstraints box) {
+                  final String prov = readString(p, 'provider');
+                  final String dirLine = '${readString(p, 'dir')} · ${readInt(p, 'ambient')} ambiente / ${readInt(p, 'total')} total';
+                  if (box.maxWidth < 440) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                prov,
+                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.text),
+                              ),
+                            ),
+                            Text(
+                              '${readInt(p, 'headerChars')}c',
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          dirLine,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: <Widget>[
+                      SizedBox(
+                        width: 72,
+                        child: Text(
+                          prov,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.text),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          dirLine,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
+                        ),
+                      ),
+                      Text(
                     '${readInt(p, 'headerChars')}c (~${readInt(p, 'estTokens')} tok)',
                     style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.text),
                   ),
@@ -593,6 +626,8 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
                     ok: p['overBudget'] != true && readInt(p, 'broken') == 0,
                   ),
                 ],
+              );
+                },
               ),
             ),
         ],

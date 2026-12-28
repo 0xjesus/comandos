@@ -3,11 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../app_navigator.dart';
 import '../../core/config/app_build_info.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../ui/theme.dart';
+import '../shell/mobile_native_routes.dart';
 
 /// Shared helper to resolve dot color, short badge label, and detailed status
 /// description for a [MobileBuildSnapshot].
@@ -106,7 +106,7 @@ class _MobileBuildFooterState extends State<MobileBuildFooter> {
     return SafeArea(
       top: false,
       child: InkWell(
-        onTap: AppNavigator.openSettings,
+        onTap: () => openMobileSettings(context, initialTabId: 'phone'),
         child: Container(
           height: 28,
           padding: const EdgeInsets.symmetric(horizontal: 10),

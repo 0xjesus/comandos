@@ -176,68 +176,67 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
       builder: (BuildContext context, Widget? _) {
         final KeyStatus k = _v.keys.status.value;
         final VoiceSettings s = _v.settings.value;
+        final bool usingPaidOpenAi = s.transcribeWithOpenAi || s.readWithOpenAi;
+        final String activeStt = s.transcribeWithOpenAi
+            ? 'OpenAI (${s.sttModel})'
+            : 'Whisper local (gratis)';
+        final String activeTts = s.readWithOpenAi
+            ? 'OpenAI (${s.effectiveVoice})'
+            : 'Edge / Kokoro (gratis)';
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             const Padding(
-              padding: EdgeInsets.fromLTRB(16, 20, 16, 4),
+              padding: EdgeInsets.fromLTRB(16, 20, 16, 6),
               child: Text('Voz', style: TextStyle(color: Orbita.brand, fontWeight: FontWeight.w600)),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Text(
-                'Gratis por defecto: lo que dictas lo transcribe tu equipo con Whisper (el audio no '
-                'sale de tu casa) y «Leer» usa la voz de Edge. La llave de OpenAI es opcional y de '
-                'pago: úsala solo si activas abajo «Transcribir con OpenAI» o «Leer con la voz de '
-                'OpenAI». La voz que oyes la genera una IA.',
-                style: TextStyle(color: Orbita.dim, fontSize: 13),
-              ),
-            ),
-            ListTile(
-              leading: Icon(Icons.key_outlined, color: k.present ? Orbita.done : Orbita.dim),
-              title: Text(!k.loaded
-                  ? 'Revisando llave…'
-                  : k.present
-                      ? 'Llave guardada · termina en ••••${k.suffix}'
-                      : 'Sin llave de OpenAI'),
-              subtitle: k.present
-                  ? null
-                  : const Text('Opcional. En tu equipo: qrencode -t ansiutf8 "\$OPENAI_API_KEY" y escanéala.'),
-            ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                      onPressed: _scan, icon: const Icon(Icons.qr_code_scanner), label: const Text('Escanear llave')),
-                  OutlinedButton.icon(
-                      onPressed: _paste, icon: const Icon(Icons.content_paste), label: const Text('Pegar llave')),
-                  if (k.present)
-                    OutlinedButton.icon(
-                      onPressed: _testing ? null : _test,
-                      icon: _testing
-                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Icon(Icons.play_arrow),
-                      label: const Text('Probar'),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Orbita.panel,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (usingPaidOpenAi ? Orbita.waiting : Orbita.done).withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: usingPaidOpenAi ? Orbita.waiting : Orbita.done,
+                        shape: BoxShape.circle,
+                      ),
                     ),
-                  if (k.present)
-                    OutlinedButton.icon(
-                      onPressed: _remove,
-                      style: OutlinedButton.styleFrom(foregroundColor: Orbita.err),
-                      icon: const Icon(Icons.delete_outline),
-                      label: const Text('Quitar llave'),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            usingPaidOpenAi ? 'Motor activo: OpenAI (de pago)' : 'Motor activo: gratis en tu equipo',
+                            style: TextStyle(
+                              color: usingPaidOpenAi ? Orbita.waiting : Orbita.done,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Dictado: $activeStt · Lectura: $activeTts',
+                            style: const TextStyle(color: Orbita.dim, fontSize: 12),
+                          ),
+                        ],
+                      ),
                     ),
-                ],
+                  ],
+                ),
               ),
             ),
-            if (_testResult != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Text(_testResult!, style: TextStyle(color: _testOk ? Orbita.done : Orbita.err)),
-              ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 4),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: DropdownButtonFormField<SttLanguage>(
@@ -272,13 +271,14 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               value: s.transcribeWithOpenAi,
               onChanged: (bool on) => _set((VoiceSettings x) => x.copyWith(transcribeWithOpenAi: on)),
             ),
-            _choice<String>(
-              'Modelo de dictado (OpenAI)',
-              s.sttModel,
-              kSttModels,
-              (String m) => m == kDefaultSttModel ? '$m (recomendado)' : m,
-              (String m) => _set((VoiceSettings x) => x.copyWith(sttModel: m)),
-            ),
+            if (s.transcribeWithOpenAi)
+              _choice<String>(
+                'Modelo de dictado (OpenAI)',
+                s.sttModel,
+                kSttModels,
+                (String m) => m == kDefaultSttModel ? '$m (recomendado)' : m,
+                (String m) => _set((VoiceSettings x) => x.copyWith(sttModel: m)),
+              ),
             SwitchListTile(
               title: const Text('Leer con la voz de OpenAI'),
               subtitle: Text(s.readWithOpenAi
@@ -287,19 +287,80 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               value: s.readWithOpenAi,
               onChanged: (bool on) => _set((VoiceSettings x) => x.copyWith(readWithOpenAi: on)),
             ),
-            _choice<String>(
-              'Voz',
-              s.effectiveVoice,
-              s.ttsModel.startsWith('tts-1') ? kTts1Voices : kVoices,
-              (String v) => v,
-              (String v) => _set((VoiceSettings x) => x.copyWith(voice: v)),
-            ),
-            _choice<String>(
-              'Modelo de voz',
-              s.ttsModel,
-              kTtsModels,
-              (String m) => m,
-              (String m) => _set((VoiceSettings x) => x.copyWith(ttsModel: m)),
+            if (s.readWithOpenAi) ...<Widget>[
+              _choice<String>(
+                'Voz (OpenAI)',
+                s.effectiveVoice,
+                s.ttsModel.startsWith('tts-1') ? kTts1Voices : kVoices,
+                (String v) => v,
+                (String v) => _set((VoiceSettings x) => x.copyWith(voice: v)),
+              ),
+              _choice<String>(
+                'Modelo de voz (OpenAI)',
+                s.ttsModel,
+                kTtsModels,
+                (String m) => m,
+                (String m) => _set((VoiceSettings x) => x.copyWith(ttsModel: m)),
+              ),
+            ],
+            Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                initiallyExpanded: usingPaidOpenAi,
+                leading: Icon(Icons.key_outlined, color: k.present ? Orbita.done : Orbita.dim),
+                title: const Text('Llave de OpenAI (opcional, de pago)', style: TextStyle(fontSize: 14)),
+                subtitle: Text(
+                  !k.loaded
+                      ? 'Revisando llave…'
+                      : k.present
+                          ? 'Guardada · ••••${k.suffix}${usingPaidOpenAi ? '' : ' (en espera, no se usa)'}'
+                          : 'Sin llave · solo necesaria si activas OpenAI arriba',
+                  style: const TextStyle(fontSize: 12, color: Orbita.dim),
+                ),
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: <Widget>[
+                        OutlinedButton.icon(
+                            onPressed: _scan,
+                            icon: const Icon(Icons.qr_code_scanner),
+                            label: const Text('Escanear llave')),
+                        OutlinedButton.icon(
+                            onPressed: _paste,
+                            icon: const Icon(Icons.content_paste),
+                            label: const Text('Pegar llave')),
+                        if (k.present)
+                          OutlinedButton.icon(
+                            onPressed: _testing ? null : _test,
+                            icon: _testing
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.play_arrow),
+                            label: const Text('Probar'),
+                          ),
+                        if (k.present)
+                          OutlinedButton.icon(
+                            onPressed: _remove,
+                            style: OutlinedButton.styleFrom(foregroundColor: Orbita.err),
+                            icon: const Icon(Icons.delete_outline),
+                            label: const Text('Quitar llave'),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (_testResult != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: Text(_testResult!, style: TextStyle(color: _testOk ? Orbita.done : Orbita.err)),
+                    ),
+                ],
+              ),
             ),
             ListTile(
               title: Text('Velocidad de lectura · ${s.speed.toStringAsFixed(1)}×'),

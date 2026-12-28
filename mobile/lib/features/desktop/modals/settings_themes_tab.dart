@@ -399,8 +399,8 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
             return AlertDialog(
               backgroundColor: pal.panel2,
               title: Text('Color · $label', style: TextStyle(fontSize: 14.5, color: pal.text)),
-              content: SizedBox(
-                width: 300,
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 300),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -672,28 +672,33 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
               ],
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                for (final DesktopPalette p in all)
-                  Material(
-                    color: p.panel,
-                    clipBehavior: Clip.antiAlias,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      side: BorderSide(
-                        color: current.id == p.id ? pal.brand : pal.line,
-                        width: current.id == p.id ? 2 : 1,
-                      ),
-                    ),
-                    child: InkWell(
-                      key: ValueKey<String>('theme-card-${p.id}'),
-                      onTap: () => unawaited(_selectPalette(p)),
-                      hoverColor: p.text.withValues(alpha: 0.06),
-                      focusColor: p.brand.withValues(alpha: 0.2),
-                      child: Container(
-                        width: 168,
+            LayoutBuilder(
+              builder: (BuildContext _, BoxConstraints box) {
+                final double cardWidth = box.maxWidth < 520
+                    ? ((box.maxWidth - 8) / 2).clamp(132.0, 220.0)
+                    : 168.0;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    for (final DesktopPalette p in all)
+                      Material(
+                        color: p.panel,
+                        clipBehavior: Clip.antiAlias,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          side: BorderSide(
+                            color: current.id == p.id ? pal.brand : pal.line,
+                            width: current.id == p.id ? 2 : 1,
+                          ),
+                        ),
+                        child: InkWell(
+                          key: ValueKey<String>('theme-card-${p.id}'),
+                          onTap: () => unawaited(_selectPalette(p)),
+                          hoverColor: p.text.withValues(alpha: 0.06),
+                          focusColor: p.brand.withValues(alpha: 0.2),
+                          child: Container(
+                            width: cardWidth,
                         padding: const EdgeInsets.all(12),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -735,6 +740,8 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                     ),
                   ),
               ],
+            );
+              },
             ),
 
             const SizedBox(height: 14),
@@ -1119,12 +1126,12 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
               spacing: 6,
               runSpacing: 6,
               children: <Widget>[
-                for (final (String id, String lbl) in const <(String, String)>[
+                for (final (String id, String lbl) in <(String, String)>[
                   ('auto', 'Auto'),
                   ('letters', 'Letras'),
                   ('emoji', 'Emoji'),
                   ('file', 'Archivo del repo'),
-                  ('image', 'Subir imagen'),
+                  if (!Platform.isAndroid && !Platform.isIOS) ('image', 'Subir imagen'),
                 ])
                   ChoiceChip(
                     key: ValueKey<String>('icon-kind-$id'),

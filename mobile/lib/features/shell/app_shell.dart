@@ -21,7 +21,7 @@ import '../projects/project_icons.dart';
 import '../sessions/sections.dart';
 import '../sessions/sessions_controller.dart';
 import '../usage/usage_summary.dart';
-import '../webpanel/web_panel.dart';
+import 'mobile_native_routes.dart';
 import 'catch_up.dart';
 import 'nav_bar.dart';
 import 'peek_card.dart';
@@ -289,8 +289,12 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       onOpen: _switcher,
                       onCatchUp: _toggleCatchUp,
                       catchUpOn: _catchUp.on,
-                      onNews: () => openWebPanel(context, WebPanel.news),
-                      onSettings: () => openWebPanel(context, WebPanel.settings),
+                      onNews: () => openMobileNews(context),
+                      onSettings: () => openMobileSettings(
+                        context,
+                        sessions: _feed.feed?.sessions ?? const <SessionSummary>[],
+                        activeSession: _shell.active,
+                      ),
                     ),
                   ),
                   ListenableBuilder(
@@ -339,7 +343,14 @@ class _AppShellState extends State<AppShell> with RouteAware {
             usageTab: _shell.usageTab,
             active: _shell.active,
             onOpen: (SessionSummary e) => _open(e.session, pane: e.pane),
-            onServers: () => openWebPanel(context, WebPanel.servers),
+            onServers: () => openMobileServers(
+              context,
+              onOpenSession: (String s, {String? note}) {
+                _tabs.poke();
+                _feed.poke();
+                _open(s);
+              },
+            ),
             usage: const UsageSummary(),
           ),
         ),

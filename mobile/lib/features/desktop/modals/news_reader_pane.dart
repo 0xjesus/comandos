@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import '../../../core/api/api_errors.dart';
 import '../../../core/connection.dart';
 import '../../../core/locator.dart';
 import '../../../core/models/json_read.dart';
+import '../../../core/platform/native_channel.dart';
 import '../../../ui/palettes.dart';
 import '../../../ui/theme.dart';
 import '../../../ui/widgets/async_view.dart';
@@ -33,12 +35,12 @@ class NewsReaderPane extends StatefulWidget {
   const NewsReaderPane({
     super.key,
     required this.showTerminalSplit,
-    required this.onToggleTerminalSplit,
+    this.onToggleTerminalSplit,
     required this.onClose,
   });
 
   final bool showTerminalSplit;
-  final VoidCallback onToggleTerminalSplit;
+  final VoidCallback? onToggleTerminalSplit;
   final VoidCallback onClose;
 
   @override
@@ -1175,43 +1177,51 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
     final DesktopPalette pal = DesktopPalette.of(context);
     final Map<String, Object?>? story = _openStory;
 
-    return Container(
-      key: const ValueKey<String>('desktop-news-reader-pane'),
-      color: pal.bg,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _buildHeader(pal),
-          if (_view == _ReaderView.edition) _buildDayAndSlotsBar(pal),
-          if (_statusMsg != null) _buildNotice(pal),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (BuildContext _, BoxConstraints constraints) {
-                final bool narrow = constraints.maxWidth < 760;
-                if (narrow && story != null) {
-                  return _buildStorySidePanel(pal, compactBack: true);
-                }
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Expanded(
-                      flex: story != null ? 46 : 100,
-                      child: switch (_view) {
-                        _ReaderView.edition => _buildEditionList(pal),
-                        _ReaderView.saved => _buildSavedView(pal),
-                        _ReaderView.notes => _buildGlobalNotesView(pal),
-                      },
-                    ),
-                    if (story != null) ...<Widget>[
-                      Container(width: 1, color: pal.line),
-                      Expanded(flex: 54, child: _buildStorySidePanel(pal)),
+    return PopScope(
+      canPop: story == null,
+      onPopInvokedWithResult: (bool didPop, Object? _) {
+        if (!didPop && _openStory != null) {
+          setState(() => _openStory = null);
+        }
+      },
+      child: Container(
+        key: const ValueKey<String>('desktop-news-reader-pane'),
+        color: pal.bg,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _buildHeader(pal),
+            if (_view == _ReaderView.edition) _buildDayAndSlotsBar(pal),
+            if (_statusMsg != null) _buildNotice(pal),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (BuildContext _, BoxConstraints constraints) {
+                  final bool narrow = constraints.maxWidth < 760;
+                  if (narrow && story != null) {
+                    return _buildStorySidePanel(pal, compactBack: true);
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Expanded(
+                        flex: story != null ? 46 : 100,
+                        child: switch (_view) {
+                          _ReaderView.edition => _buildEditionList(pal),
+                          _ReaderView.saved => _buildSavedView(pal),
+                          _ReaderView.notes => _buildGlobalNotesView(pal),
+                        },
+                      ),
+                      if (story != null) ...<Widget>[
+                        Container(width: 1, color: pal.line),
+                        Expanded(flex: 54, child: _buildStorySidePanel(pal)),
+                      ],
                     ],
-                  ],
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1369,14 +1379,16 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                 active: _view == _ReaderView.notes,
                 onTap: () => unawaited(_loadGlobalNotes(_globalNotesQueryCtrl.text)),
               ),
-              const SizedBox(width: 12),
-              _barButton(
-                pal,
-                key: const ValueKey<String>('news-toggle-terminal-btn'),
-                label: widget.showTerminalSplit ? 'Solo lector' : 'Ver terminal',
-                icon: widget.showTerminalSplit ? Icons.fullscreen_rounded : Icons.vertical_split_rounded,
-                onTap: widget.onToggleTerminalSplit,
-              ),
+              if (widget.onToggleTerminalSplit != null) ...<Widget>[
+                const SizedBox(width: 12),
+                _barButton(
+                  pal,
+                  key: const ValueKey<String>('news-toggle-terminal-btn'),
+                  label: widget.showTerminalSplit ? 'Solo lector' : 'Ver terminal',
+                  icon: widget.showTerminalSplit ? Icons.fullscreen_rounded : Icons.vertical_split_rounded,
+                  onTap: widget.onToggleTerminalSplit,
+                ),
+              ],
               const SizedBox(width: 12),
               _barButton(
                 pal,
@@ -2113,7 +2125,11 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints.tightFor(width: 28, height: 28),
                   icon: Icon(Icons.open_in_new_rounded, size: 14, color: pal.dim),
-                  onPressed: () => unawaited(DesktopAudio.openExternal(src.url)),
+                  onPressed: () => unawaited(
+                    (Platform.isAndroid || Platform.isIOS)
+                        ? NativeChannel.instance.openUrl(src.url)
+                        : DesktopAudio.openExternal(src.url),
+                  ),
                 ),
               ],
             ],

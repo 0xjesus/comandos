@@ -34,9 +34,14 @@ Future<void> showServersManagerDialog(
 }
 
 class ServersManagerDialog extends StatefulWidget {
-  const ServersManagerDialog({super.key, this.onOpenSession});
+  const ServersManagerDialog({
+    super.key,
+    this.onOpenSession,
+    this.fullscreen = false,
+  });
 
   final void Function(String session, {String? note})? onOpenSession;
+  final bool fullscreen;
 
   @override
   State<ServersManagerDialog> createState() => _ServersManagerDialogState();
@@ -290,51 +295,56 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
     return Material(
       key: const ValueKey<String>('desktop-servers-dialog'),
       color: pal.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: pal.line2),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
-            child: Row(
-              children: <Widget>[
-                Icon(Icons.dns_outlined, size: 18, color: pal.brand),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Gestor de Servidores SSH',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: Orbita.sans,
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                      color: pal.text,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                BusyButton(
-                  key: const ValueKey<String>('servers-add-btn'),
-                  label: 'Agregar servidor',
-                  icon: Icons.add_rounded,
-                  enabled: _idle && !editing,
-                  onPressed: () async => _openForm(),
-                ),
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: 'Cerrar (Esc)',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
-                ),
-              ],
+      shape: widget.fullscreen
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: pal.line2),
             ),
-          ),
+      clipBehavior: widget.fullscreen ? Clip.none : Clip.antiAlias,
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints box) {
+          final bool compact = box.maxWidth < 480;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: EdgeInsets.fromLTRB(compact ? 12 : 16, 12, 8, 12),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.dns_outlined, size: 18, color: pal.brand),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        compact ? 'Servidores SSH' : 'Gestor de Servidores SSH',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: pal.text,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    BusyButton(
+                      key: const ValueKey<String>('servers-add-btn'),
+                      label: compact ? 'Agregar' : 'Agregar servidor',
+                      icon: Icons.add_rounded,
+                      enabled: _idle && !editing,
+                      onPressed: () async => _openForm(),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Cerrar (Esc)',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
+                    ),
+                  ],
+                ),
+              ),
           Divider(height: 1, color: pal.line),
           Expanded(
             // La lista sigue montada debajo del formulario: al volver no se
@@ -370,7 +380,9 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
               icon: notice.error ? null : Icons.check_circle_outline_rounded,
               margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
             ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -398,34 +410,41 @@ class _ServersManagerDialogState extends State<ServersManagerDialog> {
             style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
           ),
           const SizedBox(height: 12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  key: const ValueKey<String>('server-host-input'),
-                  controller: _hostCtrl,
-                  autofocus: true,
-                  enabled: !_saving,
-                  style: fieldStyle,
-                  textInputAction: TextInputAction.next,
-                  onSubmitted: submit,
-                  decoration: _fieldDecoration('Alias (Host)', 'mi-vps'),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  key: const ValueKey<String>('server-hostname-input'),
-                  controller: _hostnameCtrl,
-                  enabled: !_saving,
-                  style: monoStyle,
-                  onSubmitted: submit,
-                  decoration: _fieldDecoration('Hostname o IP', '192.168.1.10'),
-                ),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (BuildContext _, BoxConstraints box) {
+              final Widget aliasField = TextField(
+                key: const ValueKey<String>('server-host-input'),
+                controller: _hostCtrl,
+                autofocus: true,
+                enabled: !_saving,
+                style: fieldStyle,
+                textInputAction: TextInputAction.next,
+                onSubmitted: submit,
+                decoration: _fieldDecoration('Alias (Host)', 'mi-vps'),
+              );
+              final Widget hostField = TextField(
+                key: const ValueKey<String>('server-hostname-input'),
+                controller: _hostnameCtrl,
+                enabled: !_saving,
+                style: monoStyle,
+                onSubmitted: submit,
+                decoration: _fieldDecoration('Hostname o IP', '192.168.1.10'),
+              );
+              if (box.maxWidth < 440) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[aliasField, const SizedBox(height: 12), hostField],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(child: aliasField),
+                  const SizedBox(width: 12),
+                  Expanded(flex: 2, child: hostField),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 12),
           Row(

@@ -644,55 +644,62 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     final double maxTok = _maxProjectTokens;
 
     // Material (no Container opaco): el hover/foco de cada fila se ve.
-    return Material(
-      key: const ValueKey<String>('usage-projects-table'),
-      color: pal.panel2,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
-        side: BorderSide(color: pal.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  flex: 4,
-                  child: Text('Proyecto / Sesión', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Text('Tokens', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  flex: 3,
-                  child: Text('Reparto cuentas', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
-                ),
-                const SizedBox(width: 12),
-                SizedBox(
-                  width: 84,
-                  child: Text('Tendencia', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
-                ),
-              ],
-            ),
+    return LayoutBuilder(
+      builder: (BuildContext _, BoxConstraints box) {
+        final bool compact = box.maxWidth < 520;
+        return Material(
+          key: const ValueKey<String>('usage-projects-table'),
+          color: pal.panel2,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: pal.line),
           ),
-          Divider(height: 1, color: pal.line),
-          if (projects.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text('Sin actividad registrada en los últimos $_days días.', style: TextStyle(fontSize: 12, color: pal.faint)),
-            )
-          else
-            for (final Map<String, Object?> p in projects) ...<Widget>[
-              _buildProjectRow(pal, p, maxTok, accountColors),
-              Divider(height: 1, color: pal.line.withValues(alpha: 0.5)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      flex: 4,
+                      child: Text('Proyecto / Sesión', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
+                    ),
+                    Expanded(
+                      flex: 2,
+                      child: Text('Tokens', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
+                    ),
+                    if (!compact) ...<Widget>[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        flex: 3,
+                        child: Text('Reparto cuentas', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
+                      ),
+                      const SizedBox(width: 12),
+                      SizedBox(
+                        width: 84,
+                        child: Text('Tendencia', textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: pal.line),
+              if (projects.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text('Sin actividad registrada en los últimos $_days días.', style: TextStyle(fontSize: 12, color: pal.faint)),
+                )
+              else
+                for (final Map<String, Object?> p in projects) ...<Widget>[
+                  _buildProjectRow(pal, p, maxTok, accountColors),
+                  Divider(height: 1, color: pal.line.withValues(alpha: 0.5)),
+                ],
             ],
-        ],
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -730,81 +737,113 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                   }),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  flex: 4,
-                  child: Row(
-                    children: <Widget>[
-                      if (rows.isNotEmpty)
-                        Icon(
-                          expanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
-                          size: 16,
-                          color: pal.dim,
-                        )
-                      else
-                        const SizedBox(width: 16),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
+            child: LayoutBuilder(
+              builder: (BuildContext _, BoxConstraints rowBox) {
+                final bool compact = rowBox.maxWidth < 496;
+                final Widget titleCell = Row(
+                  children: <Widget>[
+                    if (rows.isNotEmpty)
+                      Icon(
+                        expanded ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
+                        size: 16,
+                        color: pal.dim,
+                      )
+                    else
+                      const SizedBox(width: 16),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: pal.text),
+                          ),
+                          if (last.isNotEmpty || turns > 0 || sessionsCount > 0 || hrs > 0)
                             Text(
-                              name,
+                              <String>[
+                                if (sessionsCount > 0) '$sessionsCount ses.',
+                                if (turns > 0) '$turns turnos',
+                                if (hrs > 0) '${hrs.toStringAsFixed(1)} h',
+                                if (last.isNotEmpty) last,
+                              ].join(' · '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: pal.text),
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                             ),
-                            if (last.isNotEmpty || turns > 0 || sessionsCount > 0 || hrs > 0)
-                              Text(
-                                <String>[
-                                  if (sessionsCount > 0) '$sessionsCount ses.',
-                                  if (turns > 0) '$turns turnos',
-                                  if (hrs > 0) '${hrs.toStringAsFixed(1)} h',
-                                  if (last.isNotEmpty) last,
-                                ].join(' · '),
-                                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
-                              ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+                final Widget tokCell = Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: <Widget>[
+                    Text(
+                      _fmtTok(tok),
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
+                    ),
+                    const SizedBox(height: 3),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: SizedBox(
+                        height: 4,
+                        width: 64,
+                        child: LinearProgressIndicator(
+                          value: (tok / maxTok).clamp(0.0, 1.0),
+                          backgroundColor: pal.line,
+                          valueColor: AlwaysStoppedAnimation<Color>(pal.brand),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+                if (compact) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Expanded(child: titleCell),
+                          const SizedBox(width: 8),
+                          tokCell,
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 20),
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(child: _buildShareBar(pal, share, accountColors)),
+                            const SizedBox(width: 10),
+                            SizedBox(
+                              width: 64,
+                              height: 18,
+                              child: _Sparkline(values: spark, color: pal.brand),
+                            ),
                           ],
                         ),
                       ),
                     ],
-                  ),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: <Widget>[
-                      Text(
-                        _fmtTok(tok),
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
-                      ),
-                      const SizedBox(height: 3),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(2),
-                        child: SizedBox(
-                          height: 4,
-                          width: 72,
-                          child: LinearProgressIndicator(
-                            value: (tok / maxTok).clamp(0.0, 1.0),
-                            backgroundColor: pal.line,
-                            valueColor: AlwaysStoppedAnimation<Color>(pal.brand),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(flex: 3, child: _buildShareBar(pal, share, accountColors)),
-                const SizedBox(width: 12),
-                SizedBox(
-                  width: 84,
-                  height: 22,
-                  child: _Sparkline(values: spark, color: pal.brand),
-                ),
-              ],
+                  );
+                }
+                return Row(
+                  children: <Widget>[
+                    Expanded(flex: 4, child: titleCell),
+                    Expanded(flex: 2, child: tokCell),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 3, child: _buildShareBar(pal, share, accountColors)),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: 84,
+                      height: 22,
+                      child: _Sparkline(values: spark, color: pal.brand),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),

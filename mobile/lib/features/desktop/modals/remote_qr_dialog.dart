@@ -30,7 +30,10 @@ Future<void> showRemoteQrDialog(BuildContext context) {
 }
 
 class RemoteQrDialog extends StatefulWidget {
-  const RemoteQrDialog({super.key});
+  const RemoteQrDialog({super.key, this.embedded = false, this.fullscreen = false});
+
+  final bool embedded;
+  final bool fullscreen;
 
   @override
   State<RemoteQrDialog> createState() => _RemoteQrDialogState();
@@ -136,19 +139,22 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
     final DesktopPalette pal = DesktopPalette.of(context);
     final String? error = _error;
 
+    final bool flat = widget.embedded || widget.fullscreen;
     return Material(
       key: const ValueKey<String>('desktop-remote-dialog'),
       color: pal.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: pal.line2),
-      ),
-      clipBehavior: Clip.antiAlias,
+      shape: flat
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: pal.line2),
+            ),
+      clipBehavior: flat ? Clip.none : Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+            padding: EdgeInsets.fromLTRB(widget.embedded ? 4 : 16, widget.embedded ? 4 : 12, 4, 10),
             // Solo la cabecera escucha al controlador: el cuerpo no se
             // reconstruye por cambios de fase.
             child: ListenableBuilder(
@@ -190,7 +196,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
       children: <Widget>[
         Icon(Icons.qr_code_2_rounded, size: 18, color: pal.brand),
         const SizedBox(width: 8),
-        Flexible(
+        Expanded(
           child: Text(
             'Acceso Remoto & QR',
             maxLines: 1,
@@ -198,7 +204,7 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
             style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 8),
         Container(
           key: const ValueKey<String>('remote-state-badge'),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -212,19 +218,20 @@ class _RemoteQrDialogState extends State<RemoteQrDialog> {
             style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: tone),
           ),
         ),
-        const Spacer(),
+        const SizedBox(width: 4),
         IconButton(
           tooltip: 'Actualizar',
           visualDensity: VisualDensity.compact,
           onPressed: _pending != null || _remote.isLoading ? null : () => unawaited(_remote.reload()),
           icon: Icon(Icons.refresh_rounded, size: 16, color: pal.dim),
         ),
-        IconButton(
-          tooltip: 'Cerrar (Esc)',
-          visualDensity: VisualDensity.compact,
-          onPressed: () => Navigator.of(context).maybePop(),
-          icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
-        ),
+        if (!widget.embedded)
+          IconButton(
+            tooltip: 'Cerrar (Esc)',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
+          ),
       ],
     );
   }

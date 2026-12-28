@@ -16,11 +16,30 @@ import '../pairing/pairing_screen.dart';
 import '../voice/voice_settings_section.dart';
 import 'build_status_bar.dart';
 
-/// Pairing management and a few facts about the app.
+/// Pairing management and phone-local settings, as a standalone route
+/// (used directly when token is rejected / unpaired).
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
   static const String routeName = '/settings';
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Ajustes')),
+      body: const SafeArea(
+        top: false,
+        child: PhoneSettingsBody(),
+      ),
+    );
+  }
+}
+
+/// Phone-local settings body (pairing, Android notifications, Car mode,
+/// outbox, voice, and live build status). Shared between [SettingsScreen]
+/// and the «Este teléfono» tab of the unified native settings view.
+class PhoneSettingsBody extends StatelessWidget {
+  const PhoneSettingsBody({super.key});
 
   Future<void> _repair(BuildContext context) async {
     await Navigator.of(context).push<void>(MaterialPageRoute<void>(
@@ -65,69 +84,63 @@ class SettingsScreen extends StatelessWidget {
     final Connection connection = sl.get<Connection>();
     final PairedServer? server = connection.server;
     final NotificationsController? notices = sl.maybe<NotificationsController>();
-    return Scaffold(
-      appBar: AppBar(title: const Text('Ajustes')),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          children: <Widget>[
-            ListTile(
-              leading: const Icon(Icons.computer_outlined),
-              title: const Text('Equipo vinculado'),
-              subtitle: Text(server?.displayHost ?? 'Ninguno'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.qr_code_scanner),
-              title: const Text('Volver a vincular'),
-              subtitle: const Text('Escanea un código nuevo (por ejemplo, si cambió el token).'),
-              onTap: () => _repair(context),
-            ),
-            if (server != null)
-              ListTile(
-                leading: const Icon(Icons.link_off, color: Orbita.err),
-                title: const Text('Desvincular'),
-                subtitle: const Text('Borra el token de este teléfono.'),
-                onTap: () => _unpair(context),
-              ),
-            const Divider(),
-            if (notices != null && server != null) ...<Widget>[
-              NotificationSettings(controller: notices),
-              // The car hears the same notices: only while they are on.
-              ListenableBuilder(
-                listenable: notices,
-                builder: (BuildContext context, Widget? _) =>
-                    notices.enabled ? CarSettings(controller: notices) : const SizedBox.shrink(),
-              ),
-              const Divider(),
-            ],
-            ListenableBuilder(
-              listenable: sl.get<Outbox>(),
-              builder: (BuildContext context, Widget? _) {
-                final Outbox o = sl.get<Outbox>();
-                final int n = o.pendingCount + o.attentionCount;
-                return ListTile(
-                  leading: const Icon(Icons.outbox_outlined),
-                  title: const Text('Mensajes sin entregar'),
-                  subtitle: Text(n == 0 ? 'Ninguno' : plural(n, 'mensaje', 'mensajes')),
-                  onTap: n == 0 || o.firstUnsettledSession == null
-                      ? null
-                      : () => AppNavigator.openChat(o.firstUnsettledSession!),
-                );
-              },
-            ),
-            const VoiceSettingsSection(),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 24, 16, 8),
-              child: Text(
-                'El token se guarda cifrado en el almacén seguro de Android y solo '
-                'viaja a tu equipo por Tailscale.',
-                style: TextStyle(color: Orbita.faint, fontSize: 13),
-              ),
-            ),
-            const MobileBuildStatusTile(),
-          ],
+    return ListView(
+      children: <Widget>[
+        ListTile(
+          leading: const Icon(Icons.computer_outlined),
+          title: const Text('Equipo vinculado'),
+          subtitle: Text(server?.displayHost ?? 'Ninguno'),
         ),
-      ),
+        ListTile(
+          leading: const Icon(Icons.qr_code_scanner),
+          title: const Text('Volver a vincular'),
+          subtitle: const Text('Escanea un código nuevo (por ejemplo, si cambió el token).'),
+          onTap: () => _repair(context),
+        ),
+        if (server != null)
+          ListTile(
+            leading: const Icon(Icons.link_off, color: Orbita.err),
+            title: const Text('Desvincular'),
+            subtitle: const Text('Borra el token de este teléfono.'),
+            onTap: () => _unpair(context),
+          ),
+        const Divider(),
+        if (notices != null && server != null) ...<Widget>[
+          NotificationSettings(controller: notices),
+          // The car hears the same notices: only while they are on.
+          ListenableBuilder(
+            listenable: notices,
+            builder: (BuildContext context, Widget? _) =>
+                notices.enabled ? CarSettings(controller: notices) : const SizedBox.shrink(),
+          ),
+          const Divider(),
+        ],
+        ListenableBuilder(
+          listenable: sl.get<Outbox>(),
+          builder: (BuildContext context, Widget? _) {
+            final Outbox o = sl.get<Outbox>();
+            final int n = o.pendingCount + o.attentionCount;
+            return ListTile(
+              leading: const Icon(Icons.outbox_outlined),
+              title: const Text('Mensajes sin entregar'),
+              subtitle: Text(n == 0 ? 'Ninguno' : plural(n, 'mensaje', 'mensajes')),
+              onTap: n == 0 || o.firstUnsettledSession == null
+                  ? null
+                  : () => AppNavigator.openChat(o.firstUnsettledSession!),
+            );
+          },
+        ),
+        const VoiceSettingsSection(),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 24, 16, 8),
+          child: Text(
+            'El token se guarda cifrado en el almacén seguro de Android y solo '
+            'viaja a tu equipo por Tailscale.',
+            style: TextStyle(color: Orbita.faint, fontSize: 13),
+          ),
+        ),
+        const MobileBuildStatusTile(),
+      ],
     );
   }
 }
