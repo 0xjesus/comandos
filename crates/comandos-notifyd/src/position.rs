@@ -91,6 +91,65 @@ pub fn layout(
     }
 }
 
+/// Variación de [`layout`] que respeta el ancho real de cada popup (`(w, h)`),
+/// evitando que popups anchos (420 px de aprobaciones/espera/límite) sobresalgan
+/// o se corten por los bordes derecho, izquierdo, superior o inferior del monitor.
+pub fn layout_sized(
+    geo: Geometry,
+    mode: Option<&str>,
+    anchor: Option<(i64, i64)>,
+    sizes: &[(i64, i64)],
+) -> Layout {
+    let default_w = i64::from(WIDTH);
+    let preset = mode.filter(|m| matches!(*m, "tl" | "tc" | "tr" | "bl" | "br"));
+    let mut up = false;
+    let x_for = |w: i64| -> i64 {
+        let min_x = geo.x + MARGIN;
+        let max_x = (geo.x + geo.width - w - MARGIN).max(min_x);
+        match (preset, anchor) {
+            (Some("tc"), _) => (geo.x + (geo.width - w) / 2).clamp(min_x, max_x),
+            (Some(m), _) if m.ends_with('l') => min_x,
+            (Some(_), _) => max_x,
+            (None, Some((ax, _))) => ax.clamp(geo.x + 4, (geo.x + geo.width - w - 4).max(geo.x + 4)),
+            (None, None) => max_x,
+        }
+    };
+    let mut y = match (preset, anchor) {
+        (Some("tc"), _) => geo.y + TOP_CENTER,
+        (Some(m), _) => {
+            if m.starts_with('t') {
+                geo.y + TOP
+            } else {
+                up = true;
+                geo.y + geo.height - MARGIN
+            }
+        }
+        (None, Some((_, ay))) => geo.y.max(ay.min(geo.y + geo.height - 120)),
+        (None, None) => geo.y + TOP,
+    };
+    let mut positions = Vec::with_capacity(sizes.len());
+    let mut end_x = x_for(default_w);
+    let min_y = geo.y + TOP;
+    for &(raw_w, raw_h) in sizes {
+        let w = raw_w.max(default_w);
+        let h = raw_h.max(1);
+        let x = x_for(w);
+        end_x = x;
+        if up {
+            y -= h;
+        }
+        let max_y = (geo.y + geo.height - h - MARGIN).max(min_y);
+        let clamped_y = y.clamp(min_y, max_y);
+        positions.push((x, clamped_y));
+        y = if up { clamped_y - GAP } else { clamped_y + h + GAP };
+    }
+    Layout {
+        positions,
+        end: (end_x, y),
+        up,
+    }
+}
+
 /// `_sync_clear_all`: la pastilla, pegada al final de la pila (arriba si crece
 /// hacia arriba). `height` es su altura asignada (mínimo 38).
 pub fn clear_all_position(end: (i64, i64), up: bool, height: i64) -> (i64, i64) {
@@ -236,5 +295,27 @@ impl AnchorWriter {
     /// Encola la posición (no bloquea).
     pub fn store(&self, anchor: (i64, i64)) {
         let _ = self.tx.send(anchor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_sized_keeps_wide_approval_popups_inside_monitor_bounds() {
+        let geo = Geometry {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let plan = layout_sized(geo, Some("br"), None, &[(420, 360), (420, 220)]);
+        for (&(x, y), &(w, h)) in plan.positions.iter().zip(&[(420i64, 360i64), (420, 220)]) {
+            assert!(x >= MARGIN, "left clipped: x={x}");
+            assert!(x + w <= geo.width - MARGIN, "right clipped: x={x}, w={w}");
+            assert!(y >= TOP, "top clipped: y={y}");
+            assert!(y + h <= geo.height - MARGIN, "bottom clipped: y={y}, h={h}");
+        }
     }
 }

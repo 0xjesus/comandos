@@ -225,11 +225,11 @@ void main() {
           };
         } else if (p == '/ssh') {
           body = <Object?>[
-            <String, Object?>{'host': 'nodo-02', 'hostname': '10.0.0.2', 'user': 'root'},
+            <String, Object?>{'host': 'dev-box', 'hostname': '10.0.0.2', 'user': 'root'},
             <String, Object?>{'host': 'eacc', 'hostname': '10.0.0.3', 'user': 'root'},
           ];
         } else if (p == '/ssh-connect') {
-          body = <String, Object?>{'ok': true, 'session': 'ssh-nodo-02', 'connected': true};
+          body = <String, Object?>{'ok': true, 'session': 'ssh-dev-box', 'connected': true};
         }
         return http.Response(
           jsonEncode(body),
@@ -335,7 +335,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('desktop-sb-servidores')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byKey(const ValueKey<String>('desktop-ssh-nodo-02')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('desktop-ssh-dev-box')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('desktop-ssh-eacc')), findsOneWidget);
 
       // The tabs are one compact row: ‹ › and the «▾ N» switcher sit next to
@@ -468,6 +468,38 @@ void main() {
       expect(find.text('Sesión desacoplada (exit 0)'), findsNothing);
       expect(find.byKey(const ValueKey<String>('desktop-term:term-perm'), skipOffstage: false), findsNothing);
       expect(find.byKey(const ValueKey<String>('desktop-term:local')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('NativeTerminalPane syncs active tmux split back to host so /exit targets the focused pane',
+        (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final List<String> syncedPanes = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: NativeTerminalPane(
+              session: 'split-sess',
+              pane: '%10',
+              splitPaneCount: 2,
+              canCloseSplit: true,
+              ptyStarter: ({required String session, required int rows, required int cols}) => _FakePty(),
+              paneGeometryLoader: (String _) async => const <TmuxPaneGeometry>[
+                TmuxPaneGeometry(id: '%10', left: 0, top: 0, width: 50, height: 24, active: false),
+                TmuxPaneGeometry(id: '%11', left: 51, top: 0, width: 50, height: 24, active: true),
+              ],
+              onTmuxActivePaneChanged: syncedPanes.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 2700));
+
+      expect(syncedPanes, <String>['%11']);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

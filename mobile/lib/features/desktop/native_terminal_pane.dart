@@ -163,6 +163,7 @@ class NativeTerminalPane extends StatefulWidget {
     this.onStartAiHere,
     this.onOpenExtensions,
     this.onActionDone,
+    this.onTmuxActivePaneChanged,
     this.onPtyExit,
     this.openTarget,
   });
@@ -201,6 +202,12 @@ class NativeTerminalPane extends StatefulWidget {
   final VoidCallback? onStartAiHere;
   final VoidCallback? onOpenExtensions;
   final VoidCallback? onActionDone;
+
+  /// Fired when tmux's active pane inside a multi-pane session changes (e.g.
+  /// the user clicked directly inside another split in the terminal or used
+  /// tmux keys), keeping the host shell's sub-tabs and header actions locked
+  /// to the exact pane the user is focused on.
+  final ValueChanged<String>? onTmuxActivePaneChanged;
 
   /// Fired when the live tmux attach PTY exits on its own (not on widget
   /// dispose or manual reconnect). Lets the host refresh `/tabs` & `/session-feed`
@@ -260,6 +267,9 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   List<TmuxPaneGeometry> _tmuxPanes = const <TmuxPaneGeometry>[];
   Timer? _panePollTimer;
   Timer? _resizeGeomDebounce;
+  Timer? _pointerPaneSyncTimer;
+  Timer? _suppressSyncTimer;
+  bool _suppressActiveSync = false;
   bool _loadingPanes = false;
 
   /// The view's state: where a pointer position falls on the cell grid.
@@ -587,12 +597,19 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     });
   }
 
-  /// Focuses [pane] for this attached tmux client only (`scope: 'client'`) via
-  /// `POST /terminal-panes`, writing the returned `clientKeys` into our PTY.
+  /// Focuses [pane] directly in tmux (`select-pane -t <pane>` via
+  /// `POST /terminal-panes`) so clicking a sub-tab switches tmux focus
+  /// deterministically even when an agent TUI or copy-mode is active.
   Future<void> _focusTmuxPane(String pane) async {
     final ComandosApi? api = sl.maybe<Connection>()?.api;
     final DesktopPtyHandle? pty = _pty;
     if (api == null || pty == null || pane.isEmpty) return;
+    _suppressActiveSync = true;
+    _suppressSyncTimer?.cancel();
+    _suppressSyncTimer = Timer(const Duration(milliseconds: 1200), () {
+      _suppressActiveSync = false;
+      _suppressSyncTimer = null;
+    });
     try {
       final ApiResponse list = await api.request(
         'POST',
@@ -609,7 +626,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         }
       }
       if (matched is! Map) return;
-      final ApiResponse sel = await api.request(
+      await api.request(
         'POST',
         '/terminal-panes',
         body: <String, Object?>{
@@ -617,15 +634,13 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           'action': 'select',
           'pane': matched['id'],
           'identity': matched['identity'],
-          'scope': 'client',
         },
       );
-      final Object? keys = sel.map['clientKeys'];
-      if (mounted && identical(_pty, pty) && sel.ok && keys is String && keys.isNotEmpty) {
-        pty.write(Uint8List.fromList(utf8.encode(keys)));
+      if (mounted && identical(_pty, pty)) {
+        unawaited(_refreshTmuxPanes());
       }
     } catch (_) {
-      // Best-effort client pane focus.
+      // Best-effort pane focus.
     }
   }
 
@@ -701,6 +716,12 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       if (!mounted || widget.session != sess) return;
       if (!_samePaneList(_tmuxPanes, loaded)) {
         setState(() => _tmuxPanes = loaded);
+      }
+      if (!_suppressActiveSync && loaded.length > 1) {
+        final TmuxPaneGeometry? activeTmux = loaded.where((TmuxPaneGeometry p) => p.active).firstOrNull;
+        if (activeTmux != null && activeTmux.id.startsWith('%') && activeTmux.id != widget.pane) {
+          widget.onTmuxActivePaneChanged?.call(activeTmux.id);
+        }
       }
     } catch (_) {
       // Best-effort tmux geometry refresh.
@@ -846,6 +867,8 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   void dispose() {
     _panePollTimer?.cancel();
     _resizeGeomDebounce?.cancel();
+    _pointerPaneSyncTimer?.cancel();
+    _suppressSyncTimer?.cancel();
     _disconnect();
     // No exit event reaches a pane unmounted under the pointer.
     _leaveLinks();
@@ -1039,6 +1062,31 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   // first anyway.
   void _onLinkPointerDown(PointerDownEvent event) {
     _clickFrom = event.buttons == kPrimaryButton ? event.position : null;
+    if (event.buttons == kPrimaryButton && widget.splitPaneCount > 1) {
+      // Clicking directly inside another tmux split switches tmux's active
+      // pane: sync our host shell's activePane right after tmux processes it.
+      _suppressActiveSync = false;
+      _suppressSyncTimer?.cancel();
+      _suppressSyncTimer = null;
+      final CellOffset? cell = _cellAt(event.position);
+      if (cell != null && _tmuxPanes.length > 1) {
+        final int relY = cell.y - (_terminal.buffer.height - _terminal.viewHeight).clamp(0, _terminal.buffer.height);
+        for (final TmuxPaneGeometry p in _tmuxPanes) {
+          if (cell.x >= p.left && cell.x < p.left + p.width && relY >= p.top && relY < p.top + p.height) {
+            if (p.id.startsWith('%') && p.id != widget.pane) {
+              widget.onTmuxActivePaneChanged?.call(p.id);
+            }
+            break;
+          }
+        }
+      }
+      _pointerPaneSyncTimer?.cancel();
+      _pointerPaneSyncTimer = Timer(const Duration(milliseconds: 140), () {
+        if (mounted && _shown && widget.splitPaneCount > 1) {
+          unawaited(_refreshTmuxPanes());
+        }
+      });
+    }
   }
 
   void _onLinkPointerUp(PointerUpEvent event) {

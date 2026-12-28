@@ -17,7 +17,7 @@ use crate::model::{
 };
 use crate::notice::{Lang, Notice};
 use crate::position::{
-    AnchorWriter, Configure, Geometry, anchor_from, clear_all_position, layout, on_configure,
+    AnchorWriter, Configure, Geometry, anchor_from, clear_all_position, layout_sized, on_configure,
 };
 use crate::stack::{
     AUTO_CLOSE_SECS, CLEAR_ALL_MIN, CONTEXT_LIMIT_WIDTH, PopupMeta, STACK_MAX, WIDTH,
@@ -97,6 +97,7 @@ struct Popup {
     id: u64,
     key: String,
     event_id: String,
+    width: i32,
     meta: PopupMeta,
     window: gtk::Window,
     state: Rc<PopupState>,
@@ -378,12 +379,16 @@ pub fn reposition(shared: &Shared) {
             Some("tr" | "br") | None => (48, 0),
             Some(_) => (48, 0),
         };
-        let heights: Vec<i64> = stack
+        let sizes: Vec<(i64, i64)> = stack
             .popups
             .iter()
-            .map(|p| i64::from(p.window.allocated_height()))
+            .map(|p| {
+                let w = i64::from(p.window.allocated_width().max(p.width));
+                let h = i64::from(p.window.allocated_height());
+                (w, h)
+            })
             .collect();
-        let plan = layout(geo, mode.as_deref(), stack.anchor, &heights);
+        let plan = layout_sized(geo, mode.as_deref(), stack.anchor, &sizes);
         let windows: Vec<(gtk::Window, Rc<PopupState>)> = stack
             .popups
             .iter()
@@ -584,13 +589,18 @@ fn blocks_widget(blocks: &[Block]) -> gtk::Box {
         match block {
             Block::Text { .. } => {
                 label.set_line_wrap(true);
-                label.set_max_width_chars(54);
+                label.set_line_wrap_mode(pango::WrapMode::WordChar);
+                label.set_width_chars(1);
+                label.set_max_width_chars(46);
                 column.pack_start(&label, false, false, 0);
             }
             Block::Table { .. } => {
                 let scroll =
                     gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-                scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+                scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+                scroll.set_min_content_width(240);
+                scroll.set_max_content_height(220);
+                scroll.set_propagate_natural_height(true);
                 scroll.add(&label);
                 column.pack_start(&scroll, false, false, 0);
             }
@@ -769,13 +779,14 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     state.expanded.set(false);
     state.detail.set(expanded || model.context_limit || model.hub_approval || model.skill_proposal);
 
-    let popup_width = if model.context_limit {
+    let popup_width = if model.context_limit || model.hub_approval || model.waiting || model.skill_proposal {
         CONTEXT_LIMIT_WIDTH
     } else {
         WIDTH
     };
     let win = notice_window();
     win.set_default_size(popup_width, -1);
+    win.set_size_request(popup_width, -1);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     card.style_context().add_class("card");
     if model.context_limit {
@@ -829,6 +840,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     project.set_xalign(0.0);
     project.style_context().add_class("proj");
     project.set_ellipsize(pango::EllipsizeMode::End);
+    project.set_max_width_chars(28);
     let project_box = gtk::EventBox::new();
     project_box.add(&project);
     {
@@ -849,6 +861,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     inprev.set_xalign(0.0);
     inprev.style_context().add_class("inprev");
     inprev.set_ellipsize(pango::EllipsizeMode::End);
+    inprev.set_max_width_chars(38);
     inprev.set_margin_start(48);
     inprev.set_margin_end(30);
     inprev.set_margin_bottom(10);
@@ -862,8 +875,21 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     content.set_margin_start(14);
     content.set_margin_end(13);
 
-    // Vista previa colapsada RENDERIZADA (markdown y tablas desde el primer vistazo).
-    let preview = model.preview.as_deref().map(blocks_widget);
+    // Vista previa colapsada RENDERIZADA (markdown, comandos largos y tablas con scroll seguro).
+    let preview: Option<gtk::Widget> = model.preview.as_deref().map(|blocks| {
+        let inner = blocks_widget(blocks);
+        if model.hub_approval || model.waiting {
+            let scroll =
+                gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+            scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+            scroll.set_max_content_height(280);
+            scroll.set_propagate_natural_height(true);
+            scroll.add(&inner);
+            scroll.upcast()
+        } else {
+            inner.upcast()
+        }
+    });
     if let Some(preview) = &preview {
         content.pack_start(preview, false, false, 0);
     }
@@ -966,6 +992,9 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         let title_lbl = gtk::Label::new(Some(&model.title));
         title_lbl.set_xalign(0.0);
         title_lbl.set_line_wrap(true);
+        title_lbl.set_line_wrap_mode(pango::WrapMode::WordChar);
+        title_lbl.set_width_chars(1);
+        title_lbl.set_max_width_chars(42);
         title_lbl.style_context().add_class("ctx-title");
         appr_box.pack_start(&title_lbl, false, false, 0);
 
@@ -1016,6 +1045,9 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         let title_lbl = gtk::Label::new(Some(&model.title));
         title_lbl.set_xalign(0.0);
         title_lbl.set_line_wrap(true);
+        title_lbl.set_line_wrap_mode(pango::WrapMode::WordChar);
+        title_lbl.set_width_chars(1);
+        title_lbl.set_max_width_chars(42);
         title_lbl.style_context().add_class("ctx-title");
         skill_box.pack_start(&title_lbl, false, false, 0);
 
@@ -1067,6 +1099,9 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         let title_lbl = gtk::Label::new(Some(&model.title));
         title_lbl.set_xalign(0.0);
         title_lbl.set_line_wrap(true);
+        title_lbl.set_line_wrap_mode(pango::WrapMode::WordChar);
+        title_lbl.set_width_chars(1);
+        title_lbl.set_max_width_chars(42);
         title_lbl.style_context().add_class("ctx-title");
         if model.critical {
             title_lbl.style_context().add_class("critical");
@@ -1458,7 +1493,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
         content.hide(); // `no_show_all` lo protege; el Revealer arranca cerrado
     }
 
-    // Altura natural, sin aire muerto.
+    // Altura natural, sin aire muerto, y reposicionamiento tras medir el ancho/alto real.
     for ms in [40, 220, 450] {
         let (window, state) = (win.downgrade(), Rc::clone(&state));
         later(ms, move || {
@@ -1467,6 +1502,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
             {
                 window.resize(popup_width, 1);
             }
+            with_stack(reposition);
         });
     }
     if expanded && let Some(scroll) = &full_view {
@@ -1483,6 +1519,7 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
             id,
             key: model.key.clone(),
             event_id: model.event_id.clone(),
+            width: popup_width,
             meta: PopupMeta {
                 kind: model.kind.clone(),
                 session: model.session.clone(),

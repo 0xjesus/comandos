@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:convert';
+import 'dart:io' show File, FileStat, FileSystemEntityType, Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -143,6 +144,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   // and `/session-feed` have had a chance to observe it.
   String? _graceSession;
   DateTime? _graceUntil;
+  Timer? _focusFileTimer;
+  DateTime? _lastFocusMtime;
+  double _lastFocusTs = 0;
 
   bool get _isNewsOpen => widget.newsOpen || _newsOpenLocal;
 
@@ -172,6 +176,54 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _syncVisible();
     unawaited(_restoreAndApplyStartMode());
     unawaited(_syncServerPrefs());
+    _startFocusFileWatcher();
+  }
+
+  /// Watches `~/.claude/hooks/app-focus.json` written by `POST /focus` (e.g.
+  /// clicking «Abrir» on a desktop notification) so ComandOS Desktop jumps
+  /// straight to the requested session and split pane instead of spawning an
+  /// external terminal window.
+  void _startFocusFileWatcher() {
+    if (Platform.environment['FLUTTER_TEST'] == 'true') return;
+    if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) return;
+    final String home = Platform.environment['HOME'] ?? '';
+    if (home.isEmpty) return;
+    final File focusFile = File('$home/.claude/hooks/app-focus.json');
+    try {
+      if (focusFile.existsSync()) {
+        _lastFocusMtime = focusFile.statSync().modified;
+        final Object? raw = jsonDecode(focusFile.readAsStringSync());
+        if (raw is Map && raw['ts'] is num) {
+          _lastFocusTs = (raw['ts'] as num).toDouble();
+        }
+      }
+    } catch (_) {
+      // Ignore unreadable focus file at startup.
+    }
+    _focusFileTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted) return;
+      try {
+        final FileStat stat = focusFile.statSync();
+        if (stat.type == FileSystemEntityType.notFound) return;
+        if (_lastFocusMtime != null && stat.modified == _lastFocusMtime) return;
+        _lastFocusMtime = stat.modified;
+        final Object? raw = jsonDecode(focusFile.readAsStringSync());
+        if (raw is! Map) return;
+        final double ts = raw['ts'] is num ? (raw['ts'] as num).toDouble() : 0;
+        if (ts > 0 && ts <= _lastFocusTs) return;
+        if (ts > 0) _lastFocusTs = ts;
+        final String sess = raw['session'] is String ? (raw['session'] as String).trim() : '';
+        if (sess.isEmpty) return;
+        final String? pane = raw['pane'] is String && (raw['pane'] as String).startsWith('%')
+            ? raw['pane'] as String
+            : null;
+        _openSession(sess, pane: pane);
+        _feed.poke();
+        _tabs.poke();
+      } catch (_) {
+        // Best-effort stat/read while file may be mid-write.
+      }
+    });
   }
 
   Future<void> _restoreAndApplyStartMode() async {
@@ -226,6 +278,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
 
   @override
   void dispose() {
+    _focusFileTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_onGlobalKey);
     _chatAskingRev.dispose();
     AppNavigator.routes.unsubscribe(this);
@@ -629,7 +682,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     if (_splitInFlight) return;
     _splitInFlight = true;
     try {
-      await api.splitPane(session: s, pane: p, horizontal: horizontal);
+      final Map<String, Object?> res = await api.splitPane(session: s, pane: p, horizontal: horizontal);
+      final Object? opened = res['opened'];
+      final String newPane = opened is Map && opened['id'] is String ? opened['id'] as String : '';
+      if (mounted && newPane.startsWith('%')) {
+        savePane(s, newPane);
+        _shell.open(s, pane: newPane);
+      }
       _feed.poke();
     } catch (e) {
       _toast('No se pudo dividir el pane. ${_why(e)}');
@@ -1671,8 +1730,11 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   Widget _buildSurface(DesktopPalette pal, String session, {required bool chat}) {
     final SessionSummary? e = _feed.entry(session);
     final String title = _tabs.find(session)?.label ?? e?.label ?? session;
-    final String? activePane = savedPanes[session] ?? _shell.pane ?? e?.pane;
     final List<PaneSummary> panes = e?.paneList ?? const <PaneSummary>[];
+    final String? rawPane = savedPanes[session] ?? _shell.pane ?? e?.pane;
+    final String? activePane = panes.isEmpty || (rawPane != null && panes.any((PaneSummary p) => p.pane == rawPane))
+        ? rawPane
+        : panes.first.pane;
     final int effectivePaneCount = panes.length > (e?.panes ?? 1) ? panes.length : (e?.panes ?? 1);
     final List<ContextLimitAlert> feedAlerts = _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[];
     final List<ContextLimitAlert> feedWarnings = _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[];
@@ -1753,6 +1815,10 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
               onActionDone: () {
                 _feed.poke();
                 _tabs.poke();
+              },
+              onTmuxActivePaneChanged: (String tmuxPane) {
+                if (!mounted || !tmuxPane.startsWith('%') || savedPanes[session] == tmuxPane) return;
+                savePane(session, tmuxPane);
               },
               onPtyExit: () {
                 if (!mounted) return;

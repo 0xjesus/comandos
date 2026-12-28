@@ -816,7 +816,12 @@ async fn spawn_terminal(native: &Native, sess: &str) -> Result<Option<String>, F
 /// `json.dump` y `open(…, "w")` (sin escritura atómica, como el Python). Lo
 /// que el Python captura (tmux, E/S) no escribe nada; un archivo del registro
 /// incierto es el 500 del ruling 2.
-async fn write_focus(native: &Native, sess: &str, win: &str) -> Result<(), Fault> {
+async fn write_focus_pane(
+    native: &Native,
+    sess: &str,
+    win: &str,
+    pane: Option<&str>,
+) -> Result<(), Fault> {
     let opts = native.options();
     let hooks = opts.hooks.clone();
     let home = opts.home.clone();
@@ -844,7 +849,10 @@ async fn write_focus(native: &Native, sess: &str, win: &str) -> Result<(), Fault
     let Some(ts) = serde_json::Number::from_f64((opts.clock_seconds)()) else {
         return Ok(());
     };
-    let doc = json!({"session": sess, "win": win, "label": label, "ts": Value::Number(ts)});
+    let mut doc = json!({"session": sess, "win": win, "label": label, "ts": Value::Number(ts)});
+    if let Some(p) = pane.filter(|p| p.starts_with('%')) {
+        doc["pane"] = json!(p);
+    }
     let Ok(text) = response_dumps(&doc) else {
         return Ok(());
     };
@@ -871,6 +879,48 @@ pub(crate) async fn focus_session(
     sess: &str,
     win: &str,
 ) -> Result<Option<String>, Fault> {
+    focus_session_pane(native, sess, win, None).await
+}
+
+/// Checks whether a live ComandOS Desktop GUI process (`comandos_desktop` or
+/// `cc-app`) belonging to `home` is currently running under `proc_root`.
+fn comandos_desktop_process_open(proc_root: &std::path::Path, home: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return false;
+    };
+    let want_home = format!("HOME={}", home.to_string_lossy());
+    let want_bytes = want_home.as_bytes();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name.to_str() else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) else {
+            continue;
+        };
+        let comm = comm.trim();
+        if !matches!(comm, "comandos_deskto" | "comandos_desktop" | "cc-app") {
+            continue;
+        }
+        let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        if environ.split(|&b| b == 0).any(|kv| kv == want_bytes) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) async fn focus_session_pane(
+    native: &Native,
+    sess: &str,
+    win: &str,
+    pane: Option<&str>,
+) -> Result<Option<String>, Fault> {
     let opts = native.options();
     let target = format!("={sess}");
     if !tmux(opts, &["has-session", "-t", &target]).await?.ok {
@@ -881,9 +931,13 @@ pub(crate) async fn focus_session(
         &["list-clients", "-t", "=local", "-F", "#{client_name}"],
     )
     .await?;
-    let app_open = !py::strip(&local.stdout).is_empty();
+    let proc_root = opts.proc_root.clone();
+    let home = opts.home.clone();
+    let desktop_running =
+        blocking(move || Ok(comandos_desktop_process_open(&proc_root, &home))).await?;
+    let app_open = !py::strip(&local.stdout).is_empty() || desktop_running;
     if app_open {
-        write_focus(native, sess, win).await?;
+        write_focus_pane(native, sess, win, pane).await?;
     } else {
         let mine = tmux(
             opts,
@@ -907,8 +961,15 @@ pub(crate) async fn focus_session(
     let program = blocking(move || Ok(wmctrl(&reads))).await?;
     let program = program.as_ref();
     if app_open {
-        // Respaldo por si el monitor de archivos de la app no dispara.
-        raise_win(native, program, "-x", "comandos").await;
+        // Respaldo por si el monitor de archivos de la app no dispara:
+        // intenta primero la clase exacta de Flutter (`app.comandos.desktop`).
+        if desktop_running {
+            if !raise_win(native, program, "-x", "app.comandos.desktop").await {
+                raise_win(native, program, "-x", "comandos").await;
+            }
+        } else {
+            raise_win(native, program, "-x", "comandos").await;
+        }
     } else if !raise_win(native, program, "", sess).await
         && !raise_win(native, program, "-x", "comandos").await
     {

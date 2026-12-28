@@ -36,7 +36,7 @@
 //! (lo escribe `read_states`, como el Python) y `xdg-open <ruta>` suelto.
 use super::{
     Answer, Fault, Key, Native, NativeOptions, NativeRoute, Verb, light, procs, py, reply,
-    sessions::{focus_session, select_claude_window},
+    sessions::{focus_session_pane, select_claude_window},
     states::gather,
     target,
     tmux::{Output, RunError, run_program},
@@ -558,7 +558,8 @@ async fn focus(native: &Native, pt: &target::PostTarget, fx: &AtomicBool) -> Ans
     }
     // Sin sesión, `focus_session` responde con su `has-session` antes de
     // cualquier efecto; con ella, la marca ya está puesta.
-    match focus_session(native, &pt.sess, "claude").await? {
+    let pane = pt.pane.starts_with('%').then_some(pt.pane.as_str());
+    match focus_session_pane(native, &pt.sess, "claude", pane).await? {
         Some(error) => error_reply(StatusCode::NOT_FOUND, &error),
         None => ok_reply(),
     }

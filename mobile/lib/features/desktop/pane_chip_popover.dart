@@ -539,7 +539,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                   key: const ValueKey<String>('popover-exit-btn'),
                   onPressed: locked ? null : () => unawaited(_runExit(job, closeTerminal: false)),
                   icon: Icon(Icons.power_settings_new_rounded, size: 16, color: pal.text),
-                  label: Text('Terminar (/exit)', style: TextStyle(color: pal.text)),
+                  label: Text('Terminar (/exit) · ${widget.row.pane}', style: TextStyle(color: pal.text)),
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
@@ -551,7 +551,9 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                   ),
                   icon: Icon(Icons.close_rounded, size: 16, color: closeArmed ? pal.onBrand : pal.err),
                   label: Text(
-                    closeArmed ? '¿Confirmar cerrar terminal?' : 'Terminar y cerrar terminal',
+                    closeArmed
+                        ? '¿Confirmar cerrar ${widget.row.pane}?'
+                        : 'Terminar y cerrar terminal (${widget.row.pane})',
                     style: TextStyle(color: closeArmed ? pal.onBrand : pal.err),
                   ),
                 ),
