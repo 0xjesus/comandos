@@ -743,29 +743,34 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
                     child: InkWell(
                       key: const ValueKey<String>('hub-copy-btn'),
                       onTap: () => unawaited(_copyPreview()),
-                      child: Container(
+                      child: ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 28, minWidth: 66),
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        alignment: Alignment.center,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(
-                              _copied ? Icons.check_rounded : Icons.content_copy_rounded,
-                              size: 12.5,
-                              color: _copied ? (isLight ? textCol : done) : dim,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          child: Center(
+                            widthFactor: 1,
+                            heightFactor: 1,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(
+                                  _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+                                  size: 12.5,
+                                  color: _copied ? (isLight ? textCol : done) : dim,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _copied ? 'Listo' : 'Copiar',
+                                  style: TextStyle(
+                                    fontFamily: Orbita.sans,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: _copied ? (isLight ? textCol : done) : dim,
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 4),
-                            Text(
-                              _copied ? 'Listo' : 'Copiar',
-                              style: TextStyle(
-                                fontFamily: Orbita.sans,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: _copied ? (isLight ? textCol : done) : dim,
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     ),

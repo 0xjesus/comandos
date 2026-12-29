@@ -2188,25 +2188,30 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
             onTap: onTap,
             hoverColor: textCol.withValues(alpha: 0.08),
             focusColor: (pal?.brand ?? Orbita.brand).withValues(alpha: 0.20),
-            child: Container(
+            child: ConstrainedBox(
               constraints: BoxConstraints(minHeight: 28, minWidth: minWidth),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              alignment: Alignment.center,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(active ? Icons.check_rounded : icon, size: 13, color: ink),
-                  const SizedBox(width: 4),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontFamily: Orbita.sans,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: ink,
-                    ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(active ? Icons.check_rounded : icon, size: 13, color: ink),
+                      const SizedBox(width: 4),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: ink,
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -2789,20 +2794,25 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                               child: InkWell(
                                 key: const ValueKey<String>('code-run-cmd'),
                                 onTap: () => runCmd(_cleanShellForCopy(widget.code).trim()),
-                                child: Container(
+                                child: ConstrainedBox(
                                   constraints: const BoxConstraints(minHeight: 28),
-                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                                  alignment: Alignment.center,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: <Widget>[
-                                      Icon(Icons.terminal_rounded, size: 12.5, color: textCol),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        'Al input',
-                                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: textCol),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                    child: Center(
+                                      widthFactor: 1,
+                                      heightFactor: 1,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          Icon(Icons.terminal_rounded, size: 12.5, color: textCol),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            'Al input',
+                                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: textCol),
+                                          ),
+                                        ],
                                       ),
-                                    ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -2829,18 +2839,23 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                               onTap: () => setState(() => _wrap = !_wrap),
                               hoverColor: textCol.withValues(alpha: 0.08),
                               focusColor: brand.withValues(alpha: 0.22),
-                              child: Container(
+                              child: ConstrainedBox(
                                 constraints: const BoxConstraints(minHeight: 28),
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  'Wrap',
-                                  style: TextStyle(
-                                    fontFamily: Orbita.mono,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                    // Global WCAG >=4.5:1 AA fix on active Wrap pill across all 9 themes.
-                                    color: _wrap ? textCol : dim,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                  child: Center(
+                                    widthFactor: 1,
+                                    heightFactor: 1,
+                                    child: Text(
+                                      'Wrap',
+                                      style: TextStyle(
+                                        fontFamily: Orbita.mono,
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        // Global WCAG >=4.5:1 AA fix on active Wrap pill across all 9 themes.
+                                        color: _wrap ? textCol : dim,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -3281,11 +3296,16 @@ class _TableViewState extends State<_TableView> {
                                 child: InkWell(
                                   key: const ValueKey<String>('table-expand-modal'),
                                   onTap: () => _openFullscreen(context, pal),
-                                  child: Container(
+                                  child: ConstrainedBox(
                                     constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                                    alignment: Alignment.center,
-                                    child: Icon(Icons.open_in_full_rounded, size: 13, color: dim),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                                      child: Center(
+                                        widthFactor: 1,
+                                        heightFactor: 1,
+                                        child: Icon(Icons.open_in_full_rounded, size: 13, color: dim),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),

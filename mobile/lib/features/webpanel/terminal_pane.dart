@@ -290,15 +290,18 @@ class _TerminalStyleBar extends StatelessWidget {
                         borderRadius: BorderRadius.circular(6),
                         child: Container(
                           constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                          alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: Orbita.panel2,
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(color: Orbita.line2),
                           ),
-                          child: const Text(
-                            'A−',
-                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: Orbita.text),
+                          child: const Center(
+                            widthFactor: 1,
+                            heightFactor: 1,
+                            child: Text(
+                              'A−',
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: Orbita.text),
+                            ),
                           ),
                         ),
                       ),
@@ -313,15 +316,18 @@ class _TerminalStyleBar extends StatelessWidget {
                         child: Container(
                           constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                           padding: const EdgeInsets.symmetric(horizontal: 5),
-                          alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: Orbita.brand.withValues(alpha: 0.16),
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(color: Orbita.brand.withValues(alpha: 0.6)),
                           ),
-                          child: Text(
-                            '$fontStep/4 ↺',
-                            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: Orbita.text),
+                          child: Center(
+                            widthFactor: 1,
+                            heightFactor: 1,
+                            child: Text(
+                              '$fontStep/4 ↺',
+                              style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: Orbita.text),
+                            ),
                           ),
                         ),
                       ),
@@ -339,15 +345,18 @@ class _TerminalStyleBar extends StatelessWidget {
                       child: Container(
                         constraints: const BoxConstraints(minWidth: 32, minHeight: 28),
                         padding: const EdgeInsets.symmetric(horizontal: 6),
-                        alignment: Alignment.center,
                         decoration: BoxDecoration(
                           color: atMax ? Orbita.brand.withValues(alpha: 0.22) : Orbita.panel2,
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(color: atMax ? Orbita.brand : Orbita.line2),
                         ),
-                        child: Text(
-                          atMax ? 'A↺' : 'A+',
-                          style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: Orbita.text),
+                        child: Center(
+                          widthFactor: 1,
+                          heightFactor: 1,
+                          child: Text(
+                            atMax ? 'A↺' : 'A+',
+                            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: Orbita.text),
+                          ),
                         ),
                       ),
                     ),

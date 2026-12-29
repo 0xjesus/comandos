@@ -1322,17 +1322,22 @@ class _ZoomMiniBtn extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: enabled ? onTap : null,
-          child: Container(
+          child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 28, minHeight: 26),
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            alignment: Alignment.center,
-            child: Text(
-              label,
-              style: TextStyle(
-                fontFamily: Orbita.mono,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                color: enabled ? pal.text : pal.faint,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: enabled ? pal.text : pal.faint,
+                  ),
+                ),
               ),
             ),
           ),

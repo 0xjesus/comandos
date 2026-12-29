@@ -1016,17 +1016,22 @@ class _DesktopPlainBtn extends StatelessWidget {
             onTap: onTap,
             hoverColor: pal.text.withValues(alpha: 0.08),
             focusColor: pal.brand.withValues(alpha: 0.20),
-            child: Container(
+            child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 26),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              alignment: Alignment.center,
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontFamily: Orbita.sans,
-                  fontSize: 11.5,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  color: active ? pal.text : pal.dim,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontFamily: Orbita.sans,
+                      fontSize: 11.5,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      color: active ? pal.text : pal.dim,
+                    ),
+                  ),
                 ),
               ),
             ),

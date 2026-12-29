@@ -291,8 +291,44 @@ Pulsa <kbd>Esc</kbd> para <mark>cancelar</mark>.
     expect(find.byKey(const ValueKey<String>('hub-countdown')), findsOneWidget);
     expect(find.text('Expira en 45s'), findsOneWidget);
     expect(find.textContaining('cc-approve'), findsNothing);
+    // Regression: hub-copy-btn inside Wrap must stay compact (never expand to 100% width).
+    expect(tester.getSize(find.byKey(const ValueKey<String>('hub-copy-btn'))).width, lessThan(120));
     await tester.pump(const Duration(seconds: 2));
     expect(find.text('Expira en 43s'), findsOneWidget);
+  });
+
+  testWidgets('Regression: desktop AI footer action pills stay compact on one horizontal row (never full-width stacked)',
+      (WidgetTester tester) async {
+    final ChatMessage aiMsg = ChatMessage(
+      ChatRole.assistant,
+      'Respuesta corta de prueba para validar los botones inferiores.',
+      id: 'ai-btns',
+    );
+    final BubbleEdits edits = BubbleEdits();
+    addTearDown(edits.dispose);
+
+    for (final ChatMarkdownStyle st in ChatMarkdownStyle.values) {
+      StylePrefs.instance.setChatStyle(st);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DesktopPalette.noche.toThemeData(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 760,
+              child: SingleChildScrollView(
+                child: MessageView(aiMsg, edits: edits, desktop: true),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final Rect copyRect = tester.getRect(find.byKey(const ValueKey<String>('ai-copy-plain')));
+      final Rect mdRect = tester.getRect(find.byKey(const ValueKey<String>('ai-copy-md')));
+      expect(copyRect.width, lessThan(120), reason: '${st.id} Copiar pill expanded full width');
+      expect(mdRect.width, lessThan(100), reason: '${st.id} MD pill expanded full width');
+      expect((copyRect.top - mdRect.top).abs(), lessThan(2.0), reason: '${st.id} action pills stacked vertically');
+    }
   });
 
   test('Contrast & codeTokens O(N) invariants', () {

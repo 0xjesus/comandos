@@ -873,26 +873,31 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             child: InkWell(
               key: const ValueKey<String>('chat-style-switcher'),
               onTap: _openChatStylePicker,
-              child: Container(
+              child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 30),
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                alignment: Alignment.center,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(Icons.format_size_rounded, size: 13, color: dim),
-                    const SizedBox(width: 4),
-                    Text(
-                      current.label,
-                      style: TextStyle(
-                        fontFamily: Orbita.mono,
-                        fontSize: 10.5,
-                        height: 1.2,
-                        fontWeight: FontWeight.w600,
-                        color: textCol,
-                      ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  child: Center(
+                    widthFactor: 1,
+                    heightFactor: 1,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.format_size_rounded, size: 13, color: dim),
+                        const SizedBox(width: 4),
+                        Text(
+                          current.label,
+                          style: TextStyle(
+                            fontFamily: Orbita.mono,
+                            fontSize: 10.5,
+                            height: 1.2,
+                            fontWeight: FontWeight.w600,
+                            color: textCol,
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -2805,32 +2810,37 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                     child: InkWell(
                                       key: const ValueKey<String>('desktop-chat-stop'),
                                       onTap: () => unawaited(_onKey(DockKey.escape)),
-                                      child: Container(
+                                      child: ConstrainedBox(
                                         constraints: const BoxConstraints(minHeight: 36),
-                                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                                        alignment: Alignment.center,
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: <Widget>[
-                                            Container(
-                                              width: 9,
-                                              height: 9,
-                                              decoration: BoxDecoration(
-                                                color: pal.text,
-                                                borderRadius: BorderRadius.circular(2),
-                                              ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                                          child: Center(
+                                            widthFactor: 1,
+                                            heightFactor: 1,
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: <Widget>[
+                                                Container(
+                                                  width: 9,
+                                                  height: 9,
+                                                  decoration: BoxDecoration(
+                                                    color: pal.text,
+                                                    borderRadius: BorderRadius.circular(2),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 7),
+                                                Text(
+                                                  'Detener',
+                                                  style: TextStyle(
+                                                    fontFamily: Orbita.sans,
+                                                    fontSize: 12.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: pal.text,
+                                                  ),
+                                                ),
+                                              ],
                                             ),
-                                            const SizedBox(width: 7),
-                                            Text(
-                                              'Detener',
-                                              style: TextStyle(
-                                                fontFamily: Orbita.sans,
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: pal.text,
-                                              ),
-                                            ),
-                                          ],
+                                          ),
                                         ),
                                       ),
                                     ),
