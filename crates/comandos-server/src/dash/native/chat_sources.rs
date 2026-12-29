@@ -214,12 +214,27 @@ pub fn muse_pid(path: &str) -> Option<i64> {
 
 /// Read-only. A base in WAL mode that nobody has open has no `-shm` yet, and a
 /// read-only connection cannot create it: then it is read as it is on disk.
+/// Never fall back to `immutable=1` on a busy/locked database or when a live
+/// `-wal` journal exists — `immutable=1` ignores `-wal` and hides active turns.
 fn open(db: &str) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
     let conn = Connection::open_with_flags(format!("file:{db}?mode=ro"), flags)?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
     match conn.query_row("select count(*) from sqlite_master", [], |r| r.get::<_, i64>(0)) {
         Ok(_) => Ok(conn),
-        Err(_) => Connection::open_with_flags(format!("file:{db}?immutable=1"), flags),
+        Err(err) => {
+            let busy = matches!(
+                &err,
+                rusqlite::Error::SqliteFailure(e, _)
+                    if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            );
+            let wal_exists = std::path::Path::new(&format!("{db}-wal")).exists();
+            if busy || wal_exists {
+                Err(err)
+            } else {
+                Connection::open_with_flags(format!("file:{db}?immutable=1"), flags)
+            }
+        }
     }
 }
 

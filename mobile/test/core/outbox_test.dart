@@ -564,6 +564,39 @@ void main() {
       expect(h.outbox.items, isEmpty);
     });
 
+    test('delivered bubble stays alive while the AI is working (>2 min) and gets a fresh grace window after', () async {
+      final Harness h = Harness();
+      await h.start();
+      h.outbox.setSessionWorking('A', true, pane: '%1');
+      await h.outbox.enqueue(session: 'A', pane: '%1', text: 'seguimiento largo', transcriptBaseline: 0);
+      await h.outbox.pump();
+      // Even after 10 minutes of active AI work, the queued follow-up stays visible.
+      h.advance(const Duration(minutes: 10));
+      await h.outbox.pump();
+      expect(h.outbox.itemsFor('A'), hasLength(1));
+      // Once the AI finishes, the linger clock resets so the transcript has a full window to flush.
+      h.outbox.setSessionWorking('A', false, pane: '%1');
+      h.advance(const Duration(seconds: 90));
+      await h.outbox.pump();
+      expect(h.outbox.itemsFor('A'), hasLength(1));
+      h.advance(const Duration(seconds: 35));
+      await h.outbox.pump();
+      expect(h.outbox.itemsFor('A'), isEmpty);
+    });
+
+    test('reconcileDelivered respects non-null transcriptBaseline for repeated short prompts', () async {
+      final Harness h = Harness();
+      await h.start();
+      await h.outbox.enqueue(session: 'A', pane: '%1', text: 'sí', transcriptBaseline: 1);
+      await h.outbox.pump();
+      // Returning from terminal with only the older "sí" still in the transcript must NOT erase the new one.
+      h.outbox.observeTranscript('A', <String>['sí'], pane: '%1', reconcileDelivered: true);
+      expect(h.outbox.itemsFor('A'), hasLength(1));
+      // Once the 2nd "sí" lands in the transcript, the bubble settles cleanly.
+      h.outbox.observeTranscript('A', <String>['sí', 'sí'], pane: '%1', reconcileDelivered: true);
+      expect(h.outbox.itemsFor('A'), isEmpty);
+    });
+
     test('never sent to a different host', () async {
       final Harness h = Harness();
       await h.start();

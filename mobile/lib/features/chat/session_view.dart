@@ -410,6 +410,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   @override
   void initState() {
     super.initState();
+    _pushedPane = savedPanes[session] ?? w.initialPane;
     _lastText = _text.text;
     _appVisible.addListener(_syncVisible);
     _chat.listVersion.addListener(_onListChanged);
@@ -983,7 +984,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       p = fallback;
     }
     if (p == _pushedPane) return;
+    final bool sameLivePane = _pushedPane == null && p == _chat.pane;
     _pushedPane = p;
+    if (sameLivePane) return;
     _expanded = false;
     _anchor = null;
     _shape = null;
@@ -1106,7 +1109,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final int now = WidgetsBinding.instance.currentSystemFrameTimeStamp.inMilliseconds;
     if (_autoExpandAtMs != 0 && now - _autoExpandAtMs < 400) return;
     _autoExpandAtMs = now;
-    _toggleMore();
+    // Defer out of synchronous ScrollNotification/overscroll dispatch so
+    // Android's StretchingOverscrollIndicator never hits "Build scheduled during frame".
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _expanded || _manualFold || !_hasHiddenOlder()) return;
+      _toggleMore();
+    });
   }
 
   void _scheduleRailQuiet() {
@@ -2912,15 +2920,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       builder: (BuildContext _, BoxConstraints viewBox) {
         final double padSide = isDesktop ? (viewBox.maxWidth < 520 ? 12.0 : (chatStyle == ChatMarkdownStyle.terminal ? 18.0 : 32.0)) : 12.0;
         final EdgeInsets sides = EdgeInsets.symmetric(horizontal: padSide);
-        return Scrollbar(
+        final Widget feedView = CustomScrollView(
+          key: const ValueKey<String>('cv-feed'),
           controller: _scroll,
-          thickness: isDesktop ? 6 : 3,
-          radius: const Radius.circular(999),
-          child: CustomScrollView(
-            key: const ValueKey<String>('cv-feed'),
-            controller: _scroll,
-            cacheExtent: 1200,
-            center: _centerKey,
+          cacheExtent: 1200,
+          center: _centerKey,
           slivers: <Widget>[
             SliverPadding(
               padding: EdgeInsets.fromLTRB(padSide, topRow ? padTop : 0, padSide, 0),
@@ -2969,8 +2973,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               ),
             ),
           ],
-        ),
         );
+        return isDesktop
+            ? Scrollbar(
+                controller: _scroll,
+                thickness: 6,
+                radius: const Radius.circular(999),
+                child: feedView,
+              )
+            : feedView;
       },
     );
   }

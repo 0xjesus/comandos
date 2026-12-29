@@ -275,17 +275,17 @@ class ChatController extends ChangeNotifier {
     final String? oldHub = _hubApproval?.id;
     _hubApproval = r.hubApproval;
     if (oldHub != _hubApproval?.id) notify = true;
-    _token = r.token;
-
     if (!r.unchanged) {
-      // «No agent here» while a conversation shows: a short gap keeps the
-      // chat (agent restarting, transcript rotating); a lasting one is the
-      // truth, and the chat says so instead of staying on old messages.
-      final bool gap = r.agent == null && r.messages.isEmpty && messages.isNotEmpty;
+      // Empty poll while a conversation is already on screen (agent restarting,
+      // transient fresh/SQLite busy, transcript rotating): hold the feed for
+      // `gapPolls` consecutive polls and do NOT lock `_token` onto the empty
+      // response. Only accept emptiness once it persists.
+      final bool gap = r.messages.isEmpty && messages.isNotEmpty;
       if (gap && _gaps < gapPolls) {
         _gaps++;
       } else {
         _gaps = 0;
+        _token = r.token;
         if (r.agent != _agent) {
           _agent = r.agent;
           notify = true;
@@ -314,8 +314,12 @@ class ChatController extends ChangeNotifier {
           ],
           pane: _pane,
           reconcileDelivered: reconcile,
+          working: working,
         );
       }
+    } else {
+      _token = r.token;
+      _outbox.setSessionWorking(session, working, pane: _pane);
     }
     if (working != _lastWorking) {
       _lastWorking = working;

@@ -81,8 +81,12 @@ class Outbox extends ChangeNotifier {
   /// Retry spacing while a permission prompt is open in the pane.
   static const Duration promptRetry = Duration(seconds: 3);
 
-  /// How long a delivered bubble stays if the transcript never shows it.
+  /// How long a delivered bubble stays if the transcript never shows it while idle.
   static const Duration deliveredLinger = Duration(minutes: 2);
+
+  /// Safety cap while the AI agent is actively working on an earlier turn
+  /// (queued follow-ups are only flushed to the transcript once the turn ends).
+  static const Duration deliveredWorkingCap = Duration(minutes: 30);
 
   /// Automatic transcript checks for an uncertain item, and their spacing.
   static const int uncertainChecks = 8;
@@ -97,6 +101,7 @@ class Outbox extends ChangeNotifier {
   List<OutboxItem> _items = <OutboxItem>[];
   final Map<String, Future<void>> _inFlight = <String, Future<void>>{};
   final Set<String> _notDurable = <String>{};
+  final Set<String> _workingTargets = <String>{};
   Timer? _wake;
   int _wakeAtMs = 0;
   bool _active = true;
@@ -387,6 +392,50 @@ class Outbox extends ChangeNotifier {
   Future<void> confirmArrived(String id) => discard(id);
 
   /// The chat saw a new transcript window for [session]: hides delivered
+  static String _workKey(String session, String? pane) => '$session\u0000${pane ?? ''}';
+
+  bool _isWorkingFor(OutboxItem i) {
+    if (_workingTargets.contains(_workKey(i.session, i.pane))) return true;
+    if (i.pane != null && i.pane!.isNotEmpty && _workingTargets.contains(_workKey(i.session, null))) return true;
+    if (i.pane == null || i.pane!.isEmpty) {
+      final String prefix = '${i.session}\u0000';
+      return _workingTargets.any((String k) => k.startsWith(prefix));
+    }
+    return false;
+  }
+
+  /// Tracks whether the agent in [session]/[pane] is currently working. While
+  /// working, `delivered` bubbles do not expire after [deliveredLinger] (up to
+  /// [deliveredWorkingCap]) because queued follow-ups are only written to the
+  /// transcript once the active turn finishes. When working ends, their linger
+  /// clock resets so they still get a full grace window to appear in the log.
+  void setSessionWorking(String session, bool working, {String? pane}) {
+    final String key = _workKey(session, pane);
+    final bool was = _workingTargets.contains(key);
+    if (working == was) return;
+    if (working) {
+      _workingTargets.add(key);
+    } else {
+      _workingTargets.remove(key);
+      final int now = _now();
+      bool touched = false;
+      _items = <OutboxItem>[
+        for (final OutboxItem i in _items)
+          if (i.state == OutboxState.delivered &&
+              i.session == session &&
+              (pane == null || pane.isEmpty || i.pane == null || i.pane!.isEmpty || i.pane == pane))
+            () {
+              touched = true;
+              return i.copyWith(deliveredAtMs: now);
+            }()
+          else
+            i,
+      ];
+      if (touched) unawaited(_persist());
+    }
+    _armTimer();
+  }
+
   /// bubbles whose text appeared and settles uncertain items that appeared.
   ///
   /// [pane] is the pane whose transcript this is: an item sent to another
@@ -397,7 +446,9 @@ class Outbox extends ChangeNotifier {
     List<String> userTexts, {
     String? pane,
     bool reconcileDelivered = false,
+    bool? working,
   }) {
+    if (working != null) setSessionWorking(session, working, pane: pane);
     bool changed = false;
     final Set<String> remove = <String>{};
     final List<OutboxItem> updated = <OutboxItem>[];
@@ -412,12 +463,13 @@ class Outbox extends ChangeNotifier {
       }
       final int? base = i.transcriptBaseline;
       bool seen;
-      if (i.state == OutboxState.delivered && (base == null || reconcileDelivered)) {
-        // Server already confirmed delivery. Match anywhere in the current
-        // transcript window (not just the last 3 user messages) so items sent
-        // while in tmux mode never dangle below newer assistant replies.
+      if (i.state == OutboxState.delivered && base == null) {
+        // Server already confirmed delivery and no pre-send baseline existed
+        // (e.g. sent from terminal mode or before first transcript load).
         seen = userTexts.any((String t) => transcriptTextMatches(t, i.text));
       } else if (base != null) {
+        // Always honour baseline even when reconcileDelivered is true, so a
+        // repeated short prompt ("sí", "dale") is never erased by an older copy.
         final int count = userTexts.where((String t) => transcriptTextMatches(t, i.text)).length;
         seen = count > base;
       } else {
@@ -463,7 +515,8 @@ class Outbox extends ChangeNotifier {
     final List<String> expired = <String>[];
     for (final OutboxItem i in _items) {
       if (i.state == OutboxState.delivered) {
-        if (now - (i.deliveredAtMs ?? now) >= deliveredLinger.inMilliseconds) expired.add(i.id);
+        final Duration cap = _isWorkingFor(i) ? deliveredWorkingCap : deliveredLinger;
+        if (now - (i.deliveredAtMs ?? now) >= cap.inMilliseconds) expired.add(i.id);
         continue; // delivered items never block the queue
       }
       if (!sessionsSeen.add(i.session)) continue; // not the head of its session
@@ -520,7 +573,8 @@ class Outbox extends ChangeNotifier {
           i.transcriptBaseline != null) {
         due = i.nextAttemptAtMs;
       } else if (i.state == OutboxState.delivered) {
-        due = (i.deliveredAtMs ?? now) + deliveredLinger.inMilliseconds;
+        final Duration cap = _isWorkingFor(i) ? deliveredWorkingCap : deliveredLinger;
+        due = (i.deliveredAtMs ?? now) + cap.inMilliseconds;
       }
       if (due != null && due > now && (earliest == null || due < earliest)) earliest = due;
     }

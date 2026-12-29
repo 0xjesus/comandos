@@ -138,11 +138,37 @@ pub(super) fn clip(text: &str) -> String {
         None => text.to_owned(),
     }
 }
+/// Known injected XML/harness wrapper prefixes that are plumbing, not human
+/// conversation. Do NOT reject arbitrary `<...>` user messages (HTML/JSX/XML).
+const NOISE_XML_PREFIXES: &[&str] = &[
+    "<system-reminder",
+    "<local-command",
+    "<command-name",
+    "<command-message",
+    "<command-args",
+    "<environment_context",
+    "<turn_aborted",
+    "<user_instructions",
+    "<permissions",
+    "<collaboration_mode",
+    "<task-notification",
+    "<TASK_NOTIFICATION",
+    "<CONTEXT_SUMMARY",
+    "<SYSTEM_MESSAGE",
+    "<EXTENDED_THINKING",
+    "<USER_REQUEST",
+    "<antml:",
+    "<ide_opened_file",
+    "<ide_selection",
+    "<fast_mode_info",
+    "<available-deferred-tools",
+];
+
 /// Injected context, slash-command plumbing and reminders are not conversation.
 pub(super) fn noise(text: &str) -> bool {
     let t = text.trim_start();
     t.is_empty()
-        || t.starts_with('<')
+        || NOISE_XML_PREFIXES.iter().any(|p| t.starts_with(p))
         // Codex puts the project's AGENTS.md in front of the first prompt.
         || t.starts_with("# AGENTS.md instructions")
         || t.starts_with("Caveat:")
@@ -473,6 +499,7 @@ fn record_lines(record: &Value, emit: &mut dyn FnMut(u32, &'static str, String))
                     .into_iter()
                     .flatten()
                     .filter_map(|c| c["text"].as_str())
+                    .filter(|s| !noise(s))
                     .collect::<Vec<_>>()
                     .join("\n");
                 if !noise(&text) {
@@ -1056,6 +1083,10 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     let (result, pending) = tokio::task::spawn_blocking(move || -> (Value, Pending) {
         let now = Instant::now();
         let mut found = None;
+        // Expired cache entry for the same live (pane, pid, command): if a
+        // re-inspection transiently misses the transcript (e.g. subagent churn),
+        // keep reading the still-valid source instead of flashing an empty chat.
+        let mut stale_cached: Option<(String, String, String, String, String)> = None;
         // A live agent that has no transcript yet (a new session nobody wrote to).
         let mut fresh: Option<(String, String)> = None;
         {
@@ -1064,10 +1095,14 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                 if let Some((at, cpid, ccmd, path, agent)) = cache.get(pane)
                     && cpid == pid
                     && ccmd == command
-                    && at.elapsed() < PATH_TTL
                 {
-                    found = Some((pane.clone(), path.clone(), agent.clone()));
-                    break;
+                    if at.elapsed() < PATH_TTL {
+                        found = Some((pane.clone(), path.clone(), agent.clone()));
+                        break;
+                    }
+                    stale_cached.get_or_insert_with(|| {
+                        (pane.clone(), pid.clone(), command.clone(), path.clone(), agent.clone())
+                    });
                 }
             }
         }
@@ -1104,6 +1139,16 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                 found = Some((pane.clone(), path, agent.to_owned()));
                 break;
             }
+        }
+        if found.is_none()
+            && let Some((pane, pid, command, path, agent)) = stale_cached
+            && Source::from_key(&path).stamp().is_some()
+        {
+            paths().lock().unwrap_or_else(|e| e.into_inner()).insert(
+                pane.clone(),
+                (now, pid, command, path.clone(), agent.clone()),
+            );
+            found = Some((pane, path, agent));
         }
         if before.is_some() && found.is_none() {
             // Nothing to page: no agent here, or one that has not written yet.
@@ -1154,9 +1199,12 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             return (json!({"ok":true,"unchanged":true,"token":token,"pane":pane,"age":age,"engine":agent}), pending);
         }
         let page = match &source {
-            Source::File(path) => file_window(&home, path, limit),
-            Source::OpenCode { db, session } => chat_sources::opencode_page(db, session, None, limit).unwrap_or_default(),
-            Source::Agy(db) => chat_sources::agy_page(db, None, limit).unwrap_or_default(),
+            Source::File(path) => Some(file_window(&home, path, limit)),
+            Source::OpenCode { db, session } => chat_sources::opencode_page(db, session, None, limit),
+            Source::Agy(db) => chat_sources::agy_page(db, None, limit),
+        };
+        let Some(page) = page else {
+            return (json!({"ok":false,"transientBusy":true}), None);
         };
         let (messages, more, oldest) = rows(page);
         (json!({"ok":true,"agent":agent,"engine":agent,"pane":pane,"token":token,"age":age,"messages":messages,"hasMore":more,"oldestCursor":oldest}), pending)
@@ -1166,6 +1214,9 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
     // The turn was for the processes and the files: reading the screen is light.
     drop(permit);
     let mut result = result;
+    if result["transientBusy"] == true {
+        return error(StatusCode::TOO_MANY_REQUESTS, "Transcript busy");
+    }
     if paging {
         return match result["invalidCursor"] == true {
             true => error(StatusCode::BAD_REQUEST, "Invalid cursor"),
@@ -2091,6 +2142,28 @@ mod tests {
         assert_eq!(rsvg.headers.get(http::header::CONTENT_SECURITY_POLICY).unwrap(), "sandbox");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn noise_keeps_html_and_codex_filters_environment_context_per_part() {
+        assert!(!super::noise("<div>hola</div>"));
+        assert!(!super::noise("<Button onClick={fn} />"));
+        assert!(super::noise("<system-reminder>x</system-reminder>"));
+        assert!(super::noise("<environment_context>cwd=/tmp</environment_context>"));
+        let rows = [
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"<environment_context>cwd=/repo</environment_context>"},{"text":"arregla el bug"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"<div>mira este tag</div>"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"Listo."}]}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            parse(&rows),
+            vec![
+                ("u", "arregla el bug".into()),
+                ("u", "<div>mira este tag</div>".into()),
+                ("a", "Listo.".into()),
+            ]
+        );
     }
 
     /// Read-only timing on a real transcript, nothing of its text printed:

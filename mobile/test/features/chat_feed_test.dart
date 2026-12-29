@@ -176,7 +176,16 @@ void main() {
     await poll(tester, noAgent);
     await poll(tester, noAgent);
     expect(drawn(tester), <String>['Aquí estoy.']);
+    // A transient empty response WITH an agent (e.g. fresh/SQLite busy) also holds the chat and does not poison token.
+    await poll(tester, window('t2', <Map<String, Object?>>[m('u', 'hola'), m('a', 'Seguimos trabajando.')]));
+    expect(drawn(tester), <String>['Seguimos trabajando.']);
+    await poll(tester, window('fresh', <Map<String, Object?>>[]));
+    expect(drawn(tester), <String>['Seguimos trabajando.']);
+    await poll(tester, window('t3', <Map<String, Object?>>[m('u', 'hola'), m('a', 'Seguimos trabajando.'), m('u', 'nuevo turno')]));
+    expect(drawn(tester), <String>['Seguimos trabajando.', 'nuevo turno']);
     // It lasts: the chat says the truth instead of an old conversation.
+    await poll(tester, noAgent);
+    await poll(tester, noAgent);
     await poll(tester, noAgent);
     expect(drawn(tester), isEmpty);
     expect(note, findsOneWidget);
