@@ -9,6 +9,7 @@ import '../../../ui/widgets/async_view.dart';
 import '../../../ui/widgets/busy_button.dart';
 import '../../../ui/widgets/skeletons.dart';
 import '../desktop_api.dart';
+import 'settings_health_tab.dart';
 
 /// Dedicated `Skills · Forja` tab inside Desktop Settings (`Ctrl+,`).
 ///
@@ -35,11 +36,23 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
   String? _busyId;
   ({String text, bool ok})? _notice;
   int _loadGen = 0;
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
 
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      final String q = _searchCtrl.text.trim().toLowerCase();
+      if (q != _query) setState(() => _query = q);
+    });
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -58,7 +71,7 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
       if (_sa == null) _error = null;
     });
     try {
-      final Map<String, Object?> data = await api.getSystemHealth();
+      final Map<String, Object?> data = await SettingsHealthTab.fetchSharedHealth(api, force: _sa != null);
       if (!mounted || gen != _loadGen) return;
       setState(() {
         _sa = asMap(data['skillsAudit']) ?? const <String, Object?>{};
@@ -226,19 +239,63 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
 
     final Map<String, Object?> sa = _sa ?? const <String, Object?>{};
     final Map<String, Object?> totals = asMap(sa['totals']) ?? const <String, Object?>{};
-    final List<Map<String, Object?>> pending = readMapList(sa, 'pendingCandidates');
-    final List<Map<String, Object?>> archived = readMapList(sa, 'archivedCandidates');
+    final List<Map<String, Object?>> rawPending = readMapList(sa, 'pendingCandidates');
+    final List<Map<String, Object?>> rawArchived = readMapList(sa, 'archivedCandidates');
     final List<Map<String, Object?>> providers = readMapList(sa, 'providers');
-    final List<Map<String, Object?>> collisions = readMapList(sa, 'topCollisions');
-    final List<Map<String, Object?>> demotions = readMapList(sa, 'demotionCandidates');
+    final List<Map<String, Object?>> rawCollisions = readMapList(sa, 'topCollisions');
+    final List<Map<String, Object?>> rawDemotions = readMapList(sa, 'demotionCandidates');
     final List<Map<String, Object?>> specIssues = readMapList(sa, 'specIssues');
     final List<Map<String, Object?>> syncIssues = readMapList(sa, 'syncIssues');
     final Map<String, Object?>? radar = asMap(sa['radar']);
     final String verdict = readString(sa, 'verdict', 'N/A');
 
+    bool matches(Map<String, Object?> m, List<String> fields) {
+      if (_query.isEmpty) return true;
+      for (final String f in fields) {
+        if (readString(m, f).toLowerCase().contains(_query)) return true;
+      }
+      return false;
+    }
+
+    final List<Map<String, Object?>> pending =
+        rawPending.where((Map<String, Object?> m) => matches(m, const <String>['id', 'summary', 'repo'])).toList();
+    final List<Map<String, Object?>> archived =
+        rawArchived.where((Map<String, Object?> m) => matches(m, const <String>['id', 'summary', 'reason'])).toList();
+    final List<Map<String, Object?>> collisions =
+        rawCollisions.where((Map<String, Object?> m) => matches(m, const <String>['a', 'b'])).toList();
+    final List<Map<String, Object?>> demotions =
+        rawDemotions.where((Map<String, Object?> m) => matches(m, const <String>['skill'])).toList();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: TextField(
+            key: const ValueKey<String>('skills-search-input'),
+            controller: _searchCtrl,
+            textInputAction: TextInputAction.search,
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.text),
+            decoration: InputDecoration(
+              hintText: 'Filtrar skills, propuestas o colisiones…',
+              hintStyle: TextStyle(fontSize: 11.5, color: pal.faint),
+              prefixIcon: Icon(Icons.search_rounded, size: 16, color: pal.dim),
+              suffixIcon: _query.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Limpiar filtro',
+                      icon: Icon(Icons.close_rounded, size: 15, color: pal.dim),
+                      onPressed: _searchCtrl.clear,
+                    ),
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              filled: true,
+              fillColor: pal.panel2,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: pal.line)),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: pal.line)),
+            ),
+          ),
+        ),
         if (_error != null)
           AsyncErrorStrip(
             message: 'Error al refrescar: $_error',
@@ -246,39 +303,45 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
             margin: const EdgeInsets.only(bottom: 10),
           ),
         if (_notice != null)
-          Container(
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: (_notice!.ok ? pal.done : pal.err).withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: (_notice!.ok ? pal.done : pal.err).withValues(alpha: 0.4)),
-            ),
-            child: Text(
-              _notice!.text,
-              style: TextStyle(fontSize: 12, color: _notice!.ok ? pal.done : pal.err),
+          Semantics(
+            liveRegion: true,
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: (_notice!.ok ? pal.done : pal.err).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: (_notice!.ok ? pal.done : pal.err).withValues(alpha: 0.4)),
+              ),
+              child: Text(
+                _notice!.text,
+                style: TextStyle(fontSize: 12, color: _notice!.ok ? pal.done : pal.err),
+              ),
             ),
           ),
         Expanded(
           child: Stack(
             children: <Widget>[
-              ListView(
-                key: const ValueKey<String>('settings-tab-skills'),
-                children: <Widget>[
-                  _buildProposalsCard(pal, pending, verdict),
-                  if (archived.isNotEmpty) ...<Widget>[
+              Scrollbar(
+                child: ListView(
+                  key: const ValueKey<String>('settings-tab-skills'),
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  children: <Widget>[
+                    _buildProposalsCard(pal, pending, verdict),
+                    if (archived.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _buildArchivedCard(pal, archived),
+                    ],
                     const SizedBox(height: 12),
-                    _buildArchivedCard(pal, archived),
+                    _buildFleetCard(pal, totals, providers, verdict),
+                    const SizedBox(height: 12),
+                    _buildCollisionsCard(pal, collisions),
+                    const SizedBox(height: 12),
+                    _buildDemotionsCard(pal, demotions, readInt(totals, 'claudeSessionsScanned')),
+                    const SizedBox(height: 12),
+                    _buildSpecSyncRadarCard(pal, specIssues, syncIssues, radar),
                   ],
-                  const SizedBox(height: 12),
-                  _buildFleetCard(pal, totals, providers, verdict),
-                  const SizedBox(height: 12),
-                  _buildCollisionsCard(pal, collisions),
-                  const SizedBox(height: 12),
-                  _buildDemotionsCard(pal, demotions, readInt(totals, 'claudeSessionsScanned')),
-                  const SizedBox(height: 12),
-                  _buildSpecSyncRadarCard(pal, specIssues, syncIssues, radar),
-                ],
+                ),
               ),
               if (_loading) const Positioned(left: 0, right: 0, top: 0, child: SkeletonProgressLine()),
             ],
@@ -568,10 +631,11 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: LayoutBuilder(
-                builder: (BuildContext _, BoxConstraints box) {
+                builder: (BuildContext ctx, BoxConstraints box) {
+                  final double scale = MediaQuery.textScalerOf(ctx).scale(1.0);
                   final String prov = readString(p, 'provider');
                   final String dirLine = '${readString(p, 'dir')} · ${readInt(p, 'ambient')} ambiente / ${readInt(p, 'total')} total';
-                  if (box.maxWidth < 440) {
+                  if (box.maxWidth < 460 || scale > 1.35) {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -701,40 +765,59 @@ class _SettingsSkillsTabState extends State<SettingsSkillsTab> {
         else
           for (final Map<String, Object?> d in demotions)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    flex: 3,
-                    child: Text(
-                      readString(d, 'skill'),
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
-                    ),
-                  ),
-                  Expanded(
-                    flex: 4,
-                    child: Text(
-                      _strList(d['reasons']).join(' · '),
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 64,
-                    child: Text(
-                      '${readInt(d, 'uses60d')} usos',
-                      textAlign: TextAlign.right,
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 56,
-                    child: Text(
-                      '${readInt(d, 'headerChars')}c',
-                      textAlign: TextAlign.right,
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.text),
-                    ),
-                  ),
-                ],
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: LayoutBuilder(
+                builder: (BuildContext ctx, BoxConstraints box) {
+                  final double scale = MediaQuery.textScalerOf(ctx).scale(1.0);
+                  final String sk = readString(d, 'skill');
+                  final String why = _strList(d['reasons']).join(' · ');
+                  final String uses = '${readInt(d, 'uses60d')} usos';
+                  final String chars = '${readInt(d, 'headerChars')}c';
+                  if (box.maxWidth < 480 || scale > 1.35) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Expanded(child: Text(sk, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: pal.text))),
+                            const SizedBox(width: 8),
+                            Text('$uses · $chars', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim, fontFeatures: const <FontFeature>[FontFeature.tabularFigures()])),
+                          ],
+                        ),
+                        if (why.isNotEmpty)
+                          Text(why, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: <Widget>[
+                      Expanded(
+                        flex: 3,
+                        child: Text(sk, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text)),
+                      ),
+                      Expanded(
+                        flex: 4,
+                        child: Text(why, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+                      ),
+                      SizedBox(
+                        width: 64,
+                        child: Text(
+                          uses,
+                          textAlign: TextAlign.right,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim, fontFeatures: const <FontFeature>[FontFeature.tabularFigures()]),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 56,
+                        child: Text(
+                          chars,
+                          textAlign: TextAlign.right,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.text, fontFeatures: const <FontFeature>[FontFeature.tabularFigures()]),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
       ],

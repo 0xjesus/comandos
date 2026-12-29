@@ -20,9 +20,42 @@ import '../desktop_api.dart';
 /// 4. Guarda 1-Clic MCP (protected rules + full untruncated scrollable pending approvals with Aprobar 1 vez / Rechazar)
 /// 5. Auditores Dual-IA & Timers (7d/30d KPIs, systemd timers, audit history)
 class SettingsHealthTab extends StatefulWidget {
-  const SettingsHealthTab({super.key, required this.api});
+  const SettingsHealthTab({super.key, required this.api, this.onOpenSkills});
 
   final DesktopApi? api;
+  final VoidCallback? onOpenSkills;
+
+  /// Short-lived shared cache keyed by [DesktopApi] instance so switching
+  /// between Salud and Skills within 5 seconds avoids duplicate network calls
+  /// without leaking state across distinct test or session instances.
+  static DesktopApi? _cacheApi;
+  static Map<String, Object?>? _cacheData;
+  static DateTime? _cacheAt;
+
+  static Future<Map<String, Object?>> fetchSharedHealth(
+    DesktopApi api, {
+    bool force = false,
+  }) async {
+    final DateTime now = DateTime.now();
+    if (!force &&
+        identical(_cacheApi, api) &&
+        _cacheData != null &&
+        _cacheAt != null &&
+        now.difference(_cacheAt!) < const Duration(seconds: 5)) {
+      return _cacheData!;
+    }
+    final Map<String, Object?> data = await api.getSystemHealth();
+    _cacheApi = api;
+    _cacheData = data;
+    _cacheAt = now;
+    return data;
+  }
+
+  static void updateSharedCache(DesktopApi api, Map<String, Object?> data) {
+    _cacheApi = api;
+    _cacheData = data;
+    _cacheAt = DateTime.now();
+  }
 
   @override
   State<SettingsHealthTab> createState() => _SettingsHealthTabState();
@@ -43,8 +76,6 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
 
   /// Resultado de aprobar/rechazar una solicitud MCP, junto a la lista.
   ({String text, bool ok})? _approvalNotice;
-  String? _skillActionBusyId;
-  String? _skillActionNotice;
 
   /// Generación de la lectura vigente: una respuesta anterior se descarta.
   int _loadGen = 0;
@@ -73,7 +104,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
       if (_data == null) _error = null;
     });
     try {
-      final Map<String, Object?> data = await api.getSystemHealth();
+      final Map<String, Object?> data = await SettingsHealthTab.fetchSharedHealth(api, force: _data != null);
       if (!mounted || gen != _loadGen) return;
       setState(() {
         _data = data;
@@ -238,21 +269,24 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
         Expanded(
           child: Stack(
             children: <Widget>[
-              ListView(
-                key: const ValueKey<String>('settings-tab-health'),
-                children: <Widget>[
-                  _buildCard1Efficiency(pal, doctor),
-                  const SizedBox(height: 12),
-                  _buildCard2Performance(pal, doctor),
-                  const SizedBox(height: 12),
-                  _buildCard3Guards(pal, guards),
-                  const SizedBox(height: 12),
-                  _buildCard4McpGuard(pal, hub),
-                  const SizedBox(height: 12),
-                  _buildCard5Auditors(pal, auditors),
-                  const SizedBox(height: 12),
-                  _buildCard6SkillsAudit(pal, skillsAudit),
-                ],
+              Scrollbar(
+                child: ListView(
+                  key: const ValueKey<String>('settings-tab-health'),
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  children: <Widget>[
+                    _buildCard1Efficiency(pal, doctor),
+                    const SizedBox(height: 12),
+                    _buildCard2Performance(pal, doctor),
+                    const SizedBox(height: 12),
+                    _buildCard3Guards(pal, guards),
+                    const SizedBox(height: 12),
+                    _buildCard4McpGuard(pal, hub),
+                    const SizedBox(height: 12),
+                    _buildCard5Auditors(pal, auditors),
+                    const SizedBox(height: 12),
+                    _buildCard6SkillsAudit(pal, skillsAudit),
+                  ],
+                ),
               ),
               // Línea superpuesta: refrescar no mueve ni borra el contenido.
               if (_loading) const Positioned(left: 0, right: 0, top: 0, child: SkeletonProgressLine()),
@@ -577,21 +611,35 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
           for (final Map<String, Object?> r in rules)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2.5),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  SizedBox(
-                    width: 150,
-                    child: Text(readString(r, 'scope'), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: pal.text)),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      readString(r, 'patterns'),
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim),
-                    ),
-                  ),
-                ],
+              child: LayoutBuilder(
+                builder: (BuildContext ctx, BoxConstraints box) {
+                  final double scale = MediaQuery.textScalerOf(ctx).scale(1.0);
+                  final String scope = readString(r, 'scope');
+                  final String pats = readString(r, 'patterns');
+                  if (box.maxWidth < 420 || scale > 1.35) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(scope, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: pal.text)),
+                        const SizedBox(height: 1),
+                        Text(pats, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      SizedBox(
+                        width: 150,
+                        child: Text(scope, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: pal.text)),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(pats, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
+                      ),
+                    ],
+                  );
+                },
               ),
             )
         else
@@ -826,11 +874,31 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                         ],
                       );
                     }
+                    final double scale = MediaQuery.textScalerOf(context).scale(1.0);
+                    if (scale > 1.35) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: <Widget>[
+                              Text(ts, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim, fontFeatures: const <FontFeature>[FontFeature.tabularFigures()])),
+                              Text(_fmtK(toks), style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim, fontFeatures: const <FontFeature>[FontFeature.tabularFigures()])),
+                              _badge(pal, verdict, ok: ok || verdict == 'VERDE'),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(summary, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: pal.text)),
+                        ],
+                      );
+                    }
                     return Row(
                       children: <Widget>[
                         SizedBox(
                           width: 120,
-                          child: Text(ts, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+                          child: Text(ts, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim, fontFeatures: const <FontFeature>[FontFeature.tabularFigures()])),
                         ),
                         Expanded(
                           child: Text(
@@ -842,7 +910,7 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
                         ),
                         SizedBox(
                           width: 68,
-                          child: Text(_fmtK(toks), textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
+                          child: Text(_fmtK(toks), textAlign: TextAlign.right, style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim, fontFeatures: const <FontFeature>[FontFeature.tabularFigures()])),
                         ),
                         const SizedBox(width: 8),
                         _badge(pal, verdict, ok: ok || verdict == 'VERDE'),
@@ -856,85 +924,41 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
     );
   }
 
-  Future<void> _forgeCandidate(String id) async {
-    final DesktopApi? api = widget.api;
-    if (api == null || _skillActionBusyId != null) return;
-    setState(() {
-      _skillActionBusyId = id;
-      _skillActionNotice = null;
-    });
-    try {
-      final Map<String, Object?> res = await api.forgeSkillCandidate(id);
-      if (!mounted) return;
-      final String sess = readString(res, 'session');
-      final String model = readString(res, 'model', readString(res, 'agent'));
-      setState(() {
-        _skillActionBusyId = null;
-        _skillActionNotice = 'Forja lanzada ($model) en sesión $sess.';
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _skillActionBusyId = null;
-        _skillActionNotice = 'Error lanzando Forja: ${asyncErrorText(e)}';
-      });
-    }
-  }
-
-  Future<void> _dismissCandidate(String id) async {
-    final DesktopApi? api = widget.api;
-    if (api == null || _skillActionBusyId != null) return;
-    setState(() {
-      _skillActionBusyId = id;
-      _skillActionNotice = null;
-    });
-    try {
-      final Map<String, Object?> res = await api.dismissSkillCandidate(id);
-      if (!mounted) return;
-      if (res.containsKey('skillsAudit')) {
-        _loadGen++;
-        setState(() {
-          _data = res;
-          _skillActionBusyId = null;
-          _skillActionNotice = 'Candidata $id archivada.';
-        });
-      } else {
-        setState(() => _skillActionBusyId = null);
-        await _load();
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _skillActionBusyId = null;
-        _skillActionNotice = 'Error descartando: ${asyncErrorText(e)}';
-      });
-    }
-  }
-
+  /// Compact summary linking directly to the dedicated `Skills · Forja` tab
+  /// (eliminates the 200-line duplicated Card 6 body while keeping overview KPIs).
   Widget _buildCard6SkillsAudit(DesktopPalette pal, Map<String, Object?> sa) {
     final Map<String, Object?> totals = asMap(sa['totals']) ?? const <String, Object?>{};
     final String verdict = readString(sa, 'verdict', 'N/A');
     final bool isOk = verdict == 'VERDE';
     final bool isWarn = verdict == 'AMARILLO';
-    final List<Map<String, Object?>> collisions = readMapList(sa, 'topCollisions');
-    final List<Map<String, Object?>> syncIssues = readMapList(sa, 'syncIssues');
-    final List<Map<String, Object?>> specIssues = readMapList(sa, 'specIssues');
-    final List<Map<String, Object?>> demotions = readMapList(sa, 'demotionCandidates');
-    final List<Map<String, Object?>> pending = readMapList(sa, 'pendingCandidates');
 
     return _cardShell(
       pal,
       key: const ValueKey<String>('health-card-skills-audit'),
       title: 'Auditor de Skills',
-      subtitle: 'Presupuesto de header, colisiones TF-IDF, sincronía agy/claude/codex, uso 60d y candidatas',
-      trailing: _badge(pal, verdict, ok: isOk, warn: isWarn),
+      subtitle: 'Resumen de presupuesto de contexto, colisiones y propuestas (detalle completo en Skills · Forja)',
+      trailing: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          _badge(pal, verdict, ok: isOk, warn: isWarn),
+          if (widget.onOpenSkills != null)
+            OutlinedButton.icon(
+              key: const ValueKey<String>('health-open-skills-btn'),
+              onPressed: widget.onOpenSkills,
+              icon: const Icon(Icons.auto_awesome_outlined, size: 14),
+              label: const Text('Abrir Skills · Forja'),
+            ),
+        ],
+      ),
       children: <Widget>[
         if (sa.isEmpty)
           Text(
-            'Sin snapshot aún. Ejecuta el doctor o `comandos skills-audit --write`.',
+            'Sin snapshot aún. Ejecuta el doctor o revisa la pestaña Skills · Forja.',
             style: TextStyle(fontSize: 11, color: pal.faint),
           )
-        else ...<Widget>[
+        else
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -942,178 +966,17 @@ class _SettingsHealthTabState extends State<SettingsHealthTab> {
               _kpiBox(pal, 'Canónicas', '${readInt(totals, 'canonical')}'),
               _kpiBox(
                 pal,
-                'Header / 16k',
-                '${readInt(totals, 'maxProviderHeaderChars')}/${readInt(totals, 'budgetChars', 16000)} (${readDouble(totals, 'budgetPct').toStringAsFixed(0)}%)',
+                'Presupuesto header',
+                '${readDouble(totals, 'budgetPct').toStringAsFixed(0)}%',
               ),
               _kpiBox(
                 pal,
-                'Colisiones',
-                '${readInt(totals, 'highCollisions')} hi / ${readInt(totals, 'collisions')}',
+                'Colisiones altas',
+                '${readInt(totals, 'highCollisions')} / ${readInt(totals, 'collisions')}',
               ),
-              _kpiBox(
-                pal,
-                'Rotos / Sync',
-                '${readInt(totals, 'brokenSymlinks')} / ${readInt(totals, 'syncWarns')}',
-              ),
-              _kpiBox(pal, 'A manual', '${readInt(totals, 'demotionCandidates')}'),
-              _kpiBox(pal, 'Propuestas', '${readInt(totals, 'pendingCandidates')}'),
+              _kpiBox(pal, 'Propuestas pendientes', '${readInt(totals, 'pendingCandidates')}'),
             ],
           ),
-          if (_skillActionNotice != null) ...<Widget>[
-            const SizedBox(height: 8),
-            Text(_skillActionNotice!, style: TextStyle(fontSize: 11, color: pal.done)),
-          ],
-          if (pending.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 10),
-            Text('Propuestas de nuevas skills', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
-            const SizedBox(height: 4),
-            for (final Map<String, Object?> c in pending.take(6))
-              Builder(builder: (BuildContext _) {
-                final String cid = readString(c, 'id');
-                final bool busy = _skillActionBusyId != null;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        '• $cid — ${readString(c, 'summary')}',
-                        style: TextStyle(fontSize: 11, color: pal.text),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: <Widget>[
-                          BusyButton(
-                            key: ValueKey<String>('health-skill-forge-$cid'),
-                            dense: true,
-                            enabled: !busy && cid.isNotEmpty,
-                            onPressed: () => _forgeCandidate(cid),
-                            icon: Icons.auto_awesome_rounded,
-                            label: 'Forjar',
-                          ),
-                          BusyButton(
-                            key: ValueKey<String>('health-skill-dismiss-$cid'),
-                            dense: true,
-                            enabled: !busy && cid.isNotEmpty,
-                            onPressed: () => _dismissCandidate(cid),
-                            icon: Icons.archive_outlined,
-                            label: 'Archivar',
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                );
-              }),
-          ],
-          if (asMap(sa['radar']) != null) ...<Widget>[
-            const SizedBox(height: 10),
-            Builder(builder: (BuildContext _) {
-              final Map<String, Object?> radar = asMap(sa['radar'])!;
-              final String rStatus = readString(radar, 'status', 'unknown');
-              final String rChecked = _shortTs(readString(radar, 'checkedAt'));
-              final String rProp = readString(radar, 'proposal');
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        'Radar Best Practices ($rChecked)',
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
-                      ),
-                      _badge(
-                        pal,
-                        rStatus,
-                        ok: rStatus == 'up_to_date' || rStatus == 'baseline',
-                        warn: rStatus == 'update_available',
-                      ),
-                    ],
-                  ),
-                  if (rProp.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 4),
-                    Text(rProp, style: TextStyle(fontSize: 11, color: pal.text)),
-                  ],
-                ],
-              );
-            }),
-          ],
-          if (collisions.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 10),
-            Text('Colisiones de trigger (TF-IDF)', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
-            const SizedBox(height: 4),
-            for (final Map<String, Object?> col in collisions.take(6))
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        '${readString(col, 'a')} ↔ ${readString(col, 'b')}',
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.text),
-                      ),
-                    ),
-                    _badge(
-                      pal,
-                      readDouble(col, 'score').toStringAsFixed(2),
-                      ok: false,
-                      warn: readString(col, 'severity') != 'high',
-                    ),
-                  ],
-                ),
-              ),
-          ],
-          if (syncIssues.isNotEmpty || specIssues.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 10),
-            Text('Hallazgos de spec y sincronía', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
-            const SizedBox(height: 4),
-            for (final Map<String, Object?> iss in syncIssues.take(5))
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Text(
-                  '• [${readString(iss, 'provider')}] ${readString(iss, 'skill')}: ${readString(iss, 'detail')}',
-                  style: TextStyle(fontSize: 11, color: pal.text),
-                ),
-              ),
-            for (final Map<String, Object?> iss in specIssues.take(5))
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Text(
-                  '• ${readString(iss, 'skill')}: ${readString(iss, 'detail')}',
-                  style: TextStyle(fontSize: 11, color: pal.text),
-                ),
-              ),
-          ],
-          if (demotions.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 10),
-            Text('Candidatas a manual / por proyecto (uso 60d = 0)', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: <Widget>[
-                for (final Map<String, Object?> d in demotions.take(10))
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: pal.panel,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: pal.line),
-                    ),
-                    child: Text(
-                      '${readString(d, 'skill')} (${readInt(d, 'headerChars')}c)',
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ],
       ],
     );
   }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../pairing/qr_scan_screen.dart';
 import 'openai_client.dart';
@@ -21,7 +22,13 @@ class VoiceSettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Voz')),
-        body: SafeArea(top: false, child: ListView(children: const <Widget>[VoiceSettingsSection()])),
+        body: Scrollbar(
+          child: ListView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.only(bottom: 24 + MediaQuery.paddingOf(context).bottom),
+            children: const <Widget>[VoiceSettingsSection()],
+          ),
+        ),
       );
 }
 
@@ -39,6 +46,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
   String? _testResult;
   bool _testOk = false;
   bool _testing = false;
+  double? _dragSpeed;
 
   @override
   void initState() {
@@ -90,17 +98,17 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
       return;
     }
     if (!mounted) return;
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
     final TextEditingController t = TextEditingController();
     final String? typed = await showDialog<String>(
       context: context,
       builder: (BuildContext c) => AlertDialog(
-        backgroundColor: Orbita.panel,
+        backgroundColor: pal?.panel ?? Orbita.panel,
         title: const Text('Pegar llave de OpenAI'),
         content: TextField(
           controller: t,
           obscureText: true,
           autocorrect: false,
-          enableSuggestions: false,
           decoration: const InputDecoration(hintText: 'sk-…'),
         ),
         actions: <Widget>[
@@ -144,10 +152,11 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
   }
 
   Future<void> _remove() async {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext c) => AlertDialog(
-        backgroundColor: Orbita.panel,
+        backgroundColor: pal?.panel ?? Orbita.panel,
         title: const Text('¿Quitar la llave de OpenAI?'),
         content: const Text('El dictado y «Leer» siguen funcionando gratis con tu equipo '
             '(Whisper y la voz de Edge).'),
@@ -155,7 +164,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
           TextButton(onPressed: () => Navigator.of(c).pop(false), child: const Text('Cancelar')),
           TextButton(
             onPressed: () => Navigator.of(c).pop(true),
-            style: TextButton.styleFrom(foregroundColor: Orbita.err),
+            style: TextButton.styleFrom(foregroundColor: pal?.err ?? Orbita.err),
             child: const Text('Quitar'),
           ),
         ],
@@ -174,8 +183,16 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[_v.keys.status, _v.settings]),
       builder: (BuildContext context, Widget? _) {
+        final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+        final Color panelCol = pal?.panel2 ?? Orbita.panel;
+        final Color brandCol = pal?.brand ?? Orbita.brand;
+        final Color doneCol = pal?.done ?? Orbita.done;
+        final Color waitingCol = pal?.waiting ?? Orbita.waiting;
+        final Color errCol = pal?.err ?? Orbita.err;
+        final Color dimCol = pal?.dim ?? Orbita.dim;
         final KeyStatus k = _v.keys.status.value;
         final VoiceSettings s = _v.settings.value;
+        final double shownSpeed = _dragSpeed ?? s.speed;
         final bool usingPaidOpenAi = s.transcribeWithOpenAi || s.readWithOpenAi;
         final String activeStt = s.transcribeWithOpenAi
             ? 'OpenAI (${s.sttModel})'
@@ -186,19 +203,22 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 20, 16, 6),
-              child: Text('Voz', style: TextStyle(color: Orbita.brand, fontWeight: FontWeight.w600)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 6),
+              child: Semantics(
+                header: true,
+                child: Text('Voz', style: TextStyle(color: brandCol, fontWeight: FontWeight.w600)),
+              ),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
-                  color: Orbita.panel,
+                  color: panelCol,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: (usingPaidOpenAi ? Orbita.waiting : Orbita.done).withValues(alpha: 0.45),
+                    color: (usingPaidOpenAi ? waitingCol : doneCol).withValues(alpha: 0.45),
                   ),
                 ),
                 child: Row(
@@ -207,7 +227,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                       width: 8,
                       height: 8,
                       decoration: BoxDecoration(
-                        color: usingPaidOpenAi ? Orbita.waiting : Orbita.done,
+                        color: usingPaidOpenAi ? waitingCol : doneCol,
                         shape: BoxShape.circle,
                       ),
                     ),
@@ -219,7 +239,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                           Text(
                             usingPaidOpenAi ? 'Motor activo: OpenAI (de pago)' : 'Motor activo: gratis en tu equipo',
                             style: TextStyle(
-                              color: usingPaidOpenAi ? Orbita.waiting : Orbita.done,
+                              color: usingPaidOpenAi ? waitingCol : doneCol,
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
                             ),
@@ -227,7 +247,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                           const SizedBox(height: 2),
                           Text(
                             'Dictado: $activeStt · Lectura: $activeTts',
-                            style: const TextStyle(color: Orbita.dim, fontSize: 12),
+                            style: TextStyle(color: dimCol, fontSize: 12),
                           ),
                         ],
                       ),
@@ -241,7 +261,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: DropdownButtonFormField<SttLanguage>(
                 value: s.language == SttLanguage.en ? SttLanguage.en : SttLanguage.es,
-                dropdownColor: Orbita.panel,
+                dropdownColor: pal?.panel ?? Orbita.panel,
                 decoration: const InputDecoration(
                   labelText: 'Idioma de transcripción (dictado y Modo auto)',
                   helperText: 'Por defecto solo español (Whisper GPU + Silero VAD). Cámbialo a inglés si vas a dictar en inglés.',
@@ -307,7 +327,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
               child: ExpansionTile(
                 initiallyExpanded: usingPaidOpenAi,
-                leading: Icon(Icons.key_outlined, color: k.present ? Orbita.done : Orbita.dim),
+                leading: Icon(Icons.key_outlined, color: k.present ? doneCol : dimCol),
                 title: const Text('Llave de OpenAI (opcional, de pago)', style: TextStyle(fontSize: 14)),
                 subtitle: Text(
                   !k.loaded
@@ -315,7 +335,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                       : k.present
                           ? 'Guardada · ••••${k.suffix}${usingPaidOpenAi ? '' : ' (en espera, no se usa)'}'
                           : 'Sin llave · solo necesaria si activas OpenAI arriba',
-                  style: const TextStyle(fontSize: 12, color: Orbita.dim),
+                  style: TextStyle(fontSize: 12, color: dimCol),
                 ),
                 children: <Widget>[
                   Padding(
@@ -347,7 +367,7 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                         if (k.present)
                           OutlinedButton.icon(
                             onPressed: _remove,
-                            style: OutlinedButton.styleFrom(foregroundColor: Orbita.err),
+                            style: OutlinedButton.styleFrom(foregroundColor: errCol),
                             icon: const Icon(Icons.delete_outline),
                             label: const Text('Quitar llave'),
                           ),
@@ -357,20 +377,27 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
                   if (_testResult != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                      child: Text(_testResult!, style: TextStyle(color: _testOk ? Orbita.done : Orbita.err)),
+                      child: Text(_testResult!, style: TextStyle(color: _testOk ? doneCol : errCol)),
                     ),
                 ],
               ),
             ),
             ListTile(
-              title: Text('Velocidad de lectura · ${s.speed.toStringAsFixed(1)}×'),
+              title: Text(
+                'Velocidad de lectura · ${shownSpeed.toStringAsFixed(1)}×',
+                style: const TextStyle(fontFeatures: <FontFeature>[FontFeature.tabularFigures()]),
+              ),
               subtitle: Slider(
-                value: s.speed,
+                value: shownSpeed.clamp(VoiceSettings.minSpeed, VoiceSettings.maxSpeed),
                 min: VoiceSettings.minSpeed,
                 max: VoiceSettings.maxSpeed,
                 divisions: 7,
-                label: '${s.speed.toStringAsFixed(1)}×',
-                onChanged: (double v) => _set((VoiceSettings x) => x.copyWith(speed: v)),
+                label: '${shownSpeed.toStringAsFixed(1)}×',
+                onChanged: (double v) => setState(() => _dragSpeed = v),
+                onChangeEnd: (double v) {
+                  setState(() => _dragSpeed = null);
+                  unawaited(_set((VoiceSettings x) => x.copyWith(speed: v)));
+                },
               ),
             ),
             _choice<ReadMode>(
@@ -380,10 +407,13 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               (ReadMode m) => m.label,
               (ReadMode m) => _set((VoiceSettings x) => x.copyWith(autoReadMode: m)),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-              child: Text('Modo auto (llamada por sesión)',
-                  style: TextStyle(color: Orbita.brand, fontWeight: FontWeight.w600)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: Semantics(
+                header: true,
+                child: Text('Modo auto (llamada por sesión)',
+                    style: TextStyle(color: brandCol, fontWeight: FontWeight.w600)),
+              ),
             ),
             SwitchListTile(
               title: const Text('Sonidos de la llamada'),
@@ -398,15 +428,15 @@ class _VoiceSettingsSectionState extends State<VoiceSettingsSection> {
               (String v) => kCarVoices.firstWhere(((String, String) x) => x.$1 == v).$2,
               (String v) => _set((VoiceSettings x) => x.copyWith(carVoice: v)),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Text(
                 'Gratis. Entra con el botón Auto dentro de cualquier sesión de IA: funciona como una '
                 'llamada telefónica (Bluetooth del auto, audífonos o altavoz). Puedes pausar para pensar '
                 'sin enviar; solo envía al pausar y decir «enviar» (o «enviar mensaje»). Di «repeat» o '
                 '«repetir» para volver a escuchar la última respuesta. Las voces de Edge pasan por Microsoft; '
                 'si fallan, habla la voz local del teléfono.',
-                style: TextStyle(color: Orbita.dim, fontSize: 12.5, height: 1.35),
+                style: TextStyle(color: dimCol, fontSize: 12.5, height: 1.35),
               ),
             ),
           ],

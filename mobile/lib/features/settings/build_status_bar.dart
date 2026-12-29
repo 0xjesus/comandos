@@ -7,25 +7,30 @@ import 'package:flutter/services.dart';
 import '../../core/config/app_build_info.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
+import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../shell/mobile_native_routes.dart';
 
 /// Shared helper to resolve dot color, short badge label, and detailed status
-/// description for a [MobileBuildSnapshot].
+/// description for a [MobileBuildSnapshot], honoring active [DesktopPalette].
 ({Color dot, String badge, String footerText, String detail, bool highlight}) _describe(
   MobileBuildSnapshot snap,
+  DesktopPalette? pal,
 ) {
+  final Color faint = pal?.faint ?? Orbita.faint;
+  final Color done = pal?.done ?? Orbita.done;
+  final Color waiting = pal?.waiting ?? Orbita.waiting;
   final RemoteAppVersion? r = snap.remote;
   return switch (snap.status) {
     MobileBuildStatus.checking => (
-        dot: Orbita.faint.withValues(alpha: 0.65),
+        dot: faint.withValues(alpha: 0.65),
         badge: 'Comprobando…',
         footerText: AppBuildInfo.compactLabel,
         detail: 'Verificando versión con tu equipo…',
         highlight: false,
       ),
     MobileBuildStatus.upToDate => (
-        dot: Orbita.done,
+        dot: done,
         badge: 'Al día',
         footerText: '${AppBuildInfo.compactLabel} · Al día',
         detail: r?.serverRelease != null
@@ -34,7 +39,7 @@ import '../shell/mobile_native_routes.dart';
         highlight: false,
       ),
     MobileBuildStatus.updateAvailable => (
-        dot: Orbita.waiting,
+        dot: waiting,
         badge: r?.apkBuild != null ? 'Nueva b${r!.apkBuild}' : 'Nueva versión',
         footerText: r?.apkBuild != null
             ? 'v${AppBuildInfo.version} · b${AppBuildInfo.build} · nueva b${r!.apkBuild}'
@@ -47,7 +52,7 @@ import '../shell/mobile_native_routes.dart';
         highlight: true,
       ),
     MobileBuildStatus.behindRepo => (
-        dot: Orbita.waiting.withValues(alpha: 0.85),
+        dot: waiting.withValues(alpha: 0.85),
         badge: 'Repo ${r?.mobileSha ?? r?.repoSha ?? ''}'.trim(),
         footerText: '${AppBuildInfo.compactLabel} · repo ${r?.mobileSha ?? r?.repoSha ?? ''}'.trim(),
         detail: Platform.isIOS
@@ -56,7 +61,7 @@ import '../shell/mobile_native_routes.dart';
         highlight: true,
       ),
     MobileBuildStatus.unknown => (
-        dot: Orbita.faint,
+        dot: faint,
         badge: 'Sin comprobar',
         footerText: AppBuildInfo.compactLabel,
         detail: 'No se pudo comprobar con tu equipo (toca para copiar)',
@@ -65,8 +70,9 @@ import '../shell/mobile_native_routes.dart';
   };
 }
 
-/// Discreet 28 px footer at the bottom of the mobile side panel showing build
+/// Discreet footer at the bottom of the mobile side panel showing build
 /// identity and a live dot indicating whether the app is on the latest version.
+/// Uses `minHeight: 36` (not fixed `28`) so 200% font scaling never clips.
 class MobileBuildFooter extends StatefulWidget {
   const MobileBuildFooter({super.key});
 
@@ -105,40 +111,47 @@ class _MobileBuildFooterState extends State<MobileBuildFooter> {
 
   @override
   Widget build(BuildContext context) {
-    final info = _describe(_snap);
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final Color bar = pal?.bar ?? Orbita.bar;
+    final Color line = pal?.line ?? Orbita.line;
+    final Color waiting = pal?.waiting ?? Orbita.waiting;
+    final Color faint = pal?.faint ?? Orbita.faint;
+    final info = _describe(_snap, pal);
     return SafeArea(
       top: false,
-      child: InkWell(
-        onTap: () => openMobileSettings(context, initialTabId: 'phone'),
-        child: Container(
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: const BoxDecoration(
-            color: Orbita.bar,
-            border: Border(top: BorderSide(color: Orbita.line)),
-          ),
-          child: Row(
-            children: <Widget>[
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(color: info.dot, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  info.footerText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: Orbita.mono,
-                    fontSize: 10.5,
-                    color: info.highlight ? Orbita.waiting : Orbita.faint,
-                    fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+      child: Material(
+        color: bar,
+        child: InkWell(
+          onTap: () => openMobileSettings(context, initialTabId: 'phone'),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: line)),
+            ),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(color: info.dot, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    info.footerText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 10.5,
+                      color: info.highlight ? waiting : faint,
+                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -146,9 +159,12 @@ class _MobileBuildFooterState extends State<MobileBuildFooter> {
   }
 }
 
-/// Detailed version & update status card at the bottom of [SettingsScreen].
+/// Detailed version & update status card shared by [PhoneSettingsBody] and
+/// Desktop Settings › General.
 class MobileBuildStatusTile extends StatefulWidget {
-  const MobileBuildStatusTile({super.key});
+  const MobileBuildStatusTile({super.key, this.compact = false});
+
+  final bool compact;
 
   @override
   State<MobileBuildStatusTile> createState() => _MobileBuildStatusTileState();
@@ -184,8 +200,13 @@ class _MobileBuildStatusTileState extends State<MobileBuildStatusTile> {
 
   @override
   Widget build(BuildContext context) {
-    final info = _describe(_snap);
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color faint = pal?.faint ?? Orbita.faint;
+    final Color waiting = pal?.waiting ?? Orbita.waiting;
+    final info = _describe(_snap, pal);
     return InkWell(
+      key: const ValueKey<String>('app-build-status-tile'),
       onTap: () {
         Clipboard.setData(ClipboardData(text: AppBuildInfo.fullLabel));
         ScaffoldMessenger.maybeOf(context)
@@ -193,7 +214,9 @@ class _MobileBuildStatusTileState extends State<MobileBuildStatusTile> {
           ..showSnackBar(SnackBar(content: Text('Copiado: ${AppBuildInfo.fullLabel}')));
       },
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 8, 24),
+        padding: widget.compact
+            ? const EdgeInsets.fromLTRB(12, 10, 6, 10)
+            : const EdgeInsets.fromLTRB(16, 10, 8, 24),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: <Widget>[
@@ -202,28 +225,35 @@ class _MobileBuildStatusTileState extends State<MobileBuildStatusTile> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(color: info.dot, shape: BoxShape.circle),
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          AppBuildInfo.fullLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: Orbita.mono,
-                            color: Orbita.dim,
-                            fontSize: 12,
-                            fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(color: info.dot, shape: BoxShape.circle),
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              AppBuildInfo.fullLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                color: dim,
+                                fontSize: 12,
+                                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                         decoration: BoxDecoration(
@@ -249,7 +279,7 @@ class _MobileBuildStatusTileState extends State<MobileBuildStatusTile> {
                       info.detail,
                       style: TextStyle(
                         fontSize: 12,
-                        color: info.highlight ? Orbita.waiting : Orbita.faint,
+                        color: info.highlight ? waiting : faint,
                       ),
                     ),
                   ),
@@ -265,7 +295,7 @@ class _MobileBuildStatusTileState extends State<MobileBuildStatusTile> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 1.8),
                     )
-                  : const Icon(Icons.refresh, size: 18, color: Orbita.faint),
+                  : Icon(Icons.refresh, size: 18, color: faint),
             ),
           ],
         ),

@@ -91,6 +91,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
 
   // Theme editor state + Undo/Redo stack
   late DesktopPalette _draft;
+  late DesktopPalette _savedBaseline;
   String _baseThemeId = 'noche';
   final List<DesktopPalette> _undo = <DesktopPalette>[];
   final List<DesktopPalette> _redo = <DesktopPalette>[];
@@ -129,8 +130,12 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
   void initState() {
     super.initState();
     _draft = DesktopPaletteController.instance.value;
+    _savedBaseline = _draft;
     _baseThemeId = _draft.isCustom ? (_draft.baseId ?? 'noche') : _draft.id;
     _themeNameCtrl.text = _draft.label;
+    _iconTextCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
     final Set<String> availableSessions = <String>{for (final SessionSummary s in widget.sessions) s.session};
     if (widget.initialSession != null && availableSessions.contains(widget.initialSession)) {
       _selectedSession = widget.initialSession;
@@ -147,6 +152,20 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     _themeNameCtrl.dispose();
     _iconTextCtrl.dispose();
     super.dispose();
+  }
+
+  void _discardDraft() {
+    if (_undo.isEmpty) return;
+    final DesktopPalette restore = _savedBaseline;
+    setState(() {
+      _draft = restore;
+      _themeNameCtrl.text = restore.label;
+      _undo.clear();
+      _redo.clear();
+      _confirmDelete = false;
+      _editorNotice = (text: 'Cambios descartados.', kind: _NoticeKind.warn);
+    });
+    DesktopPaletteController.instance.select(restore);
   }
 
   void _pushDraft(DesktopPalette next) {
@@ -244,6 +263,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
     DesktopPaletteController.instance.select(p);
     setState(() {
       _draft = p;
+      _savedBaseline = p;
       _baseThemeId = p.isCustom ? (p.baseId ?? 'noche') : p.id;
       _themeNameCtrl.text = p.label;
       _undo.clear();
@@ -459,12 +479,16 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                               borderRadius: BorderRadius.circular(6),
                               side: BorderSide(color: pal.line2),
                             ),
-                            child: InkWell(
-                              onTap: () {
-                                hexCtrl.text = colorToHex(sw);
-                                setLocal(() => preview = sw);
-                              },
-                              child: const SizedBox(width: 24, height: 24),
+                            child: Semantics(
+                              button: true,
+                              label: 'Color ${colorToHex(sw)}',
+                              child: InkWell(
+                                onTap: () {
+                                  hexCtrl.text = colorToHex(sw);
+                                  setLocal(() => preview = sw);
+                                },
+                                child: const SizedBox(width: 36, height: 36),
+                              ),
                             ),
                           ),
                       ],
@@ -640,9 +664,11 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
         final double brandContrast = wcagContrastRatio(_draft.brand, _draft.onBrand);
         final double dimContrast = wcagContrastRatio(_draft.dim, _draft.panel);
 
-        return ListView(
-          key: const ValueKey<String>('settings-tab-themes'),
-          children: <Widget>[
+        return Scrollbar(
+          child: ListView(
+            key: const ValueKey<String>('settings-tab-themes'),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            children: <Widget>[
             if (_prefsNotice != null)
               _noticeStrip(
                 pal,
@@ -930,6 +956,58 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                           ),
                       ],
                     ),
+                    if (_undo.isNotEmpty)
+                      Container(
+                        key: const ValueKey<String>('theme-unsaved-banner'),
+                        margin: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: pal.waiting.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: pal.waiting.withValues(alpha: 0.45)),
+                        ),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          alignment: WrapAlignment.spaceBetween,
+                          children: <Widget>[
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.edit_note_rounded, size: 16, color: pal.waiting),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Cambios sin guardar en el tema',
+                                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: pal.text),
+                                ),
+                              ],
+                            ),
+                            Wrap(
+                              spacing: 6,
+                              children: <Widget>[
+                                TextButton(
+                                  key: const ValueKey<String>('theme-discard-btn'),
+                                  onPressed: _discardDraft,
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: pal.dim,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: const Text('Descartar', style: TextStyle(fontSize: 11)),
+                                ),
+                                TextButton(
+                                  onPressed: _savingTheme ? null : () => unawaited(_saveCustomTheme(asNew: !_draft.isCustom)),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: pal.brand,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: Text(_draft.isCustom ? 'Guardar' : 'Guardar nuevo', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                     if (_editorNotice != null)
                       _noticeStrip(
                         pal,
@@ -937,6 +1015,51 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                         key: const ValueKey<String>('theme-editor-notice'),
                         margin: const EdgeInsets.only(top: 8),
                       ),
+                    const SizedBox(height: 10),
+                    // Live mini theme scene preview
+                    Container(
+                      key: const ValueKey<String>('theme-mini-preview'),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: _draft.bg,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: _draft.line2),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: _draft.panel,
+                                borderRadius: BorderRadius.circular(7),
+                                border: Border.all(color: _draft.line),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text('Vista previa de paleta', style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w700, color: _draft.text)),
+                                  const SizedBox(height: 2),
+                                  Text('Texto secundario y contraste real', style: TextStyle(fontFamily: Orbita.sans, fontSize: 10.5, color: _draft.dim)),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: _draft.brand,
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: Text(
+                              'Acción',
+                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w700, color: _draft.onBrand),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                     const SizedBox(height: 12),
                     // WCAG contrast badges
                     Wrap(
@@ -995,6 +1118,7 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
             // 4. Per-session Project Icon Editor
             _buildProjectIconEditor(pal),
           ],
+          ),
         );
       },
     );
@@ -1081,17 +1205,41 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
             Row(
               children: <Widget>[
                 if (_selectedSession != null) ...<Widget>[
-                  ProjectAvatar(
-                    session: _selectedSession!,
-                    label: widget.sessions
-                        .firstWhere(
-                          (SessionSummary s) => s.session == _selectedSession,
-                          orElse: () => widget.sessions.first,
-                        )
-                        .label,
-                    size: 32,
-                    active: true,
-                  ),
+                  if ((_iconKind == 'letters' || _iconKind == 'emoji') && _iconTextCtrl.text.trim().isNotEmpty)
+                    Container(
+                      key: const ValueKey<String>('icon-live-draft-avatar'),
+                      width: 34,
+                      height: 34,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: _iconKind == 'emoji' ? pal.panel : _iconColor,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: pal.brand, width: 1.4),
+                      ),
+                      child: Text(
+                        _iconKind == 'letters'
+                            ? _iconTextCtrl.text.trim().toUpperCase()
+                            : _iconTextCtrl.text.trim(),
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: _iconKind == 'emoji' ? 17 : 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: _iconColor.computeLuminance() > 0.5 ? const Color(0xFF0A0D13) : Colors.white,
+                        ),
+                      ),
+                    )
+                  else
+                    ProjectAvatar(
+                      session: _selectedSession!,
+                      label: widget.sessions
+                          .firstWhere(
+                            (SessionSummary s) => s.session == _selectedSession,
+                            orElse: () => widget.sessions.first,
+                          )
+                          .label,
+                      size: 34,
+                      active: true,
+                    ),
                   const SizedBox(width: 10),
                 ],
                 Expanded(
@@ -1171,19 +1319,24 @@ class _SettingsThemesTabState extends State<SettingsThemesTab> {
                       runSpacing: 6,
                       children: <Widget>[
                         for (final Color c in _letterSwatches)
-                          Material(
-                            color: c,
-                            clipBehavior: Clip.antiAlias,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(6),
-                              side: BorderSide(
-                                color: _iconColor == c ? pal.text : pal.line2,
-                                width: _iconColor == c ? 2 : 1,
+                          Semantics(
+                            button: true,
+                            selected: _iconColor == c,
+                            label: 'Color de ícono ${colorToHex(c)}',
+                            child: Material(
+                              color: c,
+                              clipBehavior: Clip.antiAlias,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(6),
+                                side: BorderSide(
+                                  color: _iconColor == c ? pal.text : pal.line2,
+                                  width: _iconColor == c ? 2 : 1,
+                                ),
                               ),
-                            ),
-                            child: InkWell(
-                              onTap: () => setState(() => _iconColor = c),
-                              child: const SizedBox(width: 24, height: 24),
+                              child: InkWell(
+                                onTap: () => setState(() => _iconColor = c),
+                                child: const SizedBox(width: 36, height: 36),
+                              ),
                             ),
                           ),
                       ],

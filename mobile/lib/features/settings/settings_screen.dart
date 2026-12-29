@@ -9,6 +9,7 @@ import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/outbox/outbox.dart';
 import '../../ui/format.dart';
+import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../notifications/car_settings.dart';
 import '../notifications/notifications_controller.dart';
@@ -29,10 +30,7 @@ class SettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Ajustes')),
-      body: const SafeArea(
-        top: false,
-        child: PhoneSettingsBody(),
-      ),
+      body: const PhoneSettingsBody(),
     );
   }
 }
@@ -51,12 +49,13 @@ class PhoneSettingsBody extends StatelessWidget {
   }
 
   Future<void> _unpair(BuildContext context) async {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
     final Outbox outbox = sl.get<Outbox>();
     final int unsettled = outbox.pendingCount + outbox.attentionCount;
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext c) => AlertDialog(
-        backgroundColor: Orbita.panel,
+        backgroundColor: pal?.panel ?? Orbita.panel,
         title: const Text('¿Desvincular este teléfono?'),
         content: Text(
           'Se borra el token de este teléfono. Para volver a usarlo tendrás que '
@@ -68,7 +67,7 @@ class PhoneSettingsBody extends StatelessWidget {
           TextButton(onPressed: () => Navigator.of(c).pop(false), child: const Text('Cancelar')),
           TextButton(
             onPressed: () => Navigator.of(c).pop(true),
-            style: TextButton.styleFrom(foregroundColor: Orbita.err),
+            style: TextButton.styleFrom(foregroundColor: pal?.err ?? Orbita.err),
             child: const Text('Desvincular'),
           ),
         ],
@@ -83,69 +82,93 @@ class PhoneSettingsBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final Color brandCol = pal?.brand ?? Orbita.brand;
+    final Color errCol = pal?.err ?? Orbita.err;
+    final Color faintCol = pal?.faint ?? Orbita.faint;
     final Connection connection = sl.get<Connection>();
     final PairedServer? server = connection.server;
     final NotificationsController? notices = sl.maybe<NotificationsController>();
-    return ListView(
-      children: <Widget>[
-        ListTile(
-          leading: const Icon(Icons.computer_outlined),
-          title: const Text('Equipo vinculado'),
-          subtitle: Text(server?.displayHost ?? 'Ninguno'),
-        ),
-        ListTile(
-          leading: const Icon(Icons.qr_code_scanner),
-          title: const Text('Volver a vincular'),
-          subtitle: const Text('Escanea un código nuevo (por ejemplo, si cambió el token).'),
-          onTap: () => _repair(context),
-        ),
-        if (server != null)
+    return Scrollbar(
+      child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: EdgeInsets.only(bottom: 24 + MediaQuery.paddingOf(context).bottom),
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Semantics(
+              header: true,
+              child: Text(
+                'CONEXIÓN EN ESTE TELÉFONO',
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
+                  color: brandCol,
+                ),
+              ),
+            ),
+          ),
           ListTile(
-            leading: const Icon(Icons.link_off, color: Orbita.err),
-            title: const Text('Desvincular'),
-            subtitle: const Text('Borra el token de este teléfono.'),
-            onTap: () => _unpair(context),
+            leading: const Icon(Icons.computer_outlined),
+            title: const Text('Equipo vinculado'),
+            subtitle: Text(server?.displayHost ?? 'Ninguno'),
           ),
-        const Divider(),
-        if (notices != null && server != null) ...<Widget>[
-          NotificationSettings(controller: notices),
-          // The car hears the same notices: only while they are on.
-          ListenableBuilder(
-            listenable: notices,
-            builder: (BuildContext context, Widget? _) =>
-                notices.enabled ? CarSettings(controller: notices) : const SizedBox.shrink(),
+          ListTile(
+            leading: const Icon(Icons.qr_code_scanner),
+            title: const Text('Volver a vincular'),
+            subtitle: const Text('Escanea un código nuevo (por ejemplo, si cambió el token).'),
+            onTap: () => _repair(context),
           ),
+          if (server != null)
+            ListTile(
+              leading: Icon(Icons.link_off, color: errCol),
+              title: const Text('Desvincular'),
+              subtitle: const Text('Borra el token de este teléfono.'),
+              onTap: () => _unpair(context),
+            ),
           const Divider(),
-        ],
-        ListenableBuilder(
-          listenable: sl.get<Outbox>(),
-          builder: (BuildContext context, Widget? _) {
-            final Outbox o = sl.get<Outbox>();
-            final int n = o.pendingCount + o.attentionCount;
-            return ListTile(
-              leading: const Icon(Icons.outbox_outlined),
-              title: const Text('Mensajes sin entregar'),
-              subtitle: Text(n == 0 ? 'Ninguno' : plural(n, 'mensaje', 'mensajes')),
-              onTap: n == 0 || o.firstUnsettledSession == null
-                  ? null
-                  : () => AppNavigator.openChat(o.firstUnsettledSession!),
-            );
-          },
-        ),
-        const VoiceSettingsSection(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-          child: Text(
-            Platform.isIOS
-                ? 'El token se guarda cifrado en el Keychain de iOS y solo '
-                    'viaja a tu equipo por Tailscale.'
-                : 'El token se guarda cifrado en el almacén seguro de Android y solo '
-                    'viaja a tu equipo por Tailscale.',
-            style: const TextStyle(color: Orbita.faint, fontSize: 13),
+          if (notices != null && server != null) ...<Widget>[
+            NotificationSettings(controller: notices),
+            // The car hears the same notices: only while they are on.
+            ListenableBuilder(
+              listenable: notices,
+              builder: (BuildContext context, Widget? _) =>
+                  notices.enabled ? CarSettings(controller: notices) : const SizedBox.shrink(),
+            ),
+            const Divider(),
+          ],
+          ListenableBuilder(
+            listenable: sl.get<Outbox>(),
+            builder: (BuildContext context, Widget? _) {
+              final Outbox o = sl.get<Outbox>();
+              final int n = o.pendingCount + o.attentionCount;
+              return ListTile(
+                leading: const Icon(Icons.outbox_outlined),
+                title: const Text('Mensajes sin entregar'),
+                subtitle: Text(n == 0 ? 'Ninguno' : plural(n, 'mensaje', 'mensajes')),
+                onTap: n == 0 || o.firstUnsettledSession == null
+                    ? null
+                    : () => AppNavigator.openChat(o.firstUnsettledSession!),
+              );
+            },
           ),
-        ),
-        const MobileBuildStatusTile(),
-      ],
+          const VoiceSettingsSection(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+            child: Text(
+              Platform.isIOS
+                  ? 'El token se guarda cifrado en el Keychain de iOS y solo '
+                      'viaja a tu equipo por Tailscale.'
+                  : 'El token se guarda cifrado en el almacén seguro de Android y solo '
+                      'viaja a tu equipo por Tailscale.',
+              style: TextStyle(color: faintCol, fontSize: 13),
+            ),
+          ),
+          const MobileBuildStatusTile(),
+        ],
+      ),
     );
   }
 }

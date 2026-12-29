@@ -13,6 +13,7 @@ import '../../../ui/widgets/async_view.dart';
 import '../../../ui/widgets/busy_button.dart';
 import '../../../ui/widgets/skeletons.dart';
 import '../desktop_api.dart';
+import '../../settings/build_status_bar.dart';
 import '../../settings/settings_screen.dart';
 import 'remote_qr_dialog.dart';
 import 'settings_health_tab.dart';
@@ -82,32 +83,36 @@ enum _Src { prefs, conf, notices, tmux }
 enum _Tone { ok, err }
 
 class _SettingsDialogState extends State<SettingsDialog> {
-  static const List<(String, String, IconData)> _desktopTabs = <(String, String, IconData)>[
-    ('usage', 'Consumos', Icons.analytics_outlined),
-    ('themes', 'Temas', Icons.palette_outlined),
-    ('terminal', 'Terminal', Icons.terminal_rounded),
-    ('notices', 'Avisos', Icons.notifications_outlined),
-    ('health', 'Salud · Auditores', Icons.health_and_safety_outlined),
-    ('general', 'General', Icons.tune_rounded),
-    ('skills', 'Skills · Forja', Icons.auto_awesome_outlined),
+  static const List<(String, String, IconData, String, String)> _desktopTabs =
+      <(String, String, IconData, String, String)>[
+    ('usage', 'Consumos', Icons.analytics_outlined, 'Operación', 'cuota tokens 429 5h semana limite curvas'),
+    ('themes', 'Temas', Icons.palette_outlined, 'Apariencia', 'colores noche dia mineral paleta contraste icono proyecto'),
+    ('terminal', 'Terminal', Icons.terminal_rounded, 'Apariencia', 'fuente letra cursor parpadeo ligaduras opacidad padding tmux mouse'),
+    ('notices', 'Avisos', Icons.notifications_outlined, 'Avisos', 'sonido volumen silenciar voz escritorio notificacion posicion'),
+    ('health', 'Salud · Auditores', Icons.health_and_safety_outlined, 'Operación', 'doctor rendimiento memoria cpu guard mcp handoff timers'),
+    ('general', 'General', Icons.tune_rounded, 'General y Conexión', 'idioma worktree sondeo version build servidor'),
+    ('skills', 'Skills · Forja', Icons.auto_awesome_outlined, 'Operación', 'propuestas forja colisiones header presupuesto radar'),
   ];
 
-  static const List<(String, String, IconData)> _mobileExtraTabs = <(String, String, IconData)>[
-    ('remote', 'Remoto', Icons.qr_code_2_rounded),
-    ('phone', 'Este teléfono', Icons.smartphone_rounded),
+  static const List<(String, String, IconData, String, String)> _mobileExtraTabs =
+      <(String, String, IconData, String, String)>[
+    ('remote', 'Remoto', Icons.qr_code_2_rounded, 'General y Conexión', 'qr vincular tailscale movil'),
+    ('phone', 'Este teléfono', Icons.smartphone_rounded, 'General y Conexión', 'voz openai auto whisper dictado desvincular version'),
   ];
 
-  List<(String, String, IconData)> get _tabs => widget.includeMobileTabs
-      ? <(String, String, IconData)>[..._desktopTabs, ..._mobileExtraTabs]
+  List<(String, String, IconData, String, String)> get _tabs => widget.includeMobileTabs
+      ? <(String, String, IconData, String, String)>[..._desktopTabs, ..._mobileExtraTabs]
       : _desktopTabs;
 
   late int _tabIndex = _resolveInitialTab();
+  final TextEditingController _navSearchCtrl = TextEditingController();
+  String _navQuery = '';
 
   int _resolveInitialTab() {
-    final List<(String, String, IconData)> tabs = _tabs;
+    final List<(String, String, IconData, String, String)> tabs = _tabs;
     final String? wantId = widget.initialTabId;
     if (wantId != null && wantId.isNotEmpty) {
-      final int idx = tabs.indexWhere(((String, String, IconData) t) => t.$1 == wantId);
+      final int idx = tabs.indexWhere(((String, String, IconData, String, String) t) => t.$1 == wantId);
       if (idx >= 0) return idx;
     }
     return widget.initialTab.clamp(0, tabs.length - 1);
@@ -148,8 +153,10 @@ class _SettingsDialogState extends State<SettingsDialog> {
   /// Último resultado de guardar, en el pie del diálogo (texto completo).
   ({String text, _Tone tone})? _status;
 
-  /// Valor de un deslizador al empezar a arrastrarlo (para deshacer si falla).
-  double? _dragFrom;
+  /// Valores iniciales por deslizador (separados para no interferir entre sí).
+  double? _volDragFrom;
+  double? _pollDragFrom;
+  DesktopTerminalPrefs? _termDragFrom;
 
   DesktopApi? get _api {
     final ComandosApi? raw = sl.maybe<Connection>()?.api;
@@ -159,7 +166,17 @@ class _SettingsDialogState extends State<SettingsDialog> {
   @override
   void initState() {
     super.initState();
+    _navSearchCtrl.addListener(() {
+      final String q = _navSearchCtrl.text.trim().toLowerCase();
+      if (q != _navQuery) setState(() => _navQuery = q);
+    });
     _startLoad(_Src.values, notify: false);
+  }
+
+  @override
+  void dispose() {
+    _navSearchCtrl.dispose();
+    super.dispose();
   }
 
   @override
@@ -421,145 +438,381 @@ class _SettingsDialogState extends State<SettingsDialog> {
 
   /// Aplica preferencias de terminal en vivo. Con [save] en `false` (arrastre
   /// de un deslizador) solo actualiza la vista previa: el guardado va una vez,
-  /// al soltar, en vez de un POST por cada paso.
-  void _updateTerminalPrefs(DesktopTerminalPrefs next, {String? note, bool save = true}) {
+  /// al soltar, en vez de un POST por cada paso. Si falla el guardado, revierte
+  /// a [revertTo] para no mentir al usuario.
+  void _updateTerminalPrefs(
+    DesktopTerminalPrefs next, {
+    String? note,
+    bool save = true,
+    DesktopTerminalPrefs? revertTo,
+  }) {
+    final DesktopTerminalPrefs prev = revertTo ?? DesktopPaletteController.instance.terminalPrefs.value;
     DesktopPaletteController.instance.setTerminalPrefs(next);
     if (!save) return;
     unawaited(_commit(
       (DesktopApi api) => _sendPrefs(api, next.toJson()),
-      what: 'las preferencias de terminal (el cambio sigue aplicado en esta ventana)',
+      what: 'las preferencias de terminal',
       ok: note,
+      revert: () => DesktopPaletteController.instance.setTerminalPrefs(prev),
     ));
   }
 
-  void _saveTerminalPrefsNow() => _updateTerminalPrefs(DesktopPaletteController.instance.terminalPrefs.value);
+  void _saveTerminalPrefsNow() {
+    final DesktopTerminalPrefs cur = DesktopPaletteController.instance.terminalPrefs.value;
+    final DesktopTerminalPrefs? prev = _termDragFrom;
+    _termDragFrom = null;
+    _updateTerminalPrefs(cur, revertTo: prev);
+  }
+
+  void _selectTabById(String id) {
+    final int idx = _tabs.indexWhere(((String, String, IconData, String, String) t) => t.$1 == id);
+    if (idx >= 0 && idx != _tabIndex) setState(() => _tabIndex = idx);
+  }
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
 
-    final List<(String, String, IconData)> tabs = _tabs;
+    final List<(String, String, IconData, String, String)> tabs = _tabs;
     final String activeId = tabs[_tabIndex.clamp(0, tabs.length - 1)].$1;
-    final bool compactWidth = MediaQuery.sizeOf(context).width < 480;
 
-    // Material (no Container opaco) para que el hover/foco de pestañas, chips e
-    // interruptores se pinte encima del fondo y sea visible.
-    return Material(
-      key: const ValueKey<String>('desktop-settings-dialog'),
-      color: pal.panel,
-      clipBehavior: widget.fullscreen ? Clip.none : Clip.antiAlias,
-      shape: widget.fullscreen
-          ? null
-          : RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: pal.line2),
-            ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          // Top horizontal tabs bar (height: 44px, 2px brand bottom underline, 34x34 × top-right)
-          Material(
-            color: pal.bar,
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 44),
-              padding: const EdgeInsets.only(left: 8, right: 6),
-              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: pal.line))),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: <Widget>[
-                          for (int i = 0; i < tabs.length; i++)
-                            Semantics(
-                              button: true,
-                              selected: _tabIndex == i,
-                              child: InkWell(
-                                key: ValueKey<String>('settings-nav-${tabs[i].$1}'),
-                                onTap: () => setState(() => _tabIndex = i),
-                                hoverColor: pal.text.withValues(alpha: 0.06),
-                                focusColor: pal.brand.withValues(alpha: 0.18),
-                                child: Container(
-                                  constraints: const BoxConstraints(minHeight: 44),
-                                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    border: Border(
-                                      bottom: BorderSide(
-                                        color: _tabIndex == i ? pal.brand : Colors.transparent,
-                                        width: 2,
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints dialogBox) {
+        final double maxW = dialogBox.maxWidth.isFinite ? dialogBox.maxWidth : MediaQuery.sizeOf(context).width;
+        final bool compactWidth = maxW < 480;
+        final bool showSidebar = maxW >= 840 && !widget.includeMobileTabs;
+
+        final List<(int, (String, String, IconData, String, String))> matchedTabs =
+            <(int, (String, String, IconData, String, String))>[
+          for (int i = 0; i < tabs.length; i++)
+            if (_navQuery.isEmpty ||
+                tabs[i].$2.toLowerCase().contains(_navQuery) ||
+                tabs[i].$4.toLowerCase().contains(_navQuery) ||
+                tabs[i].$5.toLowerCase().contains(_navQuery))
+              (i, tabs[i]),
+        ];
+
+        final Widget activeBody = Padding(
+          padding: activeId == 'phone' || activeId == 'remote'
+              ? EdgeInsets.zero
+              : EdgeInsets.all(compactWidth ? 12 : 16),
+          child: switch (activeId) {
+            'usage' => SettingsUsageTab(api: _api, lang: _lang == 'en' ? 'en' : 'es'),
+            'themes' => SettingsThemesTab(api: _api, sessions: widget.sessions, initialSession: widget.activeSession),
+            'terminal' => _buildTerminalTab(pal),
+            'notices' => _gated(
+                pal,
+                id: 'notices',
+                needs: const <_Src>{_Src.conf, _Src.notices, _Src.prefs},
+                what: 'los ajustes de avisos',
+                ready: () => _buildNoticesTab(pal),
+              ),
+            'health' => SettingsHealthTab(
+                api: _api,
+                onOpenSkills: () => _selectTabById('skills'),
+              ),
+            'general' => _gated(
+                pal,
+                id: 'general',
+                needs: const <_Src>{_Src.conf, _Src.prefs},
+                what: 'los ajustes generales',
+                ready: () => _buildGeneralTab(pal),
+              ),
+            'remote' => const RemoteQrDialog(embedded: true),
+            'phone' => const PhoneSettingsBody(),
+            _ => SettingsSkillsTab(api: _api),
+          },
+        );
+
+        final Widget closeBtn = SizedBox(
+          width: 44,
+          height: 44,
+          child: IconButton(
+            key: const ValueKey<String>('settings-close-btn'),
+            tooltip: 'Cerrar (Esc)',
+            padding: EdgeInsets.zero,
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
+          ),
+        );
+
+        if (showSidebar) {
+          const List<String> groupOrder = <String>['Apariencia', 'Avisos', 'General y Conexión', 'Operación'];
+          return Material(
+            key: const ValueKey<String>('desktop-settings-dialog'),
+            color: pal.panel,
+            clipBehavior: widget.fullscreen ? Clip.none : Clip.antiAlias,
+            shape: widget.fullscreen
+                ? null
+                : RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: pal.line2),
+                  ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                // Grouped desktop sidebar with instant search
+                Container(
+                  width: 214,
+                  decoration: BoxDecoration(
+                    color: pal.bar,
+                    border: Border(right: BorderSide(color: pal.line)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                        child: TextField(
+                          key: const ValueKey<String>('settings-search-input'),
+                          controller: _navSearchCtrl,
+                          textInputAction: TextInputAction.search,
+                          style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.text),
+                          decoration: InputDecoration(
+                            hintText: 'Buscar ajuste…',
+                            hintStyle: TextStyle(fontSize: 11.5, color: pal.faint),
+                            prefixIcon: Icon(Icons.search_rounded, size: 15, color: pal.dim),
+                            suffixIcon: _navQuery.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Limpiar búsqueda',
+                                    icon: Icon(Icons.close_rounded, size: 14, color: pal.dim),
+                                    onPressed: _navSearchCtrl.clear,
+                                  ),
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            filled: true,
+                            fillColor: pal.panel,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                              borderSide: BorderSide(color: pal.line),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                              borderSide: BorderSide(color: pal.line),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Scrollbar(
+                          child: ListView(
+                            padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
+                            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                            children: <Widget>[
+                              if (matchedTabs.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Text(
+                                    'Sin ajustes para «$_navQuery».',
+                                    style: TextStyle(fontSize: 11.5, color: pal.faint),
+                                  ),
+                                )
+                              else
+                                for (final String group in groupOrder) ...<Widget>[
+                                  if (matchedTabs.any(((int, (String, String, IconData, String, String)) e) => e.$2.$4 == group)) ...<Widget>[
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(8, 10, 8, 4),
+                                      child: Semantics(
+                                        header: true,
+                                        child: Text(
+                                          group.toUpperCase(),
+                                          style: TextStyle(
+                                            fontFamily: Orbita.mono,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: 1.0,
+                                            color: pal.faint,
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  child: Text(
-                                    tabs[i].$2,
-                                    style: TextStyle(
-                                      fontFamily: Orbita.sans,
-                                      fontSize: 12,
-                                      fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
-                                      color: _tabIndex == i ? pal.text : pal.dim,
-                                    ),
+                                    for (final (int i, (String id, String label, IconData icon, String _, String _))
+                                        in matchedTabs.where(((int, (String, String, IconData, String, String)) e) => e.$2.$4 == group))
+                                      Padding(
+                                        padding: const EdgeInsets.only(bottom: 2),
+                                        child: Semantics(
+                                          button: true,
+                                          selected: _tabIndex == i,
+                                          child: Material(
+                                            color: _tabIndex == i ? pal.brand.withValues(alpha: 0.14) : Colors.transparent,
+                                            borderRadius: BorderRadius.circular(8),
+                                            clipBehavior: Clip.antiAlias,
+                                            child: InkWell(
+                                              key: ValueKey<String>('settings-nav-$id'),
+                                              onTap: () => setState(() => _tabIndex = i),
+                                              hoverColor: pal.text.withValues(alpha: 0.06),
+                                              child: Container(
+                                                constraints: const BoxConstraints(minHeight: 38),
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                                decoration: BoxDecoration(
+                                                  borderRadius: BorderRadius.circular(8),
+                                                  border: Border.all(
+                                                    color: _tabIndex == i ? pal.brand.withValues(alpha: 0.45) : Colors.transparent,
+                                                  ),
+                                                ),
+                                                child: Row(
+                                                  children: <Widget>[
+                                                    Icon(icon, size: 15, color: _tabIndex == i ? pal.brand : pal.dim),
+                                                    const SizedBox(width: 8),
+                                                    Expanded(
+                                                      child: Text(
+                                                        label,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: TextStyle(
+                                                          fontFamily: Orbita.sans,
+                                                          fontSize: 12,
+                                                          fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
+                                                          color: _tabIndex == i ? pal.text : pal.dim,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // Main content pane with top bar + close button
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Container(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        padding: const EdgeInsets.only(left: 16, right: 4),
+                        decoration: BoxDecoration(
+                          color: pal.bar,
+                          border: Border(bottom: BorderSide(color: pal.line)),
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(tabs[_tabIndex.clamp(0, tabs.length - 1)].$3, size: 16, color: pal.brand),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Semantics(
+                                header: true,
+                                child: Text(
+                                  tabs[_tabIndex.clamp(0, tabs.length - 1)].$2,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontFamily: Orbita.sans,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: pal.text,
                                   ),
                                 ),
                               ),
                             ),
-                        ],
+                            closeBtn,
+                          ],
+                        ),
                       ),
-                    ),
+                      Expanded(child: activeBody),
+                      if (activeId != 'phone' && activeId != 'remote') _buildStatusFooter(pal),
+                    ],
                   ),
-                  Center(
-                    child: SizedBox(
-                      width: 32,
-                      height: 32,
-                      child: IconButton(
-                        key: const ValueKey<String>('settings-close-btn'),
-                        tooltip: 'Cerrar (Esc)',
-                        padding: EdgeInsets.zero,
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        icon: Icon(Icons.close_rounded, size: 18, color: pal.dim),
+                ),
+              ],
+            ),
+          );
+        }
+
+        // Narrow desktop / mobile: compact horizontal tab bar with icons
+        return Material(
+          key: const ValueKey<String>('desktop-settings-dialog'),
+          color: pal.panel,
+          clipBehavior: widget.fullscreen ? Clip.none : Clip.antiAlias,
+          shape: widget.fullscreen
+              ? null
+              : RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: pal.line2),
+                ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Material(
+                color: pal.bar,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  padding: const EdgeInsets.only(left: 8, right: 2),
+                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: pal.line))),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: <Widget>[
+                              for (int i = 0; i < tabs.length; i++)
+                                Semantics(
+                                  button: true,
+                                  selected: _tabIndex == i,
+                                  child: InkWell(
+                                    key: ValueKey<String>('settings-nav-${tabs[i].$1}'),
+                                    onTap: () => setState(() => _tabIndex = i),
+                                    hoverColor: pal.text.withValues(alpha: 0.06),
+                                    focusColor: pal.brand.withValues(alpha: 0.18),
+                                    child: Container(
+                                      constraints: const BoxConstraints(minHeight: 44),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        border: Border(
+                                          bottom: BorderSide(
+                                            color: _tabIndex == i ? pal.brand : Colors.transparent,
+                                            width: 2,
+                                          ),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          Icon(tabs[i].$3, size: 14, color: _tabIndex == i ? pal.brand : pal.dim),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            tabs[i].$2,
+                                            style: TextStyle(
+                                              fontFamily: Orbita.sans,
+                                              fontSize: 12,
+                                              fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
+                                              color: _tabIndex == i ? pal.text : pal.dim,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
+                      closeBtn,
+                    ],
                   ),
-                ],
+                ),
               ),
-            ),
+              Expanded(child: activeBody),
+              if (activeId != 'phone' && activeId != 'remote') _buildStatusFooter(pal),
+            ],
           ),
-          // Active tab body
-          Expanded(
-            child: Padding(
-              padding: activeId == 'phone' || activeId == 'remote'
-                  ? EdgeInsets.zero
-                  : EdgeInsets.all(compactWidth ? 12 : 16),
-              child: switch (activeId) {
-                'usage' => SettingsUsageTab(api: _api, lang: _lang == 'en' ? 'en' : 'es'),
-                'themes' => SettingsThemesTab(api: _api, sessions: widget.sessions, initialSession: widget.activeSession),
-                'terminal' => _buildTerminalTab(pal),
-                'notices' => _gated(
-                    pal,
-                    id: 'notices',
-                    needs: const <_Src>{_Src.conf, _Src.notices, _Src.prefs},
-                    what: 'los ajustes de avisos',
-                    ready: () => _buildNoticesTab(pal),
-                  ),
-                'health' => SettingsHealthTab(api: _api),
-                'general' => _gated(
-                    pal,
-                    id: 'general',
-                    needs: const <_Src>{_Src.conf, _Src.prefs},
-                    what: 'los ajustes generales',
-                    ready: () => _buildGeneralTab(pal),
-                  ),
-                'remote' => const RemoteQrDialog(embedded: true),
-                'phone' => const PhoneSettingsBody(),
-                _ => SettingsSkillsTab(api: _api),
-              },
-            ),
-          ),
-          if (activeId != 'phone' && activeId != 'remote') _buildStatusFooter(pal),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -707,6 +960,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
               min: 8,
               max: 28,
               divisions: 40,
+              onChangeStart: (double _) => _termDragFrom = prefs,
               onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(fontSize: v), save: false),
               onChangeEnd: (double _) => _saveTerminalPrefsNow(),
             ),
@@ -754,6 +1008,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
               min: 0,
               max: 40,
               divisions: 40,
+              onChangeStart: (double _) => _termDragFrom = prefs,
               onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(padding: v), save: false),
               onChangeEnd: (double _) => _saveTerminalPrefsNow(),
             ),
@@ -766,6 +1021,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
               min: 30,
               max: 100,
               divisions: 70,
+              onChangeStart: (double _) => _termDragFrom = prefs,
               onChanged: (double v) => _updateTerminalPrefs(prefs.copyWith(opacity: v / 100.0), save: false),
               onChangeEnd: (double _) => _saveTerminalPrefsNow(),
             ),
@@ -842,6 +1098,10 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   fontSize: prefs.fontSize,
                   height: 1.45,
                   color: pal.termFg ?? pal.text,
+                  fontFeatures: <FontFeature>[
+                    FontFeature('liga', prefs.ligatures ? 1 : 0),
+                    FontFeature('calt', prefs.ligatures ? 1 : 0),
+                  ],
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -863,8 +1123,11 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     Wrap(
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
-                        Text(prefs.ligatures ? 'fn main() => x !== 0 ' : 'fn main() -> x != 0 '),
-                        _cursorGlyph(pal, prefs.cursorStyle),
+                        const Text('fn main() => x !== 0 && a <= b '),
+                        _BlinkingCursor(
+                          blink: prefs.cursorBlink,
+                          child: _cursorGlyph(pal, prefs.cursorStyle),
+                        ),
                       ],
                     ),
                   ],
@@ -877,23 +1140,39 @@ class _SettingsDialogState extends State<SettingsDialog> {
         return LayoutBuilder(
           builder: (BuildContext _, BoxConstraints constraints) {
             final bool wide = constraints.maxWidth >= 680;
-            return ListView(
+            if (wide) {
+              return Scrollbar(
+                child: ListView(
+                  key: const ValueKey<String>('settings-tab-terminal'),
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  children: <Widget>[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(flex: 115, child: controls),
+                        const SizedBox(width: 16),
+                        Expanded(flex: 100, child: preview),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }
+            // Narrow / mobile: sticky preview pinned above controls so every tweak is visible live.
+            return Column(
               key: const ValueKey<String>('settings-tab-terminal'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                if (wide)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(flex: 115, child: controls),
-                      const SizedBox(width: 16),
-                      Expanded(flex: 100, child: preview),
-                    ],
-                  )
-                else ...<Widget>[
-                  controls,
-                  const SizedBox(height: 16),
-                  preview,
-                ],
+                preview,
+                const SizedBox(height: 12),
+                Expanded(
+                  child: Scrollbar(
+                    child: ListView(
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                      children: <Widget>[controls],
+                    ),
+                  ),
+                ),
               ],
             );
           },
@@ -972,137 +1251,142 @@ class _SettingsDialogState extends State<SettingsDialog> {
       ('free', 'Libre'),
     ];
 
-    return ListView(
-      key: const ValueKey<String>('settings-tab-notices'),
-      children: <Widget>[
-        Material(
-          color: pal.panel2,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-            side: BorderSide(color: _noticesMuted ? pal.waiting : pal.line),
-          ),
-          child: SwitchListTile(
-            key: const ValueKey<String>('notices-mute-switch'),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            title: Text(
-              'Silenciar todos los avisos',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+    return Scrollbar(
+      child: ListView(
+        key: const ValueKey<String>('settings-tab-notices'),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        children: <Widget>[
+          Material(
+            color: pal.panel2,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: BorderSide(color: _noticesMuted ? pal.waiting : pal.line),
             ),
-            subtitle: Text('Pausa sonido, voz y popups sin cambiar tus preferencias.', style: TextStyle(fontSize: 11, color: pal.dim)),
-            value: _noticesMuted,
-            onChanged: _setNoticesMuted,
+            child: SwitchListTile(
+              key: const ValueKey<String>('notices-mute-switch'),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              title: Text(
+                'Silenciar todos los avisos',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: pal.text),
+              ),
+              subtitle: Text('Pausa sonido, voz y popups sin cambiar tus preferencias.', style: TextStyle(fontSize: 11, color: pal.dim)),
+              value: _noticesMuted,
+              onChanged: _setNoticesMuted,
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-        _sliderRow(
-          pal,
-          key: const ValueKey<String>('notices-volume-slider'),
-          label: 'Volumen de alertas',
-          valueLabel: '$_volume%',
-          value: _volume.toDouble(),
-          min: 0,
-          max: 100,
-          divisions: 20,
-          onChangeStart: (double v) => _dragFrom = v,
-          onChanged: (double v) => setState(() => _volume = v.round()),
-          // Un solo guardado al soltar, no un POST por cada paso del arrastre.
-          onChangeEnd: (double v) {
-            final int next = v.round();
-            final int prev = (_dragFrom ?? v).round();
-            unawaited(_commit(
-              (DesktopApi api) => _sendConf(api, <String, Object?>{'VOLUME': '$next'}),
-              what: 'el volumen',
-              ok: 'Volumen: $next%.',
-              revert: () => _volume = prev,
-            ));
-          },
-        ),
-        const SizedBox(height: 8),
-        SwitchListTile(
-          key: const ValueKey<String>('notices-done-switch'),
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text('Avisar cuando un agente termina (NOTIFY_ON_DONE)', style: TextStyle(fontSize: 12, color: pal.text)),
-          value: _notifyDone,
-          onChanged: (bool v) => _toggleConf(
-            'NOTIFY_ON_DONE',
-            v,
-            read: () => _notifyDone,
-            write: (bool x) => _notifyDone = x,
-            label: 'Aviso al terminar',
+          const SizedBox(height: 12),
+          _sliderRow(
+            pal,
+            key: const ValueKey<String>('notices-volume-slider'),
+            label: 'Volumen de alertas',
+            valueLabel: '$_volume%',
+            value: _volume.toDouble(),
+            min: 0,
+            max: 100,
+            divisions: 20,
+            onChangeStart: (double v) => _volDragFrom = v,
+            onChanged: (double v) => setState(() => _volume = v.round()),
+            // Un solo guardado al soltar, no un POST por cada paso del arrastre.
+            onChangeEnd: (double v) {
+              final int next = v.round();
+              final int prev = (_volDragFrom ?? v).round();
+              _volDragFrom = null;
+              unawaited(_commit(
+                (DesktopApi api) => _sendConf(api, <String, Object?>{'VOLUME': '$next'}),
+                what: 'el volumen',
+                ok: 'Volumen: $next%.',
+                revert: () => _volume = prev,
+              ));
+            },
           ),
-        ),
-        SwitchListTile(
-          key: const ValueKey<String>('notices-attention-switch'),
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text('Avisar cuando pide permiso o atención (NOTIFY_ON_ATTENTION)', style: TextStyle(fontSize: 12, color: pal.text)),
-          value: _notifyAttention,
-          onChanged: (bool v) => _toggleConf(
-            'NOTIFY_ON_ATTENTION',
-            v,
-            read: () => _notifyAttention,
-            write: (bool x) => _notifyAttention = x,
-            label: 'Aviso de atención',
+          const SizedBox(height: 8),
+          SwitchListTile(
+            key: const ValueKey<String>('notices-done-switch'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('Avisar cuando un agente termina', style: TextStyle(fontSize: 12.5, color: pal.text)),
+            subtitle: Text('Envía alerta al completar una tarea', style: TextStyle(fontSize: 11, color: pal.dim)),
+            value: _notifyDone,
+            onChanged: (bool v) => _toggleConf(
+              'NOTIFY_ON_DONE',
+              v,
+              read: () => _notifyDone,
+              write: (bool x) => _notifyDone = x,
+              label: 'Aviso al terminar',
+            ),
           ),
-        ),
-        SwitchListTile(
-          key: const ValueKey<String>('notices-sound-switch'),
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text('Sonido activado (SOUND_ENABLED)', style: TextStyle(fontSize: 12, color: pal.text)),
-          value: _soundEnabled,
-          onChanged: (bool v) => _toggleConf(
-            'SOUND_ENABLED',
-            v,
-            read: () => _soundEnabled,
-            write: (bool x) => _soundEnabled = x,
-            label: 'Sonido',
+          SwitchListTile(
+            key: const ValueKey<String>('notices-attention-switch'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('Avisar cuando pide permiso o atención', style: TextStyle(fontSize: 12.5, color: pal.text)),
+            subtitle: Text('Avisa si una herramienta o pregunta espera respuesta', style: TextStyle(fontSize: 11, color: pal.dim)),
+            value: _notifyAttention,
+            onChanged: (bool v) => _toggleConf(
+              'NOTIFY_ON_ATTENTION',
+              v,
+              read: () => _notifyAttention,
+              write: (bool x) => _notifyAttention = x,
+              label: 'Aviso de atención',
+            ),
           ),
-        ),
-        SwitchListTile(
-          key: const ValueKey<String>('notices-desktop-switch'),
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text('Notificación de escritorio (DESKTOP_NOTIFY)', style: TextStyle(fontSize: 12, color: pal.text)),
-          value: _desktopNotify,
-          onChanged: (bool v) => _toggleConf(
-            'DESKTOP_NOTIFY',
-            v,
-            read: () => _desktopNotify,
-            write: (bool x) => _desktopNotify = x,
-            label: 'Notificación de escritorio',
+          SwitchListTile(
+            key: const ValueKey<String>('notices-sound-switch'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('Sonido activado', style: TextStyle(fontSize: 12.5, color: pal.text)),
+            value: _soundEnabled,
+            onChanged: (bool v) => _toggleConf(
+              'SOUND_ENABLED',
+              v,
+              read: () => _soundEnabled,
+              write: (bool x) => _soundEnabled = x,
+              label: 'Sonido',
+            ),
           ),
-        ),
-        SwitchListTile(
-          key: const ValueKey<String>('notices-speak-done-switch'),
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text('Leer en voz alta al terminar (SPEAK_DONE)', style: TextStyle(fontSize: 12, color: pal.text)),
-          value: _speakDone,
-          onChanged: (bool v) => _toggleConf(
-            'SPEAK_DONE',
-            v,
-            read: () => _speakDone,
-            write: (bool x) => _speakDone = x,
-            label: 'Voz al terminar',
+          SwitchListTile(
+            key: const ValueKey<String>('notices-desktop-switch'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('Notificación de escritorio', style: TextStyle(fontSize: 12.5, color: pal.text)),
+            value: _desktopNotify,
+            onChanged: (bool v) => _toggleConf(
+              'DESKTOP_NOTIFY',
+              v,
+              read: () => _desktopNotify,
+              write: (bool x) => _desktopNotify = x,
+              label: 'Notificación de escritorio',
+            ),
           ),
-        ),
-        SwitchListTile(
-          key: const ValueKey<String>('notices-speak-attn-switch'),
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text('Leer en voz alta si espera permiso (SPEAK_ATTENTION)', style: TextStyle(fontSize: 12, color: pal.text)),
-          value: _speakAttention,
-          onChanged: (bool v) => _toggleConf(
-            'SPEAK_ATTENTION',
-            v,
-            read: () => _speakAttention,
-            write: (bool x) => _speakAttention = x,
-            label: 'Voz de atención',
+          SwitchListTile(
+            key: const ValueKey<String>('notices-speak-done-switch'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('Leer en voz alta al terminar', style: TextStyle(fontSize: 12.5, color: pal.text)),
+            value: _speakDone,
+            onChanged: (bool v) => _toggleConf(
+              'SPEAK_DONE',
+              v,
+              read: () => _speakDone,
+              write: (bool x) => _speakDone = x,
+              label: 'Voz al terminar',
+            ),
           ),
-        ),
+          SwitchListTile(
+            key: const ValueKey<String>('notices-speak-attn-switch'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('Leer en voz alta si espera permiso', style: TextStyle(fontSize: 12.5, color: pal.text)),
+            value: _speakAttention,
+            onChanged: (bool v) => _toggleConf(
+              'SPEAK_ATTENTION',
+              v,
+              read: () => _speakAttention,
+              write: (bool x) => _speakAttention = x,
+              label: 'Voz de atención',
+            ),
+          ),
         const SizedBox(height: 12),
         Text('Probar avisos', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
         const SizedBox(height: 6),
@@ -1161,6 +1445,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
           ],
         ),
       ],
+      ),
     );
   }
 
@@ -1169,83 +1454,99 @@ class _SettingsDialogState extends State<SettingsDialog> {
   // --------------------------------------------------------------------------
 
   Widget _buildGeneralTab(DesktopPalette pal) {
-    return ListView(
-      key: const ValueKey<String>('settings-tab-general'),
-      children: <Widget>[
-        Text('Idioma de la interfaz', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 6,
-          children: <Widget>[
-            for (final (String id, String lbl) in const <(String, String)>[
-              ('auto', 'Automático'),
-              ('es', 'Español'),
-              ('en', 'English'),
-            ])
-              ChoiceChip(
-                key: ValueKey<String>('general-lang-$id'),
-                label: Text(lbl),
-                selected: _lang == id,
-                onSelected: (bool sel) {
-                  if (!sel || _lang == id) return;
-                  final String prev = _lang;
-                  _change(
-                    id: 'CC_LANG',
-                    apply: () => _lang = id,
-                    revert: () => _lang = prev,
-                    send: (DesktopApi api) => _sendConf(api, <String, Object?>{'CC_LANG': id}),
-                    what: 'el idioma',
-                    ok: 'Idioma: $lbl.',
-                  );
+    return Scrollbar(
+      child: ListView(
+        key: const ValueKey<String>('settings-tab-general'),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        children: <Widget>[
+          Text('Idioma de la interfaz', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            children: <Widget>[
+              for (final (String id, String lbl) in const <(String, String)>[
+                ('auto', 'Automático'),
+                ('es', 'Español'),
+                ('en', 'English'),
+              ])
+                ChoiceChip(
+                  key: ValueKey<String>('general-lang-$id'),
+                  label: Text(lbl),
+                  selected: _lang == id,
+                  onSelected: (bool sel) {
+                    if (!sel || _lang == id) return;
+                    final String prev = _lang;
+                    _change(
+                      id: 'CC_LANG',
+                      apply: () => _lang = id,
+                      revert: () => _lang = prev,
+                      send: (DesktopApi api) => _sendConf(api, <String, Object?>{'CC_LANG': id}),
+                      what: 'el idioma',
+                      ok: 'Idioma: $lbl.',
+                    );
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          SwitchListTile(
+            key: const ValueKey<String>('general-worktree-switch'),
+            contentPadding: EdgeInsets.zero,
+            title: Text('Aislar sesiones repetidas con git worktree', style: TextStyle(fontSize: 13, color: pal.text)),
+            subtitle: Text(
+              'Crea automáticamente un worktree independiente si ya hay otro agente trabajando en la misma carpeta.',
+              style: TextStyle(fontSize: 11, color: pal.dim),
+            ),
+            value: _autoWorktree,
+            onChanged: (bool v) => _toggleConf(
+              'AUTO_WORKTREE',
+              v,
+              read: () => _autoWorktree,
+              write: (bool x) => _autoWorktree = x,
+              label: 'Auto-Worktree',
+            ),
+          ),
+          const SizedBox(height: 10),
+          _sliderRow(
+            pal,
+            key: const ValueKey<String>('general-poll-slider'),
+            label: 'Intervalo de sondeo',
+            valueLabel: '${_pollSeconds}s',
+            value: _pollSeconds.toDouble(),
+            min: 1,
+            max: 10,
+            divisions: 9,
+            onChangeStart: (double v) => _pollDragFrom = v,
+            onChanged: (double v) => setState(() => _pollSeconds = v.round()),
+            onChangeEnd: (double v) {
+              final int next = v.round();
+              final int prev = (_pollDragFrom ?? v).round();
+              _pollDragFrom = null;
+              unawaited(_commit(
+                (DesktopApi api) async {
+                  await api.setConf(<String, Object?>{'POLL_SECONDS': '$next'});
+                  await api.setPrefs(<String, Object?>{'pollInterval': next});
                 },
-              ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        SwitchListTile(
-          key: const ValueKey<String>('general-worktree-switch'),
-          contentPadding: EdgeInsets.zero,
-          title: Text('Auto-Worktree al abrir sesión duplicada (AUTO_WORKTREE)', style: TextStyle(color: pal.text)),
-          subtitle: Text(
-            'Crea automáticamente un git worktree aislado si ya hay un agente en esa carpeta.',
-            style: TextStyle(fontSize: 11, color: pal.dim),
+                what: 'el intervalo de sondeo',
+                ok: 'Sondeo cada $next s.',
+                revert: () => _pollSeconds = prev,
+              ));
+            },
           ),
-          value: _autoWorktree,
-          onChanged: (bool v) => _toggleConf(
-            'AUTO_WORKTREE',
-            v,
-            read: () => _autoWorktree,
-            write: (bool x) => _autoWorktree = x,
-            label: 'Auto-Worktree',
+          const SizedBox(height: 18),
+          Text('Versión y servidor', style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, color: pal.dim)),
+          const SizedBox(height: 6),
+          Material(
+            color: pal.panel2,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: pal.line),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: const MobileBuildStatusTile(compact: true),
           ),
-        ),
-        const SizedBox(height: 10),
-        _sliderRow(
-          pal,
-          key: const ValueKey<String>('general-poll-slider'),
-          label: 'Intervalo de sondeo',
-          valueLabel: '${_pollSeconds}s',
-          value: _pollSeconds.toDouble(),
-          min: 1,
-          max: 10,
-          divisions: 9,
-          onChangeStart: (double v) => _dragFrom = v,
-          onChanged: (double v) => setState(() => _pollSeconds = v.round()),
-          onChangeEnd: (double v) {
-            final int next = v.round();
-            final int prev = (_dragFrom ?? v).round();
-            unawaited(_commit(
-              (DesktopApi api) async {
-                await api.setConf(<String, Object?>{'POLL_SECONDS': '$next'});
-                await api.setPrefs(<String, Object?>{'pollInterval': next});
-              },
-              what: 'el intervalo de sondeo',
-              ok: 'Sondeo cada $next s.',
-              revert: () => _pollSeconds = prev,
-            ));
-          },
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1269,7 +1570,16 @@ class _SettingsDialogState extends State<SettingsDialog> {
           children: <Widget>[
             Expanded(child: Text(label, style: TextStyle(fontSize: 12, color: pal.text))),
             const SizedBox(width: 8),
-            Text(valueLabel, style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700, color: pal.brand)),
+            Text(
+              valueLabel,
+              style: TextStyle(
+                fontFamily: Orbita.mono,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: pal.brand,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
           ],
         ),
         Slider(
@@ -1283,6 +1593,67 @@ class _SettingsDialogState extends State<SettingsDialog> {
           onChangeEnd: onChangeEnd,
         ),
       ],
+    );
+  }
+}
+
+/// Self-contained blinking cursor for the live terminal preview that honors
+/// both `prefs.cursorBlink` and `MediaQuery.disableAnimationsOf(context)`.
+class _BlinkingCursor extends StatefulWidget {
+  const _BlinkingCursor({required this.blink, required this.child});
+
+  final bool blink;
+  final Widget child;
+
+  @override
+  State<_BlinkingCursor> createState() => _BlinkingCursorState();
+}
+
+class _BlinkingCursorState extends State<_BlinkingCursor> {
+  Timer? _timer;
+  bool _visible = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(covariant _BlinkingCursor old) {
+    super.didUpdateWidget(old);
+    if (old.blink != widget.blink) _sync();
+  }
+
+  void _sync() {
+    _timer?.cancel();
+    _timer = null;
+    if (!widget.blink) {
+      if (!_visible && mounted) setState(() => _visible = true);
+      return;
+    }
+    _timer = Timer.periodic(const Duration(milliseconds: 530), (_) {
+      if (!mounted) return;
+      if (MediaQuery.disableAnimationsOf(context)) {
+        if (!_visible) setState(() => _visible = true);
+        return;
+      }
+      setState(() => _visible = !_visible);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool reduced = MediaQuery.disableAnimationsOf(context);
+    return Opacity(
+      opacity: (!widget.blink || reduced || _visible) ? 1.0 : 0.15,
+      child: widget.child,
     );
   }
 }
