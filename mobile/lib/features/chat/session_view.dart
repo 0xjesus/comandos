@@ -160,6 +160,7 @@ class SessionView extends StatefulWidget {
     this.queue,
     this.onOpenTerminal,
     this.onAsking,
+    this.lockToInitialPane = false,
   });
 
   /// tmux session name, e.g. "term-r23327".
@@ -168,6 +169,10 @@ class SessionView extends StatefulWidget {
   /// Explicit split pane selected by the host shell (prevents sending `/exit`
   /// or messages to the wrong split before `PaneTracker` resolves).
   final String? initialPane;
+
+  /// When true (multi-pane «Ver todos» Markdown split view), locks this view
+  /// strictly to [initialPane] instead of tracking global `savedPanes[session]`.
+  final bool lockToInitialPane;
 
   /// Tab label.
   final String title;
@@ -231,8 +236,12 @@ class SessionView extends StatefulWidget {
 class _SessionViewState extends State<SessionView> {
   @override
   Widget build(BuildContext context) {
-    // Everything that belongs to one session is rebuilt when the session changes.
-    return _SessionBody(key: ValueKey<String>(widget.session), view: widget);
+    // Everything that belongs to one session (or locked split pane) is rebuilt
+    // cleanly when its identity changes.
+    final String bodyKey = widget.lockToInitialPane
+        ? '${widget.session}:${widget.initialPane ?? ''}'
+        : widget.session;
+    return _SessionBody(key: ValueKey<String>(bodyKey), view: widget);
   }
 }
 
@@ -259,7 +268,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   late final ChatController _chat = ChatController(
     session: session,
-    pane: savedPanes[session] ?? w.initialPane,
+    pane: w.lockToInitialPane ? w.initialPane : (savedPanes[session] ?? w.initialPane),
     connection: _connection,
     outbox: _outbox,
     maxRetained: w.desktopPalette != null ? ChatHistory.maxRetainedDesktop : ChatHistory.maxRetainedMobile,
@@ -376,8 +385,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   Widget _view(ChatMessage m) =>
       _views[m] ??= RepaintBoundary(child: MessageView(m, edits: _edits, desktop: w.desktopPalette != null));
 
-  /// The pane the dock targets: the one chosen here, else host shell's active pane, else server's.
-  String? get _pane => savedPanes[session] ?? w.initialPane ?? _chat.pane;
+  /// The pane the dock targets: locked to [initialPane] in multi-pane split
+  /// mode, else chosen here, else host shell's active pane, else server's.
+  String? get _pane => w.lockToInitialPane
+      ? (w.initialPane ?? _chat.pane)
+      : (savedPanes[session] ?? w.initialPane ?? _chat.pane);
   bool get _split => _panes.rows.length > 1;
 
   /// The tool of [_pane] (the header's mark): the live row's, else the feed's.
@@ -410,7 +422,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   @override
   void initState() {
     super.initState();
-    _pushedPane = savedPanes[session] ?? w.initialPane;
+    _pushedPane = w.lockToInitialPane ? w.initialPane : (savedPanes[session] ?? w.initialPane);
     _lastText = _text.text;
     _appVisible.addListener(_syncVisible);
     _chat.listVersion.addListener(_onListChanged);
@@ -975,6 +987,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   void _pushPane() {
+    if (w.lockToInitialPane) return;
     String? p = savedPanes[session];
     if (p == null) {
       final String fallback = _panes.rows.isNotEmpty

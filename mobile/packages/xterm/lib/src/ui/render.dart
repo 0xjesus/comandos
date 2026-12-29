@@ -160,6 +160,9 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   final TerminalPainter _painter;
 
   var _stickToBottom = true;
+  int _lastLineCount = -1;
+  int _lastViewWidth = -1;
+  int _lastViewHeight = -1;
 
   void _onScroll() {
     _stickToBottom = _scrollOffset >= _maxScrollExtent;
@@ -172,12 +175,25 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   }
 
   void _onTerminalChange() {
-    markNeedsLayout();
-    _notifyEditableRect();
+    if (!attached) return;
+    final int lines = _terminal.buffer.lines.length;
+    final int vw = _terminal.viewWidth;
+    final int vh = _terminal.viewHeight;
+    final bool geomChanged = lines != _lastLineCount ||
+        vw != _lastViewWidth ||
+        vh != _lastViewHeight;
+    if (geomChanged) {
+      markNeedsLayout();
+    } else {
+      // Content-only redraw (the 99% case in TUIs like tmux / Claude Code / vim):
+      // skip expensive full Flutter layout pass and repaint directly.
+      markNeedsPaint();
+    }
+    if (hasSize) _notifyEditableRect();
   }
 
   void _onControllerUpdate() {
-    markNeedsLayout();
+    markNeedsPaint();
   }
 
   @override
@@ -219,6 +235,10 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     _updateViewportSize();
 
     _updateScrollOffset();
+
+    _lastLineCount = _terminal.buffer.lines.length;
+    _lastViewWidth = _terminal.viewWidth;
+    _lastViewHeight = _terminal.viewHeight;
 
     if (_stickToBottom) {
       _offset.correctBy(_maxScrollExtent - _scrollOffset);

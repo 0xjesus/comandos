@@ -291,7 +291,7 @@ pub fn execute(
             .as_str()
             .ok_or_else(|| error("Acción de panel inválida"))?,
     };
-    if !["list", "select", "close", "split", "resize"].contains(&action) {
+    if !["list", "select", "close", "split", "resize", "zoom", "unzoom"].contains(&action) {
         return Err(error("Acción de panel inválida"));
     }
     let axis = if action == "resize" {
@@ -324,6 +324,27 @@ pub fn execute(
         return Ok(
             json!({"ok":true,"panes":public(&panes),"remoteFocus":remote_focus(&mut tmux,session)?}),
         );
+    }
+    if action == "unzoom" || action == "zoom" {
+        let want_zoom = action == "zoom";
+        let target_pane = data
+            .get("pane")
+            .and_then(Value::as_str)
+            .and_then(|wanted| panes.iter().find(|p| p.public["id"].as_str() == Some(wanted)))
+            .or_else(|| panes.iter().find(|p| p.public["active"] == json!(true)))
+            .or_else(|| panes.first());
+        let zoomed = if let Some(tp) = target_pane
+            && let Some(tid) = tp.public["id"].as_str()
+        {
+            if want_zoom && tp.public["active"] != json!(true) {
+                let _ = tmux(&["select-pane", "-t", tid])?;
+            }
+            set_window_zoom(&mut tmux, tid, panes.len(), want_zoom)?
+        } else {
+            false
+        };
+        let after = inventory(&mut tmux, &mut identify, session, home)?;
+        return Ok(json!({"ok":true,"zoomed":zoomed,"panes":public(&after)}));
     }
     let pane = panes
         .iter()
@@ -431,8 +452,18 @@ pub fn execute(
         return Err(error("El panel cambió. La acción no se ha aplicado"));
     }
     crate::proc_tree::reap_after_close(std::path::Path::new("/proc"), doomed);
+    let zoomed_opt = if action == "select"
+        && let Some(want_zoom) = data.get("zoom").and_then(Value::as_bool)
+    {
+        Some(set_window_zoom(&mut tmux, id, panes.len(), want_zoom)?)
+    } else {
+        None
+    };
     let after = inventory(&mut tmux, &mut identify, session, home)?;
     let mut response = json!({"ok":true,"panes":public(&after)});
+    if let Some(zoomed) = zoomed_opt {
+        response["zoomed"] = json!(zoomed);
+    }
     if action == "split" {
         response["opened"] = after
             .iter()
@@ -448,4 +479,86 @@ pub fn execute(
         response["snapshot"] = snapshot;
     }
     Ok(response)
+}
+
+fn set_window_zoom<F>(
+    tmux: &mut F,
+    target: &str,
+    pane_count: usize,
+    want_zoom: bool,
+) -> Result<bool>
+where
+    F: FnMut(&[&str]) -> Result<TmuxResult>,
+{
+    if pane_count <= 1 {
+        return Ok(false);
+    }
+    let state = tmux(&["display-message", "-p", "-t", target, "#{window_zoomed_flag}"])?;
+    let currently_zoomed = state.returncode == 0 && state.stdout.trim() == "1";
+    if currently_zoomed != want_zoom {
+        let res = tmux(&["resize-pane", "-Z", "-t", target])?;
+        if res.returncode != 0 {
+            return Err(error("tmux no pudo cambiar el zoom del panel"));
+        }
+    }
+    Ok(want_zoom)
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::set_window_zoom;
+    use crate::pane_typing::TmuxResult;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn zoom_and_unzoom_are_idempotent() {
+        let calls: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
+        let zoomed = Cell::new(false);
+        let mut run = |args: &[&str]| -> super::Result<TmuxResult> {
+            calls
+                .borrow_mut()
+                .push(args.iter().map(|s| (*s).to_owned()).collect());
+            if args.first() == Some(&"display-message") {
+                return Ok(TmuxResult {
+                    returncode: 0,
+                    stdout: if zoomed.get() { "1\n".into() } else { "0\n".into() },
+                    stderr: String::new(),
+                });
+            }
+            if args.first() == Some(&"resize-pane") && args.contains(&"-Z") {
+                zoomed.set(!zoomed.get());
+            }
+            Ok(TmuxResult::default())
+        };
+
+        // 1-pane window: no-op
+        assert!(!set_window_zoom(&mut run, "%1", 1, true).unwrap());
+        assert!(calls.borrow().is_empty());
+
+        // 2-pane window: zoom twice -> only 1 resize-pane -Z call!
+        assert!(set_window_zoom(&mut run, "%1", 2, true).unwrap());
+        assert!(set_window_zoom(&mut run, "%1", 2, true).unwrap());
+        assert_eq!(
+            calls
+                .borrow()
+                .iter()
+                .filter(|c| c.first().map(String::as_str) == Some("resize-pane"))
+                .count(),
+            1
+        );
+        assert!(zoomed.get());
+
+        // Unzoom twice -> only 1 more resize-pane -Z call!
+        assert!(!set_window_zoom(&mut run, "%1", 2, false).unwrap());
+        assert!(!set_window_zoom(&mut run, "%1", 2, false).unwrap());
+        assert_eq!(
+            calls
+                .borrow()
+                .iter()
+                .filter(|c| c.first().map(String::as_str) == Some("resize-pane"))
+                .count(),
+            2
+        );
+        assert!(!zoomed.get());
+    }
 }

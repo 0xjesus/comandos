@@ -30,6 +30,7 @@ class TerminalStyle {
     this.height = _kDefaultHeight,
     this.fontFamily = _kDefaultFontFamily,
     this.fontFamilyFallback = _kDefaultFontFamilyFallback,
+    this.fontFeatures,
   });
 
   factory TerminalStyle.fromTextStyle(TextStyle textStyle) {
@@ -41,6 +42,7 @@ class TerminalStyle {
           _kDefaultFontFamily,
       fontFamilyFallback:
           textStyle.fontFamilyFallback ?? _kDefaultFontFamilyFallback,
+      fontFeatures: textStyle.fontFeatures,
     );
   }
 
@@ -52,18 +54,35 @@ class TerminalStyle {
 
   final List<String> fontFamilyFallback;
 
+  final List<FontFeature>? fontFeatures;
+
+  /// True when OpenType ligatures (`liga` / `calt`) are explicitly enabled.
+  bool get hasLigatures {
+    final features = fontFeatures;
+    if (features == null || features.isEmpty) return false;
+    for (final f in features) {
+      if ((f.feature == 'liga' || f.feature == 'calt') && f.value > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   TextStyle toTextStyle({
     Color? color,
     Color? backgroundColor,
     bool bold = false,
     bool italic = false,
     bool underline = false,
+    double? letterSpacing,
   }) {
     return TextStyle(
       fontSize: fontSize,
       height: height,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFeatures: fontFeatures,
+      letterSpacing: letterSpacing,
       color: color,
       backgroundColor: backgroundColor,
       fontWeight: bold ? FontWeight.bold : FontWeight.normal,
@@ -77,12 +96,14 @@ class TerminalStyle {
     double? height,
     String? fontFamily,
     List<String>? fontFamilyFallback,
+    List<FontFeature>? fontFeatures,
   }) {
     return TerminalStyle(
       fontSize: fontSize ?? this.fontSize,
       height: height ?? this.height,
       fontFamily: fontFamily ?? this.fontFamily,
       fontFamilyFallback: fontFamilyFallback ?? this.fontFamilyFallback,
+      fontFeatures: fontFeatures ?? this.fontFeatures,
     );
   }
 
@@ -96,7 +117,8 @@ class TerminalStyle {
             other.fontSize == fontSize &&
             other.height == height &&
             other.fontFamily == fontFamily &&
-            listEquals(other.fontFamilyFallback, fontFamilyFallback);
+            listEquals(other.fontFamilyFallback, fontFamilyFallback) &&
+            listEquals(other.fontFeatures, fontFeatures);
   }
 
   @override
@@ -105,5 +127,6 @@ class TerminalStyle {
         height,
         fontFamily,
         Object.hashAll(fontFamilyFallback),
+        fontFeatures == null ? null : Object.hashAll(fontFeatures!),
       );
 }

@@ -121,6 +121,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   double _sidebarWidth = 380;
   bool _covered = false;
   bool _tabsRowsMode = false;
+  /// Sessions explicitly toggled into «Ver todos» multi-pane view (works in
+  /// BOTH Terminal and Markdown modes). Default off = focus on 1 pane at a time.
+  final Set<String> _showAllPanesSessions = <String>{};
   bool _focusShelfOpen = false;
   double _focusShelfWidth = 320;
   bool _extensionsShelfOpen = false;
@@ -1530,11 +1533,29 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     );
   }
 
+  bool _isShowingAllPanes(String session) => _showAllPanesSessions.contains(session);
+
+  void _toggleShowAllPanes(String session) {
+    setState(() {
+      if (!_showAllPanesSessions.remove(session)) {
+        _showAllPanesSessions.add(session);
+      }
+    });
+  }
+
   /// Zone B — Pane / Split Sub-Tabs (`.cv-tabs`, shown ONLY when `panes.length > 1`):
   /// Top-rounded `28px` tabs (`radius: 8,8,0,0`, active merges seamlessly into `panel`)
-  /// with status dot + colored motor badge + pane title + `20×20` `×`.
-  Widget _buildPaneSubTabs(DesktopPalette pal, String session, List<PaneSummary> panes, String? activePane) {
+  /// with status dot + colored motor badge + pane title + `20×20` `×`, plus a pinned
+  /// «Ver todos / Solo uno» toggle button that works identically in Markdown and Terminal.
+  Widget _buildPaneSubTabs(
+    DesktopPalette pal,
+    String session,
+    List<PaneSummary> panes,
+    String? activePane, {
+    required bool chat,
+  }) {
     if (panes.length < 2) return const SizedBox.shrink();
+    final bool showAll = _isShowingAllPanes(session);
     return Material(
       key: const ValueKey<String>('desktop-pane-subtabs'),
       color: pal.bar,
@@ -1544,170 +1565,227 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 5, 10, 0),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: <Widget>[
-                for (int i = 0; i < panes.length; i++) ...<Widget>[
-                  if (i > 0) const SizedBox(width: 4),
-                  Builder(builder: (BuildContext _) {
-                    final PaneSummary p = panes[i];
-                    final bool on = p.pane == activePane || (activePane == null && i == 0);
-                    final Color dot = switch (p.state) {
-                      SessionState.ask || SessionState.limit => pal.waiting,
-                      SessionState.work => pal.brand,
-                      SessionState.idle => pal.done,
-                    };
-                    final Color mc = motorColor(pal, p.agent);
-                    final String eff = effectivePaneEffort(p.agent, p.model, p.effort);
-                    final String agentDisplay = switch (p.agent) {
-                      'claude' => 'Claude',
-                      'codex' => 'Codex',
-                      'agy' => 'Antigravity',
-                      'grok' => 'Grok',
-                      'opencode' => 'OpenCode',
-                      'omp' => 'Oh My Pi',
-                      'muse' => 'Muse',
-                      _ => p.agent.isEmpty ? 'Terminal' : p.agent,
-                    };
-                    final String label =
-                        '${i + 1} · $agentDisplay${p.accountLabel.isNotEmpty ? ' · ${p.accountLabel}' : ''}';
-                    final PaneGuardInfo? paneGuard = PaneGuardInfo.resolve(
-                      session: session,
-                      pane: p.pane,
-                      project: p.pane,
-                      guardHealth: p.guardHealth,
-                      alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
-                      warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
-                    );
-                    final Color? guardTone = paneGuard == null
-                        ? null
-                        : ((paneGuard.urgent || paneGuard.sleepActive) ? pal.err : pal.waiting);
-                    return Semantics(
-                      button: true,
-                      selected: on,
-                      child: InkWell(
-                        key: ValueKey<String>('desktop-subtab-${p.pane}'),
-                        onTap: () => _openSession(session, pane: p.pane),
-                        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                        hoverColor: pal.text.withValues(alpha: 0.08),
-                        focusColor: pal.brand.withValues(alpha: 0.18),
-                        child: Ink(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: on ? pal.panel : (guardTone != null ? guardTone.withValues(alpha: 0.08) : Colors.transparent),
-                            borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                            border: on
-                                // One color on the three sides: a rounded border
-                                // with two visible colors asserts in debug and
-                                // paints square corners in release.
-                                ? Border(
-                                    top: BorderSide(color: guardTone ?? pal.line2),
-                                    left: BorderSide(color: guardTone ?? pal.line2),
-                                    right: BorderSide(color: guardTone ?? pal.line2),
-                                  )
-                                : (guardTone != null
-                                    ? Border(top: BorderSide(color: guardTone.withValues(alpha: 0.65)))
-                                    : null),
-                          ),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 24, maxWidth: 320),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
-                                const SizedBox(width: 6),
-                                if (p.agent.isNotEmpty) ...<Widget>[
-                                  MotorIconBadge(agent: p.agent, size: 18, iconSize: 12),
-                                  const SizedBox(width: 6),
-                                ],
-                                Flexible(
-                                  child: Text(
-                                    label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontFamily: Orbita.sans,
-                                      fontSize: 12,
-                                      fontWeight: on ? FontWeight.w600 : FontWeight.w500,
-                                      color: on ? pal.text : pal.dim,
-                                    ),
-                                  ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: <Widget>[
+                      for (int i = 0; i < panes.length; i++) ...<Widget>[
+                        if (i > 0) const SizedBox(width: 4),
+                        Builder(builder: (BuildContext _) {
+                          final PaneSummary p = panes[i];
+                          final bool on = p.pane == activePane || (activePane == null && i == 0);
+                          final Color dot = switch (p.state) {
+                            SessionState.ask || SessionState.limit => pal.waiting,
+                            SessionState.work => pal.brand,
+                            SessionState.idle => pal.done,
+                          };
+                          final Color mc = motorColor(pal, p.agent);
+                          final String eff = effectivePaneEffort(p.agent, p.model, p.effort);
+                          final String agentDisplay = switch (p.agent) {
+                            'claude' => 'Claude',
+                            'codex' => 'Codex',
+                            'agy' => 'Antigravity',
+                            'grok' => 'Grok',
+                            'opencode' => 'OpenCode',
+                            'omp' => 'Oh My Pi',
+                            'muse' => 'Muse',
+                            _ => p.agent.isEmpty ? 'Terminal' : p.agent,
+                          };
+                          final String label =
+                              '${i + 1} · $agentDisplay${p.accountLabel.isNotEmpty ? ' · ${p.accountLabel}' : ''}';
+                          final PaneGuardInfo? paneGuard = PaneGuardInfo.resolve(
+                            session: session,
+                            pane: p.pane,
+                            project: p.pane,
+                            guardHealth: p.guardHealth,
+                            alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
+                            warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
+                          );
+                          final Color? guardTone = paneGuard == null
+                              ? null
+                              : ((paneGuard.urgent || paneGuard.sleepActive) ? pal.err : pal.waiting);
+                          return Semantics(
+                            button: true,
+                            selected: on,
+                            child: InkWell(
+                              key: ValueKey<String>('desktop-subtab-${p.pane}'),
+                              onTap: () => _openSession(session, pane: p.pane),
+                              borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                              hoverColor: pal.text.withValues(alpha: 0.08),
+                              focusColor: pal.brand.withValues(alpha: 0.18),
+                              child: Ink(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: on ? pal.panel : (guardTone != null ? guardTone.withValues(alpha: 0.08) : Colors.transparent),
+                                  borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                                  border: on
+                                      // One color on the three sides: a rounded border
+                                      // with two visible colors asserts in debug and
+                                      // paints square corners in release.
+                                      ? Border(
+                                          top: BorderSide(color: guardTone ?? pal.line2),
+                                          left: BorderSide(color: guardTone ?? pal.line2),
+                                          right: BorderSide(color: guardTone ?? pal.line2),
+                                        )
+                                      : (guardTone != null
+                                          ? Border(top: BorderSide(color: guardTone.withValues(alpha: 0.65)))
+                                          : null),
                                 ),
-                                if (eff.isNotEmpty) ...<Widget>[
-                                  const SizedBox(width: 5),
-                                  Container(
-                                    key: ValueKey<String>('desktop-subtab-effort-${p.pane}'),
-                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: mc.withValues(alpha: pal.isLight ? 0.12 : 0.16),
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(color: mc.withValues(alpha: 0.45)),
-                                    ),
-                                    child: Text(
-                                      eff,
-                                      maxLines: 1,
-                                      style: TextStyle(
-                                        fontFamily: Orbita.mono,
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w700,
-                                        color: motorInk(pal, mc),
-                                        height: 1.05,
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(minHeight: 24, maxWidth: 320),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+                                      const SizedBox(width: 6),
+                                      if (p.agent.isNotEmpty) ...<Widget>[
+                                        MotorIconBadge(agent: p.agent, size: 18, iconSize: 12),
+                                        const SizedBox(width: 6),
+                                      ],
+                                      Flexible(
+                                        child: Text(
+                                          label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontFamily: Orbita.sans,
+                                            fontSize: 12,
+                                            fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+                                            color: on ? pal.text : pal.dim,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                ],
-                        if (paneGuard != null && guardTone != null) ...<Widget>[
-                          const SizedBox(width: 6),
-                          Container(
-                            key: ValueKey<String>('desktop-subtab-guard-${p.pane}'),
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: guardTone.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: guardTone.withValues(alpha: 0.55)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Icon(Icons.shield_outlined, size: 10, color: guardTone),
-                                const SizedBox(width: 4),
-                                Text(
-                                  paneGuard.sleepActive ? 'sleep' : '${paneGuard.tokens ~/ 1000}k',
-                                  style: TextStyle(
-                                    fontFamily: Orbita.mono,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                    color: guardTone,
+                                      if (eff.isNotEmpty) ...<Widget>[
+                                        const SizedBox(width: 5),
+                                        Container(
+                                          key: ValueKey<String>('desktop-subtab-effort-${p.pane}'),
+                                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: mc.withValues(alpha: pal.isLight ? 0.12 : 0.16),
+                                            borderRadius: BorderRadius.circular(4),
+                                            border: Border.all(color: mc.withValues(alpha: 0.45)),
+                                          ),
+                                          child: Text(
+                                            eff,
+                                            maxLines: 1,
+                                            style: TextStyle(
+                                              fontFamily: Orbita.mono,
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.w700,
+                                              color: motorInk(pal, mc),
+                                              height: 1.05,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                      if (paneGuard != null && guardTone != null) ...<Widget>[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          key: ValueKey<String>('desktop-subtab-guard-${p.pane}'),
+                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: guardTone.withValues(alpha: 0.16),
+                                            borderRadius: BorderRadius.circular(999),
+                                            border: Border.all(color: guardTone.withValues(alpha: 0.55)),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: <Widget>[
+                                              Icon(Icons.shield_outlined, size: 10, color: guardTone),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                paneGuard.sleepActive ? 'sleep' : '${paneGuard.tokens ~/ 1000}k',
+                                                style: TextStyle(
+                                                  fontFamily: Orbita.mono,
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: guardTone,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(width: 6),
+                                      // Off while this pane has a handoff or exit running;
+                                      // it listens to its own pane, the shell does not.
+                                      SplitCloseKey(
+                                        session: session,
+                                        pane: p.pane,
+                                        color: on ? pal.dim : pal.faint,
+                                        onClose: () => unawaited(_closeSplitPane(session, p.pane)),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
-                        ],
-                        const SizedBox(width: 6),
-                        // Off while this pane has a handoff or exit running;
-                        // it listens to its own pane, the shell does not.
-                        SplitCloseKey(
-                          session: session,
-                          pane: p.pane,
-                          color: on ? pal.dim : pal.faint,
-                          onClose: () => unawaited(_closeSplitPane(session, p.pane)),
-                        ),
+                          );
+                        }),
                       ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Tooltip(
+                  message: showAll
+                      ? 'Volver a vista enfocada (1 panel a la vez)'
+                      : 'Ver los ${panes.length} paneles al mismo tiempo (${chat ? 'Markdown' : 'Terminal'})',
+                  child: Semantics(
+                    button: true,
+                    toggled: showAll,
+                    label: showAll ? 'Mostrar solo el panel activo' : 'Ver todos los paneles al mismo tiempo',
+                    child: Material(
+                      color: showAll ? pal.brand.withValues(alpha: pal.isLight ? 0.16 : 0.22) : pal.panel2,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(7),
+                        side: BorderSide(color: showAll ? pal.brand : pal.line2),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const ValueKey<String>('desktop-panes-all-toggle'),
+                        onTap: () => _toggleShowAllPanes(session),
+                        hoverColor: pal.text.withValues(alpha: 0.08),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                showAll ? Icons.crop_square_rounded : Icons.view_column_rounded,
+                                size: 13,
+                                color: showAll ? pal.brand : pal.dim,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                showAll ? 'Solo uno' : 'Ver todos (${panes.length})',
+                                style: TextStyle(
+                                  fontFamily: Orbita.mono,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: showAll ? pal.text : pal.dim,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            );
-              }),
             ],
-          ],
+          ),
         ),
       ),
-    ),
-  ),
-);
+    );
   }
 
 
@@ -1934,22 +2012,24 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       guardHealth: activeGuard,
     );
 
+    final bool showAllPanes = _isShowingAllPanes(session);
+
     if (!chat) {
       if (widget.ptyStarter == null && isRemoteDesktopServer(sl.maybe<Connection>()?.server)) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _buildPaneSubTabs(pal, session, panes, activePane),
+            _buildPaneSubTabs(pal, session, panes, activePane, chat: false),
             Expanded(child: _buildRemoteTerminalNotice(pal, title)),
           ],
         );
       }
-      // One terminal attached to the tmux window: its native splits are the
-      // split view. (A column per pane attached the whole window N times.)
+      // Focus mode (`!showAllPanes`): tmux zooms to ONLY the selected sub-tab pane.
+      // «Ver todos» (`showAllPanes`): tmux unzooms so all native splits appear at once.
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _buildPaneSubTabs(pal, session, panes, activePane),
+          _buildPaneSubTabs(pal, session, panes, activePane, chat: false),
           Expanded(
             child: NativeTerminalPane(
               key: ValueKey<String>('desktop-term:$session'),
@@ -1961,6 +2041,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
               guardHealth: activeGuard,
               guardInfo: guardInfo,
               splitPaneCount: effectivePaneCount,
+              showAllPanes: showAllPanes,
               splitGuards: splitGuards,
               canCloseSplit: effectivePaneCount > 1,
               onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
@@ -1988,6 +2069,25 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 _tabs.poke();
                 _feed.poke();
               },
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (showAllPanes && panes.length > 1) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _buildPaneSubTabs(pal, session, panes, activePane, chat: true),
+          Expanded(
+            child: _buildMultiPaneMarkdown(
+              pal,
+              session: session,
+              title: title,
+              entry: e,
+              panes: panes,
+              activePane: activePane,
             ),
           ),
         ],
@@ -2068,7 +2168,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _buildPaneSubTabs(pal, session, panes, activePane),
+        _buildPaneSubTabs(pal, session, panes, activePane, chat: true),
         PaneHeaderBar(
           session: session,
           sessionTitle: title,
@@ -2089,6 +2189,166 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         ),
         Expanded(child: guardedChat),
       ],
+    );
+  }
+
+  /// Renders ALL panes of [session] simultaneously in Markdown mode when the
+  /// user explicitly enables «Ver todos». Each split stays locked to its own
+  /// pane (`lockToInitialPane: true`) and supports per-pane style overrides.
+  Widget _buildMultiPaneMarkdown(
+    DesktopPalette pal, {
+    required String session,
+    required String title,
+    required SessionSummary? entry,
+    required List<PaneSummary> panes,
+    required String? activePane,
+  }) {
+    final List<PaneSummary> shown = panes.take(4).toList();
+    if (panes.length > 4 && activePane != null && !shown.any((PaneSummary p) => p.pane == activePane)) {
+      final PaneSummary? activeSummary = panes.where((PaneSummary p) => p.pane == activePane).firstOrNull;
+      if (activeSummary != null) {
+        shown[shown.length - 1] = activeSummary;
+      }
+    }
+    Widget buildCell(PaneSummary p) {
+      final bool focused = p.pane == activePane;
+      final PaneRow row = PaneRow(
+        pane: p.pane,
+        agent: p.agent,
+        model: p.agent.isEmpty ? '' : p.model,
+        effort: p.effort,
+        account: p.accountLabel,
+        title: title,
+        status: p.state.name,
+        active: focused,
+        guardHealth: p.guardHealth,
+      );
+      return Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) {
+          if (!focused) _openSession(session, pane: p.pane);
+        },
+        child: Container(
+          key: ValueKey<String>('desktop-md-multi-cell-${p.pane}'),
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: focused ? pal.brand : Colors.transparent,
+                width: 2,
+              ),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              PaneHeaderBar(
+                session: session,
+                sessionTitle: title,
+                row: row,
+                guardHealth: p.guardHealth,
+                showChatStyle: true,
+                onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
+                onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
+                onStartAiHere: _startAiHere,
+                onOpenExtensions: _openExtensions,
+                onActionDone: () {
+                  _feed.poke();
+                  _tabs.poke();
+                },
+              ),
+              Expanded(
+                child: SessionView(
+                  key: ValueKey<String>('desktop-sv-multi:$session:${p.pane}'),
+                  session: session,
+                  initialPane: p.pane,
+                  lockToInitialPane: true,
+                  title: title,
+                  agent: p.agent,
+                  account: p.accountLabel,
+                  guardHealth: p.guardHealth,
+                  contextAlerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
+                  contextWarnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
+                  onGuardActionDone: () {
+                    _feed.poke();
+                    _tabs.poke();
+                  },
+                  subtitle: p.model.isEmpty ? null : p.model,
+                  terminal: false,
+                  desktopPalette: pal,
+                  terminalBuilder: (BuildContext _, String s, String? paneId, String t) => NativeTerminalPane(
+                    session: s,
+                    pane: paneId,
+                    label: t,
+                    ptyStarter: widget.ptyStarter,
+                  ),
+                  onOpenTerminal: () => _setMode(chat: false),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      key: const ValueKey<String>('desktop-md-multi-grid'),
+      builder: (BuildContext _, BoxConstraints box) {
+        final double w = box.maxWidth.isFinite ? box.maxWidth : 1200;
+        final Widget vDiv = Container(width: 1, color: pal.line2);
+        final Widget hDiv = Container(height: 1, color: pal.line2);
+
+        if (w < 680) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              for (int i = 0; i < shown.length; i++) ...<Widget>[
+                if (i > 0) hDiv,
+                Expanded(child: buildCell(shown[i])),
+              ],
+            ],
+          );
+        }
+
+        if (shown.length <= 3) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              for (int i = 0; i < shown.length; i++) ...<Widget>[
+                if (i > 0) vDiv,
+                Expanded(child: buildCell(shown[i])),
+              ],
+            ],
+          );
+        }
+
+        // 4 panes -> balanced 2x2 grid
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(child: buildCell(shown[0])),
+                  vDiv,
+                  Expanded(child: buildCell(shown[1])),
+                ],
+              ),
+            ),
+            hDiv,
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(child: buildCell(shown[2])),
+                  vDiv,
+                  Expanded(child: buildCell(shown[3])),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

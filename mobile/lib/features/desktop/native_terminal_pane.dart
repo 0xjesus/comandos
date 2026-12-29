@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_pty/flutter_pty.dart';
 import 'package:xterm/xterm.dart';
@@ -185,6 +186,7 @@ class NativeTerminalPane extends StatefulWidget {
     this.guardHealth,
     this.guardInfo,
     this.splitPaneCount = 1,
+    this.showAllPanes = true,
     this.splitGuards = const <String, PaneGuardInfo>{},
     this.extSummary,
     this.canCloseSplit = false,
@@ -219,11 +221,13 @@ class NativeTerminalPane extends StatefulWidget {
   final GuardHealth? guardHealth;
   final PaneGuardInfo? guardInfo;
 
-  /// Total tmux split panes inside this terminal viewport. When `> 1`,
-  /// [ContextGuardBanner] is NEVER shown as a single full-width bar across all
-  /// splits; instead each pane in [splitGuards] renders its own independent
-  /// Handoff/Guard bar anchored to its exact tmux split-pane rectangle.
+  /// Total tmux split panes inside this terminal viewport. When `> 1` and
+  /// [showAllPanes] is true, [ContextGuardBanner] renders independent per-split
+  /// Handoff/Guard bars anchored to each tmux split-pane rectangle. When
+  /// [showAllPanes] is false (focus mode), tmux zooms into the selected [pane]
+  /// so only that pane fills the viewport.
   final int splitPaneCount;
+  final bool showAllPanes;
   final Map<String, PaneGuardInfo> splitGuards;
   final Map<String, Object?>? extSummary;
   final bool canCloseSplit;
@@ -391,6 +395,9 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     if (shown) {
       _flushPtyResize();
       _flushHiddenOutput();
+      if (widget.splitPaneCount > 1) {
+        unawaited(_syncTmuxZoomState());
+      }
       // Back on screen: typing goes here again.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _shown) _focusNode.requestFocus();
@@ -550,8 +557,8 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         _markLost(code == 0 ? 'Sesión desacoplada (exit 0)' : 'tmux terminó con código $code');
         widget.onPtyExit?.call();
       }));
-      if (widget.pane != null && widget.pane!.startsWith('%') && widget.canCloseSplit) {
-        unawaited(_focusTmuxPane(widget.pane!));
+      if (widget.splitPaneCount > 1 || (widget.pane != null && widget.pane!.startsWith('%') && widget.canCloseSplit)) {
+        unawaited(_syncTmuxZoomState());
       }
       _flushPtyResize();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -563,13 +570,19 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   }
 
   // Output of a pane that is mounted but hidden. Writing each burst would ask
-  // for a frame (xterm relayouts on every write, and Offstage still lays out)
-  // with nothing to show for it, so hidden output is gathered and written a
-  // couple of times a second; coming back on screen writes it at once.
+  // for a frame with nothing to show for it, so hidden output is gathered and
+  // written a couple of times a second; coming back on screen writes it at once.
   StringBuffer? _hiddenOut;
   Timer? _hiddenFlush;
   static const Duration _hiddenFlushEvery = Duration(milliseconds: 400);
   static const int _hiddenFlushChars = 256 * 1024;
+
+  // Visible PTY burst coalescing: multiple rapid chunks arriving inside a single
+  // display frame (e.g. `cat` / builds / streaming logs without DEC 2026) are
+  // merged and flushed once on the next vsync frame instead of repainting 30×.
+  StringBuffer? _liveOut;
+  bool _liveFlushScheduled = false;
+  static const int _liveFlushImmediateChars = 64 * 1024;
 
   void _safeWriteTerminal(String text) {
     if (text.isEmpty) return;
@@ -578,6 +591,18 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     } on RangeError {
       // Transient xterm buffer index mismatch during rapid tmux resize/redraw.
     }
+  }
+
+  void _flushLiveOutput() {
+    _liveFlushScheduled = false;
+    final StringBuffer? held = _liveOut;
+    _liveOut = null;
+    if (held != null && held.isNotEmpty) _safeWriteTerminal(held.toString());
+  }
+
+  void _dropLiveOutput() {
+    _liveFlushScheduled = false;
+    _liveOut = null;
   }
 
   void _flushHiddenOutput() {
@@ -597,8 +622,25 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   void _onPtyText(String text) {
     if (_shown || !_connected) {
       _flushHiddenOutput();
-      _safeWriteTerminal(text);
+      if (!_connected) {
+        // First connect frame: write immediately so initial prompt paints at once.
+        _flushLiveOutput();
+        _safeWriteTerminal(text);
+      } else {
+        final StringBuffer buf = _liveOut ??= StringBuffer();
+        buf.write(text);
+        if (buf.length >= _liveFlushImmediateChars) {
+          _flushLiveOutput();
+        } else if (!_liveFlushScheduled) {
+          _liveFlushScheduled = true;
+          SchedulerBinding.instance.scheduleFrameCallback((_) {
+            if (!mounted) return;
+            _flushLiveOutput();
+          });
+        }
+      }
     } else {
+      _flushLiveOutput();
       final StringBuffer held = _hiddenOut ??= StringBuffer();
       held.write(text);
       if (held.length >= _hiddenFlushChars) {
@@ -629,10 +671,40 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     });
   }
 
+  /// Synchronizes tmux focus & zoom with [widget.pane] and [widget.showAllPanes]:
+  /// - In focus mode (`!showAllPanes`), selects [widget.pane] and zooms tmux so
+  ///   ONLY that pane is shown (never exploding all splits at once).
+  /// - In «Ver todos» mode (`showAllPanes`), ensures tmux is unzoomed so all
+  ///   native splits render side by side.
+  Future<void> _syncTmuxZoomState() async {
+    final String? pane = widget.pane;
+    final bool wantZoom = !widget.showAllPanes && widget.splitPaneCount > 1;
+    if (pane != null && pane.startsWith('%')) {
+      await _focusTmuxPane(pane, zoom: wantZoom);
+      return;
+    }
+    final ComandosApi? api = sl.maybe<Connection>()?.api;
+    if (api == null || _pty == null || widget.splitPaneCount <= 1) return;
+    try {
+      await api.request(
+        'POST',
+        '/terminal-panes',
+        body: <String, Object?>{
+          'session': widget.session,
+          'action': wantZoom ? 'zoom' : 'unzoom',
+        },
+      );
+      if (mounted && widget.showAllPanes) {
+        unawaited(_refreshTmuxPanes());
+      }
+    } catch (_) {
+      // Best-effort zoom sync.
+    }
+  }
+
   /// Focuses [pane] directly in tmux (`select-pane -t <pane>` via
-  /// `POST /terminal-panes`) so clicking a sub-tab switches tmux focus
-  /// deterministically even when an agent TUI or copy-mode is active.
-  Future<void> _focusTmuxPane(String pane) async {
+  /// `POST /terminal-panes`) and applies idempotent [zoom] when provided.
+  Future<void> _focusTmuxPane(String pane, {bool? zoom}) async {
     final ComandosApi? api = sl.maybe<Connection>()?.api;
     final DesktopPtyHandle? pty = _pty;
     if (api == null || pty == null || pane.isEmpty) return;
@@ -666,9 +738,10 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           'action': 'select',
           'pane': matched['id'],
           'identity': matched['identity'],
+          'zoom': ?zoom,
         },
       );
-      if (mounted && identical(_pty, pty)) {
+      if (mounted && identical(_pty, pty) && widget.showAllPanes) {
         unawaited(_refreshTmuxPanes());
       }
     } catch (_) {
@@ -684,6 +757,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     _connectWatchdog?.cancel();
     _connectWatchdog = null;
     _dropHiddenOutput();
+    _dropLiveOutput();
     unawaited(_outSub?.cancel());
     _outSub = null;
     final DesktopPtyHandle? pty = _pty;
@@ -694,14 +768,15 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   void _syncPanePolling() {
     _panePollTimer?.cancel();
     _panePollTimer = null;
-    if (widget.splitPaneCount > 1 && _shown) {
+    final bool multiVisible = widget.splitPaneCount > 1 && widget.showAllPanes;
+    if (multiVisible && _shown) {
       unawaited(_refreshTmuxPanes());
       _panePollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
-        if (mounted && _shown && widget.splitPaneCount > 1) {
+        if (mounted && _shown && widget.splitPaneCount > 1 && widget.showAllPanes) {
           unawaited(_refreshTmuxPanes());
         }
       });
-    } else if (widget.splitPaneCount <= 1 && _tmuxPanes.isNotEmpty) {
+    } else if (!multiVisible && _tmuxPanes.isNotEmpty) {
       _tmuxPanes = const <TmuxPaneGeometry>[];
     }
   }
@@ -884,12 +959,15 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
       _connect(silent: true);
       _syncPanePolling();
     } else {
-      if (old.pane != widget.pane && widget.pane != null && widget.pane!.startsWith('%')) {
-        unawaited(_focusTmuxPane(widget.pane!));
+      final bool paneChanged = old.pane != widget.pane && widget.pane != null && widget.pane!.startsWith('%');
+      final bool allChanged = old.showAllPanes != widget.showAllPanes;
+      final bool countBecameMulti = old.splitPaneCount <= 1 && widget.splitPaneCount > 1;
+      if (_shown && (paneChanged || allChanged || countBecameMulti)) {
+        unawaited(_syncTmuxZoomState());
       }
-      if (old.splitPaneCount != widget.splitPaneCount) {
+      if (old.splitPaneCount != widget.splitPaneCount || allChanged) {
         _syncPanePolling();
-      } else if (widget.splitPaneCount > 1 && old.splitGuards.length != widget.splitGuards.length) {
+      } else if (widget.splitPaneCount > 1 && widget.showAllPanes && old.splitGuards.length != widget.splitGuards.length) {
         unawaited(_refreshTmuxPanes());
       }
     }
@@ -1466,6 +1544,10 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           fontFamily: prefs.fontFamily,
           fontSize: prefs.fontSize,
           height: vista.nativeLineHeight,
+          fontFeatures: <FontFeature>[
+            FontFeature('liga', prefs.ligatures ? 1 : 0),
+            FontFeature('calt', prefs.ligatures ? 1 : 0),
+          ],
           fontFamilyFallback: const <String>[
             'JetBrainsMono Nerd Font Mono',
             'JetBrains Mono',
@@ -1517,7 +1599,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           ),
         );
 
-        final bool perSplitOverlayMode = widget.splitPaneCount > 1;
+        final bool perSplitOverlayMode = widget.splitPaneCount > 1 && widget.showAllPanes;
 
         final String target = (widget.label != null && widget.label!.isNotEmpty) ? widget.label! : widget.session;
         final Widget? status = _connected
