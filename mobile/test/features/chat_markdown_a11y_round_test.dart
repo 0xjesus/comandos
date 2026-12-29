@@ -339,4 +339,64 @@ Pulsa <kbd>Esc</kbd> para <mark>cancelar</mark>.
     final String joined = codeTokens('rust', sample).map(((Tok, String) t) => t.$2).join();
     expect(joined, sample);
   });
+
+  testWidgets('Bloque 1: incremental streaming cache, CommonMark escapes, real LaTeX, CSV table & search highlight',
+      (WidgetTester tester) async {
+    // 1. Incremental prefix-frozen parsing reuses settled blocks during streaming.
+    final String prefix = <String>[
+      '# Título largo de sección inicial',
+      '',
+      'Primer párrafo suficientemente largo para superar el umbral incremental con más de doscientos cuarenta caracteres de contenido real en español sobre ComandOS y su motor Markdown en Flutter.',
+      '',
+      '```dart',
+      'void main() => print("ok");',
+      '```',
+      '',
+      'Segundo párrafo llegando',
+    ].join('\n');
+    final IncrementalMdCache c1 = parseMarkdownIncremental(prefix);
+    expect(c1.settledEnd, greaterThan(0));
+    expect(c1.settledBlocks, isNotEmpty);
+    final IncrementalMdCache c2 = parseMarkdownIncremental('$prefix más tokens en vivo...', previous: c1);
+    expect(identical(c2.settledBlocks, c1.settledBlocks), isTrue);
+
+    // 2. CommonMark backslash escapes survive AST -> inline spans intact.
+    final List<MdBlock> escBlocks = parseMarkdown(r'Literal \*no cursiva\* y \*\*no negrita\*\*');
+    expect(markdownPlain(escBlocks), 'Literal *no cursiva* y **no negrita**');
+
+    // 3. Streaming unclosed <details> renders cleanly instead of raw HTML.
+    final List<MdBlock> streamDetails = parseMarkdown('<details>\n<summary>Pensando</summary>\n\nPaso 1 en curso');
+    expect(streamDetails.whereType<MdDetails>(), hasLength(1));
+
+    // 4. Real LaTeX (\frac, \sqrt, \[...\], \(...\)) + CSV table + Search highlight.
+    final String rich = r'''
+Fórmula inline \(\frac{a+b}{c}\) y bloque:
+
+\[
+\sum_{i=1}^{n} \frac{x_i}{\sqrt{2}}
+\]
+
+| Nombre | Valor |
+|---|---:|
+| Alfa, uno | 10 |
+''';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MarkdownSearchScope(
+              query: 'Fórmula',
+              child: MarkdownView(parseMarkdown(rich), style: ChatMarkdownStyle.documento),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey<String>('table-copy-csv')), findsOneWidget);
+    final MdTable tbl = parseMarkdown(rich).whereType<MdTable>().first;
+    expect(tbl.csvText, 'Nombre,Valor\n"Alfa, uno",10');
+  });
 }

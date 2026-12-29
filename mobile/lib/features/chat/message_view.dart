@@ -15,17 +15,25 @@ import 'markdown.dart';
 import 'slash_popup.dart';
 
 /// Parsed markdown per message, kept on the message object (messages are
-/// reused across polls while their content is equal).
+/// reused across polls while their content is equal, and incremental settled
+/// prefix blocks are carried across streaming chunks).
 class _Rendered {
-  _Rendered(this.blocks);
-  final List<MdBlock> blocks;
+  _Rendered(this.cache);
+  final IncrementalMdCache cache;
+  List<MdBlock> get blocks => cache.blocks;
   String? plain;
 }
 
 _Rendered _render(ChatMessage m) {
-  final Object? cache = m.renderCache;
-  if (cache is _Rendered) return cache;
-  final _Rendered r = _Rendered(parseMarkdown(m.text));
+  final Object? cached = m.renderCache;
+  if (cached is _Rendered) {
+    if (cached.cache.raw == m.text) return cached;
+    final IncrementalMdCache next = parseMarkdownIncremental(m.text, previous: cached.cache);
+    final _Rendered updated = _Rendered(next);
+    m.renderCache = updated;
+    return updated;
+  }
+  final _Rendered r = _Rendered(parseMarkdownIncremental(m.text));
   m.renderCache = r;
   return r;
 }

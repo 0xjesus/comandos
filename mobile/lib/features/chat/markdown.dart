@@ -11,6 +11,7 @@ import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import 'chat_media.dart';
 import 'code_tokens.dart';
+import 'latex_math.dart';
 
 DesktopPalette? _mdPal(BuildContext context) => Theme.of(context).extension<DesktopPalette>();
 
@@ -92,6 +93,17 @@ class MdTable extends MdBlock {
   final List<MdAlign> align;
   final String rawMarkdown;
 
+  String get csvText {
+    String esc(String cell) {
+      final String p = inlinePlain(cell);
+      if (p.contains(',') || p.contains('"') || p.contains('\n')) {
+        return '"${p.replaceAll('"', '""')}"';
+      }
+      return p;
+    }
+    return <List<String>>[header, ...rows].map((List<String> r) => r.map(esc).join(',')).join('\n');
+  }
+
   String get plainText => <List<String>>[header, ...rows]
       .map((List<String> r) => r.map(inlinePlain).join('\t'))
       .join('\n');
@@ -166,6 +178,12 @@ final RegExp _alertRe = RegExp(r'^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*',
 final RegExp _footnoteDefRe = RegExp(r'^\[\^([^\]]+)\]:\s*(.*)$');
 final RegExp _displayMathBlockRe = RegExp(r'^\s*\$\$\s*$');
 final RegExp _singleLineMathRe = RegExp(r'^\s*\$\$(.+?)\$\$\s*$');
+final RegExp _bracketMathOpenRe = RegExp(r'^\s*\\\[\s*$');
+final RegExp _bracketMathCloseRe = RegExp(r'^\s*\\\]\s*$');
+final RegExp _singleLineBracketMathRe = RegExp(r'^\s*\\\[(.+?)\\\]\s*$');
+final RegExp _inlineParenMathRe = RegExp(r'\\\(([^\n]+?)\\\)');
+final RegExp _refLinkDefRe = RegExp(r'^\s{0,3}\[[^\]]+\]:\s+\S', multiLine: true);
+final RegExp _imgStripRe = RegExp(r'!\[[^\]]*\]\([^)\s]+\)');
 final RegExp _fenceLineRe = RegExp(r'^\s{0,3}(```+|~~~+)');
 final RegExp _backticksRe = RegExp(r'`+');
 final RegExp _alertClassRe = RegExp(r'markdown-alert-(note|tip|important|warning|caution)');
@@ -177,7 +195,37 @@ final RegExp _hashLinePrefixRe = RegExp(r'^[Ll]+');
 final RegExp _hashLineRangeRe = RegExp(r'^[0-9L l-]+$');
 final RegExp _hashLineStripRe = RegExp(r'[Ll ]');
 final RegExp _colonLineRangeRe = RegExp(r'^(.+?):(\d+(?:[:\-]\d+)?)$');
-final RegExp _fracRe = RegExp(r'\\frac\{([^}]+)\}\{([^}]+)\}');
+final RegExp _diffHunkRe = RegExp(r'^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@');
+
+/// Normalizes `\(...\)` inline LaTeX outside backtick code spans into `$...$`.
+String _normalizeInlineParenMath(String line) {
+  if (!line.contains(r'\(')) return line;
+  final StringBuffer out = StringBuffer();
+  int i = 0;
+  bool inCode = false;
+  while (i < line.length) {
+    if (line[i] == '`') {
+      inCode = !inCode;
+      out.write('`');
+      i++;
+      continue;
+    }
+    if (!inCode && i + 1 < line.length && line[i] == r'\' && line[i + 1] == '(') {
+      final Match? m = _inlineParenMathRe.matchAsPrefix(line, i);
+      if (m != null) {
+        final String inner = m.group(1)!.trim();
+        if (inner.isNotEmpty) {
+          out.write('\$$inner\$');
+          i = m.end;
+          continue;
+        }
+      }
+    }
+    out.write(line[i]);
+    i++;
+  }
+  return out.toString();
+}
 
 String _preprocessSource(String raw, List<(String, String)> footnotes) {
   final List<String> lines = raw.replaceAll('\r\n', '\n').split('\n');
@@ -221,7 +269,10 @@ String _preprocessSource(String raw, List<(String, String)> footnotes) {
           }
           j++;
         }
-        if (depth == 0) {
+        if (depth == 0 || j >= lines.length) {
+          // Soft auto-close unclosed `<details>` during live streaming so users
+          // never see raw HTML flashing while tokens arrive.
+          final bool streamingOpen = depth > 0;
           String summary = 'Detalles';
           int bodyStart = 0;
           while (bodyStart < innerLines.length && innerLines[bodyStart].trim().isEmpty) {
@@ -235,7 +286,7 @@ String _preprocessSource(String raw, List<(String, String)> footnotes) {
             }
           }
           final String bodyText = innerLines.sublist(bodyStart).join('\n').trim();
-          final String payload = '${initiallyOpen ? '1' : '0'}|$summary\n$bodyText';
+          final String payload = '${(initiallyOpen || streamingOpen) ? '1' : '0'}|$summary\n$bodyText';
           final String fence = payload.contains('````') ? '`````' : (payload.contains('```') ? '````' : '```');
           out.add('$fence __cv_details__');
           out.add(payload);
@@ -257,8 +308,8 @@ String _preprocessSource(String raw, List<(String, String)> footnotes) {
         footnotes.add((id, body.toString().trim()));
         continue;
       }
-      // Convert display math `$$ ... $$` into a fenced `math` code block for the AST parser.
-      final RegExpMatch? slm = _singleLineMathRe.firstMatch(line);
+      // Convert display math `$$ ... $$` and `\[ ... \]` into a fenced math block.
+      final RegExpMatch? slm = _singleLineMathRe.firstMatch(line) ?? _singleLineBracketMathRe.firstMatch(line);
       if (slm != null) {
         out.add('```__cv_math__');
         out.add(slm.group(1)!.trim());
@@ -279,6 +330,22 @@ String _preprocessSource(String raw, List<(String, String)> footnotes) {
         out.add('```');
         continue;
       }
+      if (_bracketMathOpenRe.hasMatch(line)) {
+        final List<String> texLines = <String>[];
+        i++;
+        while (i < lines.length && !_bracketMathCloseRe.hasMatch(lines[i])) {
+          texLines.add(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        out.add('```__cv_math__');
+        out.addAll(texLines);
+        out.add('```');
+        continue;
+      }
+      out.add(_normalizeInlineParenMath(line));
+      i++;
+      continue;
     }
     out.add(line);
     i++;
@@ -294,6 +361,24 @@ String _unescapeHtml(String s) => s
     .replaceAll('&#39;', "'")
     .replaceAll('&#x27;', "'");
 
+/// Re-escapes literal markdown control markers (`*`, `~`, `` ` ``, `\`) in plain
+/// AST text nodes so CommonMark backslash escapes like `\*foo\*` survive intact
+/// instead of being re-formatted as emphasis by `_inline`.
+String _escapeLiteralInline(String s) {
+  if (!s.contains(r'\') && !s.contains('*') && !s.contains('~') && !s.contains('`')) {
+    return s;
+  }
+  final StringBuffer out = StringBuffer();
+  for (int i = 0; i < s.length; i++) {
+    final String ch = s[i];
+    if (ch == r'\' || ch == '*' || ch == '~' || ch == '`') {
+      out.write(r'\');
+    }
+    out.write(ch);
+  }
+  return out.toString();
+}
+
 /// Reconstructs inline markdown text from `package:markdown` AST inline nodes so
 /// escapes (`\*`), reference links, `<br>`, emphasis, strike, inline code, images
 /// and task markers are faithfully preserved for rich span rendering.
@@ -302,7 +387,7 @@ String _inlineNodesToMd(List<md.Node>? nodes) {
   final StringBuffer out = StringBuffer();
   for (final md.Node n in nodes) {
     if (n is md.Text) {
-      out.write(_unescapeHtml(n.text));
+      out.write(_escapeLiteralInline(_unescapeHtml(n.text)));
     } else if (n is md.Element) {
       switch (n.tag) {
         case 'br':
@@ -584,6 +669,111 @@ void _convertNode(md.Node node, List<MdBlock> out) {
   }
 }
 
+/// Snapshot of settled prefix markdown chunks for O(tail) streaming reparses.
+class IncrementalMdCache {
+  const IncrementalMdCache({
+    required this.raw,
+    required this.settledEnd,
+    required this.settledBlocks,
+    required this.blocks,
+  });
+
+  final String raw;
+  final int settledEnd;
+  final List<MdBlock> settledBlocks;
+  final List<MdBlock> blocks;
+}
+
+/// Finds the byte offset of the last safe top-level blank-line boundary where
+/// all preceding blocks (fences, `$$`, `\[`, `<details>`) are completely closed.
+int _lastSafeBlockBoundary(String raw) {
+  final List<String> lines = raw.split('\n');
+  bool inFence = false;
+  String fenceMark = '';
+  bool inMath = false;
+  bool inBracketMath = false;
+  int detailsDepth = 0;
+  int offset = 0;
+  int lastSafe = 0;
+
+  for (int i = 0; i < lines.length; i++) {
+    final String line = lines[i];
+    final int nextOffset = offset + line.length + (i < lines.length - 1 ? 1 : 0);
+    final RegExpMatch? fm = _fenceLineRe.firstMatch(line);
+    if (fm != null && !inMath && !inBracketMath) {
+      final String m = fm.group(1)!;
+      if (!inFence) {
+        inFence = true;
+        fenceMark = m[0] * m.length;
+      } else if (m[0] == fenceMark[0] && m.length >= fenceMark.length) {
+        inFence = false;
+        fenceMark = '';
+      }
+    } else if (!inFence) {
+      if (_displayMathBlockRe.hasMatch(line)) {
+        inMath = !inMath;
+      } else if (_bracketMathOpenRe.hasMatch(line)) {
+        inBracketMath = true;
+      } else if (inBracketMath && _bracketMathCloseRe.hasMatch(line)) {
+        inBracketMath = false;
+      } else if (_detailsOpenRe.hasMatch(line)) {
+        detailsDepth++;
+      } else if (detailsDepth > 0 && _detailsCloseRe.hasMatch(line)) {
+        detailsDepth--;
+      } else if (!inMath && !inBracketMath && detailsDepth == 0 && line.trim().isEmpty && i + 1 < lines.length) {
+        // Keep a blank line only if the next line is not an indented continuation
+        // (nested list item / blockquote continuation).
+        final String next = lines[i + 1];
+        if (!next.startsWith('  ') && !next.startsWith('\t') && !next.startsWith('>')) {
+          lastSafe = nextOffset;
+        }
+      }
+    }
+    offset = nextOffset;
+  }
+  return lastSafe;
+}
+
+/// Incrementally parses streaming markdown by freezing already-settled prefix
+/// blocks and reparsing only the live tail. Falls back to full parse when the
+/// document contains footnotes or reference link definitions.
+IncrementalMdCache parseMarkdownIncremental(String raw, {IncrementalMdCache? previous}) {
+  if (previous != null && previous.raw == raw) return previous;
+  final bool hasRefs = raw.contains('[^') || _refLinkDefRe.hasMatch(raw);
+  if (hasRefs || raw.length < 240) {
+    final List<MdBlock> all = parseMarkdown(raw);
+    return IncrementalMdCache(raw: raw, settledEnd: 0, settledBlocks: const <MdBlock>[], blocks: all);
+  }
+  final String norm = raw.replaceAll('\r\n', '\n');
+  final int safeEnd = _lastSafeBlockBoundary(norm);
+  if (safeEnd <= 0) {
+    final List<MdBlock> all = parseMarkdown(norm);
+    return IncrementalMdCache(raw: raw, settledEnd: 0, settledBlocks: const <MdBlock>[], blocks: all);
+  }
+  List<MdBlock> settled;
+  if (previous != null &&
+      previous.settledEnd > 0 &&
+      safeEnd >= previous.settledEnd &&
+      norm.startsWith(previous.raw.replaceAll('\r\n', '\n').substring(0, previous.settledEnd))) {
+    if (safeEnd == previous.settledEnd) {
+      settled = previous.settledBlocks;
+    } else {
+      final String mid = norm.substring(previous.settledEnd, safeEnd);
+      settled = <MdBlock>[...previous.settledBlocks, ...parseMarkdown(mid)];
+    }
+  } else {
+    settled = parseMarkdown(norm.substring(0, safeEnd));
+  }
+  final String tail = norm.substring(safeEnd);
+  final List<MdBlock> tailBlocks = tail.trim().isEmpty ? const <MdBlock>[] : parseMarkdown(tail);
+  return IncrementalMdCache(
+    raw: raw,
+    settledEnd: safeEnd,
+    settledBlocks: settled,
+    blocks: <MdBlock>[...settled, ...tailBlocks],
+  );
+}
+
 /// Parses CommonMark + GFM + Math + Footnotes into strongly typed [MdBlock]s.
 List<MdBlock> parseMarkdown(String raw) {
   final List<(String, String)> footnotes = <(String, String)>[];
@@ -754,21 +944,8 @@ FileRef? parseFileRef(String raw) {
   return FileRef(path: p, line: l, copyTarget: l.isEmpty ? p : '$p:$l');
 }
 
-/// Pretty-formats simple LaTeX math into clean Unicode for fast native display.
-String formatMathText(String tex) {
-  String s = tex.trim();
-  const Map<String, String> sym = <String, String>{
-    r'\alpha': 'α', r'\beta': 'β', r'\gamma': 'γ', r'\delta': 'δ', r'\epsilon': 'ε',
-    r'\theta': 'θ', r'\lambda': 'λ', r'\mu': 'μ', r'\pi': 'π', r'\sigma': 'σ', r'\omega': 'ω',
-    r'\Sigma': 'Σ', r'\Delta': 'Δ', r'\Omega': 'Ω', r'\sum': '∑', r'\prod': '∏', r'\int': '∫',
-    r'\infty': '∞', r'\le': '≤', r'\leq': '≤', r'\ge': '≥', r'\geq': '≥', r'\neq': '≠',
-    r'\approx': '≈', r'\times': '×', r'\cdot': '·', r'\pm': '±', r'\to': '→', r'\rightarrow': '→',
-    r'\leftarrow': '←', r'\Rightarrow': '⇒', r'\sqrt': '√', r'\partial': '∂', r'\in': '∈',
-  };
-  sym.forEach((String k, String v) => s = s.replaceAll(k, v));
-  s = s.replaceAllMapped(_fracRe, (Match m) => '(${m[1]})/(${m[2]})');
-  return s;
-}
+/// Pretty-formats LaTeX math into clean Unicode plain text for the clipboard.
+String formatMathText(String tex) => formatLatexPlain(tex);
 
 /// Strips one leading & one trailing space from a CommonMark §6.1 code span
 /// when both ends are spaces and the span is not all spaces.
@@ -855,6 +1032,10 @@ String inlinePlain(String text) {
 /// Media (images, audio, videos, PDFs) named inside inline text — both internet
 /// URLs and local paths (`/abs/...`, `~/...`, `file://...`, `/chat/media?path=`).
 List<MediaRef> mediaIn(String text) {
+  // Fast-path bailout for 95% of plain prose paragraphs (zero regex work).
+  if (!text.contains('/') && !text.contains('http') && !text.contains('![')) {
+    return const <MediaRef>[];
+  }
   final List<MediaRef> out = <MediaRef>[];
   final Set<String> seen = <String>{};
 
@@ -936,7 +1117,7 @@ List<MediaRef> mediaIn(String text) {
 Widget _withMedia(MdBlock b, String text, Widget child) {
   final List<MediaRef> refs = mediaIn(text);
   if (refs.isEmpty) return child;
-  final bool onlyImages = text.replaceAll(RegExp(r'!\[[^\]]*\]\([^)\s]+\)'), '').trim().isEmpty;
+  final bool onlyImages = text.replaceAll(_imgStripRe, '').trim().isEmpty;
   if (onlyImages) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -957,6 +1138,29 @@ Widget _withMedia(MdBlock b, String text, Widget child) {
       for (final MediaRef m in refs) ...<Widget>[const SizedBox(height: 8), MediaPreview(m)],
     ],
   );
+}
+
+/// Inherited search query for in-chat `Ctrl+F` highlighting without reparsing
+/// the Markdown AST.
+class MarkdownSearchScope extends InheritedWidget {
+  const MarkdownSearchScope({
+    super.key,
+    required this.query,
+    this.activeMessageId,
+    required super.child,
+  });
+
+  final String query;
+  final String? activeMessageId;
+
+  static MarkdownSearchScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MarkdownSearchScope>();
+
+  static String queryOf(BuildContext context) => maybeOf(context)?.query ?? '';
+
+  @override
+  bool updateShouldNotify(MarkdownSearchScope old) =>
+      old.query != query || old.activeMessageId != activeMessageId;
 }
 
 /// What a tap on a link of rendered markdown does, for the chat it is in.
@@ -1198,13 +1402,14 @@ List<InlineSpan> inlineSpans(
         code,
         base,
         ink,
+        disposables: disposables,
         linkInk: file != null ? ink.fileLink : (web != null ? ink.link : null),
         onTap: file != null
             ? (Offset? at) => handler().file(file, at)
             : (web != null ? (Offset? at) => handler().web(web, at) : null),
       ));
     } else if (m.group(4) != null) {
-      spans.add(_mathChip(formatMathText(m.group(4)!), base, ink));
+      spans.add(_mathChip(m.group(4)!, base, ink));
     } else if (m.group(5) != null || m.group(6) != null) {
       final TextStyle bold = base.copyWith(fontWeight: FontWeight.w700);
       spans.add(TextSpan(style: bold, children: inlineSpans((m.group(5) ?? m.group(6))!, bold, ink, disposables: disposables, links: links)));
@@ -1286,19 +1491,42 @@ List<InlineSpan> inlineSpans(
   return spans;
 }
 
-/// A backtick span. Long non-link code spans use wrappable [TextSpan] so narrow
-/// viewports and `SelectionArea` never clip or break selection; short spans and
-/// links render as crisp inline chips (links keyboard-focusable via [InkWell]).
-InlineSpan _codeChip(String text, TextStyle base, MdInk ink, {Color? linkInk, void Function(Offset? at)? onTap}) {
-  if (onTap == null && (text.length > 36 || text.contains('\n'))) {
+/// A backtick span. Long code spans AND long/path clickable links use wrappable
+/// [TextSpan] (with [TapGestureRecognizer] when clickable) so narrow viewports
+/// and `SelectionArea` never clip or break multi-line text selection. Short
+/// single-token spans render as crisp inline chips.
+InlineSpan _codeChip(
+  String text,
+  TextStyle base,
+  MdInk ink, {
+  List<GestureRecognizer>? disposables,
+  Color? linkInk,
+  void Function(Offset? at)? onTap,
+}) {
+  final bool shouldWrap = text.length > 36 || text.contains('\n');
+  if (shouldWrap) {
+    TapGestureRecognizer? rec;
+    if (onTap != null) {
+      Offset? down;
+      rec = TapGestureRecognizer()
+        ..onTapDown = (TapDownDetails d) {
+          down = d.globalPosition;
+        }
+        ..onTap = () => onTap(down);
+      disposables?.add(rec);
+    }
     return TextSpan(
       text: ' $text ',
+      recognizer: rec,
+      mouseCursor: onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
       style: TextStyle(
         fontFamily: Orbita.mono,
         fontSize: (base.fontSize ?? 14) * .88,
         height: base.height,
-        color: ink.codeFg,
+        color: linkInk ?? ink.codeFg,
         backgroundColor: ink.codeBg,
+        decoration: linkInk != null ? TextDecoration.underline : null,
+        decorationColor: linkInk?.withValues(alpha: 0.65),
       ),
     );
   }
@@ -1369,29 +1597,94 @@ WidgetSpan _kbdChip(String keyText, TextStyle base, MdInk ink) => WidgetSpan(
       ),
     );
 
-WidgetSpan _mathChip(String text, TextStyle base, MdInk ink) => WidgetSpan(
-      alignment: PlaceholderAlignment.baseline,
-      baseline: TextBaseline.alphabetic,
+WidgetSpan _mathChip(String tex, TextStyle base, MdInk ink) => WidgetSpan(
+      alignment: PlaceholderAlignment.middle,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
         decoration: BoxDecoration(
           color: ink.codeBg,
           borderRadius: BorderRadius.circular(5),
           border: Border.all(color: ink.link.withValues(alpha: 0.25)),
         ),
-        child: Text(
-          text,
+        child: LatexMathView(
+          tex,
+          display: false,
           style: TextStyle(
             fontFamily: Orbita.serif,
             fontFamilyFallback: Orbita.serifFallback,
-            fontStyle: FontStyle.italic,
-            fontSize: (base.fontSize ?? 14) * .96,
-            height: 1.25,
+            fontSize: (base.fontSize ?? 14) * .94,
+            height: 1.2,
             color: base.color ?? Orbita.text,
           ),
         ),
       ),
     );
+
+/// Applies case-insensitive search highlighting over already-parsed [InlineSpan]s
+/// without reparsing the Markdown AST or re-allocating gesture recognizers.
+List<InlineSpan> _highlightSearchSpans(List<InlineSpan> input, String query, TextStyle highlight) {
+  final String q = query.trim().toLowerCase();
+  if (q.isEmpty) return input;
+  final List<InlineSpan> out = <InlineSpan>[];
+  for (final InlineSpan span in input) {
+    if (span is TextSpan) {
+      final String? t = span.text;
+      final List<InlineSpan>? children = span.children;
+      if (t != null && t.isNotEmpty) {
+        final String low = t.toLowerCase();
+        int idx = low.indexOf(q);
+        if (idx < 0) {
+          if (children != null) {
+            out.add(TextSpan(
+              text: t,
+              style: span.style,
+              recognizer: span.recognizer,
+              mouseCursor: span.mouseCursor,
+              children: _highlightSearchSpans(children, q, highlight),
+            ));
+          } else {
+            out.add(span);
+          }
+          continue;
+        }
+        final List<InlineSpan> pieces = <InlineSpan>[];
+        int at = 0;
+        while (idx >= 0) {
+          if (idx > at) {
+            pieces.add(TextSpan(text: t.substring(at, idx), recognizer: span.recognizer, mouseCursor: span.mouseCursor));
+          }
+          pieces.add(TextSpan(
+            text: t.substring(idx, idx + q.length),
+            style: highlight,
+            recognizer: span.recognizer,
+            mouseCursor: span.mouseCursor,
+          ));
+          at = idx + q.length;
+          idx = low.indexOf(q, at);
+        }
+        if (at < t.length) {
+          pieces.add(TextSpan(text: t.substring(at), recognizer: span.recognizer, mouseCursor: span.mouseCursor));
+        }
+        if (children != null) {
+          pieces.addAll(_highlightSearchSpans(children, q, highlight));
+        }
+        out.add(TextSpan(style: span.style, children: pieces));
+      } else if (children != null) {
+        out.add(TextSpan(
+          style: span.style,
+          recognizer: span.recognizer,
+          mouseCursor: span.mouseCursor,
+          children: _highlightSearchSpans(children, q, highlight),
+        ));
+      } else {
+        out.add(span);
+      }
+    } else {
+      out.add(span);
+    }
+  }
+  return out;
+}
 
 /// Stateful rich text widget that memoizes `InlineSpan`s and properly disposes
 /// every `TapGestureRecognizer` on rebuild and widget disposal (zero memory leaks).
@@ -1446,8 +1739,20 @@ class _RichMdTextState extends State<_RichMdText> {
 
   @override
   Widget build(BuildContext context) {
+    final String query = MarkdownSearchScope.queryOf(context);
+    final List<InlineSpan> shown = query.trim().isEmpty
+        ? _spans
+        : _highlightSearchSpans(
+            _spans,
+            query,
+            TextStyle(
+              backgroundColor: (_mdPal(context)?.waiting ?? Orbita.waiting).withValues(alpha: 0.36),
+              fontWeight: FontWeight.w700,
+              color: _mdPal(context)?.text ?? Orbita.text,
+            ),
+          );
     return Text.rich(
-      TextSpan(style: widget.style, children: _spans),
+      TextSpan(style: widget.style, children: shown),
       textAlign: widget.textAlign,
     );
   }
@@ -1494,7 +1799,8 @@ const List<double> _headingSize = <double>[21, 18.5, 16, 15, 14.2, 13.4];
 const List<double> _docHeadingSize = <double>[23, 19, 16.5, 15.5, 14.5, 13.5];
 const List<double> _termHeadingSize = <double>[16.5, 15, 14, 13.5, 13, 12.5];
 
-double _numberWidth(int chars, double fontSize) => (chars * fontSize * .62 + 12).clamp(26, 56);
+double _numberWidth(int chars, double scaledFontSize) =>
+    (chars * scaledFontSize * .64 + 14).clamp(26, 84);
 
 Widget _blockColumn(
   BuildContext context,
@@ -1505,6 +1811,22 @@ Widget _blockColumn(
   bool me = false,
   required ChatMarkdownStyle style,
 }) {
+  // Real editorial breakout: when a view separates `proseMaxWidth` from
+  // `wideMaxWidth` (e.g. Documento 760 vs 1120), keep prose blocks comfortable
+  // (~72 ch) while letting code, diffs, tables, math, and Mermaid expand wide.
+  // Lectura has `proseMaxWidth == wideMaxWidth` (730) so it stays untouched.
+  final bool breakout = !me && style.proseMaxWidth < style.wideMaxWidth;
+  Widget wrapIfProse(Widget w, {required bool isWideArtifact}) {
+    if (!breakout || isWideArtifact) return w;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: style.proseMaxWidth),
+        child: w,
+      ),
+    );
+  }
+
   final List<Widget> children = <Widget>[];
   int i = 0;
   while (i < blocks.length) {
@@ -1517,10 +1839,14 @@ Widget _blockColumn(
         group.add(blocks[i] as MdListItem);
         i++;
       }
-      children.add(_ListBlockView(items: group, base: base, ink: ink, showCopy: !me, style: style));
+      children.add(wrapIfProse(
+        _ListBlockView(items: group, base: base, ink: ink, showCopy: !me, style: style),
+        isWideArtifact: false,
+      ));
       continue;
     }
-    children.add(_block(context, b, base, ink, me: me, style: style));
+    final bool isWide = b is MdCode || b is MdTable || b is MdMath;
+    children.add(wrapIfProse(_block(context, b, base, ink, me: me, style: style), isWideArtifact: isWide));
     i++;
   }
   return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: children);
@@ -1776,10 +2102,12 @@ class _ListBlockViewState extends State<_ListBlockView> {
     final TextStyle itemStyle = done
         ? widget.base.copyWith(color: dim, decoration: TextDecoration.lineThrough, decorationColor: dim)
         : widget.base;
-    final double lineBoxH = (widget.base.fontSize ?? 14) * (widget.base.height ?? 1.5);
+    final TextScaler scaler = MediaQuery.textScalerOf(context);
+    final double scaledFont = scaler.scale(widget.base.fontSize ?? 14);
+    final double lineBoxH = scaledFont * (widget.base.height ?? 1.5);
     final Widget mark = hasTask
         ? Padding(
-            padding: EdgeInsets.only(top: ((lineBoxH - 24) / 2).clamp(0, 12)),
+            padding: EdgeInsets.only(top: ((lineBoxH - 24) / 2).clamp(0, 18)),
             child: _CheckBox(
               key: ValueKey<String>('md-task-$idx'),
               checked: done,
@@ -1816,7 +2144,7 @@ class _ListBlockViewState extends State<_ListBlockView> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           SizedBox(
-            width: hasTask ? 28 : (bullet ? 24 : _numberWidth(numberChars, widget.base.fontSize ?? 14)),
+            width: hasTask ? 28 : (bullet ? 24 : _numberWidth(numberChars, scaledFont)),
             child: Align(
               alignment: Alignment.topRight,
               child: Padding(padding: EdgeInsets.only(right: hasTask ? 4 : 8), child: mark),
@@ -1884,13 +2212,13 @@ class _MathBlockView extends StatelessWidget {
             ),
           _EdgeFadeScroller(
             fadeColor: bg,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Text(
-              formatMathText(tex),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            child: LatexMathView(
+              tex,
+              display: true,
               style: TextStyle(
                 fontFamily: Orbita.serif,
                 fontFamilyFallback: Orbita.serifFallback,
-                fontStyle: FontStyle.italic,
                 fontSize: 16.5,
                 color: textCol,
               ),
@@ -2605,10 +2933,19 @@ class _CodeBlockViewState extends State<CodeBlockView> {
   bool _wrap = false;
   bool _expanded = false;
 
-  // Cached tokenization so Wrap/Expand toggles never re-run codeTokens().
+  // Cached tokenization & line split so Wrap/Expand toggles never re-run
+  // codeTokens() or split('\n') repeatedly per build.
   String? _cacheLang;
   String? _cacheCode;
   List<(Tok, String)>? _cacheTokens;
+  List<String>? _cacheLines;
+
+  List<String> _lines() {
+    if (_cacheLines != null && _cacheCode == widget.code) return _cacheLines!;
+    _cacheCode = widget.code;
+    _cacheLines = widget.code.split('\n');
+    return _cacheLines!;
+  }
 
   List<(Tok, String)> _tokens() {
     if (_cacheTokens != null && _cacheLang == widget.lang && _cacheCode == widget.code) {
@@ -2616,6 +2953,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     }
     _cacheLang = widget.lang;
     _cacheCode = widget.code;
+    _cacheLines = widget.code.split('\n');
     _cacheTokens = widget.code.length > kHighlightLimit
         ? <(Tok, String)>[(Tok.plain, widget.code)]
         : codeTokens(widget.lang, widget.code);
@@ -2654,7 +2992,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final Color done = pal?.done ?? Orbita.done;
     final Color err = pal?.err ?? Orbita.err;
 
-    final List<String> allLines = widget.code.split('\n');
+    final List<String> allLines = _lines();
     final int totalLines = allLines.length;
     final bool isDiff = _isDiffBlock(widget.lang, widget.code);
     final bool isShell = _isShellLang(widget.lang);
@@ -2673,9 +3011,19 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 13, height: 1.55, color: textCol);
 
     final Widget codeWidget = isDiff
-        ? _diffCode(allLines, visibleLines, mono, pal, isLight)
+        ? _diffCode(context, allLines, visibleLines, mono, pal, isLight)
         : (widget.showLineNumbers || isShell || folded)
-            ? _numberedOrFoldedCode(mono, faint, isLight, pal, visibleLines, showNumbers: widget.showLineNumbers, stripShellDollar: isShell)
+            ? _numberedOrFoldedCode(
+                context,
+                allLines,
+                mono,
+                faint,
+                isLight,
+                pal,
+                visibleLines,
+                showNumbers: widget.showLineNumbers,
+                stripShellDollar: isShell,
+              )
             : Text.rich(
                 TextSpan(
                   style: mono,
@@ -2925,54 +3273,251 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     );
   }
 
-  Widget _diffCode(List<String> lines, int count, TextStyle mono, DesktopPalette? pal, bool isLight) {
+  /// Computes changed `(start, end)` substring range inside [a] vs [b] for
+  /// word-level intraline diff emphasis (GitHub/Zed style).
+  static (int, int)? _intralineChangedRange(String a, String b) {
+    if (a.isEmpty || b.isEmpty || a == b) return null;
+    int prefix = 0;
+    final int minLen = math.min(a.length, b.length);
+    while (prefix < minLen && a.codeUnitAt(prefix) == b.codeUnitAt(prefix)) {
+      prefix++;
+    }
+    int suffix = 0;
+    while (suffix < minLen - prefix &&
+        a.codeUnitAt(a.length - 1 - suffix) == b.codeUnitAt(b.length - 1 - suffix)) {
+      suffix++;
+    }
+    final int end = a.length - suffix;
+    if (prefix == 0 && end == a.length) return null;
+    if (end <= prefix) return null;
+    return (prefix, end);
+  }
+
+  /// Renders a diff using ONE single `Text.rich` (flawless continuous multi-line
+  /// `SelectionArea` copy) over a full-width edge-to-edge `CustomPainter`, with
+  /// dual `old/new` line numbers parsed from `@@` hunks and intraline diff tints.
+  Widget _diffCode(
+    BuildContext context,
+    List<String> lines,
+    int count,
+    TextStyle mono,
+    DesktopPalette? pal,
+    bool isLight,
+  ) {
     final Color done = pal?.done ?? Orbita.done;
     final Color err = pal?.err ?? Orbita.err;
     final Color working = pal?.working ?? Orbita.working;
+    final Color faint = pal?.faint ?? Orbita.faint;
     final Color addFg = isLight ? const Color(0xFF0B4F32) : codeTokenStyle(Tok.added, mono, light: false, palette: pal).color!;
     final Color delFg = isLight ? const Color(0xFF93182A) : codeTokenStyle(Tok.removed, mono, light: false, palette: pal).color!;
     final Color metaFg = isLight ? const Color(0xFF1749B3) : working;
+    final Color addBand = done.withValues(alpha: isLight ? 0.14 : 0.12);
+    final Color delBand = err.withValues(alpha: isLight ? 0.13 : 0.12);
+    final Color hunkBand = working.withValues(alpha: isLight ? 0.13 : 0.12);
+    final Color addWordBg = done.withValues(alpha: isLight ? 0.28 : 0.28);
+    final Color delWordBg = err.withValues(alpha: isLight ? 0.26 : 0.28);
+
     final int n = math.min(count, lines.length);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        for (int i = 0; i < n; i++)
-          Builder(builder: (BuildContext _) {
-            final String l = lines[i];
-            final bool isHunk = l.startsWith('@@');
-            final bool isMeta = isHunk || l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ');
-            final bool isAdd = !isMeta && l.startsWith('+');
-            final bool isDel = !isMeta && l.startsWith('-');
-            final Color? bandBg = isHunk
-                ? working.withValues(alpha: isLight ? 0.14 : 0.13)
-                : isAdd
-                    ? done.withValues(alpha: isLight ? 0.15 : 0.13)
-                    : isDel
-                        ? err.withValues(alpha: isLight ? 0.14 : 0.13)
-                        : null;
-            final Color? gutter = isHunk ? metaFg : (isAdd ? done : (isDel ? err : null));
-            final TextStyle st = isMeta
-                ? mono.copyWith(color: metaFg, fontWeight: isHunk ? FontWeight.w700 : FontWeight.w600)
-                : isAdd
-                    ? mono.copyWith(color: addFg)
-                    : isDel
-                        ? mono.copyWith(color: delFg)
-                        : mono;
-            return Container(
+    final List<_DiffBand> bands = <_DiffBand>[];
+    final List<InlineSpan> codeSpansList = <InlineSpan>[];
+    final StringBuffer gutterBuf = StringBuffer();
+
+    int? oldNo;
+    int? newNo;
+    bool hasAnyNumbers = false;
+    int maxDigits = 1;
+
+    // Pre-pass: compute line numbers from @@ hunks + intraline change pairs.
+    final List<(int?, int?)> nums = List<(int?, int?)>.filled(n, (null, null));
+    final List<bool> isMetaArr = List<bool>.filled(n, false);
+    final List<bool> isAddArr = List<bool>.filled(n, false);
+    final List<bool> isDelArr = List<bool>.filled(n, false);
+    final List<bool> isHunkArr = List<bool>.filled(n, false);
+
+    for (int i = 0; i < n; i++) {
+      final String l = lines[i];
+      final bool isHunk = l.startsWith('@@');
+      final bool isMeta = isHunk || l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ');
+      final bool isAdd = !isMeta && l.startsWith('+');
+      final bool isDel = !isMeta && l.startsWith('-');
+      isHunkArr[i] = isHunk;
+      isMetaArr[i] = isMeta;
+      isAddArr[i] = isAdd;
+      isDelArr[i] = isDel;
+
+      if (isHunk) {
+        final RegExpMatch? hm = _diffHunkRe.firstMatch(l);
+        if (hm != null) {
+          oldNo = int.tryParse(hm.group(1)!);
+          newNo = int.tryParse(hm.group(2)!);
+          hasAnyNumbers = true;
+        }
+      } else if (!isMeta && (oldNo != null || newNo != null)) {
+        if (isDel) {
+          nums[i] = (oldNo, null);
+          if (oldNo != null) {
+            maxDigits = math.max(maxDigits, oldNo.toString().length);
+            oldNo = oldNo + 1;
+          }
+        } else if (isAdd) {
+          nums[i] = (null, newNo);
+          if (newNo != null) {
+            maxDigits = math.max(maxDigits, newNo.toString().length);
+            newNo = newNo + 1;
+          }
+        } else {
+          nums[i] = (oldNo, newNo);
+          if (oldNo != null) {
+            maxDigits = math.max(maxDigits, oldNo.toString().length);
+            oldNo = oldNo + 1;
+          }
+          if (newNo != null) {
+            maxDigits = math.max(maxDigits, newNo.toString().length);
+            newNo = newNo + 1;
+          }
+        }
+      }
+    }
+
+    // Build intraline ranges for 1-to-1 adjacent `-` / `+` pairs.
+    final Map<int, (int, int)> intraline = <int, (int, int)>{};
+    for (int i = 0; i + 1 < n; i++) {
+      if (isDelArr[i] && isAddArr[i + 1] && (i == 0 || !isDelArr[i - 1]) && (i + 2 >= n || !isAddArr[i + 2])) {
+        final String delBody = lines[i].substring(1);
+        final String addBody = lines[i + 1].substring(1);
+        final (int, int)? dRange = _intralineChangedRange(delBody, addBody);
+        final (int, int)? aRange = _intralineChangedRange(addBody, delBody);
+        if (dRange != null) intraline[i] = (dRange.$1 + 1, dRange.$2 + 1);
+        if (aRange != null) intraline[i + 1] = (aRange.$1 + 1, aRange.$2 + 1);
+      }
+    }
+
+    for (int i = 0; i < n; i++) {
+      if (i > 0) {
+        codeSpansList.add(const TextSpan(text: '\n'));
+        gutterBuf.write('\n');
+      }
+      final String l = lines[i];
+      final bool isHunk = isHunkArr[i];
+      final bool isMeta = isMetaArr[i];
+      final bool isAdd = isAddArr[i];
+      final bool isDel = isDelArr[i];
+      bands.add(_DiffBand(
+        bg: isHunk ? hunkBand : (isAdd ? addBand : (isDel ? delBand : null)),
+        gutter: isHunk ? metaFg : (isAdd ? done : (isDel ? err : null)),
+      ));
+      if (hasAnyNumbers) {
+        final (int? o, int? nw) = nums[i];
+        final String oStr = (o?.toString() ?? '').padLeft(maxDigits);
+        final String nStr = (nw?.toString() ?? '').padLeft(maxDigits);
+        gutterBuf.write('$oStr $nStr');
+      }
+      final TextStyle st = isMeta
+          ? mono.copyWith(color: metaFg, fontWeight: isHunk ? FontWeight.w700 : FontWeight.w600)
+          : isAdd
+              ? mono.copyWith(color: addFg)
+              : isDel
+                  ? mono.copyWith(color: delFg)
+                  : mono;
+      final (int, int)? intra = intraline[i];
+      if (intra != null && intra.$2 <= l.length) {
+        final Color wBg = isAdd ? addWordBg : delWordBg;
+        codeSpansList.add(TextSpan(text: l.substring(0, intra.$1), style: st));
+        codeSpansList.add(TextSpan(text: l.substring(intra.$1, intra.$2), style: st.copyWith(backgroundColor: wBg, fontWeight: FontWeight.w700)));
+        if (intra.$2 < l.length) {
+          codeSpansList.add(TextSpan(text: l.substring(intra.$2), style: st));
+        }
+      } else {
+        codeSpansList.add(TextSpan(text: l.isEmpty ? ' ' : l, style: st));
+      }
+    }
+
+    final double scaledFont = MediaQuery.textScalerOf(context).scale(mono.fontSize ?? 13);
+    final double lineH = scaledFont * (mono.height ?? 1.55);
+    final double gutterColW = hasAnyNumbers ? ((maxDigits * 2 + 1) * scaledFont * 0.62 + 14).clamp(44, 120) : 0;
+
+    final Widget textWidget = Text.rich(
+      TextSpan(style: mono, children: codeSpansList),
+      softWrap: _wrap,
+    );
+
+    if (_wrap) {
+      // In wrap mode lines can span >1 visual row, so fall back to per-line bands
+      // cleanly without misaligning custom-painted fixed-height stripes.
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (int i = 0; i < n; i++)
+            Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0.5),
               decoration: BoxDecoration(
-                color: bandBg,
-                border: gutter != null ? Border(left: BorderSide(color: gutter, width: 2.5)) : null,
+                color: bands[i].bg,
+                border: bands[i].gutter != null ? Border(left: BorderSide(color: bands[i].gutter!, width: 2.5)) : null,
               ),
-              child: Text(l.isEmpty ? ' ' : l, style: st, softWrap: _wrap),
-            );
-          }),
-      ],
+              child: Text(
+                lines[i].isEmpty ? ' ' : lines[i],
+                style: isMetaArr[i]
+                    ? mono.copyWith(color: metaFg, fontWeight: isHunkArr[i] ? FontWeight.w700 : FontWeight.w600)
+                    : isAddArr[i]
+                        ? mono.copyWith(color: addFg)
+                        : isDelArr[i]
+                            ? mono.copyWith(color: delFg)
+                            : mono,
+                softWrap: true,
+              ),
+            ),
+        ],
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (BuildContext _, BoxConstraints box) {
+        final double minW = box.hasBoundedWidth && box.maxWidth.isFinite ? box.maxWidth : 0;
+        return ConstrainedBox(
+          constraints: BoxConstraints(minWidth: minW),
+          child: CustomPaint(
+            painter: _DiffBandsPainter(bands: bands, lineHeight: lineH),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 8, right: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (hasAnyNumbers)
+                    SelectionContainer.disabled(
+                      child: SizedBox(
+                        width: gutterColW,
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 10),
+                          child: Text(
+                            gutterBuf.toString(),
+                            style: mono.copyWith(
+                              color: faint,
+                              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                            ),
+                            softWrap: false,
+                          ),
+                        ),
+                      ),
+                    ),
+                  textWidget,
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
+  /// Renders syntax-highlighted code with optional line numbers / shell `$`
+  /// gutter. In unwrapped mode, emits a SINGLE `Text.rich` + a SINGLE
+  /// non-selectable gutter `Text` (~10× fewer widgets & seamless multi-line
+  /// `SelectionArea` drag copy).
   Widget _numberedOrFoldedCode(
+    BuildContext context,
+    List<String> rawLines,
     TextStyle mono,
     Color faint,
     bool isLight,
@@ -2995,17 +3540,80 @@ class _CodeBlockViewState extends State<CodeBlockView> {
       if (perLine.length >= maxLines && piece.contains('\n')) break;
     }
     final int shown = math.min(maxLines, perLine.length);
+    final double scaledFont = MediaQuery.textScalerOf(context).scale(mono.fontSize ?? 13);
+    final int digits = shown.toString().length;
+    final double gutterW = (digits * scaledFont * 0.64 + 14).clamp(26, 96);
+
+    if (!_wrap) {
+      final List<InlineSpan> flat = <InlineSpan>[];
+      final StringBuffer numBuf = StringBuffer();
+      final StringBuffer dollarBuf = StringBuffer();
+      bool anyDollar = false;
+      for (int i = 0; i < shown; i++) {
+        if (i > 0) {
+          flat.add(const TextSpan(text: '\n'));
+          if (showNumbers) numBuf.write('\n');
+          if (stripShellDollar) dollarBuf.write('\n');
+        }
+        if (showNumbers) numBuf.write('${i + 1}');
+        final bool hasDollar = stripShellDollar && i < rawLines.length && rawLines[i].startsWith(r'$ ');
+        if (hasDollar) {
+          anyDollar = true;
+          dollarBuf.write(r'$');
+          flat.addAll(_stripLeadingDollar(perLine[i]));
+        } else {
+          if (stripShellDollar) dollarBuf.write(' ');
+          flat.addAll(perLine[i]);
+        }
+      }
+      final Widget body = Text.rich(TextSpan(style: mono, children: flat), softWrap: false);
+      if (!showNumbers && !anyDollar) return body;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (showNumbers)
+            SelectionContainer.disabled(
+              child: SizedBox(
+                width: gutterW,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: Text(
+                    numBuf.toString(),
+                    textAlign: TextAlign.right,
+                    softWrap: false,
+                    style: mono.copyWith(
+                      color: faint,
+                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (anyDollar)
+            SelectionContainer.disabled(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Text(
+                  dollarBuf.toString(),
+                  softWrap: false,
+                  style: mono.copyWith(color: faint, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          body,
+        ],
+      );
+    }
+
     if (!showNumbers && !stripShellDollar) {
       final List<InlineSpan> flat = <InlineSpan>[];
       for (int i = 0; i < shown; i++) {
         if (i > 0) flat.add(const TextSpan(text: '\n'));
         flat.addAll(perLine[i]);
       }
-      return Text.rich(TextSpan(style: mono, children: flat), softWrap: _wrap);
+      return Text.rich(TextSpan(style: mono, children: flat), softWrap: true);
     }
-    final int digits = shown.toString().length;
-    final double gutterW = (digits * 8.5 + 14).clamp(24, 52);
-    final List<String> rawLines = widget.code.split('\n');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -3016,7 +3624,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
             final List<InlineSpan> lineSpans = hasDollar ? _stripLeadingDollar(perLine[i]) : perLine[i];
             return Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: _wrap ? MainAxisSize.max : MainAxisSize.min,
+              mainAxisSize: MainAxisSize.max,
               children: <Widget>[
                 if (showNumbers)
                   SelectionContainer.disabled(
@@ -3042,10 +3650,7 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                       child: Text(r'$', style: mono.copyWith(color: faint, fontWeight: FontWeight.w700)),
                     ),
                   ),
-                if (_wrap)
-                  Expanded(child: Text.rich(TextSpan(style: mono, children: lineSpans), softWrap: true))
-                else
-                  Text.rich(TextSpan(style: mono, children: lineSpans), softWrap: false),
+                Expanded(child: Text.rich(TextSpan(style: mono, children: lineSpans), softWrap: true)),
               ],
             );
           }),
@@ -3064,6 +3669,44 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     }
     return spans;
   }
+}
+
+class _DiffBand {
+  const _DiffBand({this.bg, this.gutter});
+  final Color? bg;
+  final Color? gutter;
+}
+
+class _DiffBandsPainter extends CustomPainter {
+  const _DiffBandsPainter({required this.bands, required this.lineHeight});
+  final List<_DiffBand> bands;
+  final double lineHeight;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (bands.isEmpty || lineHeight <= 0) return;
+    final Paint bgPaint = Paint()..style = PaintingStyle.fill;
+    final Paint gutterPaint = Paint()..style = PaintingStyle.fill;
+    for (int i = 0; i < bands.length; i++) {
+      final _DiffBand b = bands[i];
+      if (b.bg == null && b.gutter == null) continue;
+      final double top = i * lineHeight;
+      final double h = math.min(lineHeight, math.max(0.0, size.height - top));
+      if (h <= 0) break;
+      if (b.bg != null) {
+        bgPaint.color = b.bg!;
+        canvas.drawRect(Rect.fromLTWH(0, top, size.width, h), bgPaint);
+      }
+      if (b.gutter != null) {
+        gutterPaint.color = b.gutter!;
+        canvas.drawRect(Rect.fromLTWH(0, top, 2.5, h), gutterPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DiffBandsPainter old) =>
+      old.lineHeight != lineHeight || old.bands.length != bands.length;
 }
 
 /// Pipe table with fixed header, textScaler-aware bounded O(R*C) column widths,
@@ -3315,6 +3958,7 @@ class _TableViewState extends State<_TableView> {
                               ),
                             ),
                           ),
+                        _CsvCopyChip(csvText: () => widget.table.csvText),
                         BlockCopyActions(
                           kind: 'table',
                           plainText: () => widget.table.plainText,
@@ -3388,6 +4032,79 @@ class _TableViewState extends State<_TableView> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _CsvCopyChip extends StatefulWidget {
+  const _CsvCopyChip({required this.csvText});
+  final String Function() csvText;
+
+  @override
+  State<_CsvCopyChip> createState() => _CsvCopyChipState();
+}
+
+class _CsvCopyChipState extends State<_CsvCopyChip> {
+  bool _ok = false;
+  Timer? _t;
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.csvText()));
+    if (!mounted) return;
+    setState(() => _ok = true);
+    _t?.cancel();
+    _t = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _ok = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final Color done = pal?.done ?? Orbita.done;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color line2 = pal?.line2 ?? Orbita.line2;
+    final Color bg = pal?.isLight == true ? pal!.panel : (pal?.bg ?? Orbita.bg).withValues(alpha: 0.55);
+    final Color ink = _ok ? (pal?.isLight == true ? textCol : done) : dim;
+    return Semantics(
+      button: true,
+      label: 'Copiar tabla como CSV',
+      child: Tooltip(
+        message: 'Copiar tabla en formato CSV',
+        child: Material(
+          color: _ok ? done.withValues(alpha: pal?.isLight == true ? 0.18 : 0.16) : bg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(6),
+            side: BorderSide(color: _ok ? done.withValues(alpha: 0.65) : line2),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey<String>('table-copy-csv'),
+            onTap: () => unawaited(_copy()),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 28),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Text(
+                    _ok ? 'OK' : 'CSV',
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: ink),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

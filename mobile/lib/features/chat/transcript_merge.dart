@@ -92,6 +92,11 @@ LiveUpdate adoptLive(List<ChatMessage> current, List<ChatMessage> incoming) {
     final ChatMessage next = incoming[i];
     final ChatMessage? was = old[next.id];
     final ChatMessage keep = was != null && was.sameAs(next) ? was : next;
+    // Carry previous incremental render cache forward while a message streams
+    // so settled markdown blocks are reused instead of reparsing from line 1.
+    if (was != null && !identical(keep, was) && was.role == next.role && was.renderCache != null && next.text.startsWith(was.text)) {
+      next.renderCache = was.renderCache;
+    }
     if (same && !identical(keep, current[i])) same = false;
     live.add(keep);
   }

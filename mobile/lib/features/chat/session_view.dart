@@ -323,9 +323,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   int _lastSeenMsgCount = 0;
   bool _manualFold = false;
   Timer? _railIdleTimer;
-  final ValueNotifier<({bool showUp, bool showDown, bool hasLiveBelow, bool quiet})> _jumpNav =
-      ValueNotifier<({bool showUp, bool showDown, bool hasLiveBelow, bool quiet})>(
-    (showUp: false, showDown: false, hasLiveBelow: false, quiet: false),
+  // In-chat Ctrl+F search state (highlights without AST reparse).
+  bool _searchOpen = false;
+  final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocus = FocusNode(debugLabel: 'cv-search');
+  String _searchQuery = '';
+  List<int> _searchMatches = const <int>[];
+  int _searchCursor = 0;
+
+  final ValueNotifier<({bool showUp, bool showDown, bool hasLiveBelow, int unreadCount, bool quiet})> _jumpNav =
+      ValueNotifier<({bool showUp, bool showDown, bool hasLiveBelow, int unreadCount, bool quiet})>(
+    (showUp: false, showDown: false, hasLiveBelow: false, unreadCount: 0, quiet: false),
   );
 
   /// Closer than this to the top of what is loaded, the page above is asked for.
@@ -587,6 +595,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _armed.dispose();
     _railIdleTimer?.cancel();
     _jumpNav.dispose();
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
     _text.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -1087,12 +1097,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _railIdleTimer?.cancel();
     _railIdleTimer = Timer(const Duration(milliseconds: 2200), () {
       if (!mounted) return;
-      final ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet}) cur = _jumpNav.value;
+      final ({bool showUp, bool showDown, bool hasLiveBelow, int unreadCount, bool quiet}) cur = _jumpNav.value;
       if (!cur.quiet && (cur.showUp || cur.showDown) && !cur.hasLiveBelow) {
         _jumpNav.value = (
           showUp: cur.showUp,
           showDown: cur.showDown,
           hasLiveBelow: cur.hasLiveBelow,
+          unreadCount: cur.unreadCount,
           quiet: true,
         );
       }
@@ -1113,10 +1124,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final bool showUp = showDown && (above > 280 || (!_expanded && _hasHiddenOlder()));
     final bool hasLiveBelow = _unreadWhileUp > 0 || _chat.gapIndex != null;
     final bool quiet = activeScroll ? false : (_jumpNav.value.quiet && !hasLiveBelow);
-    final ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet}) next = (
+    final ({bool showUp, bool showDown, bool hasLiveBelow, int unreadCount, bool quiet}) next = (
       showUp: showUp,
       showDown: showDown,
       hasLiveBelow: hasLiveBelow,
+      unreadCount: _unreadWhileUp,
       quiet: quiet,
     );
     if (_jumpNav.value != next) _jumpNav.value = next;
@@ -1125,6 +1137,95 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     } else if (!showUp && !showDown) {
       _railIdleTimer?.cancel();
     }
+  }
+
+  void _openSearch() {
+    if (!_searchOpen) {
+      setState(() => _searchOpen = true);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _searchFocus.requestFocus();
+        _searchCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _searchCtrl.text.length);
+      }
+    });
+  }
+
+  void _closeSearch() {
+    if (!_searchOpen && _searchQuery.isEmpty) return;
+    setState(() {
+      _searchOpen = false;
+      _searchQuery = '';
+      _searchMatches = const <int>[];
+      _searchCursor = 0;
+    });
+    _searchCtrl.clear();
+  }
+
+  void _updateSearchQuery(String raw) {
+    final String q = raw.trim();
+    final List<int> matches = <int>[];
+    if (q.isNotEmpty) {
+      final String low = q.toLowerCase();
+      final List<ChatMessage> msgs = _chat.messages;
+      for (int i = 0; i < msgs.length; i++) {
+        if (plainOf(msgs[i]).toLowerCase().contains(low)) {
+          matches.add(i);
+        }
+      }
+    }
+    setState(() {
+      _searchQuery = q;
+      _searchMatches = matches;
+      _searchCursor = matches.isEmpty ? 0 : matches.length - 1;
+    });
+    if (matches.isNotEmpty) {
+      _jumpToMessageIndex(matches[_searchCursor]);
+    }
+  }
+
+  void _stepSearchMatch(int delta) {
+    if (_searchMatches.isEmpty) return;
+    final int next = (_searchCursor + delta) % _searchMatches.length;
+    setState(() => _searchCursor = next < 0 ? next + _searchMatches.length : next);
+    _jumpToMessageIndex(_searchMatches[_searchCursor]);
+  }
+
+  void _jumpToMessageIndex(int idx) {
+    final List<ChatMessage> msgs = _chat.messages;
+    if (idx < 0 || idx >= msgs.length) return;
+    _edits.finishOpen();
+    _manualFold = false;
+    _stick = false;
+    setState(() {
+      _expanded = true;
+      _anchor = msgs[idx];
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(0);
+      _syncJumpNav(activeScroll: true);
+    });
+  }
+
+  KeyEventResult _handleSessionShortcut(FocusNode _, KeyEvent ev) {
+    if (ev is! KeyDownEvent) return KeyEventResult.ignored;
+    final bool primary = defaultTargetPlatform == TargetPlatform.macOS
+        ? (HardwareKeyboard.instance.isMetaPressed && !HardwareKeyboard.instance.isControlPressed)
+        : HardwareKeyboard.instance.isControlPressed;
+    if (primary &&
+        ev.logicalKey == LogicalKeyboardKey.keyF &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        !w.terminal) {
+      _openSearch();
+      return KeyEventResult.handled;
+    }
+    if (ev.logicalKey == LogicalKeyboardKey.escape && _searchOpen) {
+      _closeSearch();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   void _jumpToTop() {
@@ -1980,9 +2081,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             warnings: w.contextWarnings,
           );
     final Color surfaceBg = isDesktop ? desktopChatSurface(pal) : Orbita.bg;
-    return ColoredBox(
-      color: surfaceBg,
-      child: Column(
+    return Focus(
+      skipTraversal: true,
+      onKeyEvent: _handleSessionShortcut,
+      child: ColoredBox(
+        color: surfaceBg,
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           // Desktop: the pane header above carries the title and the style pill.
@@ -2068,12 +2172,23 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                         valueListenable: StylePrefs.instance.chatFontStep,
                                         builder: (BuildContext ctx, int step, Widget? child) {
                                           final double factor = StylePrefs.chatScaleFactors[step.clamp(0, StylePrefs.maxZoomSteps)];
-                                          if (factor == 1.0) return child!;
                                           final MediaQueryData mq = MediaQuery.of(ctx);
                                           final double curScale = mq.textScaler.scale(1.0);
-                                          return MediaQuery(
-                                            data: mq.copyWith(textScaler: TextScaler.linear(curScale * factor)),
+                                          final double clamped = (curScale * factor).clamp(0.8, 2.0);
+                                          final Widget body = MarkdownSearchScope(
+                                            query: _searchOpen ? _searchQuery : '',
+                                            activeMessageId: (_searchOpen &&
+                                                    _searchMatches.isNotEmpty &&
+                                                    _searchCursor < _searchMatches.length &&
+                                                    _searchMatches[_searchCursor] < _chat.messages.length)
+                                                ? _chat.messages[_searchMatches[_searchCursor]].id
+                                                : null,
                                             child: child!,
+                                          );
+                                          if ((clamped - curScale).abs() < 0.01) return body;
+                                          return MediaQuery(
+                                            data: mq.copyWith(textScaler: TextScaler.linear(clamped)),
+                                            child: body,
                                           );
                                         },
                                         child: _feed(),
@@ -2081,34 +2196,64 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                     ),
                                   ),
                                 ),
+                                if (_searchOpen)
+                                  Positioned(
+                                    top: 8,
+                                    left: 12,
+                                    right: 12,
+                                    child: Center(
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(maxWidth: 520),
+                                        child: _ChatSearchBar(
+                                          controller: _searchCtrl,
+                                          focusNode: _searchFocus,
+                                          query: _searchQuery,
+                                          matchCount: _searchMatches.length,
+                                          currentMatch: _searchMatches.isEmpty ? 0 : _searchCursor + 1,
+                                          palette: pal,
+                                          onChanged: _updateSearchQuery,
+                                          onPrev: () => _stepSearchMatch(-1),
+                                          onNext: () => _stepSearchMatch(1),
+                                          onClose: _closeSearch,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ValueListenableBuilder<ChatMarkdownStyle>(
                                   valueListenable: StylePrefs.instance.chatStyle,
                                   builder: (BuildContext ctx, ChatMarkdownStyle st, Widget? _) {
-                                    final double railW = isDesktop ? 34.0 : 44.0;
+                                    final double railW = isDesktop ? 36.0 : 44.0;
                                     final double contentW = st.wideMaxWidth;
                                     final double gutter = (box.maxWidth - contentW) / 2.0;
                                     final double rightOffset = isDesktop
-                                        ? (gutter >= railW + 32.0 ? gutter - railW - 14.0 : 18.0)
-                                        : 12.0 + MediaQuery.paddingOf(ctx).right;
+                                        ? (gutter >= railW + 24.0 ? gutter - railW - 10.0 : 8.0)
+                                        : 10.0 + MediaQuery.paddingOf(ctx).right;
+                                    final int totalMsgs = _chat.messages.length;
+                                    final List<double> matchTicks = (_searchOpen && totalMsgs > 1 && _searchMatches.isNotEmpty)
+                                        ? <double>[for (final int idx in _searchMatches) idx / (totalMsgs - 1)]
+                                        : const <double>[];
                                     return Positioned(
                                       right: rightOffset,
                                       bottom: isDesktop ? 14.0 : 12.0,
                                       child: RepaintBoundary(
                                         child: ValueListenableBuilder<
-                                            ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet})>(
+                                            ({bool showUp, bool showDown, bool hasLiveBelow, int unreadCount, bool quiet})>(
                                           valueListenable: _jumpNav,
                                           builder: (
                                             BuildContext c,
-                                            ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet}) nav,
+                                            ({bool showUp, bool showDown, bool hasLiveBelow, int unreadCount, bool quiet}) nav,
                                             Widget? _,
                                           ) =>
                                               _ScrollRail(
                                             showUp: nav.showUp,
                                             showDown: nav.showDown,
                                             hasLiveBelow: nav.hasLiveBelow,
+                                            unreadCount: nav.unreadCount,
                                             quiet: nav.quiet,
                                             isDesktop: isDesktop,
                                             palette: pal,
+                                            matchTicks: matchTicks,
+                                            onSearch: totalMsgs > 0 ? _openSearch : null,
                                             onTop: _jumpToTop,
                                             onBottom: _jumpToBottomManual,
                                           ),
@@ -2150,6 +2295,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           ),
           isDesktop && !w.terminal ? _desktopDock(pal) : _dock(keyboard),
         ],
+      ),
       ),
     );
   }
@@ -2447,11 +2593,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       builder: (BuildContext _, BoxConstraints viewBox) {
         final double padSide = isDesktop ? (viewBox.maxWidth < 520 ? 12.0 : (chatStyle == ChatMarkdownStyle.terminal ? 18.0 : 32.0)) : 12.0;
         final EdgeInsets sides = EdgeInsets.symmetric(horizontal: padSide);
-        return CustomScrollView(
-          key: const ValueKey<String>('cv-feed'),
+        return Scrollbar(
           controller: _scroll,
-          cacheExtent: 1200,
-          center: _centerKey,
+          thickness: isDesktop ? 6 : 3,
+          radius: const Radius.circular(999),
+          child: CustomScrollView(
+            key: const ValueKey<String>('cv-feed'),
+            controller: _scroll,
+            cacheExtent: 1200,
+            center: _centerKey,
           slivers: <Widget>[
             SliverPadding(
               padding: EdgeInsets.fromLTRB(padSide, topRow ? padTop : 0, padSide, 0),
@@ -2500,6 +2650,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               ),
             ),
           ],
+        ),
         );
       },
     );
@@ -2718,6 +2869,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                       ev.logicalKey == LogicalKeyboardKey.numpadEnter) &&
                                   !HardwareKeyboard.instance.isShiftPressed) {
                                 unawaited(_sendDesktopBox());
+                                return KeyEventResult.handled;
+                              }
+                              if (ev is KeyDownEvent &&
+                                  ev.logicalKey == LogicalKeyboardKey.keyF &&
+                                  (defaultTargetPlatform == TargetPlatform.macOS
+                                      ? (HardwareKeyboard.instance.isMetaPressed &&
+                                          !HardwareKeyboard.instance.isControlPressed)
+                                      : HardwareKeyboard.instance.isControlPressed) &&
+                                  !HardwareKeyboard.instance.isShiftPressed &&
+                                  !HardwareKeyboard.instance.isAltPressed) {
+                                _openSearch();
                                 return KeyEventResult.handled;
                               }
                               if (ev is KeyDownEvent &&
@@ -3673,14 +3835,20 @@ class _ScrollRail extends StatefulWidget {
     required this.palette,
     required this.onTop,
     required this.onBottom,
+    this.unreadCount = 0,
+    this.matchTicks = const <double>[],
+    this.onSearch,
   });
 
   final bool showUp;
   final bool showDown;
   final bool hasLiveBelow;
+  final int unreadCount;
   final bool quiet;
   final bool isDesktop;
   final DesktopPalette? palette;
+  final List<double> matchTicks;
+  final VoidCallback? onSearch;
   final VoidCallback onTop;
   final VoidCallback onBottom;
 
@@ -3693,7 +3861,8 @@ class _ScrollRailState extends State<_ScrollRail> {
 
   @override
   Widget build(BuildContext context) {
-    final bool visible = widget.showUp || widget.showDown;
+    final bool hasMatches = widget.matchTicks.isNotEmpty;
+    final bool visible = widget.showUp || widget.showDown || hasMatches;
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
     final Duration dur = reduceMotion ? Duration.zero : const Duration(milliseconds: 160);
     final DesktopPalette? pal = widget.palette;
@@ -3705,11 +3874,12 @@ class _ScrollRailState extends State<_ScrollRail> {
     final Color dim = pal?.dim ?? Orbita.dim;
     final Color text = pal?.text ?? Orbita.text;
     final Color brand = pal?.brand ?? Orbita.brand;
+    final Color waiting = pal?.waiting ?? Orbita.waiting;
     final Color border = Color.lerp(line2, dim, 0.28) ?? line2;
 
-    final double width = widget.isDesktop ? 34.0 : 44.0;
+    final double width = widget.isDesktop ? 36.0 : 44.0;
     final double segHeight = widget.isDesktop ? 32.0 : 44.0;
-    final double targetOpacity = !visible ? 0.0 : (_hovered || !widget.quiet || widget.hasLiveBelow ? 1.0 : 0.56);
+    final double targetOpacity = !visible ? 0.0 : (_hovered || !widget.quiet || widget.hasLiveBelow || hasMatches ? 1.0 : 0.56);
 
     return IgnorePointer(
       ignoring: !visible,
@@ -3752,6 +3922,36 @@ class _ScrollRailState extends State<_ScrollRail> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
+                          if (hasMatches)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                              child: SizedBox(
+                                width: width - 12,
+                                height: 34,
+                                child: CustomPaint(
+                                  painter: _SearchTicksPainter(
+                                    fractions: widget.matchTicks,
+                                    color: waiting,
+                                    track: line,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (widget.onSearch != null && (widget.showUp || widget.showDown)) ...<Widget>[
+                            _ScrollRailSegment(
+                              width: width,
+                              height: segHeight,
+                              icon: Icons.search_rounded,
+                              iconOffset: Offset.zero,
+                              tooltip: 'Buscar en la conversación (Ctrl+F)',
+                              fg: dim,
+                              hoverFg: text,
+                              hoverBg: pal?.panel2 ?? Orbita.panel2,
+                              focusColor: brand,
+                              onTap: widget.onSearch!,
+                            ),
+                            Container(height: 1, margin: const EdgeInsets.symmetric(horizontal: 6), color: line),
+                          ],
                           if (widget.showUp)
                             _ScrollRailSegment(
                               width: width,
@@ -3777,7 +3977,9 @@ class _ScrollRailState extends State<_ScrollRail> {
                               height: segHeight,
                               icon: Icons.arrow_downward_rounded,
                               iconOffset: const Offset(0, 0.5),
-                              tooltip: widget.hasLiveBelow ? 'Ir al final · nuevos mensajes' : 'Ir al final',
+                              tooltip: widget.unreadCount > 0
+                                  ? 'Ir al final · ${widget.unreadCount} nuevos'
+                                  : (widget.hasLiveBelow ? 'Ir al final · nuevos mensajes' : 'Ir al final'),
                               fg: widget.hasLiveBelow ? brand : text,
                               hoverFg: widget.hasLiveBelow ? brand : text,
                               restBg: widget.hasLiveBelow ? brand.withValues(alpha: 0.14) : Colors.transparent,
@@ -3785,7 +3987,8 @@ class _ScrollRailState extends State<_ScrollRail> {
                                   ? brand.withValues(alpha: 0.22)
                                   : (pal?.panel2 ?? Orbita.panel2),
                               focusColor: brand,
-                              showLiveDot: widget.hasLiveBelow,
+                              showLiveDot: widget.hasLiveBelow && widget.unreadCount <= 0,
+                              badgeCount: widget.unreadCount,
                               onTap: widget.onBottom,
                             ),
                         ],
@@ -3794,6 +3997,160 @@ class _ScrollRailState extends State<_ScrollRail> {
                   : const SizedBox.shrink(),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchTicksPainter extends CustomPainter {
+  const _SearchTicksPainter({required this.fractions, required this.color, required this.track});
+  final List<double> fractions;
+  final Color color;
+  final Color track;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint trackPaint = Paint()..color = track.withValues(alpha: 0.5);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(size.width / 2 - 1, 0, 2, size.height), const Radius.circular(1)),
+      trackPaint,
+    );
+    final Paint tickPaint = Paint()..color = color;
+    for (final double f in fractions) {
+      final double y = (f.clamp(0.0, 1.0) * (size.height - 2.5));
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(1, y, size.width - 2, 2.5), const Radius.circular(1)),
+        tickPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SearchTicksPainter old) => old.fractions != fractions || old.color != color;
+}
+
+class _ChatSearchBar extends StatelessWidget {
+  const _ChatSearchBar({
+    required this.controller,
+    required this.focusNode,
+    required this.query,
+    required this.matchCount,
+    required this.currentMatch,
+    required this.palette,
+    required this.onChanged,
+    required this.onPrev,
+    required this.onNext,
+    required this.onClose,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final String query;
+  final int matchCount;
+  final int currentMatch;
+  final DesktopPalette? palette;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onPrev;
+  final VoidCallback onNext;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = palette;
+    final Color bg = pal?.panel ?? Orbita.panel;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color brand = pal?.brand ?? Orbita.brand;
+    final String status = query.isEmpty ? '' : (matchCount == 0 ? '0/0' : '$currentMatch/$matchCount');
+
+    return Material(
+      key: const ValueKey<String>('cv-search-bar'),
+      color: bg,
+      elevation: pal?.isLight == true ? 4 : 6,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: brand.withValues(alpha: 0.55)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.search_rounded, size: 16, color: dim),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Focus(
+                onKeyEvent: (FocusNode _, KeyEvent ev) {
+                  if (ev is KeyDownEvent && ev.logicalKey == LogicalKeyboardKey.escape) {
+                    onClose();
+                    return KeyEventResult.handled;
+                  }
+                  if (ev is KeyDownEvent &&
+                      (ev.logicalKey == LogicalKeyboardKey.enter || ev.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+                    if (HardwareKeyboard.instance.isShiftPressed) {
+                      onPrev();
+                    } else {
+                      onNext();
+                    }
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: TextField(
+                  key: const ValueKey<String>('cv-search-input'),
+                  controller: controller,
+                  focusNode: focusNode,
+                  autocorrect: false,
+                  textInputAction: TextInputAction.search,
+                  onChanged: onChanged,
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: textCol),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                    hintText: 'Buscar en esta conversación…',
+                    hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: dim),
+                  ),
+                ),
+              ),
+            ),
+            if (status.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Text(
+                  status,
+                  key: const ValueKey<String>('cv-search-count'),
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: matchCount == 0 ? (pal?.err ?? Orbita.err) : dim,
+                    fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            IconButton(
+              key: const ValueKey<String>('cv-search-prev'),
+              tooltip: 'Coincidencia anterior (Shift+Enter)',
+              icon: Icon(Icons.keyboard_arrow_up_rounded, size: 18, color: matchCount > 0 ? textCol : dim),
+              visualDensity: VisualDensity.compact,
+              onPressed: matchCount > 0 ? onPrev : null,
+            ),
+            IconButton(
+              key: const ValueKey<String>('cv-search-next'),
+              tooltip: 'Siguiente coincidencia (Enter)',
+              icon: Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: matchCount > 0 ? textCol : dim),
+              visualDensity: VisualDensity.compact,
+              onPressed: matchCount > 0 ? onNext : null,
+            ),
+            IconButton(
+              key: const ValueKey<String>('cv-search-close'),
+              tooltip: 'Cerrar búsqueda (Esc)',
+              icon: Icon(Icons.close_rounded, size: 16, color: dim),
+              visualDensity: VisualDensity.compact,
+              onPressed: onClose,
+            ),
+          ],
         ),
       ),
     );
@@ -3814,6 +4171,7 @@ class _ScrollRailSegment extends StatefulWidget {
     required this.onTap,
     this.restBg = Colors.transparent,
     this.showLiveDot = false,
+    this.badgeCount = 0,
   });
 
   final double width;
@@ -3827,6 +4185,7 @@ class _ScrollRailSegment extends StatefulWidget {
   final Color hoverBg;
   final Color focusColor;
   final bool showLiveDot;
+  final int badgeCount;
   final VoidCallback onTap;
 
   @override
@@ -3891,7 +4250,30 @@ class _ScrollRailSegmentState extends State<_ScrollRailSegment> {
                         color: _hover ? widget.hoverFg : widget.fg,
                       ),
                     ),
-                    if (widget.showLiveDot)
+                    if (widget.badgeCount > 0)
+                      Positioned(
+                        top: 2,
+                        right: 2,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 0.5),
+                          decoration: BoxDecoration(
+                            color: widget.focusColor,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            widget.badgeCount > 99 ? '99+' : '${widget.badgeCount}',
+                            style: const TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w700,
+                              color: Orbita.onBrand,
+                              height: 1.1,
+                              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (widget.showLiveDot)
                       Positioned(
                         top: 5,
                         right: 5,
