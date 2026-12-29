@@ -988,6 +988,11 @@ pub(crate) async fn focus_session_pane(
     if !tmux(opts, &["has-session", "-t", &target]).await?.ok {
         return Ok(Some(format!("No hay sesion tmux '{sess}'")));
     }
+    if let Some(p) = pane.filter(|p| p.starts_with('%')) {
+        // Enfoca el split exacto dentro de tmux para que el cursor quede en
+        // el pane que disparó la notificación (y no en el split previo).
+        let _ = mutate(opts, &["select-pane", "-t", p]).await;
+    }
     let local = tmux(
         opts,
         &["list-clients", "-t", "=local", "-F", "#{client_name}"],

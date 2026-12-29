@@ -356,7 +356,7 @@ pub fn reposition(shared: &Shared) {
     let Some(monitor) = display.primary_monitor().or_else(|| display.monitor(0)) else {
         return;
     };
-    let rect = monitor.geometry();
+    let rect = monitor.workarea();
     let geo = Geometry {
         x: i64::from(rect.x()),
         y: i64::from(rect.y()),

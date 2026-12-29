@@ -175,6 +175,9 @@ class _AskDockState extends State<AskDock> {
           key: ValueKey<String>('hub:${hub.id}'),
           approval: hub,
           busy: widget.busy,
+          maxHeight: widget.ask == null
+              ? math.max(0, widget.maxHeight - (widget.desktop ? 10 : 14) - (widget.otherPaneLabel != null ? 44 : 0))
+              : _cardRoom,
           onDecide: (bool approve) => widget.onDecideHub(hub, approve),
         ),
     ];

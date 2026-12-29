@@ -523,11 +523,13 @@ class HubApprovalCard extends StatefulWidget {
     required this.approval,
     required this.onDecide,
     this.busy = false,
+    this.maxHeight = double.infinity,
   });
 
   final HubApproval approval;
   final void Function(bool approve) onDecide;
   final bool busy;
+  final double maxHeight;
 
   @override
   State<HubApprovalCard> createState() => _HubApprovalCardState();
@@ -578,7 +580,7 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
     final String meta = approval.tool.isEmpty ? approval.server : '${approval.server}/${approval.tool}';
     final String preview = approval.preview.trim();
 
-    return _Frame(children: <Widget>[
+    return _Frame(budget: widget.maxHeight, children: <Widget>[
       Row(
         children: <Widget>[
           Expanded(child: _Title(heading)),
@@ -635,15 +637,14 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
         ],
       ),
       if (preview.isNotEmpty)
-        Container(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: line),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 360),
+        _Yield(
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: line),
+            ),
             child: SingleChildScrollView(
               child: SelectableText(
                 preview,
