@@ -55,9 +55,11 @@ class UsageLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Color resolvedInk = ink ?? Theme.of(context).colorScheme.onSurface;
-    return SizedBox.square(
-      dimension: size,
-      child: CustomPaint(painter: _LogoPainter(provider, resolvedInk)),
+    return ExcludeSemantics(
+      child: SizedBox.square(
+        dimension: size,
+        child: CustomPaint(painter: _LogoPainter(provider, resolvedInk)),
+      ),
     );
   }
 }
@@ -101,6 +103,17 @@ class _LogoPainter extends CustomPainter {
       case 'codex':
         canvas.scale(size.width / 24);
         canvas.drawPath(_p(_codexTile), paint..color = const Color(0xFFFFFFFF));
+        // On light themes (`ink` is dark), stroke the white tile so it never vanishes.
+        if (ink.computeLuminance() < 0.4) {
+          canvas.drawPath(
+            _p(_codexTile),
+            Paint()
+              ..isAntiAlias = true
+              ..color = ink.withValues(alpha: 0.22)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.4,
+          );
+        }
         paint.shader = const LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,

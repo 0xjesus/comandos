@@ -44,6 +44,22 @@ class UsageLimit {
   /// Lit segments of the 20-segment bar.
   int get segments => (used / 5 + .5).floor();
 
+  /// Expected fraction (`0.02..0.98`) of the quota window already elapsed,
+  /// inferred from [left] (e.g. `6d 11h` in a 7-day cycle or `3h 20m` in a
+  /// 5-hour block). Null when no countdown is reported.
+  double? get paceFraction {
+    if (left.isEmpty) return null;
+    final double totalHours = switch (kind) {
+      UsageKind.week || UsageKind.model => 168.0,
+      UsageKind.month => 720.0,
+      UsageKind.h5 => 5.0,
+    };
+    final double? remHours = _parseLeftHours(left);
+    if (remHours == null || remHours < 0 || remHours > totalHours * 1.1) return null;
+    final double elapsed = (totalHours - remHours) / totalHours;
+    return elapsed.clamp(0.02, 0.98);
+  }
+
   @override
   bool operator ==(Object other) =>
       other is UsageLimit && other.name == name && other.used == used && other.left == left && other.reset == reset;
@@ -60,6 +76,64 @@ UsageTone usageTone(num u) => u >= 90
     : u >= 70
         ? UsageTone.warn
         : UsageTone.normal;
+
+/// Dual-coded status label so severity is never conveyed by color alone.
+({String label, UsageTone tone}) usageStatusBadge({required int used, int h5Used = 0}) {
+  if (h5Used >= 90) return (label: '5h llena', tone: UsageTone.bad);
+  if (used >= 90) return (label: 'Crítico', tone: UsageTone.bad);
+  if (used >= 70 || h5Used >= 75) return (label: 'Alto', tone: UsageTone.warn);
+  return (label: 'OK', tone: UsageTone.normal);
+}
+
+/// Translates raw provider `limitsError` strings (HTTP 429, auth, timeouts)
+/// into concise, actionable Spanish copy for banners.
+String formatProviderError(String? raw) {
+  final String t = (raw ?? '').trim();
+  if (t.isEmpty) return 'El proveedor no respondió la última consulta; mostrando la última lectura válida.';
+  final String low = t.toLowerCase();
+  if (low.contains('429') || low.contains('rate') || low.contains('too many')) {
+    return 'El proveedor limitó consultas temporalmente (HTTP 429); mostrando la última lectura válida.';
+  }
+  if (low.contains('401') || low.contains('403') || low.contains('auth') || low.contains('token') || low.contains('expired')) {
+    return 'Sesión o credenciales vencidas con el proveedor; vuelve a autenticar esa cuenta.';
+  }
+  if (low.contains('timeout') || low.contains('timed out') || low.contains('connect') || low.contains('network')) {
+    return 'Sin respuesta de red del proveedor (timeout); mostrando la última lectura válida.';
+  }
+  return t.length > 120 ? '${t.substring(0, 119)}…' : t;
+}
+
+/// Picks the best account to use right now (lowest effective pressure taking
+/// both the active 5-hour block and weekly/monthly quota into account).
+UsageAccount? pickBestAccount(List<UsageAccount> accounts) {
+  UsageAccount? best;
+  int bestScore = 1 << 30;
+  for (final UsageAccount a in accounts) {
+    if (a.free) continue;
+    final int w = a.main?.used ?? 0;
+    final int h5 = a.h5?.used ?? 0;
+    // Heavily penalize an almost-full 5h block since it blocks work immediately.
+    final int score = (h5 >= 90 ? 1000 : 0) + (w >= 95 ? 500 : 0) + (h5 * 2) + w;
+    if (score < bestScore) {
+      bestScore = score;
+      best = a;
+    }
+  }
+  return best;
+}
+
+/// Sorts accounts so urgent/high-risk accounts bubble to the top, followed by
+/// descending weekly usage, with metered-only (`free`) accounts at the bottom.
+int compareUsageRisk(UsageAccount a, UsageAccount b) {
+  if (a.free != b.free) return a.free ? 1 : -1;
+  final int aUrgent = (a.h5?.used ?? 0) >= 90 ? 2 : ((a.main?.used ?? 0) >= 90 ? 1 : 0);
+  final int bUrgent = (b.h5?.used ?? 0) >= 90 ? 2 : ((b.main?.used ?? 0) >= 90 ? 1 : 0);
+  if (aUrgent != bUrgent) return bUrgent.compareTo(aUrgent);
+  final int aPressure = (a.main?.used ?? 0) > (a.h5?.used ?? 0) ? (a.main?.used ?? 0) : (a.h5?.used ?? 0);
+  final int bPressure = (b.main?.used ?? 0) > (b.h5?.used ?? 0) ? (b.main?.used ?? 0) : (b.h5?.used ?? 0);
+  if (aPressure != bPressure) return bPressure.compareTo(aPressure);
+  return a.alias.compareTo(b.alias);
+}
 
 /// One card.
 class UsageAccount {
@@ -124,6 +198,14 @@ class UsageAccount {
 
   /// No quota reported: the «sin cuota» card.
   bool get free => limits.isEmpty;
+
+  /// Active 5-hour block meter when reported.
+  UsageLimit? get h5 {
+    for (final UsageLimit l in limits) {
+      if (l.kind == UsageKind.h5) return l;
+    }
+    return null;
+  }
 
   /// The highest meter; null on a free card.
   UsageLimit? get peak {
@@ -256,6 +338,25 @@ List<UsageAccount>? parseUsageAccounts(Object? json) {
       if (asMap(a) != null)
         if (UsageAccount.fromJson(asMap(a)!) case final UsageAccount acc) acc,
   ];
+}
+
+double? _parseLeftHours(String raw) {
+  double hours = 0;
+  bool matched = false;
+  for (final RegExpMatch m in RegExp(r'(\d+(?:\.\d+)?)\s*([dhm])', caseSensitive: false).allMatches(raw)) {
+    final double? val = double.tryParse(m.group(1)!);
+    if (val == null) continue;
+    matched = true;
+    switch (m.group(2)!.toLowerCase()) {
+      case 'd':
+        hours += val * 24.0;
+      case 'h':
+        hours += val;
+      case 'm':
+        hours += val / 60.0;
+    }
+  }
+  return matched ? hours : null;
 }
 
 double? _measured(Object? v) => v is num && v.isFinite && v >= 0 ? v.toDouble() : null;

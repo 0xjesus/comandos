@@ -2497,6 +2497,61 @@ class _TwentySegmentMeter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final double scale = MediaQuery.textScalerOf(context).scale(1.0);
+    final Widget bar = SegmentedQuotaBar(
+      lit: limit.segments,
+      fillColor: color,
+      trackColor: trackColor,
+      height: 7,
+      gap: 1.5,
+      radius: 1.5,
+      paceFraction: limit.paceFraction,
+      paceColor: textColor,
+    );
+    if (scale > 1.35) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  limit.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: dimColor),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '${limit.used}%',
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                  color: textColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          bar,
+          if (limit.resetLine.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                limit.resetLine,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: faintColor),
+              ),
+            ),
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -2512,16 +2567,7 @@ class _TwentySegmentMeter extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 6),
-            Expanded(
-              child: SegmentedQuotaBar(
-                lit: limit.segments,
-                fillColor: color,
-                trackColor: trackColor,
-                height: 7,
-                gap: 1.5,
-                radius: 1.5,
-              ),
-            ),
+            Expanded(child: bar),
             const SizedBox(width: 6),
             ConstrainedBox(
               constraints: const BoxConstraints(minWidth: 38),

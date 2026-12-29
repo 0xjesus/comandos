@@ -98,6 +98,12 @@ class UsageCache {
   /// good ones.
   static bool failed = false;
 
+  /// Raw `limitsError` message from the last poll (e.g. HTTP 429 / auth / timeout).
+  static String? errorMessage;
+
+  /// Next automatic retry timestamp (ms since epoch), when reported.
+  static int? nextRetryAt;
+
   /// Clock (tests drive it).
   static NowMs now = systemNowMs;
 
@@ -108,6 +114,8 @@ class UsageCache {
     at = null;
     readAt = null;
     failed = false;
+    errorMessage = null;
+    nextRetryAt = null;
     now = systemNowMs;
   }
 }
@@ -197,12 +205,16 @@ class _UsageSummaryState extends State<UsageSummary> {
     _age.value = '${UsageCache.failed ? 'sin respuesta' : _Head.used} · $age';
   }
 
-  /// Read the quotas again now (the desktop reads them from the providers).
+  /// Read the quotas again now (works even if the background poller was paused).
   void _refresh() {
-    if (!_poller.isRunning || _busy.value) return;
+    if (_busy.value) return;
     _force = true;
     _busy.value = true;
-    _poller.poke();
+    if (_poller.isRunning) {
+      _poller.poke();
+    } else {
+      unawaited(_tick());
+    }
   }
 
   static String _sig(List<UsageAccount>? a) =>
@@ -248,11 +260,16 @@ class _UsageSummaryState extends State<UsageSummary> {
               ? Duration(seconds: (next.round() + 2).clamp(20, 300))
               : UsageSummary.refresh;
       UsageCache.at = UsageCache.now() - UsageSummary.refresh.inMilliseconds + wait.inMilliseconds;
+      UsageCache.nextRetryAt = UsageCache.now() + wait.inMilliseconds;
       if (read is num && read >= 0) UsageCache.readAt = UsageCache.now() - (read * 1000).round();
-      UsageCache.failed = body['limitsError'] is String;
+      final String? prevErr = UsageCache.errorMessage;
+      final bool prevFailed = UsageCache.failed;
+      UsageCache.errorMessage = body['limitsError'] is String ? (body['limitsError']! as String).trim() : null;
+      UsageCache.failed = UsageCache.errorMessage != null;
       if (mounted) _paintAge();
       final String sig = _sig(accounts);
-      if (mounted && (sig != _signature || _firstLoadFailed)) {
+      final bool errChanged = prevFailed != UsageCache.failed || prevErr != UsageCache.errorMessage;
+      if (mounted && (sig != _signature || _firstLoadFailed || errChanged)) {
         setState(() {
           _signature = sig;
           _firstLoadFailed = false;
@@ -273,35 +290,64 @@ class _UsageSummaryState extends State<UsageSummary> {
   @override
   Widget build(BuildContext context) {
     final _UsageColors c = _UsageColors.of(context);
-    final List<UsageAccount>? accounts = UsageCache.accounts;
-    final int count = accounts == null || accounts.isEmpty ? 1 : accounts.length;
+    final List<UsageAccount>? rawAccounts = UsageCache.accounts;
+    final List<UsageAccount>? accounts = rawAccounts == null
+        ? null
+        : (List<UsageAccount>.of(rawAccounts)..sort(compareUsageRisk));
+    final UsageAccount? best = accounts != null && accounts.length >= 2 ? pickBestAccount(accounts) : null;
+    final bool showErrorBanner = UsageCache.failed && accounts != null && accounts.isNotEmpty;
+    final List<Widget> headers = <Widget>[
+      _Head(age: _age, busy: _busy, onRefresh: _refresh, colors: c),
+      if (showErrorBanner)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          child: _ProviderErrorBanner(
+            colors: c,
+            message: formatProviderError(UsageCache.errorMessage),
+            busy: _busy,
+            onRetry: _refresh,
+          ),
+        ),
+      if (best != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          child: _BestAccountHero(
+            account: best,
+            colors: c,
+            onSelect: () => setState(() => _openId = best.id),
+          ),
+        ),
+    ];
+    final int bodyCount = accounts == null || accounts.isEmpty ? 1 : accounts.length;
     return ColoredBox(
       color: c.panel2,
-      child: ListView.builder(
-        // Clear Android's navigation buttons (edge-to-edge).
-        padding: EdgeInsets.only(bottom: 18 + MediaQuery.paddingOf(context).bottom),
-        itemCount: 1 + count,
-        itemBuilder: (BuildContext context, int index) {
-          if (index == 0) return _Head(age: _age, busy: _busy, onRefresh: _refresh, colors: c);
-          if (accounts == null) {
-            if (_firstLoadFailed) {
-              return _ErrorRetry(colors: c, onRetry: _refresh);
+      child: Scrollbar(
+        child: ListView.builder(
+          // Clear Android's navigation buttons (edge-to-edge).
+          padding: EdgeInsets.only(bottom: 18 + MediaQuery.paddingOf(context).bottom),
+          itemCount: headers.length + bodyCount,
+          itemBuilder: (BuildContext context, int index) {
+            if (index < headers.length) return headers[index];
+            if (accounts == null) {
+              if (_firstLoadFailed) {
+                return _ErrorRetry(colors: c, onRetry: _refresh);
+              }
+              return _Wait('Leyendo el uso…', colors: c);
             }
-            return _Wait('Leyendo el uso…', colors: c);
-          }
-          if (accounts.isEmpty) return _Wait('Sin límites que mostrar', colors: c);
-          final int i = index - 1;
-          final UsageAccount a = accounts[i];
-          return Padding(
-            key: ValueKey<String>(a.id),
-            padding: EdgeInsets.fromLTRB(14, i == 0 ? 0 : 10, 14, 0),
-            child: UsageCard(
-              account: a,
-              open: a.id == _openId,
-              onToggle: () => setState(() => _openId = _openId == a.id ? '' : a.id),
-            ),
-          );
-        },
+            if (accounts.isEmpty) return _Wait('Sin límites que mostrar', colors: c);
+            final int i = index - headers.length;
+            final UsageAccount a = accounts[i];
+            return Padding(
+              key: ValueKey<String>(a.id),
+              padding: EdgeInsets.fromLTRB(14, i == 0 ? 0 : 10, 14, 0),
+              child: UsageCard(
+                account: a,
+                open: a.id == _openId,
+                onToggle: () => setState(() => _openId = _openId == a.id ? '' : a.id),
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -523,25 +569,27 @@ class UsageCard extends StatelessWidget {
       button: true,
       expanded: open,
       label: a.semanticsLabel,
-      child: Material(
-        color: c.panel,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(color: c.line),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onToggle,
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: DefaultTextStyle(
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, height: 1.4, color: c.text),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  for (int i = 0; i < rows.length; i++) ...<Widget>[if (i > 0) const SizedBox(height: 10), rows[i]],
-                  if (open) _Detail(rows: a.details, colors: c),
-                ],
+      child: ExcludeSemantics(
+        child: Material(
+          color: c.panel,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(color: c.line),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: DefaultTextStyle(
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, height: 1.4, color: c.text),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    for (int i = 0; i < rows.length; i++) ...<Widget>[if (i > 0) const SizedBox(height: 10), rows[i]],
+                    if (open) _Detail(rows: a.details, colors: c),
+                  ],
+                ),
               ),
             ),
           ),
@@ -552,6 +600,9 @@ class UsageCard extends StatelessWidget {
 
   Widget _nameRow(_UsageColors c, Color ac, UsageLimit? peak) {
     final UsageAccount a = account;
+    final ({String label, UsageTone tone}) status =
+        peak != null ? usageStatusBadge(used: peak.used, h5Used: a.h5?.used ?? 0) : (label: 'OK', tone: UsageTone.normal);
+    final Color statusCol = quotaToneColor(status.tone, normal: c.green, warn: c.amber, bad: c.red);
     final Widget logo = Container(
       width: 24,
       height: 24,
@@ -575,46 +626,60 @@ class UsageCard extends StatelessWidget {
             ),
     );
     final Widget trailing = peak != null
-        ? Column(
+        ? Row(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
             children: <Widget>[
-              Text(
-                '${peak.used}%',
-                style: TextStyle(
-                  fontFamily: Orbita.mono,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  height: 1,
-                  color: quotaToneColor(usageTone(peak.used), normal: c.text, warn: c.amber, bad: c.red),
-                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-                ),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Text(
+                    '${peak.used}%',
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      height: 1,
+                      color: quotaToneColor(usageTone(peak.used), normal: c.text, warn: c.amber, bad: c.red),
+                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    a.mainCaption,
+                    key: const ValueKey<String>('usage-main-caption'),
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, height: 1.2, color: c.faint),
+                  ),
+                ],
               ),
-              const SizedBox(height: 3),
-              Text(
-                a.mainCaption,
-                key: const ValueKey<String>('usage-main-caption'),
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, height: 1.2, color: c.faint),
-              ),
+              const SizedBox(width: 4),
+              Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16, color: c.faint),
             ],
           )
-        : Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: c.green.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Text(
-              'SIN CUOTA',
-              style: TextStyle(
-                fontFamily: Orbita.mono,
-                fontSize: 9.5,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.57,
-                height: 1,
-                color: c.green,
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: c.green.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  'SIN CUOTA',
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.57,
+                    height: 1,
+                    color: c.green,
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 4),
+              Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16, color: c.faint),
+            ],
           );
     return Row(
       children: <Widget>[
@@ -624,11 +689,38 @@ class UsageCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(
-                a.cli,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
+              Row(
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      a.cli,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, height: 1.25),
+                    ),
+                  ),
+                  if (peak != null && status.tone != UsageTone.normal) ...<Widget>[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: statusCol.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: statusCol.withValues(alpha: 0.45)),
+                      ),
+                      child: Text(
+                        status.label,
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
+                          height: 1.1,
+                          color: statusCol,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
               const SizedBox(height: 2),
               Text(
@@ -677,7 +769,9 @@ class UsageCard extends StatelessWidget {
   }
 }
 
-/// Name (76 px) · 20-segment bar · value (min 38 px), reset line aligned at 84 px.
+/// Responsive 20-segment meter bar with pace marker. Switches to a clean
+/// two-line stacked layout at high text scale (`>1.35×`) or narrow cards so
+/// 200% accessibility zoom never clips or overflows.
 class _Meter extends StatelessWidget {
   const _Meter({required this.limit, required this.color, required this.colors});
 
@@ -688,54 +782,222 @@ class _Meter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final UsageTone tone = usageTone(limit.used);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            SizedBox(
-              width: 76,
-              child: Text(
-                limit.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, height: 1.3, color: colors.dim),
+    final Color pctCol = quotaToneColor(tone, normal: colors.text, warn: colors.amber, bad: colors.red);
+    final double scale = MediaQuery.textScalerOf(context).scale(1.0);
+    return LayoutBuilder(
+      builder: (BuildContext _, BoxConstraints box) {
+        final bool stacked = scale > 1.35 || box.maxWidth < 250;
+        final Widget bar = SegmentedQuotaBar(
+          lit: limit.segments,
+          fillColor: color,
+          trackColor: colors.track,
+          height: 6,
+          gap: 1.5,
+          radius: 1.5,
+          paceFraction: limit.paceFraction,
+          paceColor: colors.text,
+        );
+        if (stacked) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      limit.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, height: 1.3, color: colors.dim),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${limit.used}%',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                      color: pctCol,
+                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
               ),
+              const SizedBox(height: 4),
+              bar,
+              const SizedBox(height: 3),
+              Text(limit.resetLine, style: TextStyle(fontSize: 10.5, height: 1.3, color: colors.faint)),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 76,
+                  child: Text(
+                    limit.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, height: 1.3, color: colors.dim),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: bar),
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 38),
+                  child: Text(
+                    '${limit.used}%',
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      height: 1.3,
+                      color: pctCol,
+                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
             ),
+            const SizedBox(height: 3),
+            Padding(
+              padding: const EdgeInsets.only(left: 84),
+              child: Text(limit.resetLine, style: TextStyle(fontSize: 10.5, height: 1.3, color: colors.faint)),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ProviderErrorBanner extends StatelessWidget {
+  const _ProviderErrorBanner({
+    required this.colors,
+    required this.message,
+    required this.busy,
+    required this.onRetry,
+  });
+
+  final _UsageColors colors;
+  final String message;
+  final ValueListenable<bool> busy;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        key: const ValueKey<String>('usage-provider-error-banner'),
+        padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+        decoration: BoxDecoration(
+          color: colors.amber.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: colors.amber.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.warning_amber_rounded, size: 17, color: colors.amber),
             const SizedBox(width: 8),
             Expanded(
-              child: SegmentedQuotaBar(
-                lit: limit.segments,
-                fillColor: color,
-                trackColor: colors.track,
-                height: 6,
-                gap: 1.5,
-                radius: 1.5,
+              child: Text(
+                message,
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, height: 1.35, color: colors.text),
               ),
             ),
-            const SizedBox(width: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 38),
-              child: Text(
-                '${limit.used}%',
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  height: 1.3,
-                  color: quotaToneColor(tone, normal: colors.text, warn: colors.amber, bad: colors.red),
-                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            const SizedBox(width: 6),
+            ValueListenableBuilder<bool>(
+              valueListenable: busy,
+              builder: (BuildContext _, bool reading, Widget? _) => ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: TextButton(
+                  key: const ValueKey<String>('usage-banner-retry-btn'),
+                  onPressed: reading ? null : onRetry,
+                  style: TextButton.styleFrom(
+                    foregroundColor: colors.amber,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: Text(
+                    reading ? 'Leyendo…' : 'Reintentar',
+                    style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w700),
+                  ),
                 ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 3),
-        Padding(
-          padding: const EdgeInsets.only(left: 84),
-          child: Text(limit.resetLine, style: TextStyle(fontSize: 10.5, height: 1.3, color: colors.faint)),
+      ),
+    );
+  }
+}
+
+class _BestAccountHero extends StatelessWidget {
+  const _BestAccountHero({required this.account, required this.colors, required this.onSelect});
+
+  final UsageAccount account;
+  final _UsageColors colors;
+  final VoidCallback onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final int used = account.main?.used ?? 0;
+    final int? h5 = account.h5?.used;
+    return Semantics(
+      button: true,
+      label: 'Mejor cuenta ahora: ${account.cli} ${account.alias}, $used% usado',
+      child: Material(
+        color: colors.green.withValues(alpha: 0.1),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: colors.green.withValues(alpha: 0.4)),
         ),
-      ],
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey<String>('usage-best-account-hero'),
+          onTap: onSelect,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.bolt_rounded, size: 16, color: colors.green),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 2,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        'Mejor ahora:',
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: colors.green),
+                      ),
+                      Text(
+                        '${account.cli} · ${account.alias}',
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: colors.text),
+                      ),
+                      Text(
+                        '$used% usado${h5 != null ? ' · 5h $h5%' : ''}',
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 10.5,
+                          color: colors.dim,
+                          fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

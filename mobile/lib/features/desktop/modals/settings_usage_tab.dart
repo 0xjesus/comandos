@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/models/json_read.dart';
 import '../../../core/models/usage_limits.dart';
@@ -12,6 +13,7 @@ import '../../../ui/widgets/async_view.dart';
 import '../../../ui/widgets/busy_button.dart';
 import '../../../ui/widgets/skeletons.dart';
 import '../../usage/segmented_quota_bar.dart';
+import '../../usage/usage_logos.dart';
 import '../desktop_api.dart';
 
 /// Settings Tab 1 — Consumos (`GET /usage/board`).
@@ -187,6 +189,9 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
   Map<String, Object?>? _board;
   bool _loading = true;
   String? _error;
+  String? _boardLimitsError;
+  bool _showAllCapacity = false;
+  int? _selectedHour;
   final Set<String> _expandedProjects = <String>{};
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
@@ -222,6 +227,8 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
 
   void _setBoard(Map<String, Object?> board) {
     _board = board;
+    final String rawLimErr = readString(board, 'limitsError').trim();
+    _boardLimitsError = rawLimErr.isEmpty ? null : rawLimErr;
     _insights = readMapList(board, 'insights');
     _accounts = readMapList(board, 'accounts');
     final List<Map<String, Object?>> rawProjects = readMapList(board, 'projects');
@@ -235,7 +242,16 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     _maxProjectTokens = _projects.fold<double>(1, (double m, _ParsedProject p) => math.max(m, p.tokens));
     _curves = <_ParsedAccountCurve>[
       for (final Map<String, Object?> a in _accounts) _parseCurve(a),
-    ];
+    ]..sort((_ParsedAccountCurve a, _ParsedAccountCurve b) {
+        if (a.hasQuota != b.hasQuota) return a.hasQuota ? -1 : 1;
+        final int aUrgent = a.h5Pct >= 90 ? 2 : (a.pct >= 90 ? 1 : 0);
+        final int bUrgent = b.h5Pct >= 90 ? 2 : (b.pct >= 90 ? 1 : 0);
+        if (aUrgent != bUrgent) return bUrgent.compareTo(aUrgent);
+        final int aPressure = math.max(a.pct, a.h5Pct);
+        final int bPressure = math.max(b.pct, b.h5Pct);
+        if (aPressure != bPressure) return bPressure.compareTo(aPressure);
+        return a.label.compareTo(b.label);
+      });
   }
 
   _ParsedProject _parseProject(Map<String, Object?> p) {
@@ -483,18 +499,6 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                       style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: pal.text),
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: pal.panel2,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: borderColor, width: borderW),
-                    ),
-                    child: Text(
-                      'Solo tokens y cupo',
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim),
-                    ),
-                  ),
                 ],
               ),
               Wrap(
@@ -533,6 +537,74 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
             message: 'No se pudo actualizar el tablero (se muestran los últimos datos): $_error',
             onRetry: _loading ? null : () => unawaited(_load()),
             margin: const EdgeInsets.only(bottom: 12),
+          )
+        else if (_boardLimitsError != null || _curves.any((_ParsedAccountCurve c) => c.stale))
+          Semantics(
+            liveRegion: true,
+            child: Container(
+              key: const ValueKey<String>('settings-usage-stale-banner'),
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: pal.waiting.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: pal.waiting.withValues(alpha: 0.45)),
+              ),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: <Widget>[
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.schedule_rounded, size: 15, color: pal.waiting),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          _boardLimitsError != null
+                              ? formatProviderError(_boardLimitsError)
+                              : 'Algunas cuentas muestran lecturas desactualizadas del proveedor.',
+                          style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: pal.text),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    children: <Widget>[
+                      TextButton(
+                        onPressed: () {
+                          final String diag = <String>[
+                            if (_boardLimitsError != null) 'limitsError: $_boardLimitsError',
+                            for (final _ParsedAccountCurve c in _curves.where((_ParsedAccountCurve x) => x.stale))
+                              'stale: ${c.label} (${c.pct}% · 5h ${c.h5Pct}%)',
+                          ].join('\n');
+                          unawaited(Clipboard.setData(ClipboardData(text: diag)));
+                          ScaffoldMessenger.maybeOf(context)
+                            ?..hideCurrentSnackBar()
+                            ..showSnackBar(const SnackBar(content: Text('Diagnóstico de cuotas copiado')));
+                        },
+                        style: TextButton.styleFrom(
+                          foregroundColor: pal.dim,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('Copiar diagnóstico', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5)),
+                      ),
+                      TextButton(
+                        onPressed: _loading ? null : () => unawaited(_load()),
+                        style: TextButton.styleFrom(
+                          foregroundColor: pal.waiting,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('Reintentar ahora', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ),
         Expanded(
           child: LayoutBuilder(
@@ -568,9 +640,11 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                 _buildProjectsHeaderAndSearch(pal, borderColor, borderW, visibleProjects.length, accountColors, accountLabels, compactTable),
               ];
 
-              final Widget leftScroll = CustomScrollView(
-                key: const ValueKey<String>('usage-projects-table'),
-                slivers: <Widget>[
+              final Widget leftScroll = Scrollbar(
+                child: CustomScrollView(
+                  key: const ValueKey<String>('usage-projects-table'),
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: <Widget>[
                   SliverToBoxAdapter(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -617,6 +691,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                     ),
                   const SliverToBoxAdapter(child: SizedBox(height: 16)),
                 ],
+              ),
               );
 
               if (!wide) return leftScroll;
@@ -682,11 +757,14 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
             )
           else if (wide)
             Expanded(
-              child: ListView.separated(
-                itemCount: _curves.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 10),
-                itemBuilder: (BuildContext _, int i) =>
-                    _buildAccountCurveCard(pal, borderColor, borderW, _curves[i]),
+              child: Scrollbar(
+                child: ListView.separated(
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  itemCount: _curves.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  itemBuilder: (BuildContext _, int i) =>
+                      _buildAccountCurveCard(pal, borderColor, borderW, _curves[i]),
+                ),
               ),
             )
           else
@@ -786,13 +864,34 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
         if (readString(a, 'id').isNotEmpty)
           readString(a, 'id'): '${readString(a, 'cli')} · ${readString(a, 'alias', readString(a, 'id'))}'.trim(),
     };
+    final Map<String, int> h5ById = <String, int>{
+      for (final _ParsedAccountCurve c in _curves) c.id: c.h5Pct,
+    };
+    int availOf(Map<String, Object?> a) {
+      final Map<String, Object?> primary =
+          asMap(a['week']) ?? asMap(a['month']) ?? const <String, Object?>{};
+      return a['left'] is num
+          ? (a['left']! as num).round().clamp(0, 100)
+          : (100 - readInt(a, 'pct', readInt(primary, 'percent', readInt(primary, 'pct')))).clamp(0, 100);
+    }
+
     final List<Map<String, Object?>> candidates = free.isNotEmpty ? free : accounts;
     final List<Map<String, Object?>> open = candidates
         .where((Map<String, Object?> a) => a['blocked'] != true)
-        .toList();
+        .toList()
+      ..sort((Map<String, Object?> a, Map<String, Object?> b) {
+        final String aId = readString(a, 'account', readString(a, 'id'));
+        final String bId = readString(b, 'account', readString(b, 'id'));
+        final int aH5 = h5ById[aId] ?? 0;
+        final int bH5 = h5ById[bId] ?? 0;
+        final int aScore = (aH5 >= 90 ? 1000 : 0) + (aH5 * 2) + (100 - availOf(a));
+        final int bScore = (bH5 >= 90 ? 1000 : 0) + (bH5 * 2) + (100 - availOf(b));
+        return aScore.compareTo(bScore);
+      });
     final List<Map<String, Object?>> blocked = candidates
         .where((Map<String, Object?> a) => a['blocked'] == true)
         .toList();
+    final List<Map<String, Object?>> shownOpen = _showAllCapacity ? open : open.take(6).toList();
     final int overflowCount = open.length > 6 ? open.length - 6 : 0;
 
     return Container(
@@ -806,17 +905,42 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
             children: <Widget>[
-              Icon(Icons.bolt_rounded, size: 15, color: pal.done),
-              const SizedBox(width: 6),
-              Semantics(
-                header: true,
-                child: Text(
-                  'Dónde hay cupo',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text),
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.bolt_rounded, size: 15, color: pal.done),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        'Dónde hay cupo',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: pal.text),
+                      ),
+                    ),
+                  ),
+                ],
               ),
+              if (open.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: pal.done.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    'Ordenado por holgura',
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, fontWeight: FontWeight.w600, color: pal.done),
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 8),
@@ -830,8 +954,10 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               spacing: 8,
               runSpacing: 6,
               children: <Widget>[
-                for (final Map<String, Object?> a in open.take(6))
+                for (int idx = 0; idx < shownOpen.length; idx++)
                   Builder(builder: (BuildContext _) {
+                    final Map<String, Object?> a = shownOpen[idx];
+                    final bool isBest = idx == 0;
                     final String acctId = readString(a, 'account', readString(a, 'id'));
                     final String label = readString(
                       a,
@@ -840,43 +966,66 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                     );
                     final Map<String, Object?> primary =
                         asMap(a['week']) ?? asMap(a['month']) ?? const <String, Object?>{};
-                    final int avail = a['left'] is num
-                        ? (a['left']! as num).round().clamp(0, 100)
-                        : (100 - readInt(a, 'pct', readInt(primary, 'percent', readInt(primary, 'pct')))).clamp(0, 100);
+                    final int avail = availOf(a);
                     final int used = (100 - avail).clamp(0, 100);
+                    final int h5Pct = h5ById[acctId] ?? 0;
                     final String reset = _readLabel(a['resetLabel'] ?? primary['resetLabel']);
-                    // Unified thresholds with sidebar/mobile: <70% used (>30% free) green, 70-89% amber, >=90% red.
+                    final ({String label, UsageTone tone}) badge = usageStatusBadge(used: used, h5Used: h5Pct);
                     final Color c = quotaToneColor(
-                      usageTone(used),
+                      badge.tone,
                       normal: pal.done,
                       warn: pal.waiting,
                       bad: pal.err,
                     );
                     return Semantics(
-                      label: '$label: $avail% libre${reset.isNotEmpty ? ', reinicia $reset' : ''}',
+                      label: '$label: $used% usado, $avail% libre${reset.isNotEmpty ? ', reinicia $reset' : ''}',
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
                         decoration: BoxDecoration(
-                          color: c.withValues(alpha: 0.12),
+                          color: c.withValues(alpha: isBest ? 0.16 : 0.11),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: c.withValues(alpha: 0.45)),
+                          border: Border.all(
+                            color: c.withValues(alpha: isBest ? 0.72 : 0.45),
+                            width: isBest ? 1.4 : 1.0,
+                          ),
                         ),
                         child: Wrap(
                           spacing: 6,
                           runSpacing: 2,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: <Widget>[
+                            if (isBest)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: c.withValues(alpha: 0.2),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  'Mejor ahora',
+                                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, fontWeight: FontWeight.w700, color: c),
+                                ),
+                              ),
                             Text(
                               label,
                               style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text),
                             ),
                             Text(
-                              '$avail% libre',
+                              '$used% usado',
                               style: TextStyle(
                                 fontFamily: Orbita.mono,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700,
                                 color: c,
+                                fontFeatures: _tabular,
+                              ),
+                            ),
+                            Text(
+                              '$avail% libre',
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                fontSize: 10,
+                                color: pal.dim,
                                 fontFeatures: _tabular,
                               ),
                             ),
@@ -891,16 +1040,27 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                     );
                   }),
                 if (overflowCount > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                    decoration: BoxDecoration(
+                  Semantics(
+                    button: true,
+                    label: _showAllCapacity ? 'Mostrar menos cuentas' : 'Mostrar $overflowCount cuentas más',
+                    child: Material(
                       color: pal.panel,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: borderColor),
-                    ),
-                    child: Text(
-                      '+$overflowCount más',
-                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, color: pal.dim),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: BorderSide(color: borderColor),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const ValueKey<String>('usage-capacity-overflow-btn'),
+                        onTap: () => setState(() => _showAllCapacity = !_showAllCapacity),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                          child: Text(
+                            _showAllCapacity ? 'Ver menos' : '+$overflowCount más',
+                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: pal.brand),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
               ],
@@ -921,6 +1081,14 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
     final List<double> slice = byHour.length > 48 ? byHour.sublist(byHour.length - 48) : byHour;
     final double maxVal = slice.fold<double>(1, math.max);
     final int activeHours = slice.where((double v) => v > 0).length;
+    final int? sel = (_selectedHour != null && _selectedHour! >= 0 && _selectedHour! < slice.length)
+        ? _selectedHour
+        : null;
+    final String selText = sel == null
+        ? 'Pico ${_fmtTok(maxVal)}/h'
+        : (sel == slice.length - 1
+            ? 'Última hora · ${_fmtTok(slice[sel])}'
+            : 'Hace ${slice.length - 1 - sel}h · ${_fmtTok(slice[sel])}');
     return Semantics(
       label: 'Ritmo últimas 48 horas, pico ${_fmtTok(maxVal)} por hora, $activeHours horas con actividad',
       child: Container(
@@ -949,46 +1117,54 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'Pico ${_fmtTok(maxVal)}/h',
+                  selText,
                   style: TextStyle(
                     fontFamily: Orbita.mono,
                     fontSize: 10.5,
-                    color: pal.dim,
+                    fontWeight: sel != null ? FontWeight.w700 : FontWeight.w400,
+                    color: sel != null ? pal.brand : pal.dim,
                     fontFeatures: _tabular,
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            RepaintBoundary(
-              child: SizedBox(
-                height: 46,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    for (int i = 0; i < slice.length; i++)
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 1),
-                          child: Tooltip(
-                            message: i == slice.length - 1
-                                ? 'Última hora: ${_fmtTok(slice[i])}'
-                                : 'Hace ${slice.length - 1 - i}h: ${_fmtTok(slice[i])}',
-                            child: Container(
-                              height: slice[i] > 0 ? math.max(4, (slice[i] / maxVal) * 44) : 2.5,
-                              decoration: BoxDecoration(
-                                color: slice[i] > 0
-                                    ? pal.brand.withValues(alpha: 0.35 + 0.65 * (slice[i] / maxVal))
-                                    : pal.line.withValues(alpha: 0.45),
-                                borderRadius: BorderRadius.circular(2),
-                              ),
-                            ),
+            LayoutBuilder(
+              builder: (BuildContext _, BoxConstraints stripBox) {
+                void pickAt(double dx) {
+                  if (slice.isEmpty || stripBox.maxWidth <= 0) return;
+                  final int idx = ((dx / stripBox.maxWidth) * slice.length).floor().clamp(0, slice.length - 1);
+                  if (idx != _selectedHour) setState(() => _selectedHour = idx);
+                }
+
+                return RepaintBoundary(
+                  child: MouseRegion(
+                    onHover: (PointerHoverEvent e) => pickAt(e.localPosition.dx),
+                    onExit: (_) {
+                      if (_selectedHour != null) setState(() => _selectedHour = null);
+                    },
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapDown: (TapDownDetails d) => pickAt(d.localPosition.dx),
+                      onHorizontalDragUpdate: (DragUpdateDetails d) => pickAt(d.localPosition.dx),
+                      child: SizedBox(
+                        height: 46,
+                        width: double.infinity,
+                        child: CustomPaint(
+                          painter: _HourlyStripPainter(
+                            values: slice,
+                            maxVal: maxVal,
+                            selectedIndex: sel,
+                            activeColor: pal.brand,
+                            idleColor: pal.line,
+                            highlightColor: pal.text,
                           ),
                         ),
                       ),
-                  ],
-                ),
-              ),
+                    ),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 4),
             Row(
@@ -1029,6 +1205,7 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
               child: TextField(
                 key: const ValueKey<String>('usage-project-search'),
                 controller: _searchCtrl,
+                textInputAction: TextInputAction.search,
                 style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.text),
                 decoration: InputDecoration(
                   hintText: 'Filtrar ${_projects.length} proyectos o sesiones…',
@@ -1517,64 +1694,104 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
       );
     }
 
+    final String provider = readString(acc.raw, 'provider', readString(acc.raw, 'cli')).toLowerCase();
+    final ({String label, UsageTone tone}) badge = usageStatusBadge(used: acc.pct, h5Used: acc.h5Pct);
+    final Color badgeCol = quotaToneColor(badge.tone, normal: pal.done, warn: pal.waiting, bad: pal.err);
+    final Color h5Col = quotaToneColor(usageTone(acc.h5Pct), normal: color, warn: pal.waiting, bad: pal.err);
+    final double scale = MediaQuery.textScalerOf(context).scale(1.0);
+    final double chartH = math.max(56.0, 48.0 * scale.clamp(1.0, 1.65));
+
     return Semantics(
-      label: '${acc.label}: ${acc.pct}% ${acc.periodLabel}${acc.reset.isNotEmpty ? ', reinicia ${acc.reset}' : ''}',
+      label: '${acc.label}: ${acc.pct}% ${acc.periodLabel}${acc.h5Pct > 0 ? ', bloque 5 horas ${acc.h5Pct}%' : ''}${acc.reset.isNotEmpty ? ', reinicia ${acc.reset}' : ''}',
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
           color: pal.panel,
           borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: borderColor, width: borderW),
+          border: Border.all(
+            color: badge.tone == UsageTone.bad ? pal.err.withValues(alpha: 0.55) : borderColor,
+            width: borderW,
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Row(
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
               children: <Widget>[
-                Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    acc.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (hasUsageLogo(provider))
+                      UsageLogo(provider, size: 14, ink: pal.text)
+                    else
+                      Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        acc.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  '${acc.pct}%',
-                  style: TextStyle(
-                    fontFamily: Orbita.mono,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: pctColor,
-                    fontFeatures: _tabular,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  acc.periodLabel,
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.faint),
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    if (badge.tone != UsageTone.normal)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: badgeCol.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: badgeCol.withValues(alpha: 0.45)),
+                        ),
+                        child: Text(
+                          badge.label,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 9, fontWeight: FontWeight.w700, color: badgeCol),
+                        ),
+                      ),
+                    Text(
+                      '${acc.pct}%',
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: pctColor,
+                        fontFeatures: _tabular,
+                      ),
+                    ),
+                    Text(
+                      acc.periodLabel,
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, color: pal.faint),
+                    ),
+                  ],
                 ),
               ],
             ),
             const SizedBox(height: 6),
             RepaintBoundary(
               child: SizedBox(
-                height: 56,
+                height: chartH,
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    SizedBox(
-                      width: 28,
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 28),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: <Widget>[
-                          Text('100', style: TextStyle(fontFamily: Orbita.mono, fontSize: 8.5, color: pal.faint, fontFeatures: _tabular)),
-                          Text('50', style: TextStyle(fontFamily: Orbita.mono, fontSize: 8.5, color: pal.faint, fontFeatures: _tabular)),
-                          Text('0', style: TextStyle(fontFamily: Orbita.mono, fontSize: 8.5, color: pal.faint, fontFeatures: _tabular)),
+                          Text('100', style: TextStyle(fontFamily: Orbita.mono, fontSize: 8.5, height: 1.0, color: pal.faint, fontFeatures: _tabular)),
+                          Text('50', style: TextStyle(fontFamily: Orbita.mono, fontSize: 8.5, height: 1.0, color: pal.faint, fontFeatures: _tabular)),
+                          Text('0', style: TextStyle(fontFamily: Orbita.mono, fontSize: 8.5, height: 1.0, color: pal.faint, fontFeatures: _tabular)),
                         ],
                       ),
                     ),
@@ -1595,6 +1812,34 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                 ),
               ),
             ),
+            if (acc.h5Pct > 0) ...<Widget>[
+              const SizedBox(height: 7),
+              Row(
+                children: <Widget>[
+                  Text(
+                    '5h: ${acc.h5Pct}%',
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: acc.h5Pct >= 70 ? h5Col : pal.dim,
+                      fontFeatures: _tabular,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: SegmentedQuotaBar(
+                      lit: (acc.h5Pct / 5 + .5).floor().clamp(0, 20),
+                      fillColor: h5Col,
+                      trackColor: pal.line.withValues(alpha: 0.6),
+                      height: 5,
+                      gap: 1.2,
+                      radius: 1.2,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 6),
             Wrap(
               spacing: 8,
@@ -1603,21 +1848,24 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
                 if (acc.reset.isNotEmpty)
                   Text('Reset: ${acc.reset}', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim)),
                 if (acc.outLabel.isNotEmpty)
-                  Text('Proyección: ${acc.outLabel}', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.waiting))
+                  Text('Proyección: ${acc.outLabel}', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: pal.waiting))
                 else if (acc.atReset != null && acc.atReset! > 0)
                   Text(
-                    'Al reinicio: ≈${acc.atReset!.round()}%',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim, fontFeatures: _tabular),
-                  ),
-                if (acc.h5Pct > 0)
-                  Text(
-                    '5h: ${acc.h5Pct}%',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.dim, fontFeatures: _tabular),
+                    acc.atReset! > 100
+                        ? 'Al reinicio: >100% (≈${acc.atReset!.round()}%)'
+                        : 'Al reinicio: ≈${acc.atReset!.round()}%',
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 10,
+                      fontWeight: acc.atReset! >= 100 ? FontWeight.w700 : FontWeight.w400,
+                      color: acc.atReset! >= 100 ? pal.err : pal.dim,
+                      fontFeatures: _tabular,
+                    ),
                   ),
                 if (acc.estimated)
                   Text('estimado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint)),
                 if (acc.stale)
-                  Text('desactualizado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.waiting)),
+                  Text('desactualizado', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w600, color: pal.waiting)),
               ],
             ),
           ],
@@ -1794,8 +2042,9 @@ class _WeeklyCurvePainter extends CustomPainter {
 
     if (hasProj) {
       final double endY = yFor(projectedPct!);
+      final bool overshoots = projectedPct! > 100;
       final Paint dashPaint = Paint()
-        ..color = (projectedPct! >= 100 ? warnColor : color).withValues(alpha: 0.75)
+        ..color = (projectedPct! >= 100 ? warnColor : color).withValues(alpha: 0.78)
         ..strokeWidth = 1.4
         ..strokeCap = StrokeCap.round;
       const int steps = 5;
@@ -1808,6 +2057,22 @@ class _WeeklyCurvePainter extends CustomPainter {
           dashPaint,
         );
       }
+      if (overshoots) {
+        canvas.drawCircle(Offset(size.width - 3, endY + 1), 2.8, Paint()..color = warnColor);
+        final TextPainter tp = TextPainter(
+          text: TextSpan(
+            text: '↑ ${projectedPct!.round()}%',
+            style: TextStyle(
+              fontFamily: Orbita.mono,
+              fontSize: 8.5,
+              fontWeight: FontWeight.w700,
+              color: warnColor,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(math.max(0, size.width - tp.width - 8), 2));
+      }
     }
   }
 
@@ -1819,4 +2084,59 @@ class _WeeklyCurvePainter extends CustomPainter {
       old.gridColor != gridColor ||
       old.warnColor != warnColor ||
       !listEquals(old.points, points);
+}
+
+/// GPU-painted 48-hour activity strip replacing 48 nested Tooltip+Container
+/// widgets; supports both desktop hover and mobile tap/scrub selection.
+class _HourlyStripPainter extends CustomPainter {
+  const _HourlyStripPainter({
+    required this.values,
+    required this.maxVal,
+    required this.selectedIndex,
+    required this.activeColor,
+    required this.idleColor,
+    required this.highlightColor,
+  });
+
+  final List<double> values;
+  final double maxVal;
+  final int? selectedIndex;
+  final Color activeColor;
+  final Color idleColor;
+  final Color highlightColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty || size.width <= 0 || size.height <= 0) return;
+    final int n = values.length;
+    final double slotW = size.width / n;
+    final double barW = math.max(1.5, slotW - 2.0);
+    final double safeMax = maxVal <= 0 ? 1.0 : maxVal;
+
+    for (int i = 0; i < n; i++) {
+      final double v = values[i];
+      final bool sel = i == selectedIndex;
+      final double h = v > 0 ? math.max(4.0, (v / safeMax) * (size.height - 2.0)) : 2.5;
+      final double x = i * slotW + (slotW - barW) / 2.0;
+      final RRect rect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, size.height - h, barW, h),
+        const Radius.circular(2),
+      );
+      final Color c = sel
+          ? highlightColor
+          : (v > 0
+              ? activeColor.withValues(alpha: 0.35 + 0.65 * (v / safeMax).clamp(0.0, 1.0))
+              : idleColor.withValues(alpha: 0.45));
+      canvas.drawRRect(rect, Paint()..color = c);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _HourlyStripPainter old) =>
+      old.selectedIndex != selectedIndex ||
+      old.maxVal != maxVal ||
+      old.activeColor != activeColor ||
+      old.idleColor != idleColor ||
+      old.highlightColor != highlightColor ||
+      !listEquals(old.values, values);
 }

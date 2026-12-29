@@ -429,6 +429,122 @@ void main() {
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('usage-project-row-comandos')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('usage-project-row-otro')), findsNothing);
+      // Noise badge removed
+      expect(find.text('Solo tokens y cupo'), findsNothing);
+    });
+
+    test('Bloque 3 helpers: paceFraction, dual-coded badges, 429 copy & best-account ranking', () {
+      const UsageLimit weekMid = UsageLimit(name: 'Semana', used: 42, left: '3d 12h', kind: UsageKind.week);
+      expect(weekMid.paceFraction, closeTo(0.5, 0.02));
+      const UsageLimit h5Hot = UsageLimit(name: '5 horas', used: 92, left: '1h', kind: UsageKind.h5);
+      expect(h5Hot.paceFraction, closeTo(0.8, 0.02));
+
+      expect(usageStatusBadge(used: 40, h5Used: 92).label, '5h llena');
+      expect(usageStatusBadge(used: 95, h5Used: 20).label, 'Crítico');
+      expect(usageStatusBadge(used: 75, h5Used: 10).label, 'Alto');
+      expect(usageStatusBadge(used: 30, h5Used: 10).label, 'OK');
+
+      expect(formatProviderError('HTTP 429 too many requests'), contains('429'));
+      expect(formatProviderError('401 token expired'), contains('credenciales'));
+      expect(formatProviderError('request timed out'), contains('timeout'));
+
+      const UsageAccount hot = UsageAccount(
+        id: 'hot',
+        provider: 'claude',
+        cli: 'Claude',
+        alias: 'principal',
+        limits: <UsageLimit>[
+          UsageLimit(name: 'Semana', used: 88, kind: UsageKind.week),
+          UsageLimit(name: '5 horas', used: 95, kind: UsageKind.h5),
+        ],
+      );
+      const UsageAccount calm = UsageAccount(
+        id: 'calm',
+        provider: 'codex',
+        cli: 'Codex',
+        alias: 'secundaria',
+        limits: <UsageLimit>[
+          UsageLimit(name: 'Semana', used: 22, kind: UsageKind.week),
+          UsageLimit(name: '5 horas', used: 10, kind: UsageKind.h5),
+        ],
+      );
+      expect(pickBestAccount(<UsageAccount>[hot, calm])?.id, 'calm');
+      final List<UsageAccount> byRisk = <UsageAccount>[calm, hot]..sort(compareUsageRisk);
+      expect(byRisk.first.id, 'hot');
+    });
+
+    testWidgets('Bloque 3: 429 diagnostic banner, Hero, expandable +N más & 200% zoom zero overflow', (WidgetTester tester) async {
+      final Map<String, Object?> boardPayload = <String, Object?>{
+        'limitsError': 'HTTP 429 rate limit exceeded',
+        'insights': <Object?>[],
+        'free': <Object?>[
+          for (int i = 0; i < 8; i++)
+            <String, Object?>{
+              'account': 'acc-$i',
+              'label': 'Cuenta $i',
+              'left': 90 - i * 8,
+              'resetLabel': 'lun 10:00',
+            },
+        ],
+        'accounts': <Object?>[
+          <String, Object?>{
+            'id': 'acc-hot',
+            'provider': 'codex',
+            'cli': 'Codex',
+            'alias': 'caliente',
+            'week': <String, Object?>{
+              'percent': 84,
+              'atReset': 165,
+              'resetLabel': 'mar 14:00',
+              'stale': true,
+              'curve': <double>[10, 40, 84],
+            },
+            'h5': <String, Object?>{'percent': 92},
+          },
+        ],
+        'projects': <Object?>[],
+        'byHour': List<double>.generate(48, (int i) => (i % 6) * 50000.0),
+      };
+      final MockClient client = MockClient((http.Request req) async => http.Response.bytes(
+            utf8.encode(jsonEncode(boardPayload)),
+            200,
+            headers: <String, String>{'content-type': 'application/json; charset=utf-8'},
+          ));
+      final DesktopApi api = DesktopApi(
+        ComandosApi(const PairedServer(host: 'mi-equipo.mi-red.ts.net', token: 'TOKEN'), client: client),
+      );
+
+      tester.view.physicalSize = const Size(380, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.light(),
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2.0)),
+            child: Scaffold(body: SettingsUsageTab(api: api)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull, reason: 'Zero overflow at 380px + 200% zoom');
+      expect(find.byKey(const ValueKey<String>('settings-usage-stale-banner')), findsOneWidget);
+      expect(find.textContaining('429'), findsOneWidget);
+      expect(find.text('Mejor ahora'), findsOneWidget);
+      expect(find.text('5h llena'), findsOneWidget);
+      expect(find.text('Al reinicio: >100% (≈165%)'), findsOneWidget);
+
+      // Expandable +2 más toggle works
+      expect(find.byKey(const ValueKey<String>('usage-capacity-overflow-btn')), findsOneWidget);
+      expect(find.text('+2 más'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const ValueKey<String>('usage-capacity-overflow-btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('usage-capacity-overflow-btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('Ver menos'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

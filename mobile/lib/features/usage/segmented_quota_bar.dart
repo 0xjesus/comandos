@@ -40,7 +40,8 @@ Color quotaToneColor(
 
 /// Shared 20-segment discrete meter bar rendered via a single [CustomPaint]
 /// inside a [RepaintBoundary] (replaces 60-widget rows on desktop and solid
-/// rectangles on mobile with one crisp GPU painter).
+/// rectangles on mobile with one crisp GPU painter). Supports an optional
+/// vertical [paceFraction] marker (`0.0..1.0`) showing expected cycle progress.
 class SegmentedQuotaBar extends StatelessWidget {
   const SegmentedQuotaBar({
     super.key,
@@ -51,6 +52,8 @@ class SegmentedQuotaBar extends StatelessWidget {
     this.height = 7,
     this.gap = 1.5,
     this.radius = 1.5,
+    this.paceFraction,
+    this.paceColor,
   });
 
   final int lit;
@@ -61,8 +64,14 @@ class SegmentedQuotaBar extends StatelessWidget {
   final double gap;
   final double radius;
 
+  /// Expected progress (`0.0..1.0`) along the current reset cycle; paints a
+  /// crisp vertical tick so burn rate vs elapsed time is legible at a glance.
+  final double? paceFraction;
+  final Color? paceColor;
+
   @override
   Widget build(BuildContext context) {
+    final Color resolvedPace = paceColor ?? Theme.of(context).colorScheme.onSurface;
     return RepaintBoundary(
       child: SizedBox(
         height: height,
@@ -74,6 +83,8 @@ class SegmentedQuotaBar extends StatelessWidget {
             trackColor: trackColor,
             gap: gap,
             radius: radius,
+            paceFraction: paceFraction,
+            paceColor: resolvedPace,
           ),
         ),
       ),
@@ -89,6 +100,8 @@ class _SegmentedBarPainter extends CustomPainter {
     required this.trackColor,
     required this.gap,
     required this.radius,
+    required this.paceFraction,
+    required this.paceColor,
   });
 
   final int lit;
@@ -97,6 +110,8 @@ class _SegmentedBarPainter extends CustomPainter {
   final Color trackColor;
   final double gap;
   final double radius;
+  final double? paceFraction;
+  final Color paceColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -115,6 +130,28 @@ class _SegmentedBarPainter extends CustomPainter {
       );
       canvas.drawRRect(rect, i < lit ? fillPaint : trackPaint);
     }
+
+    final double? pf = paceFraction;
+    if (pf != null && pf > 0 && pf < 1) {
+      final double px = (pf * size.width).clamp(1.5, size.width - 1.5);
+      // Subtle backing halo so the pace tick reads cleanly over both lit & unlit segments.
+      canvas.drawLine(
+        Offset(px, -0.5),
+        Offset(px, size.height + 0.5),
+        Paint()
+          ..color = trackColor.withValues(alpha: 0.9)
+          ..strokeWidth = 3.2
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawLine(
+        Offset(px, -0.5),
+        Offset(px, size.height + 0.5),
+        Paint()
+          ..color = paceColor.withValues(alpha: 0.85)
+          ..strokeWidth = 1.6
+          ..strokeCap = StrokeCap.round,
+      );
+    }
   }
 
   @override
@@ -124,5 +161,7 @@ class _SegmentedBarPainter extends CustomPainter {
       old.fillColor != fillColor ||
       old.trackColor != trackColor ||
       old.gap != gap ||
-      old.radius != radius;
+      old.radius != radius ||
+      old.paceFraction != paceFraction ||
+      old.paceColor != paceColor;
 }
