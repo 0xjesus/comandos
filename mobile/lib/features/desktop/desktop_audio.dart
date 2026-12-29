@@ -65,11 +65,18 @@ class DesktopAudio {
   }
 
   Future<Process?> _startPlayer(String path) async {
-    for (final (String cmd, List<String> args) in <(String, List<String>)>[
-      ('pw-play', <String>[path]),
-      ('paplay', <String>[path]),
-      ('ffplay', <String>['-nodisp', '-autoexit', '-loglevel', 'quiet', path]),
-    ]) {
+    final List<(String, List<String>)> players = Platform.isMacOS
+        ? <(String, List<String>)>[
+            ('/usr/bin/afplay', <String>[path]),
+            ('afplay', <String>[path]),
+            ('ffplay', <String>['-nodisp', '-autoexit', '-loglevel', 'quiet', path]),
+          ]
+        : <(String, List<String>)>[
+            ('pw-play', <String>[path]),
+            ('paplay', <String>[path]),
+            ('ffplay', <String>['-nodisp', '-autoexit', '-loglevel', 'quiet', path]),
+          ];
+    for (final (String cmd, List<String> args) in players) {
       try {
         return await Process.start(cmd, args);
       } on ProcessException {
@@ -79,15 +86,25 @@ class DesktopAudio {
     return null;
   }
 
-  /// Begins recording WAV audio from the desktop microphone (`pw-record` / `arecord`).
+  /// Begins recording WAV audio from the desktop microphone (`pw-record` / `arecord` / macOS `rec` / `ffmpeg`).
   Future<String?> startRecording() async {
     if (recording.value) return null;
     final File file = File('${Directory.systemTemp.path}/comandos-stt-${DateTime.now().millisecondsSinceEpoch}.wav');
     Process? proc;
-    for (final (String cmd, List<String> args) in <(String, List<String>)>[
-      ('pw-record', <String>['--rate', '16000', '--channels', '1', file.path]),
-      ('arecord', <String>['-f', 'S16_LE', '-r', '16000', '-c', '1', file.path]),
-    ]) {
+    final List<(String, List<String>)> recorders = Platform.isMacOS
+        ? <(String, List<String>)>[
+            ('/opt/homebrew/bin/rec', <String>['-r', '16000', '-c', '1', '-b', '16', file.path]),
+            ('/usr/local/bin/rec', <String>['-r', '16000', '-c', '1', '-b', '16', file.path]),
+            ('rec', <String>['-r', '16000', '-c', '1', '-b', '16', file.path]),
+            ('/opt/homebrew/bin/ffmpeg', <String>['-y', '-f', 'avfoundation', '-i', ':0', '-ar', '16000', '-ac', '1', file.path]),
+            ('/usr/local/bin/ffmpeg', <String>['-y', '-f', 'avfoundation', '-i', ':0', '-ar', '16000', '-ac', '1', file.path]),
+            ('ffmpeg', <String>['-y', '-f', 'avfoundation', '-i', ':0', '-ar', '16000', '-ac', '1', file.path]),
+          ]
+        : <(String, List<String>)>[
+            ('pw-record', <String>['--rate', '16000', '--channels', '1', file.path]),
+            ('arecord', <String>['-f', 'S16_LE', '-r', '16000', '-c', '1', file.path]),
+          ];
+    for (final (String cmd, List<String> args) in recorders) {
       try {
         proc = await Process.start(cmd, args);
         break;
@@ -95,7 +112,11 @@ class DesktopAudio {
         continue;
       }
     }
-    if (proc == null) return 'Instala pw-record o arecord para dictar.';
+    if (proc == null) {
+      return Platform.isMacOS
+          ? 'Instala sox (brew install sox) o ffmpeg para dictar en macOS.'
+          : 'Instala pw-record o arecord para dictar.';
+    }
     _recProc = proc;
     _recFile = file;
     recording.value = true;
@@ -130,8 +151,21 @@ class DesktopAudio {
     }
   }
 
-  /// Opens native Linux file picker (`zenity` / `kdialog`) to attach a file path.
+  /// Opens native desktop file picker (`osascript` on macOS, `zenity` / `kdialog` on Linux).
   static Future<String?> pickLocalFile() async {
+    if (Platform.isMacOS) {
+      try {
+        final ProcessResult res = await Process.run('/usr/bin/osascript', const <String>[
+          '-e',
+          'POSIX path of (choose file with prompt "Adjuntar archivo a ComandOS")',
+        ]);
+        if (res.exitCode == 0) {
+          final String out = (res.stdout as String).trim();
+          if (out.isNotEmpty) return out;
+        }
+      } catch (_) {}
+      return null;
+    }
     for (final (String cmd, List<String> args) in <(String, List<String>)>[
       ('zenity', const <String>['--file-selection', '--title=Adjuntar archivo a ComandOS']),
       ('kdialog', const <String>['--getopenfilename', '.']),
@@ -150,11 +184,35 @@ class DesktopAudio {
     return null;
   }
 
-  /// Checks if the system clipboard currently holds an image (`image/png` or
-  /// `image/jpeg` via `wl-paste` on Wayland or `xclip` on X11), saves it to a
-  /// temporary file, and returns its absolute path — or `null` if the clipboard
-  /// does not hold an image (so normal text paste proceeds).
+  /// Checks if the system clipboard currently holds an image (`osascript` on
+  /// macOS, `wl-paste` / `xclip` on Linux), saves it to a temporary file, and
+  /// returns its absolute path — or `null` if the clipboard does not hold an
+  /// image (so normal text paste proceeds).
   static Future<String?> pasteClipboardImage() async {
+    if (Platform.isMacOS) {
+      final String outPath =
+          '${Directory.systemTemp.path}/comandos-clip-${DateTime.now().millisecondsSinceEpoch}.png';
+      try {
+        final ProcessResult res = await Process.run('/usr/bin/osascript', <String>[
+          '-e',
+          'try\n'
+              'set pngData to the clipboard as «class PNGf»\n'
+              'set f to open for access POSIX file "$outPath" with write permission\n'
+              'set eof f to 0\n'
+              'write pngData to f\n'
+              'close access f\n'
+              'return "OK"\n'
+              'on error\n'
+              'return ""\n'
+              'end try',
+        ]).timeout(const Duration(seconds: 2));
+        if (res.exitCode == 0 && (res.stdout as String).trim() == 'OK') {
+          final File f = File(outPath);
+          if (await f.exists() && await f.length() >= 16) return outPath;
+        }
+      } catch (_) {}
+      return null;
+    }
     if (!Platform.isLinux) return null;
     final bool isWayland = (Platform.environment['WAYLAND_DISPLAY'] ?? '').isNotEmpty;
     final List<String> mimes = const <String>['image/png', 'image/jpeg', 'image/webp'];

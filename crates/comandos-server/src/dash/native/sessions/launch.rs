@@ -1865,12 +1865,10 @@ fn admin_target(data: &Map<String, Value>, key: &str) -> Result<(String, String)
 /// heredó la variable de un pane no cuenta (12-nov: un `http.server` de hace
 /// 12 días bloqueaba relotto-api).
 fn is_agent(proc_root: &Path, pid: i64) -> bool {
-    let Ok(raw) = fs::read(proc_root.join(pid.to_string()).join("cmdline")) else {
-        return false;
-    };
-    raw.split(|b| *b == 0).take(2).any(|arg| {
-        let base = arg.rsplit(|b| *b == b'/').next().unwrap_or(arg);
-        [&b"claude"[..], b"codex", b"grok"]
+    let argv = comandos_runtime::agent_procs::proc_cmdline(proc_root, pid);
+    argv.iter().take(2).any(|arg| {
+        let base = arg.rsplit('/').next().unwrap_or(arg.as_str());
+        ["claude", "codex", "grok"]
             .iter()
             .any(|name| base.starts_with(name))
     })
@@ -1879,11 +1877,28 @@ fn is_agent(proc_root: &Path, pid: i64) -> bool {
 /// Agentes vivos del usuario que corren con esta carpeta de cuenta (su
 /// variable `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`GROK_HOME`, o algo debajo).
 fn account_in_use(proc_root: &Path, env_key: &str, dir: &Path) -> usize {
+    let dir = dir.as_os_str().as_bytes();
+    let mut count = 0;
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") {
+        use comandos_runtime::procs::ProcSource;
+        for row in comandos_runtime::procs::system().snapshot() {
+            let pid = i64::from(row.pid);
+            let env = comandos_runtime::agent_procs::read_environ(proc_root, pid);
+            if let Some(value) = env.get(env_key.as_bytes()) {
+                let value = value.strip_suffix(b"/").unwrap_or(value);
+                if (value == dir || (value.starts_with(dir) && value.get(dir.len()) == Some(&b'/')))
+                    && is_agent(proc_root, pid)
+                {
+                    count += 1;
+                }
+            }
+        }
+        return count;
+    }
     let Ok(entries) = fs::read_dir(proc_root) else {
         return 0;
     };
-    let dir = dir.as_os_str().as_bytes();
-    let mut count = 0;
     for entry in entries.flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i64>().ok()) else {
             continue;

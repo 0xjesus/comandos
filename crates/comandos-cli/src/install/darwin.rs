@@ -197,6 +197,8 @@ pub fn agent_plist(home: &Path) -> Result<String, String> {
     <!-- launchd no hereda el PATH del shell: sin Homebrew aquí, cc-dash no
          encuentra tmux y /state (y toda acción tmux) muere con conexión vacía. -->
     <key>PATH</key><string>{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>COMANDOS_DASH_NATIVE</key><string>1</string>
+    <key>COMANDOS_DASH_BACKGROUND</key><string>front</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

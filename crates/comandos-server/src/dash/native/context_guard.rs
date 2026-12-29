@@ -2561,24 +2561,19 @@ const PRESERVED_ENV_VARS: [&str; 6] = [
     "GEMINI_CONFIG_DIR",
 ];
 
-/// Reads whitelisted safe environment variables from `/proc/<pid>/environ`.
+/// Reads whitelisted safe environment variables from `/proc/<pid>/environ` (or macOS `ps eww`).
 fn read_preserved_env(proc_root: &Path, pid: i64) -> Vec<(String, String)> {
     if pid <= 0 {
         return Vec::new();
     }
-    let Ok(bytes) = fs::read(proc_root.join(pid.to_string()).join("environ")) else {
-        return Vec::new();
-    };
+    let env = agent_procs::read_environ(proc_root, pid);
     let mut out = Vec::new();
-    for entry in bytes.split(|&b| b == 0) {
-        let Ok(s) = std::str::from_utf8(entry) else {
-            continue;
-        };
-        let Some((k, v)) = s.split_once('=') else {
-            continue;
-        };
-        if !v.is_empty() && PRESERVED_ENV_VARS.contains(&k) {
-            out.push((k.to_owned(), v.to_owned()));
+    for var in PRESERVED_ENV_VARS {
+        if let Some(val_bytes) = env.get(var.as_bytes())
+            && let Ok(val) = std::str::from_utf8(val_bytes)
+            && !val.is_empty()
+        {
+            out.push((var.to_owned(), val.to_owned()));
         }
     }
     out
@@ -2779,6 +2774,57 @@ fn find_active_busy_children(proc_root: &Path, agent_pid: i64) -> Vec<String> {
         "fsck",
     ];
     let mut busy = Vec::new();
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") {
+        use comandos_runtime::procs::ProcSource;
+        let snap = comandos_runtime::procs::system().snapshot();
+        let ppids: std::collections::HashMap<i64, i64> = snap
+            .iter()
+            .map(|p| (i64::from(p.pid), i64::from(p.ppid)))
+            .collect();
+        for p in &snap {
+            let pid = i64::from(p.pid);
+            if pid <= 0 || pid == agent_pid {
+                continue;
+            }
+            let mut cur = pid;
+            let mut is_descendant = false;
+            for _ in 0..6 {
+                let ppid = ppids.get(&cur).copied().unwrap_or(0);
+                if ppid == agent_pid {
+                    is_descendant = true;
+                    break;
+                }
+                if ppid <= 1 || ppid == cur {
+                    break;
+                }
+                cur = ppid;
+            }
+            if !is_descendant {
+                continue;
+            }
+            let prog = p
+                .argv
+                .first()
+                .and_then(|s| Path::new(s).file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            let is_busy_git = prog == "git"
+                && p.argv
+                    .iter()
+                    .skip(1)
+                    .find(|arg| !arg.starts_with('-'))
+                    .is_some_and(|sub| BUSY_GIT_SUBCMDS.contains(&sub.as_str()));
+            if BUSY_BINS.contains(&prog) || is_busy_git {
+                let label = p.argv.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
+                busy.push(label);
+                if busy.len() >= 5 {
+                    break;
+                }
+            }
+        }
+        return busy;
+    }
     let Ok(entries) = fs::read_dir(proc_root) else {
         return busy;
     };
@@ -2835,17 +2881,7 @@ fn discover_sid_from_proc_fds(proc_root: &Path, pid: i64, harness: &str) -> (Str
     if pid <= 0 {
         return (String::new(), String::new());
     }
-    let fd_dir = proc_root.join(pid.to_string()).join("fd");
-    let Ok(entries) = fs::read_dir(&fd_dir) else {
-        return (String::new(), String::new());
-    };
-    for entry in entries.flatten() {
-        let Ok(target) = fs::read_link(entry.path()) else {
-            continue;
-        };
-        let Some(s) = target.to_str() else {
-            continue;
-        };
+    let match_target = |s: &str| -> Option<(String, String)> {
         if harness == "agy" {
             for (marker, suffix) in [
                 ("/.gemini/antigravity-cli/presence/", ".lock"),
@@ -2856,7 +2892,7 @@ fn discover_sid_from_proc_fds(proc_root: &Path, pid: i64, harness: &str) -> (Str
                     && !id.is_empty()
                     && !id.contains(['/', '\\'])
                 {
-                    return (id.to_owned(), String::new());
+                    return Some((id.to_owned(), String::new()));
                 }
             }
         } else if harness == "claude"
@@ -2869,7 +2905,37 @@ fn discover_sid_from_proc_fds(proc_root: &Path, pid: i64, harness: &str) -> (Str
                 .and_then(|f| f.to_str())
                 .unwrap_or("")
                 .to_owned();
-            return (sid, s.to_owned());
+            return Some((sid, s.to_owned()));
+        }
+        None
+    };
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") {
+        use comandos_runtime::procs::ProcSource;
+        if let Ok(p) = i32::try_from(pid) {
+            for target in comandos_runtime::procs::system().open_files(p) {
+                if let Some(s) = target.to_str()
+                    && let Some(hit) = match_target(s)
+                {
+                    return hit;
+                }
+            }
+        }
+        return (String::new(), String::new());
+    }
+    let fd_dir = proc_root.join(pid.to_string()).join("fd");
+    let Ok(entries) = fs::read_dir(&fd_dir) else {
+        return (String::new(), String::new());
+    };
+    for entry in entries.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        let Some(s) = target.to_str() else {
+            continue;
+        };
+        if let Some(hit) = match_target(s) {
+            return hit;
         }
     }
     (String::new(), String::new())

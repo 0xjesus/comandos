@@ -47,7 +47,7 @@ use std::{
 
 /// `_USER_BIN_DIRS` de `lib/acp.py` (incluye `~/.grok/bin`, que el de
 /// `lib/providers.py` no tiene).
-const USER_BIN_DIRS: [&str; 8] = [
+const USER_BIN_DIRS: [&str; 9] = [
     "~/.local/bin",
     "~/.bun/bin",
     "~/.cargo/bin",
@@ -55,6 +55,7 @@ const USER_BIN_DIRS: [&str; 8] = [
     "~/.opencode/bin",
     "~/.grok/bin",
     "~/bin",
+    "/opt/homebrew/bin",
     "/usr/local/bin",
 ];
 

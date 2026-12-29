@@ -205,6 +205,11 @@ pub fn stop_owned_startup(env: &Env, pid: i64, started: &str) -> Result<bool, St
 pub fn restore_shell_tty(env: &Env, pane: &str) -> Result<(), String> {
     let out = tmux(env, &["display-message", "-p", "-t", pane, "#{pane_tty}"])?;
     let tty = strip(&out.stdout);
+    #[cfg(target_os = "macos")]
+    if tty.starts_with("/dev/ttys") || tty.starts_with("/dev/pty") {
+        run(&["stty", "-f", tty, "sane"], 3)?;
+    }
+    #[cfg(not(target_os = "macos"))]
     if tty.starts_with("/dev/pts/") {
         run(&["stty", "sane", "-F", tty], 3)?;
     }

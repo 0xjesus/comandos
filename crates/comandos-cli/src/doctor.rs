@@ -285,16 +285,36 @@ impl Doctor {
         } else {
             self.check(sec, "Grok Build", "warn", "no instalado", None)
         }
-        let systemd = env::var("CC_MOCK_SYSTEMD_STATE")
-            .unwrap_or_else(|_| text("systemctl", &["--user", "is-system-running"]));
-        let ok = matches!(systemd.as_str(), "running" | "degraded");
-        self.check(
-            sec,
-            "systemd --user",
-            if ok { "pass" } else { "fail" },
-            if ok { "running" } else { "no responde" },
-            None,
-        );
+        if self.platform == "darwin" {
+            let loaded = succeeds("launchctl", &["list", "com.0xai.cc-dash"]);
+            self.check(
+                sec,
+                "launchd (cc-dash)",
+                if loaded { "pass" } else { "warn" },
+                if loaded {
+                    "cargado en launchd"
+                } else {
+                    "no cargado (comandos install --darwin-agent)"
+                },
+                (!loaded).then(|| {
+                    Fix::Exec(
+                        "comandos",
+                        vec!["install".into(), "--darwin-agent".into()],
+                    )
+                }),
+            );
+        } else {
+            let systemd = env::var("CC_MOCK_SYSTEMD_STATE")
+                .unwrap_or_else(|_| text("systemctl", &["--user", "is-system-running"]));
+            let ok = matches!(systemd.as_str(), "running" | "degraded");
+            self.check(
+                sec,
+                "systemd --user",
+                if ok { "pass" } else { "fail" },
+                if ok { "running" } else { "no responde" },
+                None,
+            );
+        }
         let dash = succeeds("curl", &["-s", "-m", "2", "http://127.0.0.1:4777/prefs"]);
         self.check(
             sec,
@@ -306,23 +326,33 @@ impl Doctor {
                 "no responde"
             },
             (!dash).then(|| {
-                Fix::Exec(
-                    "systemctl",
-                    vec!["--user".into(), "start".into(), "cc-dash".into()],
-                )
+                if self.platform == "darwin" {
+                    Fix::Exec("comandos", vec!["install".into(), "--darwin-agent".into()])
+                } else {
+                    Fix::Exec(
+                        "systemctl",
+                        vec!["--user".into(), "start".into(), "cc-dash".into()],
+                    )
+                }
             }),
         );
-        let notify = text("ss", &["-ltn"]).contains(":4778 ");
+        let notify = if self.platform == "darwin" {
+            succeeds("lsof", &["-nP", "-iTCP:4778", "-sTCP:LISTEN"])
+        } else {
+            text("ss", &["-ltn"]).contains(":4778 ")
+        };
         self.check(
             sec,
             "cc-notifyd",
             if notify { "pass" } else { "warn" },
             if notify {
                 "escucha en 127.0.0.1:4778"
+            } else if self.platform == "darwin" {
+                "inactivo (abre ComandOS.app o usa fallback osascript)"
             } else {
                 "no está escuchando"
             },
-            (!notify).then(|| {
+            (!notify && self.platform != "darwin").then(|| {
                 Fix::Exec(
                     "systemctl",
                     vec!["--user".into(), "start".into(), "cc-notifyd".into()],
@@ -745,7 +775,13 @@ impl Doctor {
                 None,
             );
         }
-        if which("pw-play").is_some() {
+        if self.platform == "darwin" {
+            if which("afplay").is_some() {
+                self.check(sec, "afplay", "pass", "installed", None)
+            } else {
+                self.check(sec, "afplay", "warn", "sin reproductor", None)
+            }
+        } else if which("pw-play").is_some() {
             self.check(sec, "pw-play", "pass", "installed", None)
         } else if which("paplay").is_some() {
             self.check(sec, "paplay", "pass", "installed", None)

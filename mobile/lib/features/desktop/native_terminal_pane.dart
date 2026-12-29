@@ -111,6 +111,42 @@ const int kPtyMaxRows = 240;
 const int kPtyMinCols = 20;
 const int kPtyMaxCols = 400;
 
+String _resolveTmuxExecutable() {
+  if (Platform.isMacOS) {
+    for (final String candidate in const <String>[
+      '/opt/homebrew/bin/tmux',
+      '/usr/local/bin/tmux',
+      '/usr/bin/tmux',
+    ]) {
+      if (File(candidate).existsSync()) return candidate;
+    }
+  }
+  return 'tmux';
+}
+
+Map<String, String> _desktopPtyEnvironment() {
+  final Map<String, String> env = Map<String, String>.from(Platform.environment);
+  if (Platform.isMacOS) {
+    final String home = env['HOME'] ?? '';
+    final String base = env['PATH'] ?? '/usr/bin:/bin:/usr/sbin:/sbin';
+    final List<String> extra = <String>[
+      if (home.isNotEmpty) '$home/.local/bin',
+      if (home.isNotEmpty) '$home/.cargo/bin',
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+    ];
+    final List<String> parts = base.split(':').where((String s) => s.isNotEmpty).toList();
+    for (final String dir in extra.reversed) {
+      if (!parts.contains(dir)) parts.insert(0, dir);
+    }
+    env['PATH'] = parts.join(':');
+  }
+  env['TERM'] = 'xterm-256color';
+  env['COLORTERM'] = 'truecolor';
+  env['LANG'] = env['LANG']?.isNotEmpty == true ? env['LANG']! : 'en_US.UTF-8';
+  return env;
+}
+
 DesktopPtyHandle _defaultTmuxPtyStarter({
   required String session,
   required int rows,
@@ -120,15 +156,11 @@ DesktopPtyHandle _defaultTmuxPtyStarter({
   // Killing only this client on dispose detaches cleanly without ever closing
   // or altering the underlying tmux session.
   final Pty pty = Pty.start(
-    'tmux',
+    _resolveTmuxExecutable(),
     arguments: <String>['attach-session', '-t', '=$session'],
     rows: rows.clamp(kPtyMinRows, kPtyMaxRows),
     columns: cols.clamp(kPtyMinCols, kPtyMaxCols),
-    environment: const <String, String>{
-      'TERM': 'xterm-256color',
-      'COLORTERM': 'truecolor',
-      'LANG': 'en_US.UTF-8',
-    },
+    environment: _desktopPtyEnvironment(),
   );
   return _FlutterPtyHandle(pty);
 }
@@ -1094,7 +1126,10 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     _clickFrom = null;
     // A press that travelled is a selection drag, not a click.
     if (from == null || (event.position - from).distance > _clickSlop) return;
-    if (!HardwareKeyboard.instance.isControlPressed) return;
+    final bool linkMod = Platform.isMacOS
+        ? (HardwareKeyboard.instance.isMetaPressed || HardwareKeyboard.instance.isControlPressed)
+        : HardwareKeyboard.instance.isControlPressed;
+    if (!linkMod) return;
     final ({String? url, String? path}) hit = _detectTargetAtCell(_cellAt(event.position));
     final String? target = hit.url ?? hit.path;
     if (target == null || target.isEmpty) return;
@@ -1254,7 +1289,10 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   /// the click is kept from the program in the terminal: under tmux with the
   /// mouse on it would take it and the link would never open.
   void _syncLinkHot() {
-    final bool hot = _hoverMark != null && HardwareKeyboard.instance.isControlPressed;
+    final bool linkMod = Platform.isMacOS
+        ? (HardwareKeyboard.instance.isMetaPressed || HardwareKeyboard.instance.isControlPressed)
+        : HardwareKeyboard.instance.isControlPressed;
+    final bool hot = _hoverMark != null && linkMod;
     if (hot == _linkHot.value) return;
     _linkHot.value = hot;
     _controller.setSuspendPointerInput(hot);
@@ -1343,8 +1381,34 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final bool ctrl = HardwareKeyboard.instance.isControlPressed;
+    final bool meta = HardwareKeyboard.instance.isMetaPressed;
     final bool shift = HardwareKeyboard.instance.isShiftPressed;
     final bool alt = HardwareKeyboard.instance.isAltPressed;
+    final bool macCmd = Platform.isMacOS && meta && !ctrl && !alt;
+    if (macCmd) {
+      if (event.logicalKey == LogicalKeyboardKey.keyC && _selectedText().isNotEmpty) {
+        unawaited(_copySelection());
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.keyV) {
+        unawaited(_pasteClipboard());
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.equal ||
+          event.logicalKey == LogicalKeyboardKey.add ||
+          event.logicalKey == LogicalKeyboardKey.numpadAdd) {
+        _adjustFont(1.0);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.minus || event.logicalKey == LogicalKeyboardKey.numpadSubtract) {
+        _adjustFont(-1.0);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.digit0 || event.logicalKey == LogicalKeyboardKey.numpad0) {
+        _resetFont();
+        return KeyEventResult.handled;
+      }
+    }
     if (ctrl && !alt) {
       if (shift && event.logicalKey == LogicalKeyboardKey.keyC) {
         unawaited(_copySelection());

@@ -152,11 +152,10 @@ fn stamp(path: &Path) -> Stamp {
     (path.to_owned(), found)
 }
 
-/// `/proc/<pid>/stat`'s start time: the same pid later is another process.
+/// `/proc/<pid>/stat`'s start time (or macOS `ps` start time): the same pid later is another process.
 fn started(proc_root: &Path, pid: i64) -> Option<String> {
-    let text = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
-    let (_, after) = text.rsplit_once(')')?;
-    after.split_whitespace().nth(19).map(str::to_owned)
+    let s = comandos_runtime::agent_procs::process_start(proc_root, pid);
+    (!s.is_empty()).then_some(s)
 }
 
 /// Ends a reading whatever happens (a panic too): the slot is free again, a first

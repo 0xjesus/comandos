@@ -13,6 +13,38 @@ class MainFlutterWindow: NSWindow {
     self.center()
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    MacNotifyLoopbackServer.shared.start()
+
+    let channel = FlutterMethodChannel(
+      name: "comandos/native",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    channel.setMethodCallHandler { [weak self] call, result in
+      switch call.method {
+      case "activateWindow":
+        DispatchQueue.main.async {
+          NSApp.activate(ignoringOtherApps: true)
+          self?.makeKeyAndOrderFront(nil)
+          result(true)
+        }
+      case "openUrl":
+        if let args = call.arguments as? [String: Any],
+           let raw = args["url"] as? String,
+           let url = URL(string: raw) {
+          result(NSWorkspace.shared.open(url))
+        } else {
+          result(false)
+        }
+      case "openSettings":
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+          result(NSWorkspace.shared.open(url))
+        } else {
+          result(false)
+        }
+      default:
+        result(nil)
+      }
+    }
 
     super.awakeFromNib()
   }

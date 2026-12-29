@@ -18,6 +18,7 @@ import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
 import '../../core/outbox/outbox.dart';
+import '../../core/platform/native_channel.dart';
 import '../../core/polling/app_visibility.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
@@ -220,6 +221,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         _openSession(sess, pane: pane);
         _feed.poke();
         _tabs.poke();
+        if (Platform.isMacOS) {
+          unawaited(NativeChannel.instance.activateWindow());
+        }
       } catch (_) {
         // Best-effort stat/read while file may be mid-write.
       }
@@ -933,7 +937,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     final bool shift = kb.isShiftPressed;
     final bool alt = kb.isAltPressed;
     final bool meta = kb.isMetaPressed;
-    if (!ctrl || alt || meta) {
+    final bool isMacCmd = Platform.isMacOS && meta && !ctrl && !alt;
+    final bool isCtrlChord = ctrl && !alt && !meta;
+    if (!isCtrlChord && !isMacCmd) {
       _ctrlTabCycling = false;
       return false;
     }
@@ -944,14 +950,15 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
 
     // Ctrl+Tab / Ctrl+Shift+Tab: always step tabs (including key repeats) and
     // arm arrow-key cycling while Ctrl stays held.
-    if (isTab) {
+    if (isCtrlChord && isTab) {
       _ctrlTabCycling = true;
       _stepTab(shift ? -1 : 1);
       return true;
     }
 
     // While Ctrl stays held after Ctrl+Tab, Left/Right arrows step tabs directly.
-    if (_ctrlTabCycling &&
+    if (isCtrlChord &&
+        _ctrlTabCycling &&
         (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight)) {
       _stepTab(k == LogicalKeyboardKey.arrowLeft ? -1 : 1);
       return true;
@@ -977,7 +984,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       return true;
     }
 
-    // Ctrl+1..9: jump straight to tab 1..9.
+    // Ctrl+1..9 (or Cmd+1..9 on macOS): jump straight to tab 1..9.
     if (!shift &&
         k.keyId >= LogicalKeyboardKey.digit1.keyId &&
         k.keyId <= LogicalKeyboardKey.digit9.keyId) {
@@ -988,13 +995,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       return true;
     }
 
-    // Ctrl+,: open Settings.
+    // Ctrl+, (or Cmd+, on macOS): open Settings.
     if (!shift && k == LogicalKeyboardKey.comma) {
       _openSettings();
       return true;
     }
 
-    // Ctrl+Shift+<letter> twins work everywhere, even while terminal has focus.
+    // Ctrl+Shift+<letter> (or Cmd+Shift+<letter> on macOS) twins work everywhere.
     if (shift) {
       if (k == LogicalKeyboardKey.keyB) {
         setState(() => _sidebarOpen = !_sidebarOpen);
@@ -1033,11 +1040,11 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       return false;
     }
 
-    // Plain Ctrl+B / Ctrl+K / Ctrl+T belong to tmux/readline when a native
-    // terminal holds focus; outside the terminal they trigger shell actions.
+    // On macOS, Cmd+B / Cmd+K / Cmd+T / Cmd+W / Cmd+N don't collide with tmux
+    // Ctrl bindings, so allow them even while a terminal holds focus.
     final bool terminalFocused =
         FocusManager.instance.primaryFocus?.debugLabel == 'desktop-native-term';
-    if (terminalFocused) return false;
+    if (terminalFocused && !isMacCmd) return false;
 
     if (k == LogicalKeyboardKey.keyB) {
       setState(() => _sidebarOpen = !_sidebarOpen);
@@ -1049,6 +1056,16 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     }
     if (k == LogicalKeyboardKey.keyT) {
       unawaited(_newSession());
+      return true;
+    }
+    if (isMacCmd && k == LogicalKeyboardKey.keyN) {
+      unawaited(_newSession());
+      return true;
+    }
+    if (isMacCmd && k == LogicalKeyboardKey.keyW) {
+      final String? s = _shell.active;
+      final TabEntry? t = s == null ? null : _tabs.find(s);
+      if (t != null && t.closable) unawaited(_closeTab(t));
       return true;
     }
     return false;

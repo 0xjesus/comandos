@@ -194,9 +194,27 @@ class AppBuildInfo {
     }
   }
 
-  /// Launches the installed `~/.local/bin/cc-app` binary detached and exits this process.
+  /// Launches the installed desktop binary/app detached and exits this process.
   static Future<bool> relaunchDesktop() async {
-    if (kIsWeb || !Platform.isLinux) return false;
+    if (kIsWeb) return false;
+    if (Platform.isMacOS) {
+      final String home = Platform.environment['HOME'] ?? '';
+      final String? bundle = <String>[
+        '/Applications/ComandOS.app',
+        if (home.isNotEmpty) '$home/Applications/ComandOS.app',
+      ].cast<String?>().firstWhere(
+            (String? p) => p != null && Directory(p).existsSync(),
+            orElse: () => null,
+          );
+      if (bundle == null) return false;
+      try {
+        await Process.start('/usr/bin/open', <String>['-n', '-a', bundle], mode: ProcessStartMode.detached);
+        exit(0);
+      } catch (_) {
+        return false;
+      }
+    }
+    if (!Platform.isLinux) return false;
     final String home = Platform.environment['HOME'] ?? '';
     if (home.isEmpty) return false;
     final String bin = '$home/.local/bin/cc-app';

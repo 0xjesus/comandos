@@ -130,7 +130,116 @@ fn kb_fields(text: &str) -> BTreeMap<&str, u64> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+fn memory_macos(warnings: &mut Vec<String>) -> Value {
+    let total_bytes: Option<u64> = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok());
+
+    let available_bytes: Option<u64> = std::process::Command::new("/usr/bin/vm_stat")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let page_size: u64 = text
+                .lines()
+                .next()
+                .and_then(|l| l.split("page size of ").nth(1))
+                .and_then(|r| r.split_whitespace().next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(4096);
+            let mut free_pages = 0_u64;
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once(':')
+                    && matches!(
+                        k.trim(),
+                        "Pages free" | "Pages inactive" | "Pages speculative" | "Pages purgeable"
+                    )
+                    && let Ok(n) = v.trim().trim_end_matches('.').parse::<u64>()
+                {
+                    free_pages = free_pages.saturating_add(n);
+                }
+            }
+            (free_pages > 0).then(|| free_pages.saturating_mul(page_size))
+        });
+
+    let uid = nix::unistd::geteuid().as_raw().to_string();
+    let mut processes = HashMap::new();
+    let mut rss_by_pid: HashMap<u32, u64> = HashMap::new();
+    if let Ok(out) = std::process::Command::new("/bin/ps")
+        .args(["-u", &uid, "-ww", "-o", "pid=,ppid=,rss=,command="])
+        .output()
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut words = line.split_whitespace();
+            let (Some(pid), Some(parent), Some(rss_kb)) = (
+                words.next().and_then(|s| s.parse::<u32>().ok()),
+                words.next().and_then(|s| s.parse::<u32>().ok()),
+                words.next().and_then(|s| s.parse::<u64>().ok()),
+            ) else {
+                continue;
+            };
+            let cmd_words: Vec<&str> = words.collect();
+            let exe = cmd_words
+                .first()
+                .and_then(|p| Path::new(p).file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            processes.insert(
+                pid,
+                Process {
+                    parent,
+                    start: 0,
+                    direct: classify(exe, exe, &cmd_words),
+                },
+            );
+            rss_by_pid.insert(pid, rss_kb.saturating_mul(1024));
+        }
+    } else {
+        warnings.push("No se pudo leer el inventario de procesos en macOS.".into());
+    }
+
+    let mut sums: HashMap<&str, (u64, u64)> = HashMap::new();
+    for (&pid, _) in &processes {
+        let Some(kind) = group(pid, &processes) else {
+            continue;
+        };
+        let (bytes, count) = sums.entry(kind).or_default();
+        *count += 1;
+        *bytes = bytes.saturating_add(rss_by_pid.get(&pid).copied().unwrap_or(0));
+    }
+    let mut tracked_bytes = 0_u64;
+    let mut tracked_count = 0_u64;
+    for &(b, c) in sums.values() {
+        tracked_bytes = tracked_bytes.saturating_add(b);
+        tracked_count = tracked_count.saturating_add(c);
+    }
+    json!({
+        "totalBytes": total_bytes,
+        "availableBytes": available_bytes,
+        "swapUsedBytes": Value::Null,
+        "groups": GROUPS.iter().map(|(id, label)| {
+            let (bytes, count) = sums.get(id).copied().unwrap_or_default();
+            json!({"id": id, "label": label, "bytes": bytes, "count": count, "exact": true})
+        }).collect::<Vec<_>>(),
+        "trackedBytes": tracked_bytes,
+        "trackedCount": tracked_count,
+        "measured": tracked_count,
+        "unreadable": 0,
+        "partial": false,
+    })
+}
+
 fn memory(proc_root: &Path, warnings: &mut Vec<String>) -> Value {
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") {
+        return memory_macos(warnings);
+    }
     let info = fs::read_to_string(proc_root.join("meminfo")).unwrap_or_default();
     let fields = kb_fields(&info);
     let mut processes = HashMap::new();
@@ -405,8 +514,8 @@ fn disk(opts: &NativeOptions, warnings: &mut Vec<String>) -> Value {
         };
         rows.push(json!({"id":id,"label":label,"path":path,"bytes":known,"partial":partial}));
     }
-    json!({"totalBytes":space.as_ref().map(|s| s.blocks().saturating_mul(s.fragment_size())),
-        "availableBytes":space.as_ref().map(|s| s.blocks_available().saturating_mul(s.fragment_size())),"paths":rows})
+    json!({"totalBytes":space.as_ref().map(|s| u64::from(s.blocks()).saturating_mul(u64::from(s.fragment_size()))),
+        "availableBytes":space.as_ref().map(|s| u64::from(s.blocks_available()).saturating_mul(u64::from(s.fragment_size()))),"paths":rows})
 }
 
 fn sample(opts: &NativeOptions) -> Value {

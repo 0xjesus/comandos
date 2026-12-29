@@ -75,6 +75,10 @@ fn agent_preserves_original_heredoc_and_selects_native_terminal() {
                 home.0.display()
             ),
         )
+        .replace(
+            "<key>PATH</key><string>$BIN:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>",
+            "<key>PATH</key><string>$BIN:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n    <key>COMANDOS_DASH_NATIVE</key><string>1</string>\n    <key>COMANDOS_DASH_BACKGROUND</key><string>front</string>",
+        )
         .replace("$BIN", &format!("{}/.local/bin", home.0.display()));
     assert_eq!(fs::read_to_string(plist(&home.0)).unwrap(), expected);
     assert_eq!(

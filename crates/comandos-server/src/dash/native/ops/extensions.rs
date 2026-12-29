@@ -556,7 +556,15 @@ fn claude_session(env: &Env, account: &str, pane: &str) -> Option<(String, PathB
         }
         let Ok(raw) = std::fs::read(&path) else { continue };
         let Ok(row) = serde_json::from_slice::<Value>(&raw) else { continue };
-        let alive = row["pid"].as_u64().is_some_and(|pid| env.proc_root.join(pid.to_string()).exists());
+        let alive = row["pid"].as_u64().is_some_and(|pid| {
+            #[cfg(target_os = "macos")]
+            if env.proc_root == Path::new("/proc") {
+                return i32::try_from(pid).is_ok_and(|p| {
+                    p > 0 && nix::sys::signal::kill(nix::unistd::Pid::from_raw(p), None).is_ok()
+                });
+            }
+            env.proc_root.join(pid.to_string()).exists()
+        });
         if !alive || !text(&row["tmux"]).ends_with(&suffix) {
             continue;
         }

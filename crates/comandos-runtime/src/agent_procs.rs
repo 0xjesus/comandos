@@ -180,8 +180,59 @@ pub fn proc_cmdline(proc_root: &Path, pid: i64) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Parses macOS `ps eww -p <pid> -o command=` output into an environment map.
+/// Tokens at whitespace boundaries starting with `[A-Z_][A-Z0-9_]*=` are
+/// treated as environment entries; values span until the next valid env key.
+pub fn parse_macos_ps_environ(line: &str) -> HashMap<Vec<u8>, Vec<u8>> {
+    let mut env = HashMap::new();
+    let bytes = line.as_bytes();
+    let mut starts: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let at_boundary = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if at_boundary && (bytes[i].is_ascii_uppercase() || bytes[i] == b'_') {
+            let mut j = i + 1;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_uppercase() || bytes[j].is_ascii_digit() || bytes[j] == b'_')
+            {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                starts.push((i, j));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    for idx in 0..starts.len() {
+        let (k_start, eq) = starts[idx];
+        let v_end = if idx + 1 < starts.len() {
+            starts[idx + 1].0
+        } else {
+            bytes.len()
+        };
+        let key = &bytes[k_start..eq];
+        let val = line[eq + 1..v_end].trim_end();
+        env.insert(key.to_vec(), val.as_bytes().to_vec());
+    }
+    env
+}
+
 /// `_read_environ`: `dict` de `environ` (gana la última); fallo → `{}`.
 pub fn read_environ(proc_root: &Path, pid: i64) -> HashMap<Vec<u8>, Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") && pid > 0 {
+        if let Ok(out) = std::process::Command::new("/bin/ps")
+            .args(["eww", "-p", &pid.to_string(), "-o", "command="])
+            .output()
+            && out.status.success()
+        {
+            return parse_macos_ps_environ(&String::from_utf8_lossy(&out.stdout));
+        }
+        return HashMap::new();
+    }
+
     let mut env = HashMap::new();
     let Ok(raw) = fs::read(proc_dir(proc_root, &pid.to_string()).join("environ")) else {
         return env;
@@ -308,6 +359,59 @@ const WRAPPER_SHELLS: [&str; 6] = ["zsh", "bash", "sh", "fish", "dash", "ksh"];
 /// shell runs a command string (`-c`), its group is searched as well.
 pub fn foreground_command(proc_root: &Path, pane_pid: i64, command: &str) -> String {
     if !WRAPPER_SHELLS.contains(&command) || pane_pid <= 0 {
+        return command.to_owned();
+    }
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") {
+        if let Ok(out) = std::process::Command::new("/bin/ps")
+            .args(["-axww", "-o", "pid=,ppid=,pgid=,tpgid=,command="])
+            .output()
+            && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut rows: HashMap<i64, (i64, i64, i64, Vec<String>)> = HashMap::new();
+            let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+            for line in text.lines() {
+                let mut words = line.split_whitespace();
+                let (Some(pid), Some(ppid), Some(pgid), Some(tpgid)) = (
+                    words.next().and_then(|s| s.parse::<i64>().ok()),
+                    words.next().and_then(|s| s.parse::<i64>().ok()),
+                    words.next().and_then(|s| s.parse::<i64>().ok()),
+                    words.next().and_then(|s| s.parse::<i64>().ok()),
+                ) else {
+                    continue;
+                };
+                let argv: Vec<String> = words.map(str::to_owned).collect();
+                children.entry(ppid).or_default().push(pid);
+                rows.insert(pid, (ppid, pgid, tpgid, argv));
+            }
+            if let Some((_, _, tpgid, pane_argv)) = rows.get(&pane_pid) {
+                let group = *tpgid;
+                if group > 0 && (group != pane_pid || runs_command_string(pane_argv)) {
+                    let mut queue = std::collections::VecDeque::from([group]);
+                    let mut seen = HashSet::new();
+                    while let Some(pid) = queue.pop_front() {
+                        if !seen.insert(pid) || seen.len() > 64 {
+                            continue;
+                        }
+                        let Some((_, pgid, _, argv)) = rows.get(&pid) else {
+                            continue;
+                        };
+                        if *pgid != group {
+                            continue;
+                        }
+                        if let Some(name) = argv.first().map(|a| basename(a).trim_start_matches('-'))
+                            && !WRAPPER_SHELLS.contains(&name)
+                        {
+                            return name.to_owned();
+                        }
+                        if let Some(kids) = children.get(&pid) {
+                            queue.extend(kids.iter().copied());
+                        }
+                    }
+                }
+            }
+        }
         return command.to_owned();
     }
     let field = |pid: i64, index: usize| -> Option<i64> {
@@ -1176,5 +1280,22 @@ mod tests {
         // No /proc entry (macOS, a pane that just died): unchanged.
         assert_eq!(foreground_command(&root, 999, "sh"), "sh");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_macos_ps_environ_extracts_env_entries_and_ignores_cli_flags() {
+        let line = "/usr/local/bin/claude --model=opus-4 --dangerously-skip-permissions HOME=/Users/demo CLAUDE_CONFIG_DIR=/Users/demo/My Accounts/.claude TMUX=/private/tmp/tmux-501/default,9912,0 TMUX_PANE=%14 ANTHROPIC_BASE_URL=http://127.0.0.1:4790\n";
+        let env = parse_macos_ps_environ(line);
+        assert_eq!(env.get(b"HOME".as_slice()).map(Vec::as_slice), Some(b"/Users/demo".as_slice()));
+        assert_eq!(
+            env.get(b"CLAUDE_CONFIG_DIR".as_slice()).map(Vec::as_slice),
+            Some(b"/Users/demo/My Accounts/.claude".as_slice())
+        );
+        assert_eq!(env.get(b"TMUX_PANE".as_slice()).map(Vec::as_slice), Some(b"%14".as_slice()));
+        assert_eq!(
+            env.get(b"ANTHROPIC_BASE_URL".as_slice()).map(Vec::as_slice),
+            Some(b"http://127.0.0.1:4790".as_slice())
+        );
+        assert!(!env.contains_key(b"--model".as_slice()));
     }
 }

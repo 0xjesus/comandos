@@ -482,11 +482,19 @@ pub(super) fn external(action: &Action) -> Result<(), String> {
         ),
         Action::InstallFonts(path) => {
             // Font cache is optional on macOS and minimal Linux installations.
-            let home = path
+            let is_linux_fonts = path
                 .ancestors()
                 .nth(4)
-                .filter(|home| *path == home.join(".local/share/fonts/comandos"))
-                .ok_or("font path outside installation")?;
+                .filter(|home| *path == home.join(".local/share/fonts/comandos"));
+            let is_macos_fonts = path
+                .ancestors()
+                .nth(3)
+                .filter(|home| *path == home.join("Library/Fonts/ComandOS"));
+            if is_macos_fonts.is_some() {
+                // macOS CoreText discovers ~/Library/Fonts automatically without fc-cache.
+                return Ok(());
+            }
+            let home = is_linux_fonts.ok_or("font path outside installation")?;
             let Some(program) = find("fc-cache") else {
                 return Ok(());
             };

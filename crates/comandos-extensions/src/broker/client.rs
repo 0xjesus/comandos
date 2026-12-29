@@ -181,7 +181,7 @@ pub async fn ensure_running(home: &Path, catalog: &Path) -> Result<()> {
                     .env(
                         "PATH",
                         format!(
-                            "{}/.local/bin:{}/.bun/bin:/usr/local/bin:/usr/bin:/bin",
+                            "{}/.local/bin:{}/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
                             home.display(),
                             home.display()
                         ),
@@ -409,8 +409,26 @@ impl Drop for Live {
     }
 }
 
-/// Proceso vivo (no zombi), según `/proc/<pid>/stat`.
+/// Proceso vivo (no zombi), según `/proc/<pid>/stat` (o `ps` en macOS).
 fn alive(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if pid <= 0 {
+            return false;
+        }
+        return std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "state="])
+            .output()
+            .is_ok_and(|out| {
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout)
+                        .trim()
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c != 'Z')
+            });
+    }
+    #[cfg(not(target_os = "macos"))]
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
         s.rsplit(')')
             .next()

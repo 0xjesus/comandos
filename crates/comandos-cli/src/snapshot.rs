@@ -391,13 +391,9 @@ impl Source for Native {
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
     }
     fn process_start(&mut self, pid: &str) -> Option<String> {
-        fs::read_to_string(self.proc_root.join(pid).join("stat"))
-            .ok()?
-            .rsplit_once(')')?
-            .1
-            .split_whitespace()
-            .nth(19)
-            .map(str::to_owned)
+        let pid_num: i64 = pid.parse().ok()?;
+        let s = comandos_runtime::agent_procs::process_start(&self.proc_root, pid_num);
+        (!s.is_empty()).then_some(s)
     }
     fn sleep(&mut self, seconds: u64) {
         thread::sleep(Duration::from_secs(seconds));

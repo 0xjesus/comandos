@@ -704,32 +704,56 @@ async fn wm(program: Option<&Program>, args: &[&str]) -> bool {
 
 /// `raise_win(match_flag, name)`: activa la ventana y da el pulso keep-above
 /// (`add,above` y, 0,6 s después, en una tarea suelta, `remove,above`).
+/// En macOS activa `ComandOS.app` vía `osascript`.
 async fn raise_win(native: &Native, program: Option<&Program>, flag: &str, name: &str) -> bool {
-    let with = |rest: &[&str]| -> Vec<String> {
-        let mut args: Vec<String> = Vec::new();
-        if !flag.is_empty() {
-            args.push(flag.to_owned());
-        }
-        args.extend(rest.iter().map(|a| (*a).to_owned()));
-        args
-    };
-    let activate = with(&["-a", name]);
-    let refs: Vec<&str> = activate.iter().map(String::as_str).collect();
-    let ok = wm(program, &refs).await;
-    if ok {
-        let add = with(&["-r", name, "-b", "add,above"]);
-        let refs: Vec<&str> = add.iter().map(String::as_str).collect();
-        wm(program, &refs).await;
-        let remove = with(&["-r", name, "-b", "remove,above"]);
-        let program = program.cloned();
-        // Como el `threading.Timer`: no lo espera nadie.
-        let _ = native.tasks().spawn(async move {
-            tokio::time::sleep(Duration::from_millis(KEEP_ABOVE_MS)).await;
-            let refs: Vec<&str> = remove.iter().map(String::as_str).collect();
-            wm(program.as_ref(), &refs).await;
-        });
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (native, program, flag);
+        let app_name = if name.eq_ignore_ascii_case("comandos") || name == "app.comandos.desktop" {
+            "ComandOS"
+        } else {
+            return false;
+        };
+        let osascript = native.options().program("/usr/bin/osascript");
+        mark_effect();
+        return matches!(
+            run_program(
+                &osascript,
+                &["-e", &format!("tell application \"{app_name}\" to activate")],
+                Duration::from_secs(WMCTRL_SECONDS),
+            )
+            .await,
+            Ok(out) if out.ok
+        );
     }
-    ok
+    #[cfg(not(target_os = "macos"))]
+    {
+        let with = |rest: &[&str]| -> Vec<String> {
+            let mut args: Vec<String> = Vec::new();
+            if !flag.is_empty() {
+                args.push(flag.to_owned());
+            }
+            args.extend(rest.iter().map(|a| (*a).to_owned()));
+            args
+        };
+        let activate = with(&["-a", name]);
+        let refs: Vec<&str> = activate.iter().map(String::as_str).collect();
+        let ok = wm(program, &refs).await;
+        if ok {
+            let add = with(&["-r", name, "-b", "add,above"]);
+            let refs: Vec<&str> = add.iter().map(String::as_str).collect();
+            wm(program, &refs).await;
+            let remove = with(&["-r", name, "-b", "remove,above"]);
+            let program = program.cloned();
+            // Como el `threading.Timer`: no lo espera nadie.
+            let _ = native.tasks().spawn(async move {
+                tokio::time::sleep(Duration::from_millis(KEEP_ABOVE_MS)).await;
+                let refs: Vec<&str> = remove.iter().map(String::as_str).collect();
+                wm(program.as_ref(), &refs).await;
+            });
+        }
+        ok
+    }
 }
 
 /// `pick_terminal()` (5386): `TERMINAL_CMD` de la conf si existe en el `PATH`;
@@ -776,6 +800,25 @@ fn terminal_args(name: &str, sess: &str) -> Vec<String> {
 /// excepción de `Popen` (500).
 async fn spawn_terminal(native: &Native, sess: &str) -> Result<Option<String>, Fault> {
     let opts = native.options();
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "tell application \"Terminal\"\nactivate\ndo script \"PATH=/opt/homebrew/bin:/usr/local/bin:$PATH tmux attach -t ={sess}\"\nend tell"
+        );
+        let osascript = opts.program("/usr/bin/osascript");
+        mark_effect();
+        let ok = matches!(
+            run_program(&osascript, &["-e", &script], Duration::from_secs(5)).await,
+            Ok(out) if out.ok
+        );
+        return if ok {
+            Ok(None)
+        } else {
+            Ok(Some("No pude abrir Terminal.app en macOS".into()))
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     let reads = opts.clone();
     let picked = blocking(move || {
         let terminal = pick_terminal(&reads)?;
@@ -810,6 +853,7 @@ async fn spawn_terminal(native: &Native, sess: &str) -> Result<Option<String>, F
     mark_effect();
     procs::spawn_detached(&program, &args, &procs::gui_env_for(opts)).map_err(|_| failure())?;
     Ok(None)
+    }
 }
 
 /// El `try` de `focus_session` con la app abierta: `app-focus.json` con
@@ -882,9 +926,27 @@ pub(crate) async fn focus_session(
     focus_session_pane(native, sess, win, None).await
 }
 
-/// Checks whether a live ComandOS Desktop GUI process (`comandos_desktop` or
-/// `cc-app`) belonging to `home` is currently running under `proc_root`.
+/// Checks whether a live ComandOS Desktop GUI process (`comandos_desktop`,
+/// `cc-app`, or `ComandOS` on macOS) belonging to `home` is currently running.
 fn comandos_desktop_process_open(proc_root: &std::path::Path, home: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if proc_root == std::path::Path::new("/proc") {
+        let uid = nix::unistd::getuid().as_raw().to_string();
+        if let Ok(out) = std::process::Command::new("/bin/ps")
+            .args(["-u", &uid, "-o", "comm="])
+            .output()
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                let base = std::path::Path::new(line.trim())
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(line.trim());
+                matches!(base, "ComandOS" | "comandos_desktop" | "cc-app")
+            });
+        }
+        return false;
+    }
     let Ok(entries) = std::fs::read_dir(proc_root) else {
         return false;
     };

@@ -1199,13 +1199,14 @@ pub fn process_aliases(agents: &BTreeSet<String>, registry: &Value) -> HashMap<S
 /// `_USER_BIN_DIRS` de `lib/providers.py`: los respaldos de `which` en
 /// producción. Las pruebas confinadas pasan otra lista a `which_in_dirs` (sin
 /// `/usr/local/bin`, que no es del HOME temporal).
-pub const USER_BIN_DIRS: [&str; 7] = [
+pub const USER_BIN_DIRS: [&str; 8] = [
     "~/.local/bin",
     "~/.bun/bin",
     "~/.cargo/bin",
     "~/.npm-global/bin",
     "~/.opencode/bin",
     "~/bin",
+    "/opt/homebrew/bin",
     "/usr/local/bin",
 ];
 

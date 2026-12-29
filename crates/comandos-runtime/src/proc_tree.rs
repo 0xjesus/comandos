@@ -95,18 +95,84 @@ fn parse_stat(pid: i64, raw: &[u8]) -> Option<ProcRef> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn parse_macos_proc_row(line: &str) -> Option<ProcRef> {
+    let mut words = line.split_whitespace();
+    let pid: i64 = words.next()?.parse().ok()?;
+    let ppid: i64 = words.next()?.parse().ok()?;
+    let pgid: i64 = words.next()?.parse().ok()?;
+    let tpgid: i64 = words.next()?.parse().ok()?;
+    let state = words.next()?.chars().next()?;
+    let weekday = words.next()?;
+    if !["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].contains(&weekday) {
+        return None;
+    }
+    let month_str = words.next()?;
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|m| *m == month_str)?;
+    let day: u32 = words.next()?.parse().ok()?;
+    let clock: Vec<_> = words.next()?.split(':').collect();
+    let [h, m, s] = clock.as_slice() else {
+        return None;
+    };
+    let year: i32 = words.next()?.parse().ok()?;
+    let time = chrono::NaiveDate::from_ymd_opt(year, u32::try_from(month).ok()? + 1, day)?
+        .and_hms_opt(h.parse().ok()?, m.parse().ok()?, s.parse().ok()?)?;
+    let start = u64::try_from(time.and_utc().timestamp()).ok()?.to_string();
+    let comm_raw = words.collect::<Vec<_>>().join(" ");
+    let comm = Path::new(comm_raw.trim())
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or(comm_raw.trim())
+        .to_owned();
+    if pid <= 0 || comm.is_empty() {
+        return None;
+    }
+    Some(ProcRef {
+        pid,
+        state,
+        ppid,
+        pgid,
+        sid: pgid,
+        tpgid,
+        start,
+        comm,
+        depth: 0,
+    })
+}
+
 /// Lee una sola fila (para revalidar antes de señalar).
 pub fn read_proc(proc_root: &Path, pid: i64) -> Option<ProcRef> {
     if pid <= 0 {
         return None;
+    }
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "pid=,ppid=,pgid=,tpgid=,state=,lstart=,comm="])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        return String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(parse_macos_proc_row);
     }
     let raw = fs::read(proc_root.join(pid.to_string()).join("stat")).ok()?;
     parse_stat(pid, &raw)
 }
 
 /// Segundos Unix en que arrancó un proceso con ese `start` (ticks desde el
-/// arranque del sistema). `None` si no se puede leer `btime`.
+/// arranque del sistema en Linux; epoch directo en macOS). `None` si no se puede leer `btime`.
 pub fn start_epoch_secs(proc_root: &Path, start: &str) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") {
+        return start.parse::<u64>().ok();
+    }
     let ticks: u64 = start.parse().ok()?;
     let stat = fs::read_to_string(proc_root.join("stat")).ok()?;
     let btime: u64 = stat
@@ -125,10 +191,30 @@ pub fn start_epoch_secs(proc_root: &Path, start: &str) -> Option<u64> {
 }
 
 impl ProcTable {
-    /// Un recorrido de `/proc`. Los procesos que desaparecen a media lectura
-    /// se saltan.
+    /// Un recorrido de `/proc` (o `ps` en macOS). Los procesos que desaparecen a
+    /// media lectura se saltan.
     pub fn read(proc_root: &Path) -> Self {
         let mut table = ProcTable::default();
+        #[cfg(target_os = "macos")]
+        if proc_root == Path::new("/proc") {
+            if let Ok(out) = std::process::Command::new("/bin/ps")
+                .args(["-axo", "pid=,ppid=,pgid=,tpgid=,state=,lstart=,comm="])
+                .output()
+                && out.status.success()
+            {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Some(proc_ref) = parse_macos_proc_row(line) {
+                        let pid = proc_ref.pid;
+                        table.children.entry(proc_ref.ppid).or_default().push(pid);
+                        table.by_pid.insert(pid, proc_ref);
+                    }
+                }
+                for kids in table.children.values_mut() {
+                    kids.sort_unstable();
+                }
+            }
+            return table;
+        }
         let Ok(entries) = fs::read_dir(proc_root) else {
             return table;
         };

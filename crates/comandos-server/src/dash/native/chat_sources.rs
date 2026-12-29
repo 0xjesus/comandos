@@ -87,6 +87,21 @@ pub fn locate(home: &Path, proc_root: &Path, snapshot: &Map<String, Value>) -> O
     let text = |k: &str| snapshot.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
     let cwd = || {
         let pid = snapshot.get("processPid").and_then(Value::as_i64)?;
+        #[cfg(target_os = "macos")]
+        if proc_root == Path::new("/proc") && pid > 0 {
+            let out = std::process::Command::new("/usr/sbin/lsof")
+                .args(["-a", "-d", "cwd", "-p", &pid.to_string(), "-Fn"])
+                .output()
+                .ok()?;
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .find_map(|l| l.strip_prefix('n'))
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute());
+            }
+            return None;
+        }
         std::fs::read_link(proc_root.join(pid.to_string()).join("cwd")).ok()
     };
     match agent {

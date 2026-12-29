@@ -31,6 +31,7 @@ pub fn which(name: &str, home: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
             "~/.opencode/bin",
             "~/.grok/bin",
             "~/bin",
+            "/opt/homebrew/bin",
             "/usr/local/bin",
         ],
     )

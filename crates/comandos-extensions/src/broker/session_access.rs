@@ -127,9 +127,27 @@ fn denied(id: &Value, message: &str) -> Value {
 }
 
 fn proc_fields(pid: i32) -> Option<(i32, String)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let fields: Vec<_> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.to_string()))
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "ppid=,lstart="])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&out.stdout);
+        let mut words = line.split_whitespace();
+        let ppid: i32 = words.next()?.parse().ok()?;
+        let start = words.collect::<Vec<_>>().join(" ");
+        return (!start.is_empty()).then_some((ppid, start));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let fields: Vec<_> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+        Some((fields.get(1)?.parse().ok()?, fields.get(19)?.to_string()))
+    }
 }
 
 fn binding_parts(binding: &Value) -> Result<(&str, &str, &str), ()> {
@@ -174,25 +192,47 @@ async fn pane_identity(mut pid: i32) -> Result<Option<String>, ()> {
             break;
         }
         ancestors.push(pid);
-        if let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) {
-            let value = |name: &[u8]| {
-                env.split(|b| *b == 0).find_map(|entry| {
-                    let (key, rest) = entry.split_at(entry.iter().position(|b| *b == b'=')?);
-                    (key == name)
-                        .then(|| std::str::from_utf8(&rest[1..]).ok())
-                        .flatten()
-                })
-            };
-            if let (Some(tmux), Some(pane)) = (value(b"TMUX"), value(b"TMUX_PANE")) {
-                if pane
-                    .strip_prefix('%')
-                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-                {
-                    let (socket, _) = tmux.rsplit_once(',').ok_or(())?;
-                    let (socket, _) = socket.rsplit_once(',').ok_or(())?;
-                    if location.is_none() && Path::new(socket).is_absolute() {
-                        location = Some((socket.to_owned(), pane.to_owned()));
+        #[cfg(target_os = "macos")]
+        let env_pair: Option<(String, String)> = std::process::Command::new("/bin/ps")
+            .args(["eww", "-p", &pid.to_string(), "-o", "command="])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                let text = String::from_utf8_lossy(&o.stdout);
+                let mut tmux = None;
+                let mut pane = None;
+                for tok in text.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("TMUX=") {
+                        tmux = Some(v.to_owned());
+                    } else if let Some(v) = tok.strip_prefix("TMUX_PANE=") {
+                        pane = Some(v.to_owned());
                     }
+                }
+                tmux.zip(pane)
+            });
+        #[cfg(not(target_os = "macos"))]
+        let env_pair: Option<(String, String)> =
+            std::fs::read(format!("/proc/{pid}/environ")).ok().and_then(|env| {
+                let value = |name: &[u8]| {
+                    env.split(|b| *b == 0).find_map(|entry| {
+                        let (key, rest) = entry.split_at(entry.iter().position(|b| *b == b'=')?);
+                        (key == name)
+                            .then(|| std::str::from_utf8(&rest[1..]).ok())
+                            .flatten()
+                    })
+                };
+                Some((value(b"TMUX")?.to_owned(), value(b"TMUX_PANE")?.to_owned()))
+            });
+        if let Some((tmux, pane)) = env_pair {
+            if pane
+                .strip_prefix('%')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            {
+                let (socket, _) = tmux.rsplit_once(',').ok_or(())?;
+                let (socket, _) = socket.rsplit_once(',').ok_or(())?;
+                if location.is_none() && Path::new(socket).is_absolute() {
+                    location = Some((socket.to_owned(), pane));
                 }
             }
         }

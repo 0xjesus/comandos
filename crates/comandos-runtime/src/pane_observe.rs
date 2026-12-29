@@ -432,6 +432,25 @@ pub fn codex_conversation(
 ) -> Result<Obs, ObserveFault> {
     let mut conversation = Map::new();
     let suffix = format!("{id}.jsonl");
+    #[cfg(target_os = "macos")]
+    if proc_root == Path::new("/proc") {
+        use crate::procs::ProcSource;
+        if let Ok(p) = i32::try_from(pid) {
+            for target in crate::procs::system().open_files(p) {
+                if !target.as_os_str().as_bytes().ends_with(suffix.as_bytes()) {
+                    continue;
+                }
+                let context = transcripts.read("codex", id, &target)?;
+                if context.get("model").is_some_and(truthy) {
+                    conversation = context;
+                }
+                if conversation.get("model").is_some_and(truthy) {
+                    break;
+                }
+            }
+        }
+        return Ok(conversation);
+    }
     let Ok(listing) = fs::read_dir(proc_root.join(pid.to_string()).join("fd")) else {
         return Ok(conversation);
     };
