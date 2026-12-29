@@ -190,7 +190,8 @@ fn or<'a>(first: &'a str, second: &'a str) -> &'a str {
     if first.is_empty() { second } else { first }
 }
 
-/// Vista previa: líneas desde el principio hasta 8 con texto o más de 520 caracteres.
+/// Vista previa: líneas desde el principio hasta 8 con texto o más de 520 caracteres
+/// (paridad exacta con `bin/cc-notifyd` para avisos clásicos).
 fn preview_head(src: &str) -> String {
     let mut head = Vec::new();
     let mut chars = 0;
@@ -202,6 +203,36 @@ fn preview_head(src: &str) -> String {
             shown += 1;
         }
         if shown >= PREVIEW_LINES || chars > PREVIEW_CHARS {
+            break;
+        }
+    }
+    head.join("\n")
+}
+
+/// Variante acotada para aprobaciones/esperas: recorta líneas gigantes sin saltos
+/// para que el popup no desborde el monitor; el texto completo sigue en «Ver TODO».
+fn preview_head_bounded(src: &str) -> String {
+    let mut head: Vec<String> = Vec::new();
+    let mut chars = 0;
+    let mut shown = 0;
+    for line in py_splitlines(src) {
+        let line_chars = line.chars().count();
+        if chars + line_chars > PREVIEW_CHARS {
+            let budget = PREVIEW_CHARS
+                .saturating_sub(chars)
+                .max(if head.is_empty() { PREVIEW_CHARS } else { 0 });
+            if budget > 0 {
+                let clipped: String = line.chars().take(budget).collect();
+                head.push(format!("{clipped}…"));
+            }
+            break;
+        }
+        head.push(line.to_string());
+        chars += line_chars;
+        if !py_strip(line).is_empty() {
+            shown += 1;
+        }
+        if shown >= PREVIEW_LINES {
             break;
         }
     }
@@ -252,7 +283,13 @@ pub fn popup_model(notice: &Notice, lang: Lang, tokens: &Tokens) -> PopupModel {
         .unwrap_or_default()
         .to_string();
     let src = py_strip(text).to_string();
-    let head = (!src.is_empty()).then(|| preview_head(&src));
+    let head = (!src.is_empty()).then(|| {
+        if hub_approval || waiting || skill_proposal {
+            preview_head_bounded(&src)
+        } else {
+            preview_head(&src)
+        }
+    });
     let head_txt = head.clone().unwrap_or_default();
     let see_all = (!full.is_empty() && full != py_strip(&head_txt))
         .then(|| blocks(py_prefix(&full, FULL_CHARS)));
@@ -463,5 +500,26 @@ mod tests {
         assert_eq!(m.approve_once_label, "Aprobar 1 vez");
         assert_eq!(m.deny_action_label, "Rechazar");
         assert_eq!(m.kind_tip, "requiere aprobación");
+        assert_eq!(m.icon, "bell", "hub_approval should use waiting bell icon, not green done check");
+    }
+
+    #[test]
+    fn preview_head_caps_giant_single_line_command_and_enables_see_all() {
+        let giant = format!("ssh root@host {}", "a".repeat(1200));
+        let notice = Notice::from_payload(&json!({
+            "title": "Aprobación MCP · bash",
+            "body": giant,
+            "full": giant,
+            "kind": "hub_approval",
+            "project": "MCP · bash",
+            "eventId": "ha-giant-1",
+        }))
+        .unwrap();
+        let tk = tokens(&json!({}), &json!("noche")).unwrap();
+        let m = popup_model(&notice, Lang::Es, &tk);
+        let head = preview_head_bounded(&giant);
+        assert!(head.chars().count() <= PREVIEW_CHARS + 1, "head too long: {}", head.chars().count());
+        assert!(head.ends_with('…'));
+        assert!(m.see_all.is_some(), "full giant command must remain available via Ver TODO");
     }
 }

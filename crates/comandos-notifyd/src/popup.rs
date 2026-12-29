@@ -875,21 +875,14 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     content.set_margin_start(14);
     content.set_margin_end(13);
 
-    // Vista previa colapsada RENDERIZADA (markdown, comandos largos y tablas con scroll seguro).
-    let preview: Option<gtk::Widget> = model.preview.as_deref().map(|blocks| {
-        let inner = blocks_widget(blocks);
-        if model.hub_approval || model.waiting {
-            let scroll =
-                gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-            scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-            scroll.set_max_content_height(280);
-            scroll.set_propagate_natural_height(true);
-            scroll.add(&inner);
-            scroll.upcast()
-        } else {
-            inner.upcast()
-        }
-    });
+    // Vista previa colapsada RENDERIZADA (markdown, comandos largos y tablas con ajuste seguro).
+    // No envolver en ScrolledWindow: GTK3 colapsa ScrolledWindow sin min_content_height cuando
+    // `window.resize(popup_width, 1)` corre tras el map, cortando las primeras líneas del comando.
+    // `preview_head` ya acota el preview a 8 líneas / 520 chars; el texto completo va en `full_view`.
+    let preview: Option<gtk::Widget> = model
+        .preview
+        .as_deref()
+        .map(|blocks| blocks_widget(blocks).upcast());
     if let Some(preview) = &preview {
         content.pack_start(preview, false, false, 0);
     }
@@ -1489,7 +1482,9 @@ pub fn make_popup(shared: &Shared, notice: &Notice, expanded: bool) {
     if model.context_limit || model.hub_approval || model.skill_proposal {
         win.set_keep_above(true);
     }
-    if !state.detail.get() {
+    if state.detail.get() {
+        inprev.hide(); // `win.show_all()` la vuelve a mostrar; al arrancar desplegado duplica la 1ª línea
+    } else {
         content.hide(); // `no_show_all` lo protege; el Revealer arranca cerrado
     }
 

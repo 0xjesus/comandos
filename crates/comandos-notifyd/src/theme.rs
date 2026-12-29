@@ -186,7 +186,7 @@ pub fn kind_icon(kind: &str, t: &Tokens) -> (&'static str, Option<String>) {
     // color de error del tema, nunca la palomita de «listo» ni el ámbar de «te espera».
     let (name, key, fallback) = if kind == "action_error" {
         ("bell", "err", "#FF7580")
-    } else if matches!(kind, "waiting" | "context_limit") {
+    } else if matches!(kind, "waiting" | "context_limit" | "hub_approval" | "skill_proposal") {
         ("bell", "waiting", "#F5B14C")
     } else {
         ("check", "done", "#34D399")
