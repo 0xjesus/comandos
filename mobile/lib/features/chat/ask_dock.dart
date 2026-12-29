@@ -36,7 +36,9 @@ class AskDock extends StatefulWidget {
     this.armed,
     this.onAltDigit,
     this.otherPaneLabel,
+    this.otherPaneCount = 1,
     this.onOtherPane,
+    this.maxWidth = 794,
     this.keyboardOpen = false,
     this.desktop = false,
   });
@@ -66,7 +68,9 @@ class AskDock extends StatefulWidget {
 
   /// Another pane of this session waits for the person («2 · Claude»).
   final String? otherPaneLabel;
+  final int otherPaneCount;
   final VoidCallback? onOtherPane;
+  final double maxWidth;
 
   /// A phone with its keyboard up: the card folds to a bar.
   final bool keyboardOpen;
@@ -157,7 +161,8 @@ class _AskDockState extends State<AskDock> {
 
     final DesktopPalette? p = Theme.of(context).extension<DesktopPalette>();
     final List<Widget> parts = <Widget>[
-      if (other != null) _OtherPane(label: other, onTap: widget.onOtherPane, palette: p),
+      if (other != null)
+        _OtherPane(label: other, count: widget.otherPaneCount, onTap: widget.onOtherPane, palette: p),
       if (ask != null)
         if (_folded)
           _foldedBar(ask, p)
@@ -191,25 +196,30 @@ class _AskDockState extends State<AskDock> {
         ],
       ],
     );
-    final EdgeInsets pad =
-        widget.desktop ? const EdgeInsets.fromLTRB(32, 8, 32, 2) : const EdgeInsets.fromLTRB(12, 8, 12, 6);
-    Widget body = ConstrainedBox(
-      // Never taller than what the view gives: the caller already left the
-      // conversation its room.
-      constraints: BoxConstraints(maxHeight: widget.maxHeight < 0 ? 0 : widget.maxHeight),
-      child: Scrollbar(
-        controller: _scroll,
-        child: SingleChildScrollView(
-          key: const ValueKey<String>('ask-dock-scroll'),
-          controller: _scroll,
-          padding: pad,
-          child: column,
-        ),
-      ),
+    Widget body = LayoutBuilder(
+      builder: (BuildContext _, BoxConstraints box) {
+        final double side = widget.desktop ? (box.maxWidth < 520 ? 12.0 : 32.0) : 12.0;
+        final EdgeInsets pad = widget.desktop
+            ? EdgeInsets.fromLTRB(side, 8, side, 2)
+            : const EdgeInsets.fromLTRB(12, 8, 12, 6);
+        Widget inner = ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: widget.maxHeight < 0 ? 0 : widget.maxHeight),
+          child: Scrollbar(
+            controller: _scroll,
+            child: SingleChildScrollView(
+              key: const ValueKey<String>('ask-dock-scroll'),
+              controller: _scroll,
+              padding: pad,
+              child: column,
+            ),
+          ),
+        );
+        if (widget.desktop) {
+          inner = Center(child: ConstrainedBox(constraints: BoxConstraints(maxWidth: widget.maxWidth), child: inner));
+        }
+        return inner;
+      },
     );
-    if (widget.desktop) {
-      body = Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 794), child: body));
-    }
     // On a desktop a click here is not a click «outside» the composer's
     // field: the caret stays where the person was writing.
     if (widget.desktop) body = TextFieldTapRegion(child: body);
@@ -223,6 +233,16 @@ class _AskDockState extends State<AskDock> {
         onKeyEvent: (FocusNode _, KeyEvent ev) {
           final String? digit = AskDock.altDigit(ev);
           if (digit != null && (widget.onAltDigit?.call(digit) ?? false)) return KeyEventResult.handled;
+          if (ev is KeyDownEvent && ev.logicalKey == LogicalKeyboardKey.escape && !widget.busy) {
+            if (widget.hubApproval != null) {
+              widget.onDecideHub(widget.hubApproval!, false);
+              return KeyEventResult.handled;
+            }
+            if (widget.ask != null && widget.onKey != null) {
+              widget.onKey!('Escape');
+              return KeyEventResult.handled;
+            }
+          }
           return KeyEventResult.ignored;
         },
         child: KeyedSubtree(key: const ValueKey<String>('ask-dock'), child: body),
@@ -324,32 +344,35 @@ class _FoldedBar extends StatelessWidget {
     final Color textCol = p?.text ?? Orbita.text;
     return Semantics(
       button: true,
+      liveRegion: true,
       label: '$text. Toca para ver',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 44),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: webMix(waiting, .06, panel),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: webMix(waiting, .55, line)),
-          ),
-          child: Row(
-            children: <Widget>[
-              Container(width: 8, height: 8, decoration: BoxDecoration(color: waiting, shape: BoxShape.circle)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  text,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w600, color: textCol),
+      child: Material(
+        color: webMix(waiting, .06, panel),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: webMix(waiting, .55, line)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              children: <Widget>[
+                Container(width: 8, height: 8, decoration: BoxDecoration(color: waiting, shape: BoxShape.circle)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w600, color: textCol),
+                  ),
                 ),
-              ),
-              Icon(Icons.expand_less_rounded, size: 20, color: waiting),
-            ],
+                Icon(Icons.expand_less_rounded, size: 20, color: waiting),
+              ],
+            ),
           ),
         ),
       ),
@@ -358,10 +381,11 @@ class _FoldedBar extends StatelessWidget {
 }
 
 /// «Otro pane te pregunta · Ver»: the question is in another pane of this
-/// session; the tap brings the chat there.
+/// session; the tap brings the chat there (supports `+N` when multiple wait).
 class _OtherPane extends StatelessWidget {
-  const _OtherPane({required this.label, required this.onTap, this.palette});
+  const _OtherPane({required this.label, this.count = 1, required this.onTap, this.palette});
   final String label;
+  final int count;
   final VoidCallback? onTap;
   final DesktopPalette? palette;
 
@@ -373,30 +397,31 @@ class _OtherPane extends StatelessWidget {
     final Color line = p?.line ?? Orbita.line;
     final Color textCol = p?.text ?? Orbita.text;
     final Color brand = p?.brand ?? Orbita.brand;
+    final String prefix = count > 1 ? '+$count panes esperando' : 'Otro pane te pregunta';
     return Semantics(
       button: true,
-      label: 'Otro pane te pregunta: $label. Ver',
-      child: MouseRegion(
-        cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
-        child: GestureDetector(
+      liveRegion: true,
+      label: '$prefix: $label. Ver',
+      child: Material(
+        color: webMix(waiting, .06, panel),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: webMix(waiting, .45, line)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
           key: const ValueKey<String>('ask-other-pane'),
-          behavior: HitTestBehavior.opaque,
           onTap: onTap,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 36),
+            constraints: const BoxConstraints(minHeight: 38),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: webMix(waiting, .06, panel),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: webMix(waiting, .4, line)),
-            ),
             child: Row(
               children: <Widget>[
                 Container(width: 7, height: 7, decoration: BoxDecoration(color: waiting, shape: BoxShape.circle)),
                 const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    'Otro pane te pregunta · $label',
+                    '$prefix · $label',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600, color: textCol),
@@ -405,7 +430,7 @@ class _OtherPane extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(
                   'Ver',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: brand),
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: p?.isLight == true ? textCol : brand),
                 ),
               ],
             ),

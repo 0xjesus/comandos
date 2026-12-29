@@ -145,17 +145,28 @@ int? _prevNonWs(List<int> chars, int i) {
 List<(Tok, String)> codeTokens(String langName, String body) {
   final _Lang lang = _langOf(langName.toLowerCase(), body);
   final List<(Tok, String)> out = <(Tok, String)>[];
+  Tok? curKind;
+  final StringBuffer curBuf = StringBuffer();
+  void flush() {
+    if (curKind != null && curBuf.isNotEmpty) {
+      out.add((curKind!, curBuf.toString()));
+      curBuf.clear();
+    }
+  }
+
   void push(Tok kind, String text) {
     if (text.isEmpty) return;
-    if (out.isNotEmpty && out.last.$1 == kind) {
-      out[out.length - 1] = (kind, out.last.$2 + text);
+    if (curKind == kind) {
+      curBuf.write(text);
     } else {
-      out.add((kind, text));
+      flush();
+      curKind = kind;
+      curBuf.write(text);
     }
   }
 
   if (lang == _Lang.plain) {
-    push(Tok.plain, body);
+    if (body.isNotEmpty) out.add((Tok.plain, body));
     return out;
   }
   if (lang == _Lang.diff) {
@@ -170,6 +181,7 @@ List<(Tok, String)> codeTokens(String langName, String body) {
                   : Tok.plain;
       push(kind, line);
     }
+    flush();
     return out;
   }
   if (lang == _Lang.markdown) {
@@ -186,18 +198,19 @@ List<(Tok, String)> codeTokens(String langName, String body) {
         push(Tok.plain, line);
       }
     }
+    flush();
     return out;
   }
 
   final Set<String> words = _keywords[lang] ?? const <String>{};
-  final List<int> chars = body.runes.toList();
+  final List<int> chars = body.runes.toList(growable: false);
   final int n = chars.length;
   String text(int from, int to) => String.fromCharCodes(chars, from, to > n ? n : to);
   bool starts(int i, String s) {
-    final List<int> r = s.runes.toList();
-    if (i + r.length > n) return false;
-    for (int k = 0; k < r.length; k++) {
-      if (chars[i + k] != r[k]) return false;
+    final int len = s.length;
+    if (i + len > n) return false;
+    for (int k = 0; k < len; k++) {
+      if (chars[i + k] != s.codeUnitAt(k)) return false;
     }
     return true;
   }
@@ -551,24 +564,28 @@ List<(Tok, String)> codeTokens(String langName, String body) {
     push(Tok.plain, String.fromCharCode(c));
     i++;
   }
+  flush();
   return out;
 }
 
-/// Surface a fenced code block paints on: `panel` in a light desktop theme,
-/// `bg` in a dark one, the phone's fixed `Orbita.bg` without a palette.
+/// Surface a fenced code block paints on: `panel2` in a light desktop theme
+/// (distinct recessed well over `panel`), `bg` in a dark one, or the phone's
+/// fixed `Orbita.bg` without a palette.
 Color codeBlockSurface(DesktopPalette? palette) =>
-    palette == null ? Orbita.bg : (palette.isLight ? palette.panel : palette.bg);
+    palette == null ? Orbita.bg : (palette.isLight ? palette.panel2 : palette.bg);
 
-/// Syntax inks of one dark desktop palette, each legible on its code surface.
+/// Syntax inks of one dark desktop palette, each legible on its code surface
+/// (and diff added/removed inks verified against their tinted line bands).
 class _CodeInk {
   _CodeInk(DesktopPalette p)
-      : keyword = _legible(p.brand, p),
-        string = _legible(p.done, p),
-        number = _legible(p.waiting, p),
-        comment = _legible(p.faint, p),
-        function = _legible(p.working, p),
-        kind = _legible(p.code, p),
-        removed = _legible(p.err, p);
+      : keyword = _legible(p.brand, codeBlockSurface(p), p.text),
+        string = _legible(p.done, codeBlockSurface(p), p.text),
+        number = _legible(p.waiting, codeBlockSurface(p), p.text),
+        comment = _legible(p.faint, codeBlockSurface(p), p.text),
+        function = _legible(p.working, codeBlockSurface(p), p.text),
+        kind = _legible(p.code, codeBlockSurface(p), p.text),
+        added = _legible(p.done, Color.alphaBlend(p.done.withValues(alpha: 0.14), codeBlockSurface(p)), p.text),
+        removed = _legible(p.err, Color.alphaBlend(p.err.withValues(alpha: 0.14), codeBlockSurface(p)), p.text);
 
   final Color keyword;
   final Color string;
@@ -576,17 +593,17 @@ class _CodeInk {
   final Color comment;
   final Color function;
   final Color kind;
+  final Color added;
   final Color removed;
 
-  /// [ink] as is when it reaches 4.5:1 on the code surface; otherwise the
-  /// smallest 5 % step towards the palette's text colour that does.
-  static Color _legible(Color ink, DesktopPalette p) {
-    final Color surface = codeBlockSurface(p);
+  /// [ink] as is when it reaches 4.5:1 on [surface]; otherwise the smallest
+  /// 5 % step towards [fallbackText] that does.
+  static Color _legible(Color ink, Color surface, Color fallbackText) {
     for (int step = 0; step < 20; step++) {
-      final Color c = step == 0 ? ink : Color.lerp(ink, p.text, step / 20)!;
+      final Color c = step == 0 ? ink : Color.lerp(ink, fallbackText, step / 20)!;
       if (wcagContrastRatio(c, surface) >= 4.5) return c;
     }
-    return p.text;
+    return fallbackText;
   }
 }
 
@@ -620,22 +637,22 @@ TextStyle codeTokenStyle(Tok kind, TextStyle base, {bool light = false, DesktopP
       Tok.function => base.copyWith(color: ink.function),
       Tok.kind => base.copyWith(color: ink.kind),
       Tok.meta => base.copyWith(color: ink.function),
-      Tok.added => base.copyWith(color: ink.string, backgroundColor: palette.done.withValues(alpha: 0.125)),
-      Tok.removed => base.copyWith(color: ink.removed, backgroundColor: palette.err.withValues(alpha: 0.125)),
+      Tok.added => base.copyWith(color: ink.added, backgroundColor: palette.done.withValues(alpha: 0.14)),
+      Tok.removed => base.copyWith(color: ink.removed, backgroundColor: palette.err.withValues(alpha: 0.14)),
     };
   }
   if (light || palette?.isLight == true) {
     return switch (kind) {
       Tok.plain => base,
       Tok.keyword => base.copyWith(color: const Color(0xFF5B21B6), fontWeight: FontWeight.w600),
-      Tok.string => base.copyWith(color: const Color(0xFF126642)),
-      Tok.number => base.copyWith(color: const Color(0xFF8A4B00)),
-      Tok.comment => base.copyWith(color: const Color(0xFF5E7087), fontStyle: FontStyle.italic),
-      Tok.function => base.copyWith(color: const Color(0xFF1D55C7)),
-      Tok.kind => base.copyWith(color: const Color(0xFF0E6D7A)),
-      Tok.meta => base.copyWith(color: const Color(0xFF1D55C7)),
-      Tok.added => base.copyWith(color: const Color(0xFF126642), backgroundColor: const Color(0x26126642)),
-      Tok.removed => base.copyWith(color: const Color(0xFFA81E32), backgroundColor: const Color(0x22A81E32)),
+      Tok.string => base.copyWith(color: const Color(0xFF0E5A3A)),
+      Tok.number => base.copyWith(color: const Color(0xFF824500)),
+      Tok.comment => base.copyWith(color: const Color(0xFF4B5C72), fontStyle: FontStyle.italic),
+      Tok.function => base.copyWith(color: const Color(0xFF1749B3)),
+      Tok.kind => base.copyWith(color: const Color(0xFF0B5F6B)),
+      Tok.meta => base.copyWith(color: const Color(0xFF1749B3)),
+      Tok.added => base.copyWith(color: const Color(0xFF0B4F32), backgroundColor: const Color(0x26126642)),
+      Tok.removed => base.copyWith(color: const Color(0xFF93182A), backgroundColor: const Color(0x22A81E32)),
     };
   }
   return switch (kind) {

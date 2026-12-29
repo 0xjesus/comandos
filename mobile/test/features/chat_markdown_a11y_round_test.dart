@@ -1,0 +1,306 @@
+import 'package:comandos_mobile/core/models/ask_prompt.dart';
+import 'package:comandos_mobile/core/models/session_feed.dart';
+import 'package:comandos_mobile/core/models/transcript.dart';
+import 'package:comandos_mobile/features/chat/ask_card.dart';
+import 'package:comandos_mobile/features/chat/code_tokens.dart';
+import 'package:comandos_mobile/features/chat/markdown.dart';
+import 'package:comandos_mobile/features/chat/message_view.dart';
+import 'package:comandos_mobile/features/chat/pane_rows.dart';
+import 'package:comandos_mobile/features/desktop/pane_header_bar.dart';
+import 'package:comandos_mobile/features/webpanel/terminal_pane.dart';
+import 'package:comandos_mobile/ui/palettes.dart';
+import 'package:comandos_mobile/ui/style_prefs.dart';
+import 'package:comandos_mobile/ui/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  setUp(() {
+    DesktopPaletteController.instance.resetForTest();
+    StylePrefs.resetForTest();
+  });
+
+  tearDown(() {
+    DesktopPaletteController.instance.resetForTest();
+    StylePrefs.resetForTest();
+  });
+
+  testWidgets('Terminal 4-click global zoom steps 13.5 -> 15.5 -> 17.5 -> 19.5 -> 21.5 -> 13.5 + direct reset',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: const Scaffold(
+          body: SizedBox(
+            width: 960,
+            child: PaneHeaderBar(
+              session: 'term-1',
+              sessionTitle: 'ComandOS',
+              row: PaneRow(pane: '%1', agent: 'claude', model: 'claude-opus-5-6', effort: 'xhigh'),
+              guardHealth: GuardHealth(),
+              extSummary: <String, Object?>{},
+              showChatStyle: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final DesktopPaletteController ctrl = DesktopPaletteController.instance;
+    expect(ctrl.terminalPrefs.value.fontSize, 13.5);
+
+    final Finder inc = find.byKey(const ValueKey<String>('pane-term-zoom-inc-%1'));
+    expect(inc, findsOneWidget);
+
+    for (final double expected in const <double>[15.5, 17.5, 19.5, 21.5, 13.5]) {
+      await tester.tap(inc);
+      await tester.pump();
+      expect(ctrl.terminalPrefs.value.fontSize, expected);
+    }
+
+    // Two clicks up (17.5), then direct reset via center label returns to 13.5.
+    await tester.tap(inc);
+    await tester.tap(inc);
+    await tester.pump();
+    expect(ctrl.terminalPrefs.value.fontSize, 17.5);
+    expect(ctrl.terminalPrefs.value.toJson()['font_size'], 17.5);
+
+    await tester.tap(find.byKey(const ValueKey<String>('pane-term-zoom-reset-%1')));
+    await tester.pump();
+    expect(ctrl.terminalPrefs.value.fontSize, 13.5);
+
+    // Mobile WebView script reflects 4-step font zoom too.
+    final String js = terminalVisualStyleScript(TerminalVisualStyle.linear, fontStep: 4);
+    expect(js, contains('font-size:21.0px'));
+  });
+
+  testWidgets('P0 regression: user pipe table in every non-lectura preset renders without IntrinsicWidth crash',
+      (WidgetTester tester) async {
+    final ChatMessage tableMsg = ChatMessage(
+      ChatRole.user,
+      '| Col A | Col B |\n|---|---:|\n| Foo | 42 |',
+      id: 'u-tbl',
+    );
+    final BubbleEdits edits = BubbleEdits();
+    addTearDown(edits.dispose);
+
+    for (final ChatMarkdownStyle st in ChatMarkdownStyle.values) {
+      StylePrefs.instance.setChatStyle(st);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DesktopPalette.dia.toThemeData(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: MessageView(tableMsg, edits: edits, desktop: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: 'preset ${st.id} crashed on user table');
+    }
+  });
+
+  testWidgets(r'Rich Markdown: <details>, <kbd>, <mark>, currency $10-$20 fix, diff +N/-M, shell Al input, checklists',
+      (WidgetTester tester) async {
+    // 1. Currency "$10 to $20" must NOT become a math chip; real math "$x + 1$" still works.
+    final List<InlineSpan> currencySpans = inlineSpans('Precio de \$10 a \$20 USD', const TextStyle(fontSize: 14), MdInk.ai);
+    expect(currencySpans.whereType<WidgetSpan>(), isEmpty);
+    final List<InlineSpan> mathSpans = inlineSpans('Fórmula \$x + 1\$ aquí', const TextStyle(fontSize: 14), MdInk.ai);
+    expect(mathSpans.whereType<WidgetSpan>(), hasLength(1));
+
+    // 2. <details> + <kbd> + <mark> + diff + shell + interactive checklist in Documento.
+    String? ranCommand;
+    final String md = '''
+<details>
+<summary>Ver diagnóstico</summary>
+
+Pulsa <kbd>Esc</kbd> para <mark>cancelar</mark>.
+
+</details>
+
+```diff
++++ b/lib/app.dart
+@@ -1,2 +1,3 @@
+-final old = 1;
++final next = 2;
++final extra = 3;
+```
+
+```bash
+\$ flutter test
+```
+
+- [ ] Paso 1
+- [x] Paso 2
+- [ ] Paso 3
+''';
+    final List<MdBlock> blocks = parseMarkdown(md);
+    expect(blocks.whereType<MdDetails>(), hasLength(1));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MarkdownLinkScope(
+              handler: MarkdownLinkHandler.clipboard,
+              onRunCommand: (String cmd) => ranCommand = cmd,
+              child: MarkdownView(blocks, style: ChatMarkdownStyle.documento),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Details starts collapsed and opens on tap.
+    expect(find.byKey(const ValueKey<String>('md-details-toggle')), findsOneWidget);
+    expect(find.text('Esc'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('md-details-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('Esc'), findsOneWidget);
+
+    // Diff shows file name + +2 / -1 badges.
+    expect(find.text('lib/app.dart'), findsOneWidget);
+    expect(find.text('+2'), findsOneWidget);
+    expect(find.text('−1'), findsOneWidget);
+
+    // Shell block triggers onRunCommand with clean command (without leading "$ ").
+    await tester.tap(find.byKey(const ValueKey<String>('code-run-cmd')));
+    await tester.pump();
+    expect(ranCommand, 'flutter test');
+
+    // Interactive checklist shows tabular progress pill (1/3 -> 2/3 on tap).
+    expect(find.text('1/3 completados'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('md-task-0')));
+    await tester.pump();
+    expect(find.text('2/3 completados'), findsOneWidget);
+  });
+
+  testWidgets('Lectura stays intact (list box kept, no auto-fold); Terminal auto-opens tool lines & folds >12',
+      (WidgetTester tester) async {
+    final List<MdBlock> listBlocks = parseMarkdown('- Uno\n- Dos');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: MarkdownView(listBlocks, style: ChatMarkdownStyle.lectura),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Lista · 2'), findsOneWidget);
+
+    // In Documento, lists are frameless (no "Lista · 2" header clutter).
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: MarkdownView(listBlocks, style: ChatMarkdownStyle.documento),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Lista · 2'), findsNothing);
+
+    // Terminal auto-opens _ToolLines and folds >12 lines.
+    StylePrefs.instance.setChatStyle(ChatMarkdownStyle.terminal);
+    final ChatMessage toolMsg = ChatMessage(
+      ChatRole.tool,
+      <String>[for (int i = 1; i <= 16; i++) '\$ cmd-$i'].join('\n'),
+      id: 't1',
+    );
+    final BubbleEdits edits = BubbleEdits();
+    addTearDown(edits.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: SingleChildScrollView(child: MessageView(toolMsg, edits: edits, desktop: true)),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('tool-steps-copy')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('tool-steps-more')), findsOneWidget);
+  });
+
+  testWidgets('AI Decisions 2.0: destructive risk tier, Spanish permission regex, Esc button, HubApprovalCard countdown',
+      (WidgetTester tester) async {
+    String? sentKey;
+    const AskPrompt destructivePrompt = AskPrompt(
+      sig: 's-dest',
+      question: '¿Quieres ejecutar este comando?',
+      detail: <String>['rm -rf /tmp/build-cache'],
+      options: <AskOption>[
+        AskOption(row: 0, key: '1', label: 'Sí, ejecutar'),
+        AskOption(row: 1, key: '2', label: 'No'),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: AskCard(
+            ask: destructivePrompt,
+            maxHeight: 420,
+            onAnswer: (_, __) {},
+            onKey: (String k) => sentKey = k,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('ACCIÓN IRREVERSIBLE'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('ask-cancel-esc')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('ask-cancel-esc')));
+    await tester.pump();
+    expect(sentKey, 'Escape');
+
+    // HubApprovalCard shows live countdown and no internal cc-approve jargon.
+    const HubApproval hub = HubApproval(
+      id: 'h-1',
+      server: 'gmail',
+      tool: 'send_email',
+      preview: 'Para: cliente@ejemplo.com\nAsunto: Propuesta',
+      actionLabel: 'Enviar ahora',
+      remainingSecs: 45,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: SizedBox(
+            width: 340,
+            child: HubApprovalCard(
+              approval: hub,
+              maxHeight: 420,
+              onDecide: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull, reason: 'narrow mobile HubApprovalCard must not overflow');
+    expect(find.text('CONFIRMAR ENVÍO'), findsOneWidget);
+    expect(find.text('Irreversible'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('hub-countdown')), findsOneWidget);
+    expect(find.text('Expira en 45s'), findsOneWidget);
+    expect(find.textContaining('cc-approve'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Expira en 43s'), findsOneWidget);
+  });
+
+  test('Contrast & codeTokens O(N) invariants', () {
+    // Mobile user bubble ink on Orbita.brand passes WCAG AA (>=4.5:1).
+    expect(wcagContrastRatio(MdInk.me.codeFg, Orbita.brand), greaterThanOrEqualTo(4.5));
+    // O(N) codeTokens preserves exact input text across languages.
+    const String sample = 'fn main() {\n  let x = "hello"; // comment\n  println!("{}", x);\n}';
+    final String joined = codeTokens('rust', sample).map(((Tok, String) t) => t.$2).join();
+    expect(joined, sample);
+  });
+}

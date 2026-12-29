@@ -77,13 +77,40 @@ enum DesktopCursorStyle {
 class DesktopTerminalPrefs {
   const DesktopTerminalPrefs({
     this.fontFamily = Orbita.mono,
-    this.fontSize = 13.5,
+    this.fontSize = defaultFontSize,
     this.cursorStyle = DesktopCursorStyle.block,
     this.cursorBlink = false,
     this.ligatures = true,
     this.padding = 8,
     this.opacity = 1.0,
   });
+
+  static const double defaultFontSize = 13.5;
+  static const double zoomStep = 2.0;
+  static const int maxZoomSteps = 4;
+  static const List<double> zoomScale = <double>[13.5, 15.5, 17.5, 19.5, 21.5];
+
+  /// Accessibility zoom level (`0` = default 13.5 px, `1..4` = up to 21.5 px).
+  int get zoomLevel {
+    if (fontSize <= defaultFontSize + 0.25) return 0;
+    return ((fontSize - defaultFontSize) / zoomStep).round().clamp(1, maxZoomSteps);
+  }
+
+  /// Next larger accessible font size (4 clicks from default, 5th click wraps to default).
+  double nextZoomUp({bool wrapToDefault = true}) {
+    final int cur = zoomLevel;
+    if (cur >= maxZoomSteps) {
+      return wrapToDefault ? defaultFontSize : zoomScale.last;
+    }
+    return zoomScale[cur + 1];
+  }
+
+  /// Previous smaller accessible font size.
+  double nextZoomDown() {
+    final int cur = zoomLevel;
+    if (cur > 0) return zoomScale[cur - 1];
+    return (fontSize - 1.0).clamp(8.0, 28.0);
+  }
 
   final String fontFamily;
   final double fontSize;
@@ -130,15 +157,18 @@ class DesktopTerminalPrefs {
   }
 
   /// Serializes using exact live `cc-dash` `/prefs-set` snake_case keys.
-  Map<String, Object?> toJson() => <String, Object?>{
-        'font_family': fontFamily,
-        'font_size': fontSize.round().clamp(8, 28),
-        'cursor_shape': cursorStyle.id,
-        'cursor_blink': cursorBlink,
-        'ligatures': ligatures,
-        'terminal_padding': padding.round().clamp(0, 40),
-        'terminal_opacity': (opacity * 100).round().clamp(30, 100),
-      };
+  Map<String, Object?> toJson() {
+    final double snapped = (fontSize.clamp(8.0, 28.0) * 2).round() / 2.0;
+    return <String, Object?>{
+      'font_family': fontFamily,
+      'font_size': snapped == snapped.roundToDouble() ? snapped.round() : snapped,
+      'cursor_shape': cursorStyle.id,
+      'cursor_blink': cursorBlink,
+      'ligatures': ligatures,
+      'terminal_padding': padding.round().clamp(0, 40),
+      'terminal_opacity': (opacity * 100).round().clamp(30, 100),
+    };
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -1109,6 +1139,25 @@ class DesktopPaletteController extends ValueNotifier<DesktopPalette> {
     if (terminalPrefs.value == prefs) return;
     terminalPrefs.value = prefs;
     unawaited(_save());
+  }
+
+  /// Steps global terminal font size up (4 clicks from default `13.5` to `21.5`;
+  /// 5th click wraps back to default when [wrapToDefault] is true).
+  void stepTerminalFontUp({bool wrapToDefault = true}) {
+    final DesktopTerminalPrefs cur = terminalPrefs.value;
+    setTerminalPrefs(cur.copyWith(fontSize: cur.nextZoomUp(wrapToDefault: wrapToDefault)));
+  }
+
+  /// Steps global terminal font size down by one accessible step.
+  void stepTerminalFontDown() {
+    final DesktopTerminalPrefs cur = terminalPrefs.value;
+    setTerminalPrefs(cur.copyWith(fontSize: cur.nextZoomDown()));
+  }
+
+  /// Resets global terminal font size to the default (`13.5 px`).
+  void resetTerminalFontSize() {
+    final DesktopTerminalPrefs cur = terminalPrefs.value;
+    setTerminalPrefs(cur.copyWith(fontSize: DesktopTerminalPrefs.defaultFontSize));
   }
 
   /// Registers or updates a custom user theme (`u-*`, max 40).

@@ -360,8 +360,10 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
         // and the side padding tightens under 300 px, so the row never
         // overflows however many splits share the window.
         final double paneW = box.maxWidth.isFinite ? box.maxWidth : 1200;
-        // In chat the style pill takes room too: the chip goes compact sooner.
-        final bool compactChip = paneW < (widget.showChatStyle ? 500 : 420);
+        // Both chat style pill and terminal 4-click zoom pill live in this slot.
+        final bool showTermZoom = !widget.showChatStyle && paneW >= 320;
+        final bool fullTermZoom = showTermZoom && paneW >= 580;
+        final bool compactChip = paneW < (widget.showChatStyle ? 500 : (fullTermZoom ? 640 : 460));
         final bool tight = paneW < 300;
         final bool splits = paneW >= 360 && (widget.onSplitHorizontal != null || widget.onSplitVertical != null);
         return Container(
@@ -392,6 +394,9 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
               // desktop where the style is chosen.
               if (widget.showChatStyle) ...<Widget>[
                 _ChatStylePill(pane: r.pane, labelled: paneW >= 700),
+                const SizedBox(width: 6),
+              ] else if (showTermZoom) ...<Widget>[
+                _TerminalZoomControl(pane: r.pane, full: fullTermZoom),
                 const SizedBox(width: 6),
               ],
               // Unified 2B Chip: [🛡 145k | ✨ · 1/1 MCP · 77 sk]
@@ -982,6 +987,54 @@ class _ChatStylePill extends StatelessWidget {
               ],
             ),
           ),
+        const PopupMenuDivider(height: 8),
+        PopupMenuItem<ChatMarkdownStyle>(
+          enabled: false,
+          height: 42,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: ValueListenableBuilder<int>(
+            valueListenable: StylePrefs.instance.chatFontStep,
+            builder: (BuildContext _, int step, Widget? _) {
+              final int pct = (StylePrefs.chatScaleFactors[step.clamp(0, StylePrefs.maxZoomSteps)] * 100).round();
+              return Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      'Texto ($pct%)',
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: pal.text),
+                    ),
+                  ),
+                  _ZoomMiniBtn(
+                    key: const ValueKey<String>('chat-zoom-dec'),
+                    label: 'A−',
+                    tooltip: 'Reducir tamaño de texto del chat',
+                    enabled: step > 0,
+                    onTap: StylePrefs.instance.stepChatFontDown,
+                  ),
+                  const SizedBox(width: 4),
+                  _ZoomMiniBtn(
+                    key: const ValueKey<String>('chat-zoom-reset'),
+                    label: step == 0 ? '100%' : '↺',
+                    tooltip: 'Tamaño normal del chat (100%)',
+                    enabled: step > 0,
+                    highlighted: step > 0,
+                    onTap: StylePrefs.instance.resetChatFontStep,
+                  ),
+                  const SizedBox(width: 4),
+                  _ZoomMiniBtn(
+                    key: const ValueKey<String>('chat-zoom-inc'),
+                    label: 'A+',
+                    tooltip: step >= StylePrefs.maxZoomSteps
+                        ? 'Regresar al tamaño normal (100%)'
+                        : 'Agrandar texto del chat (${step + 1}/${StylePrefs.maxZoomSteps})',
+                    enabled: true,
+                    onTap: StylePrefs.instance.stepChatFontUp,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
       ],
     );
     if (picked != null) StylePrefs.instance.setChatStyle(picked);
@@ -1024,6 +1077,263 @@ class _ChatStylePill extends StatelessWidget {
                 const SizedBox(width: 2),
                 Icon(Icons.expand_more_rounded, size: 14, color: pal.dim),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Global accessible 4-click terminal font-size control in [PaneHeaderBar].
+///
+/// Steps `13.5 → 15.5 → 17.5 → 19.5 → 21.5` (`+2 px` per click, 4 clicks);
+/// a 5th click on `A+` (or clicking the center reset label at any step) returns
+/// immediately to the default `13.5 px`. Synced globally across all terminals
+/// via [DesktopPaletteController.terminalPrefs].
+class _TerminalZoomControl extends StatelessWidget {
+  const _TerminalZoomControl({required this.pane, required this.full});
+
+  final String pane;
+  final bool full;
+
+  static String _fmtSize(double px) =>
+      px == px.roundToDouble() ? '${px.round()}' : px.toStringAsFixed(1);
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final DesktopPaletteController ctrl = DesktopPaletteController.instance;
+    return ValueListenableBuilder<DesktopTerminalPrefs>(
+      valueListenable: ctrl.terminalPrefs,
+      builder: (BuildContext _, DesktopTerminalPrefs prefs, Widget? _) {
+        final int level = prefs.zoomLevel;
+        final bool isDefault = (prefs.fontSize - DesktopTerminalPrefs.defaultFontSize).abs() < 0.25;
+        final String sz = _fmtSize(prefs.fontSize);
+        final String nextTip = level >= DesktopTerminalPrefs.maxZoomSteps
+            ? 'Tamaño de letra terminal: $sz px (4/4) · clic para regresar al default (13.5 px)'
+            : 'Agrandar letra de la terminal (${level + 1}/4 · ${_fmtSize(prefs.nextZoomUp())} px)';
+        final BorderRadius radius = BorderRadius.circular(7);
+
+        if (!full) {
+          return Semantics(
+            button: true,
+            label: 'Tamaño de letra terminal $sz px, nivel $level de 4. Activar para ${level >= 4 ? 'regresar al tamaño default' : 'agrandar'}.',
+            child: Tooltip(
+              message: nextTip,
+              child: Container(
+                height: 26,
+                foregroundDecoration: BoxDecoration(
+                  borderRadius: radius,
+                  border: Border.all(
+                    color: isDefault ? pal.line2 : pal.brand.withValues(alpha: 0.65),
+                    width: pal.isContrast ? 1.5 : 1,
+                  ),
+                ),
+                child: Material(
+                  color: isDefault ? pal.panel2 : pal.brand.withValues(alpha: pal.isLight ? 0.14 : 0.18),
+                  borderRadius: radius,
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: ValueKey<String>('pane-term-zoom-inc-$pane'),
+                    onTap: ctrl.stepTerminalFontUp,
+                    onLongPress: isDefault ? null : ctrl.resetTerminalFontSize,
+                    hoverColor: pal.text.withValues(alpha: 0.10),
+                    focusColor: pal.brand.withValues(alpha: 0.22),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 7),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            level >= DesktopTerminalPrefs.maxZoomSteps ? 'A↺' : 'A+',
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: pal.text,
+                            ),
+                          ),
+                          if (level > 0) ...<Widget>[
+                            const SizedBox(width: 4),
+                            Text(
+                              '$level/4',
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: pal.isLight ? pal.text : pal.brand,
+                                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        return Semantics(
+          container: true,
+          label: 'Zoom de letra terminal: $sz px, nivel $level de 4',
+          child: Container(
+            height: 26,
+            foregroundDecoration: BoxDecoration(
+              borderRadius: radius,
+              border: Border.all(
+                color: isDefault ? pal.line2 : pal.brand.withValues(alpha: 0.6),
+                width: pal.isContrast ? 1.5 : 1,
+              ),
+            ),
+            child: Material(
+              color: pal.panel2,
+              borderRadius: radius,
+              clipBehavior: Clip.antiAlias,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Tooltip(
+                    message: 'Reducir letra de la terminal',
+                    child: InkWell(
+                      key: ValueKey<String>('pane-term-zoom-dec-$pane'),
+                      onTap: prefs.fontSize > 8.0 ? ctrl.stepTerminalFontDown : null,
+                      hoverColor: pal.text.withValues(alpha: 0.10),
+                      focusColor: pal.brand.withValues(alpha: 0.20),
+                      child: SizedBox(
+                        width: 26,
+                        height: 26,
+                        child: Center(
+                          child: Text(
+                            'A−',
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: prefs.fontSize > 8.0 ? pal.text : pal.faint,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Container(width: 1, height: 26, color: pal.line2),
+                  Tooltip(
+                    message: isDefault
+                        ? 'Tamaño default de terminal (13.5 px)'
+                        : 'Regresar letra de terminal al default (13.5 px)',
+                    child: InkWell(
+                      key: ValueKey<String>('pane-term-zoom-reset-$pane'),
+                      onTap: isDefault ? null : ctrl.resetTerminalFontSize,
+                      hoverColor: pal.text.withValues(alpha: 0.10),
+                      focusColor: pal.brand.withValues(alpha: 0.20),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              level > 0 ? '$sz·$level/4' : sz,
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                fontSize: 10,
+                                fontWeight: isDefault ? FontWeight.w500 : FontWeight.w700,
+                                color: isDefault ? pal.dim : pal.text,
+                                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            if (!isDefault) ...<Widget>[
+                              const SizedBox(width: 3),
+                              Icon(Icons.restart_alt_rounded, size: 11.5, color: pal.isLight ? pal.text : pal.brand),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Container(width: 1, height: 26, color: pal.line2),
+                  Tooltip(
+                    message: nextTip,
+                    child: InkWell(
+                      key: ValueKey<String>('pane-term-zoom-inc-$pane'),
+                      onTap: ctrl.stepTerminalFontUp,
+                      hoverColor: pal.text.withValues(alpha: 0.10),
+                      focusColor: pal.brand.withValues(alpha: 0.20),
+                      child: Container(
+                        width: 28,
+                        height: 26,
+                        alignment: Alignment.center,
+                        color: level >= DesktopTerminalPrefs.maxZoomSteps
+                            ? pal.brand.withValues(alpha: pal.isLight ? 0.14 : 0.20)
+                            : Colors.transparent,
+                        child: Text(
+                          level >= DesktopTerminalPrefs.maxZoomSteps ? '↺' : 'A+',
+                          style: TextStyle(
+                            fontFamily: Orbita.mono,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: pal.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ZoomMiniBtn extends StatelessWidget {
+  const _ZoomMiniBtn({
+    super.key,
+    required this.label,
+    required this.tooltip,
+    required this.enabled,
+    required this.onTap,
+    this.highlighted = false,
+  });
+
+  final String label;
+  final String tooltip;
+  final bool enabled;
+  final VoidCallback onTap;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final BorderRadius r = BorderRadius.circular(6);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: highlighted ? pal.brand.withValues(alpha: pal.isLight ? 0.14 : 0.20) : pal.panel,
+        shape: RoundedRectangleBorder(
+          borderRadius: r,
+          side: BorderSide(color: highlighted ? pal.brand.withValues(alpha: 0.6) : pal.line2),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 26),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontFamily: Orbita.mono,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: enabled ? pal.text : pal.faint,
+              ),
             ),
           ),
         ),

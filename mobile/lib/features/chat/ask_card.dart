@@ -11,6 +11,7 @@ import '../../core/models/transcript.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import 'code_tokens.dart';
 
 /// Resolves palette tokens from [DesktopPalette] when present (desktop light/dark),
 /// falling back 100% to [Orbita] on Android/iOS mobile.
@@ -75,31 +76,51 @@ class AskCard extends StatelessWidget {
   /// A long question (several at once, a whole plan) scrolls past this.
   static const double _questionMaxHeight = 112;
 
-  static final RegExp _permissionWords =
-      RegExp(r'proceed|permit|allow|want to|make this edit|run', caseSensitive: false);
+  /// Bilingual ES+EN permission verb matcher.
+  static final RegExp _permissionWords = RegExp(
+    r'proceed|permit|allow|want to|make this edit|run\b|approve|confirm|'
+    r'permitir|ejecutar|editar|aprobar|borrar|eliminar|enviar|continuar|confirmar|sobrescribir',
+    caseSensitive: false,
+  );
+
+  /// Irreversible / destructive / external-effect signals (command or prompt).
+  static final RegExp _destructiveWords = RegExp(
+    r'rm\s+-rf|rm\s+-r\b|git\s+push\s+[^\n]*--force|git\s+reset\s+--hard|'
+    r'drop\s+table|drop\s+database|truncate\s+table|delete\s+from|'
+    r'\bsudo\s+|kill\s+-9|mkfs|dd\s+if=|format\s+|'
+    r'enviar\s+ahora|send_email|send_message|publish\b|deploy\b|production\b|\bprod\b|irreversible',
+    caseSensitive: false,
+  );
 
   bool get _permission => _permissionWords.hasMatch(ask.question);
+
+  _DecisionRisk get _risk {
+    final String probe = '${ask.question}\n${ask.detail.join('\n')}';
+    if (_destructiveWords.hasMatch(probe)) return _DecisionRisk.destructive;
+    if (_permission || ask.detail.isNotEmpty) return _DecisionRisk.write;
+    return _DecisionRisk.question;
+  }
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
     final Color textCol = p?.text ?? Orbita.text;
-    // Help lines at 12 px: `dim`, not `faint` (too weak on the amber card).
+    // Help lines at 12 px: `dim`, not `faint` (too weak on tinted cards).
     final Color help = p?.dim ?? Orbita.dim;
+    final bool isLight = p?.isLight == true;
 
     final List<String> detail = ask.detail.where((String l) => l.trim().isNotEmpty).toList();
+    final _DecisionRisk risk = _risk;
     final String title = ask.opened
         ? 'Menú abierto'
-        : _permission
-            ? 'Pide permiso'
-            : 'Te pregunta';
+        : switch (risk) {
+            _DecisionRisk.destructive => 'Acción irreversible',
+            _DecisionRisk.write => 'Pide permiso',
+            _DecisionRisk.question => 'Te pregunta',
+          };
     final String question = ask.questionShown;
-    // Nothing to tap here: the screen (or the question) as it is, and the keys
-    // that work the terminal.
     if (ask.onlyPanel || !ask.answerable) {
       final void Function(String key)? key = onKey;
-      // A plan (or several questions) read from the transcript: the short
-      // line names it and the whole text scrolls in its own box.
       final bool whole = !ask.raw && ask.questionFull.trim().isNotEmpty && ask.panel.isNotEmpty;
       final TextStyle questionStyle =
           TextStyle(fontFamily: Orbita.sans, fontSize: 15.5, height: 1.4, color: textCol, fontWeight: FontWeight.w600);
@@ -111,60 +132,56 @@ class AskCard extends StatelessWidget {
               onTap: onOpenTerminal,
             )
           : null;
-      return _Frame(budget: maxHeight, children: <Widget>[
-        _Title(title),
-        if (ask.tabs.length > 1) _tabs(),
-        if (whole) ...<Widget>[
-          if (ask.question.isNotEmpty) Text(ask.question, style: questionStyle),
-        ] else if (question.isNotEmpty && !ask.opened)
-          _Bounded(maxHeight: _questionMaxHeight, child: Text(question, style: questionStyle)),
-        // What answers it comes before the screen: the keys and «Ver en
-        // Terminal» are in view however short the dock is, and the screen
-        // under them takes what is left.
-        if (key != null)
-          AskKeyRow(onKey: busy ? null : key, trailing: terminal)
-        else if (terminal != null)
-          Align(alignment: Alignment.centerLeft, child: terminal),
-        if (whole)
-          // A plan (or several questions) read from the transcript: the short
-          // line names it and the whole text scrolls in its own box.
-          _Yield(
-            child: _Boxed(
-              key: const ValueKey<String>('ask-context'),
-              child: Text(
-                ask.questionFull.trim(),
-                style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, height: 1.45, color: textCol),
+      return Semantics(
+        liveRegion: risk == _DecisionRisk.destructive,
+        child: _Frame(budget: maxHeight, risk: risk, children: <Widget>[
+          _Title(title, risk: risk),
+          if (ask.tabs.length > 1) _tabs(),
+          if (whole) ...<Widget>[
+            if (ask.question.isNotEmpty) Text(ask.question, style: questionStyle),
+          ] else if (question.isNotEmpty && !ask.opened)
+            _Bounded(maxHeight: _questionMaxHeight, child: Text(question, style: questionStyle)),
+          if (key != null)
+            AskKeyRow(onKey: busy ? null : key, trailing: terminal)
+          else if (terminal != null)
+            Align(alignment: Alignment.centerLeft, child: terminal),
+          if (whole)
+            _Yield(
+              child: _Boxed(
+                key: const ValueKey<String>('ask-context'),
+                child: Text(
+                  ask.questionFull.trim(),
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, height: 1.45, color: textCol),
+                ),
               ),
-            ),
-          )
-        else if (ask.panel.isNotEmpty)
-          // The screen as it is: its last lines are where the prompt is.
-          _Yield(child: _Panel(key: const ValueKey<String>('ask-context'), lines: ask.panel, end: ask.raw)),
-        if (ask.options.isNotEmpty)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
-                if (i > 0) const SizedBox(height: 8),
-                _Option(key: ValueKey<String>('ask-opt-${o.row}'), option: o, onTap: null, readOnly: true),
+            )
+          else if (ask.panel.isNotEmpty)
+            _Yield(child: _Panel(key: const ValueKey<String>('ask-context'), lines: ask.panel, end: ask.raw)),
+          if (ask.options.isNotEmpty)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
+                  if (i > 0) const SizedBox(height: 8),
+                  _Option(key: ValueKey<String>('ask-opt-${o.row}'), option: o, onTap: null, readOnly: true),
+                ],
               ],
-            ],
+            ),
+          Text(
+            key == null
+                ? 'Muévete con las flechas y Tab de la barra; Enviar vacío es Enter y Esc lo cierra.'
+                : ask.opened
+                    ? 'Muévete con las teclas de arriba; Esc lo cierra.'
+                    : 'No se puede elegir tocando: respóndela con las teclas de arriba o en la terminal.',
+            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: help),
           ),
-        Text(
-          key == null
-              ? 'Muévete con las flechas y Tab de la barra; Enviar vacío es Enter y Esc lo cierra.'
-              : ask.opened
-                  ? 'Muévete con las teclas de arriba; Esc lo cierra.'
-                  : 'No se puede elegir tocando: respóndela con las teclas de arriba o en la terminal.',
-          style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: help),
-        ),
-      ]);
+        ]),
+      );
     }
-    // The row in view when the card opens short of room: the one the digit
-    // names (it reveals itself), else the cursor's, else the first.
+    // Never auto-highlight primary approve lead on destructive actions.
     AskOption? lead;
-    if (armedKey == null) {
+    if (armedKey == null && risk != _DecisionRisk.destructive) {
       for (final AskOption o in ask.options) {
         if (o.kind == AskKind.free) continue;
         lead ??= o;
@@ -174,67 +191,94 @@ class AskCard extends StatelessWidget {
         }
       }
     }
-    return _Frame(budget: maxHeight, children: <Widget>[
-      _Title(title),
-      if (ask.tabs.length > 1) _tabs(),
-      if (detail.isNotEmpty)
-        // A long command or diff scrolls here, in what the question and the
-        // rows leave: the rows to answer with stay in view under it.
-        _Yield(
-          child: _Boxed(
-            key: const ValueKey<String>('ask-context'),
-            child: Text(
-              detail.join('\n'),
-              style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.4, color: textCol),
+    final String detailJoined = detail.join('\n');
+    final TextStyle detailMono = TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.4, color: textCol);
+    // Cap syntax highlighting in AskCard previews at 16 KB (perf guardrail).
+    final String detailLang = _looksLikeDiffPreview(detailJoined) ? 'diff' : 'sh';
+    final List<InlineSpan> detailSpans = detailJoined.length <= 16384
+        ? codeSpans(detailLang, detailJoined, detailMono, light: isLight, palette: p)
+        : <InlineSpan>[TextSpan(text: detailJoined, style: detailMono)];
+
+    return Semantics(
+      liveRegion: risk == _DecisionRisk.destructive,
+      child: _Frame(budget: maxHeight, risk: risk, children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(child: _Title(title, risk: risk)),
+            if (onKey != null)
+              _KeyChip(
+                key: const ValueKey<String>('ask-cancel-esc'),
+                label: 'Cancelar (Esc)',
+                tooltip: 'Cancelar o cerrar este aviso (Esc)',
+                dense: true,
+                onTap: busy ? null : () => onKey!('Escape'),
+              ),
+          ],
+        ),
+        if (ask.tabs.length > 1) _tabs(),
+        if (detail.isNotEmpty)
+          _Yield(
+            child: _Boxed(
+              key: const ValueKey<String>('ask-context'),
+              child: Text.rich(TextSpan(style: detailMono, children: detailSpans)),
+            ),
+          ),
+        _Bounded(
+          maxHeight: _questionMaxHeight,
+          child: Text(
+            question.isEmpty ? 'El agente espera tu respuesta' : question,
+            style: TextStyle(
+              fontFamily: Orbita.sans,
+              fontSize: 15.5,
+              height: 1.4,
+              color: textCol,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),
-      _Bounded(
-        maxHeight: _questionMaxHeight,
-        child: Text(
-          question.isEmpty ? 'El agente espera tu respuesta' : question,
-          style:
-              TextStyle(fontFamily: Orbita.sans, fontSize: 15.5, height: 1.4, color: textCol, fontWeight: FontWeight.w600),
-        ),
-      ),
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
-            if (i > 0) const SizedBox(height: 8),
-            if (o.kind == AskKind.free && ask.freeInTerminal)
-              // Read from the transcript: a typed answer only goes in the
-              // terminal (the desktop refuses it here), so no field.
-              _FreeInTerminal(key: ValueKey<String>('ask-opt-${o.row}'), onOpenTerminal: onOpenTerminal)
-            else if (o.kind == AskKind.free)
-              _Free(
-                key: ValueKey<String>('ask-opt-${o.row}'),
-                option: o,
-                multi: ask.multi,
-                enabled: !busy,
-                onSend: (String t) => onAnswer(o, t),
-                onFill: onFill == null ? null : (String t) => onFill!(o, t),
-              )
-            else
-              _Option(
-                key: ValueKey<String>('ask-opt-${o.row}'),
-                option: o,
-                armed: armedKey != null && armedKey == o.key,
-                lead: identical(o, lead),
-                armedHint: armedHint,
-                onTap: busy ? null : () => onAnswer(o, null),
-              ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
+              if (i > 0) const SizedBox(height: 8),
+              if (o.kind == AskKind.free && ask.freeInTerminal)
+                _FreeInTerminal(key: ValueKey<String>('ask-opt-${o.row}'), onOpenTerminal: onOpenTerminal)
+              else if (o.kind == AskKind.free)
+                _Free(
+                  key: ValueKey<String>('ask-opt-${o.row}'),
+                  option: o,
+                  multi: ask.multi,
+                  enabled: !busy,
+                  onSend: (String t) => onAnswer(o, t),
+                  onFill: onFill == null ? null : (String t) => onFill!(o, t),
+                )
+              else
+                _Option(
+                  key: ValueKey<String>('ask-opt-${o.row}'),
+                  option: o,
+                  armed: armedKey != null && armedKey == o.key,
+                  lead: identical(o, lead),
+                  armedHint: armedHint,
+                  onTap: busy ? null : () => onAnswer(o, null),
+                ),
+            ],
           ],
-        ],
-      ),
-      if (ask.multi)
-        Text(
-            ask.freeInTerminal
-                ? 'Marca las que quieras y al final toca el botón azul.'
-                : 'Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
-            style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: help)),
-    ]);
+        ),
+        if (ask.multi)
+          Text(
+              ask.freeInTerminal
+                  ? 'Marca las que quieras y al final toca el botón azul.'
+                  : 'Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
+              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: help)),
+      ]),
+    );
+  }
+
+  static bool _looksLikeDiffPreview(String body) {
+    final List<String> lines = body.split('\n').where((String l) => l.isNotEmpty).toList();
+    return lines.any((String l) => l.startsWith('@@') || l.startsWith('+++ ') || l.startsWith('--- ')) ||
+        (lines.any((String l) => l.startsWith('+')) && lines.any((String l) => l.startsWith('-')));
   }
 
   /// The question tabs, with ‹ › that move between them when the pane can be
@@ -538,10 +582,45 @@ class HubApprovalCard extends StatefulWidget {
 class _HubApprovalCardState extends State<HubApprovalCard> {
   bool _copied = false;
   Timer? _copyTimer;
+  Timer? _countdownTimer;
+  int? _secsLeft;
+  final ScrollController _previewScroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _resetCountdown();
+  }
+
+  @override
+  void didUpdateWidget(HubApprovalCard old) {
+    super.didUpdateWidget(old);
+    if (old.approval.id != widget.approval.id || old.approval.remainingSecs != widget.approval.remainingSecs) {
+      _resetCountdown();
+    }
+  }
+
+  void _resetCountdown() {
+    _countdownTimer?.cancel();
+    _secsLeft = widget.approval.remainingSecs;
+    if (_secsLeft != null && _secsLeft! > 0) {
+      _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        final int cur = _secsLeft ?? 0;
+        if (cur <= 0) {
+          _countdownTimer?.cancel();
+          return;
+        }
+        setState(() => _secsLeft = cur - 1);
+      });
+    }
+  }
 
   @override
   void dispose() {
     _copyTimer?.cancel();
+    _countdownTimer?.cancel();
+    _previewScroll.dispose();
     super.dispose();
   }
 
@@ -566,7 +645,8 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
-    final Color bg = p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg);
+    final bool isLight = p?.isLight == true;
+    final Color bg = isLight ? p!.panel2 : (p?.bg ?? Orbita.bg);
     final Color line = p?.line ?? Orbita.line;
     final Color line2 = p?.line2 ?? Orbita.line2;
     final Color textCol = p?.text ?? Orbita.text;
@@ -574,154 +654,238 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
     final Color brand = p?.brand ?? Orbita.brand;
     final Color onBrand = p?.onBrand ?? Orbita.onBrand;
     final Color done = p?.done ?? Orbita.done;
+    final Color err = p?.err ?? Orbita.err;
+    final Color waiting = p?.waiting ?? Orbita.waiting;
 
     final HubApproval approval = widget.approval;
-    final String heading = approval.actionLabel == 'Enviar ahora' ? 'Confirmar envío' : 'Confirmar acción';
     final String meta = approval.tool.isEmpty ? approval.server : '${approval.server}/${approval.tool}';
     final String preview = approval.preview.trim();
+    final bool externalOrDestructive = approval.actionLabel == 'Enviar ahora' ||
+        AskCard._destructiveWords.hasMatch('$meta\n${approval.actionLabel}\n$preview');
+    final _DecisionRisk risk = externalOrDestructive ? _DecisionRisk.destructive : _DecisionRisk.write;
+    final String heading = approval.actionLabel == 'Enviar ahora'
+        ? 'Confirmar envío'
+        : (externalOrDestructive ? 'Acción irreversible' : 'Confirmar acción');
+    final bool expired = _secsLeft != null && _secsLeft! <= 0;
+    final bool urgentTime = _secsLeft != null && _secsLeft! <= 15;
+    final Color approveBg = externalOrDestructive ? err : brand;
+    final Color approveFg = externalOrDestructive ? (isLight ? Colors.white : onBrand) : onBrand;
 
-    return _Frame(budget: widget.maxHeight, children: <Widget>[
-      Row(
-        children: <Widget>[
-          Expanded(child: _Title(heading)),
-          if (meta.isNotEmpty)
-            Flexible(
-              child: Text(
-                meta,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: dim, fontWeight: FontWeight.w600),
+    return Semantics(
+      liveRegion: true,
+      child: _Frame(budget: widget.maxHeight, risk: risk, children: <Widget>[
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: <Widget>[
+            _Title(heading, risk: risk),
+            if (externalOrDestructive && approval.actionLabel == 'Enviar ahora')
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: err.withValues(alpha: isLight ? 0.14 : 0.18),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: err.withValues(alpha: 0.55)),
+                ),
+                child: Text(
+                  'Irreversible',
+                  style: TextStyle(
+                    fontFamily: Orbita.sans,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: isLight ? textCol : err,
+                  ),
+                ),
               ),
-            ),
-          if (preview.isNotEmpty) ...<Widget>[
-            const SizedBox(width: 8),
-            SelectionContainer.disabled(
-              child: Tooltip(
-                message: 'Copiar texto completo',
-                child: InkWell(
-                  key: const ValueKey<String>('hub-copy-btn'),
-                  onTap: () => unawaited(_copyPreview()),
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: _copied ? done.withValues(alpha: 0.14) : bg,
+            if (_secsLeft != null)
+              Container(
+                key: const ValueKey<String>('hub-countdown'),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: (urgentTime ? err : waiting).withValues(alpha: isLight ? 0.16 : 0.18),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: (urgentTime ? err : waiting).withValues(alpha: 0.6)),
+                ),
+                child: Text(
+                  expired ? 'Expiró' : 'Expira en ${_secsLeft}s',
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: isLight ? textCol : (urgentTime ? err : waiting),
+                    fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            if (meta.isNotEmpty)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 200),
+                child: Text(
+                  meta,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, color: dim, fontWeight: FontWeight.w600),
+                ),
+              ),
+            if (preview.isNotEmpty)
+              SelectionContainer.disabled(
+                child: Tooltip(
+                  message: 'Copiar texto completo',
+                  child: Material(
+                    color: _copied ? done.withValues(alpha: isLight ? 0.18 : 0.16) : bg,
+                    shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: _copied ? done : line2),
+                      side: BorderSide(color: _copied ? done : line2),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(
-                          _copied ? Icons.check_rounded : Icons.content_copy_rounded,
-                          size: 12.5,
-                          color: _copied ? done : dim,
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: const ValueKey<String>('hub-copy-btn'),
+                      onTap: () => unawaited(_copyPreview()),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 28, minWidth: 66),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        alignment: Alignment.center,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+                              size: 12.5,
+                              color: _copied ? (isLight ? textCol : done) : dim,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _copied ? 'Listo' : 'Copiar',
+                              style: TextStyle(
+                                fontFamily: Orbita.sans,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: _copied ? (isLight ? textCol : done) : dim,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 4),
-                        Text(
-                          _copied ? 'Copiado' : 'Copiar',
-                          style: TextStyle(
-                            fontFamily: Orbita.sans,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: _copied ? done : dim,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
+          ],
+        ),
+        if (preview.isNotEmpty)
+          _Yield(
+            child: Container(
+              clipBehavior: Clip.antiAlias,
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: line),
+              ),
+              child: Scrollbar(
+                controller: _previewScroll,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  controller: _previewScroll,
+                  child: SelectableText(
+                    preview,
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: textCol),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: FilledButton(
+                  key: const ValueKey<String>('hub-approve-btn'),
+                  onPressed: (widget.busy || expired) ? null : () => widget.onDecide(true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: approveBg,
+                    foregroundColor: approveFg,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    textStyle: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                  child: Text(expired ? 'Expirado' : approval.actionLabel),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: OutlinedButton(
+                  key: const ValueKey<String>('hub-cancel-btn'),
+                  onPressed: widget.busy ? null : () => widget.onDecide(false),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: textCol,
+                    side: BorderSide(color: line2),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    textStyle: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  child: const Text('Cancelar'),
+                ),
+              ),
             ),
           ],
-        ],
-      ),
-      if (preview.isNotEmpty)
-        _Yield(
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: line),
-            ),
-            child: SingleChildScrollView(
-              child: SelectableText(
-                preview,
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: textCol),
-              ),
-            ),
-          ),
         ),
-      Row(
-        children: <Widget>[
-          Expanded(
-            child: SizedBox(
-              height: 44,
-              child: FilledButton(
-                key: const ValueKey<String>('hub-approve-btn'),
-                onPressed: widget.busy ? null : () => widget.onDecide(true),
-                style: FilledButton.styleFrom(
-                  backgroundColor: brand,
-                  foregroundColor: onBrand,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  textStyle: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w700),
-                ),
-                child: Text(approval.actionLabel),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: SizedBox(
-              height: 44,
-              child: OutlinedButton(
-                key: const ValueKey<String>('hub-cancel-btn'),
-                onPressed: widget.busy ? null : () => widget.onDecide(false),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: dim,
-                  side: BorderSide(color: line2),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  textStyle: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, fontWeight: FontWeight.w600),
-                ),
-                child: const Text('Cancelar'),
-              ),
-            ),
-          ),
-        ],
-      ),
-      Text(
-        'Confirmación de 1 uso en esta sesión. No necesitas ejecutar cc-approve.',
-        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: p?.dim ?? Orbita.dim),
-      ),
-    ]);
+        Text(
+          'Confirmación de 1 uso para esta acción en tu sesión. Pulsa Esc para cancelar.',
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: p?.dim ?? Orbita.dim),
+        ),
+      ]),
+    );
   }
 }
 
-/// `.cv-ask`: 16×18 padding, radius 16, the waiting amber mixed into the line
-/// and the panel; its parts 12 px apart.
-class _Frame extends StatelessWidget {
-  const _Frame({required this.children, this.budget = double.infinity});
-  final List<Widget> children;
+enum _DecisionRisk { question, write, destructive }
 
-  /// The height the card may take, frame included (see [_CardColumn]).
+Color _riskAccent(_DecisionRisk risk, DesktopPalette? p) => switch (risk) {
+      _DecisionRisk.question => p?.working ?? Orbita.working,
+      _DecisionRisk.write => p?.waiting ?? Orbita.waiting,
+      _DecisionRisk.destructive => p?.err ?? Orbita.err,
+    };
+
+IconData _riskIcon(_DecisionRisk risk) => switch (risk) {
+      _DecisionRisk.question => Icons.help_outline_rounded,
+      _DecisionRisk.write => Icons.terminal_rounded,
+      _DecisionRisk.destructive => Icons.warning_amber_rounded,
+    };
+
+/// `.cv-ask`: 16×18 padding, radius 16, risk-aware accent mixed into border and
+/// surface (`question`: subtle blue, `write`: amber, `destructive`: red 2 px).
+class _Frame extends StatelessWidget {
+  const _Frame({required this.children, this.budget = double.infinity, this.risk = _DecisionRisk.write});
+  final List<Widget> children;
   final double budget;
+  final _DecisionRisk risk;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
-    final Color waiting = p?.waiting ?? Orbita.waiting;
+    final Color accent = _riskAccent(risk, p);
     final Color panel = p?.panel ?? Orbita.panel;
     final Color line = p?.line ?? Orbita.line;
+    final bool isLight = p?.isLight == true;
+    final double tint = risk == _DecisionRisk.destructive ? (isLight ? .10 : .09) : (isLight ? .08 : .06);
+    final double borderW = switch (risk) {
+      _DecisionRisk.destructive => 2.0,
+      _DecisionRisk.write => 1.5,
+      _DecisionRisk.question => 1.0,
+    };
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
       decoration: BoxDecoration(
-        color: webMix(waiting, .06, panel),
-        border: Border.all(color: webMix(waiting, .55, line)),
+        color: webMix(accent, tint, panel),
+        border: Border.all(color: webMix(accent, risk == _DecisionRisk.destructive ? .75 : .55, line), width: borderW),
         borderRadius: BorderRadius.circular(16),
       ),
-      // Less the padding and the border above.
-      child: _CardColumn(budget: budget - 34, children: children),
+      child: _CardColumn(budget: budget - 36, children: children),
     );
   }
 }
@@ -885,23 +1049,22 @@ class _RenderCardColumn extends RenderBox
   void paint(PaintingContext context, Offset offset) => defaultPaint(context, offset);
 }
 
-/// `.cv-ask-title`: an amber dot with a soft ring, then the title in capitals.
+/// `.cv-ask-title`: risk-aware icon + title in capitals (never color-only).
 class _Title extends StatelessWidget {
-  const _Title(this.text);
+  const _Title(this.text, {this.risk = _DecisionRisk.write});
   final String text;
+  final _DecisionRisk risk;
 
   @override
   Widget build(BuildContext context) {
-    final Color waiting = _pal(context)?.waiting ?? Orbita.waiting;
+    final DesktopPalette? p = _pal(context);
+    final Color accent = _riskAccent(risk, p);
+    final Color textInk = p?.isLight == true && risk != _DecisionRisk.destructive ? p!.text : accent;
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(color: waiting, shape: BoxShape.circle),
-          foregroundDecoration: _Ring(waiting),
-        ),
-        const SizedBox(width: 8),
+        Icon(_riskIcon(risk), size: 15, color: accent),
+        const SizedBox(width: 6),
         Flexible(
           child: Text(
             text.toUpperCase(),
@@ -911,7 +1074,7 @@ class _Title extends StatelessWidget {
                 height: 1,
                 fontWeight: FontWeight.w700,
                 letterSpacing: .5,
-                color: waiting),
+                color: textInk),
           ),
         ),
       ],
@@ -1192,20 +1355,23 @@ class _OptionState extends State<_Option> {
                   ),
                 ),
                 if (widget.armed && enabled) ...<Widget>[
-                  const SizedBox(width: 12),
-                  Text(
-                    widget.armedHint,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, height: 1.4, fontWeight: FontWeight.w600, color: brand),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      widget.armedHint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, height: 1.4, fontWeight: FontWeight.w600, color: brand),
+                    ),
                   ),
                 ],
               ],
             ),
     );
-    if (chat) box = CustomPaint(foregroundPainter: _Dashed(border), child: box);
-    Widget out = Opacity(
-      opacity: enabled || widget.readOnly ? 1 : .55,
-      child: Transform.translate(offset: Offset(0, _down && enabled ? 1 : 0), child: box),
-    );
+    if (chat && !_focused) box = CustomPaint(foregroundPainter: _Dashed(border), child: box);
+    Widget out = (enabled || widget.readOnly)
+        ? Transform.translate(offset: Offset(0, _down && enabled ? 1 : 0), child: box)
+        : Opacity(opacity: .55, child: box);
     out = FocusableActionDetector(
       enabled: enabled,
       mouseCursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,

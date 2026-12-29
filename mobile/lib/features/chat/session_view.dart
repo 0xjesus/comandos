@@ -698,88 +698,167 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   void _openChatStylePicker() {
+    final DesktopPalette? pal = w.desktopPalette;
+    final Color panel = pal?.panel ?? Orbita.panel;
+    final Color panel2 = pal?.panel2 ?? Orbita.panel2;
+    final Color line = pal?.line ?? Orbita.line;
+    final Color line2 = pal?.line2 ?? Orbita.line2;
+    final Color brand = pal?.brand ?? Orbita.brand;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color faint = pal?.faint ?? Orbita.faint;
+
     unawaited(showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
-      backgroundColor: Orbita.panel,
+      backgroundColor: panel,
       barrierColor: Colors.black54,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
-        side: BorderSide(color: Orbita.line2),
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+        side: BorderSide(color: line2),
       ),
-      builder: (BuildContext ctx) => ValueListenableBuilder<ChatMarkdownStyle>(
-        valueListenable: StylePrefs.instance.chatStyle,
-        builder: (BuildContext _, ChatMarkdownStyle current, Widget? _) => Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              const Text(
-                'ESTILO DE LECTURA',
-                style: TextStyle(
-                  fontFamily: Orbita.mono,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.2,
-                  color: Orbita.faint,
+      builder: (BuildContext ctx) => ListenableBuilder(
+        listenable: Listenable.merge(<Listenable>[StylePrefs.instance.chatStyle, StylePrefs.instance.chatFontStep]),
+        builder: (BuildContext _, Widget? _) {
+          final ChatMarkdownStyle current = StylePrefs.instance.chatStyle.value;
+          final int step = StylePrefs.instance.chatFontStep.value;
+          final int pct = (StylePrefs.chatScaleFactors[step.clamp(0, StylePrefs.maxZoomSteps)] * 100).round();
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  'ESTILO DE LECTURA',
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.2,
+                    color: faint,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              for (final ChatMarkdownStyle s in ChatMarkdownStyle.values)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: GestureDetector(
-                    key: ValueKey<String>('chat-style-opt-${s.id}'),
-                    onTap: () {
-                      StylePrefs.instance.setChatStyle(s);
-                      Navigator.of(ctx).pop();
-                    },
-                    behavior: HitTestBehavior.opaque,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: s == current ? Orbita.brand.withValues(alpha: 0.14) : Orbita.panel2,
+                const SizedBox(height: 10),
+                for (final ChatMarkdownStyle s in ChatMarkdownStyle.values)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Material(
+                      color: s == current ? brand.withValues(alpha: 0.14) : panel2,
+                      shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: s == current ? Orbita.brand : Orbita.line),
+                        side: BorderSide(color: s == current ? brand : line),
                       ),
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  s.label,
-                                  style: TextStyle(
-                                    fontFamily: Orbita.sans,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                    color: s == current ? Orbita.brand : Orbita.text,
-                                  ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: ValueKey<String>('chat-style-opt-${s.id}'),
+                        onTap: () {
+                          StylePrefs.instance.setChatStyle(s);
+                          Navigator.of(ctx).pop();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      s.label,
+                                      style: TextStyle(
+                                        fontFamily: Orbita.sans,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        color: s == current ? (pal?.isLight == true ? textCol : brand) : textCol,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      s.subtitle,
+                                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: dim),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  s.subtitle,
-                                  style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: Orbita.dim),
-                                ),
-                              ],
-                            ),
+                              ),
+                              if (s == current) Icon(Icons.check_rounded, size: 18, color: brand),
+                            ],
                           ),
-                          if (s == current) const Icon(Icons.check_rounded, size: 18, color: Orbita.brand),
-                        ],
+                        ),
                       ),
                     ),
                   ),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: panel2,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: line),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          'Tamaño de texto · $pct%',
+                          style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: textCol),
+                        ),
+                      ),
+                      WebButton(
+                        key: const ValueKey<String>('mobile-chat-zoom-dec'),
+                        onTap: step > 0 ? StylePrefs.instance.stepChatFontDown : null,
+                        palette: pal,
+                        face: panel,
+                        ink: textCol,
+                        radius: 8,
+                        lip: 1,
+                        minHeight: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: const Text('A−', style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700)),
+                      ),
+                      const SizedBox(width: 6),
+                      WebButton(
+                        key: const ValueKey<String>('mobile-chat-zoom-reset'),
+                        onTap: step > 0 ? StylePrefs.instance.resetChatFontStep : null,
+                        palette: pal,
+                        face: panel,
+                        ink: textCol,
+                        radius: 8,
+                        lip: 1,
+                        minHeight: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Text(step == 0 ? '100%' : '↺', style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700)),
+                      ),
+                      const SizedBox(width: 6),
+                      WebButton(
+                        key: const ValueKey<String>('mobile-chat-zoom-inc'),
+                        onTap: StylePrefs.instance.stepChatFontUp,
+                        palette: pal,
+                        face: step >= StylePrefs.maxZoomSteps ? brand.withValues(alpha: 0.2) : panel,
+                        ink: textCol,
+                        radius: 8,
+                        lip: 1,
+                        minHeight: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Text(step >= StylePrefs.maxZoomSteps ? 'A↺' : 'A+', style: const TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700)),
+                      ),
+                    ],
+                  ),
                 ),
-            ],
-          ),
-        ),
+              ],
+            ),
+          );
+        },
       ),
     ));
   }
 
   Widget _headStyleChip() {
+    final DesktopPalette? pal = w.desktopPalette;
+    final Color bg = pal != null ? pal.panel2 : Orbita.bg.withValues(alpha: 0.55);
+    final Color line2 = pal?.line2 ?? Orbita.line2;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color dim = pal?.dim ?? Orbita.dim;
     return ValueListenableBuilder<ChatMarkdownStyle>(
       valueListenable: StylePrefs.instance.chatStyle,
       builder: (BuildContext _, ChatMarkdownStyle current, Widget? _) => Tooltip(
@@ -787,34 +866,34 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         child: Semantics(
           button: true,
           label: 'Cambiar estilo de lectura del chat',
-          child: GestureDetector(
-            key: const ValueKey<String>('chat-style-switcher'),
-            onTap: _openChatStylePicker,
-            behavior: HitTestBehavior.opaque,
-            child: Container(
-              height: 24,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: BoxDecoration(
-                color: Orbita.bg.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: Orbita.line2),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  const Icon(Icons.format_size_rounded, size: 12.5, color: Orbita.dim),
-                  const SizedBox(width: 4),
-                  Text(
-                    current.label,
-                    style: const TextStyle(
-                      fontFamily: Orbita.mono,
-                      fontSize: 10.5,
-                      height: 1.2,
-                      fontWeight: FontWeight.w600,
-                      color: Orbita.text,
+          child: Material(
+            color: bg,
+            shape: StadiumBorder(side: BorderSide(color: line2)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey<String>('chat-style-switcher'),
+              onTap: _openChatStylePicker,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 30),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.format_size_rounded, size: 13, color: dim),
+                    const SizedBox(width: 4),
+                    Text(
+                      current.label,
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10.5,
+                        height: 1.2,
+                        fontWeight: FontWeight.w600,
+                        color: textCol,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -1047,17 +1126,26 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _edits.finishOpen();
     _manualFold = false;
     _stick = false;
+    final bool reduced = mounted && MediaQuery.disableAnimationsOf(context);
+    void go(ScrollPosition p) {
+      if (reduced) {
+        _scroll.jumpTo(p.minScrollExtent);
+      } else {
+        unawaited(_scroll.animateTo(
+          p.minScrollExtent,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        ));
+      }
+    }
+
     if (!_expanded && _hasHiddenOlder()) {
       _toggleMore();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_scroll.hasClients) return;
         final ScrollPosition p = _scroll.position;
         if (!p.hasContentDimensions) return;
-        unawaited(_scroll.animateTo(
-          p.minScrollExtent,
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeOutCubic,
-        ));
+        go(p);
         if (_chat.hasOlder && !_chat.loadingOlder) _loadOlder();
       });
       return;
@@ -1065,11 +1153,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (!_scroll.hasClients) return;
     final ScrollPosition p = _scroll.position;
     if (!p.hasContentDimensions) return;
-    unawaited(_scroll.animateTo(
-      p.minScrollExtent,
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-    ));
+    go(p);
     if (_chat.hasOlder && !_chat.loadingOlder) _loadOlder();
   }
 
@@ -1084,11 +1168,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (!_scroll.hasClients) return;
     final ScrollPosition p = _scroll.position;
     if (!p.hasContentDimensions) return;
-    unawaited(_scroll.animateTo(
-      _scroll.bottom,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-    ));
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scroll.jumpTo(_scroll.bottom);
+    } else {
+      unawaited(_scroll.animateTo(
+        _scroll.bottom,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ));
+    }
     _syncJumpNav(activeScroll: true);
   }
 
@@ -1739,7 +1827,20 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       _say(err);
     } else {
       _say(approve ? 'Confirmado' : 'Cancelado');
+      if (_inView) w.onDone?.call();
     }
+  }
+
+  /// Prefills the composer with a command (from shell blocks, slash bubbles,
+  /// or `_ToolLines`) without auto-sending so the user stays in control.
+  void _prefillCommand(String cmd) {
+    final String clean = cmd.trim();
+    if (clean.isEmpty) return;
+    _text.text = clean;
+    _text.selection = TextSelection.collapsed(offset: clean.length);
+    unawaited(_drafts.setNow(session, clean));
+    _focus.requestFocus();
+    _say('Comando cargado en la caja de texto');
   }
 
   /// "Editar" on a failed message: the text goes back to the composer. If
@@ -1955,36 +2056,57 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                   onPointerSignal: _onPointerSignal,
                                   child: ChatMediaScope(
                                     server: _connection.server,
-                                    child: MarkdownLinkScope(handler: _links, child: _feed()),
+                                    child: MarkdownLinkScope(
+                                      handler: _links,
+                                      onRunCommand: _prefillCommand,
+                                      child: ValueListenableBuilder<int>(
+                                        valueListenable: StylePrefs.instance.chatFontStep,
+                                        builder: (BuildContext ctx, int step, Widget? child) {
+                                          final double factor = StylePrefs.chatScaleFactors[step.clamp(0, StylePrefs.maxZoomSteps)];
+                                          if (factor == 1.0) return child!;
+                                          final MediaQueryData mq = MediaQuery.of(ctx);
+                                          final double curScale = mq.textScaler.scale(1.0);
+                                          return MediaQuery(
+                                            data: mq.copyWith(textScaler: TextScaler.linear(curScale * factor)),
+                                            child: child!,
+                                          );
+                                        },
+                                        child: _feed(),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                                Builder(
-                                  builder: (BuildContext ctx) {
+                                ValueListenableBuilder<ChatMarkdownStyle>(
+                                  valueListenable: StylePrefs.instance.chatStyle,
+                                  builder: (BuildContext ctx, ChatMarkdownStyle st, Widget? _) {
                                     final double railW = isDesktop ? 34.0 : 44.0;
-                                    final double gutter = (box.maxWidth - 730.0) / 2.0;
+                                    final double contentW = st.wideMaxWidth;
+                                    final double gutter = (box.maxWidth - contentW) / 2.0;
                                     final double rightOffset = isDesktop
                                         ? (gutter >= railW + 32.0 ? gutter - railW - 14.0 : 18.0)
                                         : 12.0 + MediaQuery.paddingOf(ctx).right;
                                     return Positioned(
                                       right: rightOffset,
                                       bottom: isDesktop ? 14.0 : 12.0,
-                                      child: ValueListenableBuilder<
-                                          ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet})>(
-                                        valueListenable: _jumpNav,
-                                        builder: (
-                                          BuildContext c,
-                                          ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet}) nav,
-                                          Widget? _,
-                                        ) =>
-                                            _ScrollRail(
-                                          showUp: nav.showUp,
-                                          showDown: nav.showDown,
-                                          hasLiveBelow: nav.hasLiveBelow,
-                                          quiet: nav.quiet,
-                                          isDesktop: isDesktop,
-                                          palette: pal,
-                                          onTop: _jumpToTop,
-                                          onBottom: _jumpToBottomManual,
+                                      child: RepaintBoundary(
+                                        child: ValueListenableBuilder<
+                                            ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet})>(
+                                          valueListenable: _jumpNav,
+                                          builder: (
+                                            BuildContext c,
+                                            ({bool showUp, bool showDown, bool hasLiveBelow, bool quiet}) nav,
+                                            Widget? _,
+                                          ) =>
+                                              _ScrollRail(
+                                            showUp: nav.showUp,
+                                            showDown: nav.showDown,
+                                            hasLiveBelow: nav.hasLiveBelow,
+                                            quiet: nav.quiet,
+                                            isDesktop: isDesktop,
+                                            palette: pal,
+                                            onTop: _jumpToTop,
+                                            onBottom: _jumpToBottomManual,
+                                          ),
                                         ),
                                       ),
                                     );
@@ -2027,15 +2149,15 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     );
   }
 
-  /// Another pane of this session that waits for the person while this one
-  /// shows no question: the first in tmux order. From the rows already polled.
-  PaneRow? get _otherAsking {
-    if (!_split || _chat.ask != null) return null;
+  /// Other panes of this session currently waiting for the person (visible
+  /// even while the active pane has a prompt so concurrent approvals aren't hidden).
+  List<PaneRow> get _otherAskingPanes {
+    if (!_split) return const <PaneRow>[];
     final String? here = _pane;
-    for (final PaneRow r in _panes.rows) {
-      if (r.pane != here && r.status == 'waiting') return r;
-    }
-    return null;
+    return <PaneRow>[
+      for (final PaneRow r in _panes.rows)
+        if (r.pane != here && r.status == 'waiting') r,
+    ];
   }
 
   /// The most the dock may take of [available] (the chat's height). A share
@@ -2057,14 +2179,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final double maxHeight =
         askDockHeight(available, desktop: isDesktop, keyboard: keyboard > 0, reserve: reserve);
     return ListenableBuilder(
-      listenable: _chat,
+      listenable: Listenable.merge(<Listenable>[_chat, StylePrefs.instance.chatStyle]),
       builder: (BuildContext context, Widget? _) {
-        final PaneRow? other = _otherAsking;
+        final List<PaneRow> others = _otherAskingPanes;
+        final PaneRow? other = others.isEmpty ? null : others.first;
+        final ChatMarkdownStyle st = StylePrefs.instance.chatStyle.value;
+        final double dockMaxW = st == ChatMarkdownStyle.lectura ? 794.0 : math.min(st.wideMaxWidth + 64.0, 1180.0);
         return AskDock(
           ask: _chat.ask,
           hubApproval: _chat.hubApproval,
           busy: _answering,
           maxHeight: maxHeight,
+          maxWidth: dockMaxW,
           onActed: _refocusBox,
           desktop: isDesktop,
           keyboardOpen: keyboard > 0,
@@ -2080,6 +2206,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           onOpenTerminal: w.onOpenTerminal,
           onAltDigit: _answerDigit,
           otherPaneLabel: other == null ? null : paneLabel(other),
+          otherPaneCount: others.length,
           onOtherPane: other == null ? null : () => _selectPane(other.pane),
         );
       },
@@ -2113,7 +2240,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             // gets its pill when it does.
             // `feedRev`, not the controller: the open question is drawn out
             // of this list, and its cursor moving is not a reason to rebuild it.
-            listenable: Listenable.merge(<Listenable>[_chat.feedRev, _outbox, _slashCatalog.version]),
+            listenable: Listenable.merge(<Listenable>[_chat.feedRev, _outbox, _slashCatalog.version, StylePrefs.instance.chatStyle]),
             builder: (BuildContext context, Widget? _) => _buildScroll(),
           ),
         ),
@@ -2123,12 +2250,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   Widget _buildScroll() {
     final ApiException? error = _chat.error;
+    final DesktopPalette? pal = w.desktopPalette;
     final Widget scroll = _scrollView();
     if (error == null) return scroll;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _Strip(text: error.userMessage, color: _chat.gone ? Orbita.err : Orbita.waiting, onTap: _chat.gone ? null : _chat.poke),
+        _Strip(
+          text: error.userMessage,
+          color: _chat.gone ? (pal?.err ?? Orbita.err) : (pal?.waiting ?? Orbita.waiting),
+          onTap: _chat.gone ? null : _chat.poke,
+        ),
         Expanded(child: scroll),
       ],
     );
@@ -2174,21 +2306,17 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     // what follows grow down, what is before it grows up, so older messages
     // come in above without moving what is on screen. Folded, everything is
     // in the lower sliver, as one plain list.
-    final double turnGap = isDesktop ? 26 : 12;
+    final ChatMarkdownStyle chatStyle = StylePrefs.instance.chatStyle.value;
+    final double turnGap = isDesktop ? chatStyle.turnGap : math.min(chatStyle.turnGap, 12.0);
     final int n = msgs.length;
     final int? gapAt = _expanded ? _chat.gapIndex : null;
     int anchor = from;
     if (_expanded && n > 0) {
       final ChatMessage? a = _anchor;
       final int at = a == null ? -1 : _indexIn(msgs, a);
-      // The row of missing messages always lies below the centre.
       if (at >= from && at < n && (gapAt == null || at < gapAt)) anchor = at;
     }
     _anchor = n == 0 ? null : msgs[anchor];
-    // Another centre: every message above it changes slot. The upper sliver
-    // starts anew, because a sliver hands a new child the offset the old
-    // child of its slot had, and from offsets of other messages it would
-    // «correct» the scroll and move the reader.
     final ChatMessage? centre = _expanded ? _anchor : null;
     final ChatMessage? was = _centred;
     final bool sameCentre =
@@ -2197,26 +2325,40 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     _centred = centre;
     if (n > 0) _indexIn(msgs, msgs[anchor]);
     final Map<ChatMessage, int> index = identical(_indexed, msgs) ? _index : Map<ChatMessage, int>.identity();
+    final Map<String, int> idIndex = <String, int>{
+      for (int i = 0; i < n; i++)
+        if (msgs[i].id.isNotEmpty) msgs[i].id: i,
+    };
     final bool topRow = _expanded && n > 0;
     final int lead = !_expanded && more ? 1 : 0;
     final int below = n - anchor;
     final int gapSlot = gapAt != null && gapAt > anchor && gapAt < n ? gapAt - anchor : -1;
     final int rows = lead + below + (gapSlot >= 0 ? 1 : 0);
     final double padTop = isDesktop ? 24 : 14;
-    final double padSide = isDesktop ? 32 : 12;
     final double padBottom = isDesktop ? 28 : 20;
 
+    Key msgKey(ChatMessage m) => m.id.isNotEmpty ? ValueKey<String>('m:${m.id}') : ObjectKey(m);
+    int? msgIndexForKey(Key key) {
+      if (key is ValueKey<String> && key.value.startsWith('m:')) {
+        return idIndex[key.value.substring(2)];
+      }
+      if (key is ObjectKey) {
+        final Object? m = key.value;
+        return m is ChatMessage ? index[m] : null;
+      }
+      return null;
+    }
+
+    final double contentMaxW = chatStyle.wideMaxWidth;
     Widget item(Widget child, {required Key key, required double gap, bool bounded = false}) {
       final Widget padded = Padding(
         padding: EdgeInsets.only(top: gap),
         child: bounded ? child : RepaintBoundary(child: child),
       );
-      // The key is on what the sliver holds: that is what keeps a message's
-      // element (and its place) when its index moves.
       return isDesktop
           ? Center(
               key: key,
-              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 730), child: padded),
+              child: ConstrainedBox(constraints: BoxConstraints(maxWidth: contentMaxW), child: padded),
             )
           : KeyedSubtree(key: key, child: padded);
     }
@@ -2225,7 +2367,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       final ChatMessage msg = msgs[i];
       final bool dockedTool = i > from && msg.role == ChatRole.tool && msgs[i - 1].role == ChatRole.assistant;
       final bool first = i == from && !topRow && lead == 0;
-      return item(_view(msg), key: ObjectKey(msg), gap: first ? 0 : (dockedTool ? 8 : turnGap), bounded: true);
+      return item(_view(msg), key: msgKey(msg), gap: first ? 0 : (dockedTool ? 8 : turnGap), bounded: true);
     }
 
     // What follows the messages: a handful of pieces, built whole.
@@ -2285,10 +2427,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     }
 
     int? lowerIndexOf(Key key) {
-      if (key is ObjectKey) {
-        final Object? m = key.value;
-        final int? i = m is ChatMessage ? index[m] : null;
-        if (i == null || i < anchor) return null;
+      final int? i = msgIndexForKey(key);
+      if (i != null) {
+        if (i < anchor) return null;
         return lead + (i - anchor) + (gapSlot >= 0 && i - anchor >= gapSlot ? 1 : 0);
       }
       if (key == moreKey) return lead == 1 ? 0 : null;
@@ -2297,63 +2438,65 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       return t == null ? null : rows + t;
     }
 
-    final EdgeInsets sides = EdgeInsets.symmetric(horizontal: padSide);
-    return CustomScrollView(
-      key: const ValueKey<String>('cv-feed'),
-      controller: _scroll,
-      cacheExtent: 1200,
-      center: _centerKey,
-      slivers: <Widget>[
-        // Unfolded: the row that hides the older messages or loads more of them.
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(padSide, topRow ? padTop : 0, padSide, 0),
-          sliver: SliverToBoxAdapter(
-            child: topRow
-                ? item(
-                    _OlderRow(
-                      hasOlder: hasOlder,
-                      loading: _chat.loadingOlder,
-                      failed: _chat.olderError != null,
-                      onLoad: _loadOlder,
-                      onHide: _toggleMore,
-                    ),
-                    key: const ValueKey<String>('cv-top'),
-                    gap: 0,
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ),
-        // Before the centre, newest first: slot 0 is the message right above it.
-        SliverPadding(
-          padding: sides,
-          sliver: SliverList(
-            key: _upperKey,
-            delegate: SliverChildBuilderDelegate(
-              (BuildContext _, int slot) => message(anchor - 1 - slot),
-              childCount: anchor - from,
-              addRepaintBoundaries: false,
-              findChildIndexCallback: (Key key) {
-                final Object? m = key is ObjectKey ? key.value : null;
-                final int? i = m is ChatMessage ? index[m] : null;
-                return i == null || i < from || i >= anchor ? null : anchor - 1 - i;
-              },
+    return LayoutBuilder(
+      builder: (BuildContext _, BoxConstraints viewBox) {
+        final double padSide = isDesktop ? (viewBox.maxWidth < 520 ? 12.0 : (chatStyle == ChatMarkdownStyle.terminal ? 18.0 : 32.0)) : 12.0;
+        final EdgeInsets sides = EdgeInsets.symmetric(horizontal: padSide);
+        return CustomScrollView(
+          key: const ValueKey<String>('cv-feed'),
+          controller: _scroll,
+          cacheExtent: 1200,
+          center: _centerKey,
+          slivers: <Widget>[
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(padSide, topRow ? padTop : 0, padSide, 0),
+              sliver: SliverToBoxAdapter(
+                child: topRow
+                    ? item(
+                        _OlderRow(
+                          hasOlder: hasOlder,
+                          loading: _chat.loadingOlder,
+                          failed: _chat.olderError != null,
+                          onLoad: _loadOlder,
+                          onHide: _toggleMore,
+                        ),
+                        key: const ValueKey<String>('cv-top'),
+                        gap: 0,
+                      )
+                    : const SizedBox.shrink(),
+              ),
             ),
-          ),
-        ),
-        SliverPadding(
-          key: _centerKey,
-          padding: EdgeInsets.fromLTRB(padSide, _expanded ? 0 : padTop, padSide, padBottom),
-          sliver: SliverList(
-            key: _lowerKey,
-            delegate: SliverChildBuilderDelegate(
-              lower,
-              childCount: rows + tail.length,
-              addRepaintBoundaries: false,
-              findChildIndexCallback: lowerIndexOf,
+            SliverPadding(
+              padding: sides,
+              sliver: SliverList(
+                key: _upperKey,
+                delegate: SliverChildBuilderDelegate(
+                  (BuildContext _, int slot) => message(anchor - 1 - slot),
+                  childCount: anchor - from,
+                  addRepaintBoundaries: false,
+                  findChildIndexCallback: (Key key) {
+                    final int? i = msgIndexForKey(key);
+                    return i == null || i < from || i >= anchor ? null : anchor - 1 - i;
+                  },
+                ),
+              ),
             ),
-          ),
-        ),
-      ],
+            SliverPadding(
+              key: _centerKey,
+              padding: EdgeInsets.fromLTRB(padSide, _expanded ? 0 : padTop, padSide, padBottom),
+              sliver: SliverList(
+                key: _lowerKey,
+                delegate: SliverChildBuilderDelegate(
+                  lower,
+                  childCount: rows + tail.length,
+                  addRepaintBoundaries: false,
+                  findChildIndexCallback: lowerIndexOf,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -2453,15 +2596,22 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   Widget _desktopDock(DesktopPalette pal) {
     return ColoredBox(
       color: desktopChatSurface(pal),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 794),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(32, 6, 32, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
+      child: LayoutBuilder(
+        builder: (BuildContext _, BoxConstraints dockBox) {
+          final double side = dockBox.maxWidth < 520 ? 12.0 : 32.0;
+          return ValueListenableBuilder<ChatMarkdownStyle>(
+            valueListenable: StylePrefs.instance.chatStyle,
+            builder: (BuildContext _, ChatMarkdownStyle st, Widget? _) {
+              final double dockMaxW = st == ChatMarkdownStyle.lectura ? 794.0 : math.min(st.wideMaxWidth + 64.0, 1180.0);
+              return Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: dockMaxW),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(side, 6, side, 14),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
                 if (w.queue case final QueueBar bar) ...<Widget>[
                   QueueBarView(
                     bar: bar,
@@ -2487,26 +2637,26 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                     );
                   },
                 ),
-                // While a question is open and has no «Type something» row, the
-                // box does not send: said here for as long as it is so (it was
-                // only a toast after pressing Enter).
                 ListenableBuilder(
                   listenable: _chat,
                   builder: (BuildContext context, Widget? _) {
                     final AskPrompt? a = _chat.ask;
                     if (a == null || _freeRow != null) return const SizedBox.shrink();
-                    return Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                      child: Text(
-                        _blockedWhy,
-                        key: const ValueKey<String>('desktop-chat-blocked'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: Orbita.sans,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: pal.waiting,
+                    return Semantics(
+                      liveRegion: true,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                        child: Text(
+                          _blockedWhy,
+                          key: const ValueKey<String>('desktop-chat-blocked'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: Orbita.sans,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: pal.waiting,
+                          ),
                         ),
                       ),
                     );
@@ -2534,8 +2684,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
-                          // Its own listener: writing a command repaints this
-                          // strip, not the box.
                           SlashStrip(
                             key: _stripKey,
                             controller: _slash,
@@ -2544,9 +2692,22 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                           ),
                           Focus(
                             onKeyEvent: (FocusNode _, KeyEvent ev) {
-                              // The slash list's keys and Alt+digit first.
                               final KeyEventResult taken = _composerKey(ev);
                               if (taken != KeyEventResult.ignored) return taken;
+                              if (ev is KeyDownEvent && ev.logicalKey == LogicalKeyboardKey.escape) {
+                                if (_chat.hubApproval != null && !_answering) {
+                                  unawaited(_decideHub(_chat.hubApproval!, approve: false));
+                                  return KeyEventResult.handled;
+                                }
+                                if (_chat.ask != null && !_answering) {
+                                  unawaited(_askKey('Escape'));
+                                  return KeyEventResult.handled;
+                                }
+                                if (_chat.working) {
+                                  unawaited(_onKey(DockKey.escape));
+                                  return KeyEventResult.handled;
+                                }
+                              }
                               if (ev is KeyDownEvent &&
                                   (ev.logicalKey == LogicalKeyboardKey.enter ||
                                       ev.logicalKey == LogicalKeyboardKey.numpadEnter) &&
@@ -2618,20 +2779,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                             children: <Widget>[
                               Tooltip(
                                 message: 'Adjuntar archivo o imagen',
-                                child: InkWell(
-                                  key: const ValueKey<String>('desktop-chat-attach'),
-                                  onTap: () => unawaited(_attachDesktopFile()),
-                                  borderRadius: BorderRadius.circular(999),
-                                  child: Container(
-                                    width: 36,
-                                    height: 36,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: pal.panel2,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(color: pal.line2),
+                                child: Material(
+                                  color: pal.panel2,
+                                  shape: CircleBorder(side: BorderSide(color: pal.line2)),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    key: const ValueKey<String>('desktop-chat-attach'),
+                                    onTap: () => unawaited(_attachDesktopFile()),
+                                    child: SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: Icon(Icons.add_rounded, size: 18, color: pal.dim),
                                     ),
-                                    child: Icon(Icons.add_rounded, size: 18, color: pal.dim),
                                   ),
                                 ),
                               ),
@@ -2639,41 +2798,40 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                               if (working) ...<Widget>[
                                 Tooltip(
                                   message: 'Detener respuesta (Esc)',
-                                  child: InkWell(
-                                    key: const ValueKey<String>('desktop-chat-stop'),
-                                    onTap: () => unawaited(_onKey(DockKey.escape)),
-                                    borderRadius: BorderRadius.circular(999),
-                                    child: Container(
-                                      height: 36,
-                                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        color: pal.panel2,
-                                        borderRadius: BorderRadius.circular(999),
-                                        border: Border.all(color: pal.line2),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: <Widget>[
-                                          Container(
-                                            width: 9,
-                                            height: 9,
-                                            decoration: BoxDecoration(
-                                              color: pal.text,
-                                              borderRadius: BorderRadius.circular(2),
+                                  child: Material(
+                                    color: pal.panel2,
+                                    shape: StadiumBorder(side: BorderSide(color: pal.line2)),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: InkWell(
+                                      key: const ValueKey<String>('desktop-chat-stop'),
+                                      onTap: () => unawaited(_onKey(DockKey.escape)),
+                                      child: Container(
+                                        constraints: const BoxConstraints(minHeight: 36),
+                                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                                        alignment: Alignment.center,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: <Widget>[
+                                            Container(
+                                              width: 9,
+                                              height: 9,
+                                              decoration: BoxDecoration(
+                                                color: pal.text,
+                                                borderRadius: BorderRadius.circular(2),
+                                              ),
                                             ),
-                                          ),
-                                          const SizedBox(width: 7),
-                                          Text(
-                                            'Detener',
-                                            style: TextStyle(
-                                              fontFamily: Orbita.sans,
-                                              fontSize: 12.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: pal.text,
+                                            const SizedBox(width: 7),
+                                            Text(
+                                              'Detener',
+                                              style: TextStyle(
+                                                fontFamily: Orbita.sans,
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: pal.text,
+                                              ),
                                             ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -2682,23 +2840,21 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                               ],
                               Tooltip(
                                 message: rec ? 'Detener dictado' : 'Dictar por micrófono',
-                                child: InkWell(
-                                  key: const ValueKey<String>('desktop-chat-stt'),
-                                  onTap: () => unawaited(_toggleDesktopDictation()),
-                                  borderRadius: BorderRadius.circular(999),
-                                  child: Container(
-                                    width: 36,
-                                    height: 36,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: rec ? pal.err.withValues(alpha: 0.18) : pal.panel2,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(color: rec ? pal.err : pal.line2),
-                                    ),
-                                    child: Icon(
-                                      rec ? Icons.stop_rounded : Icons.mic_none_rounded,
-                                      size: 18,
-                                      color: rec ? pal.err : pal.dim,
+                                child: Material(
+                                  color: rec ? pal.err.withValues(alpha: 0.18) : pal.panel2,
+                                  shape: CircleBorder(side: BorderSide(color: rec ? pal.err : pal.line2)),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    key: const ValueKey<String>('desktop-chat-stt'),
+                                    onTap: () => unawaited(_toggleDesktopDictation()),
+                                    child: SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: Icon(
+                                        rec ? Icons.stop_rounded : Icons.mic_none_rounded,
+                                        size: 18,
+                                        color: rec ? pal.err : pal.dim,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -2706,22 +2862,21 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                               const SizedBox(width: 8),
                               Tooltip(
                                 message: 'Enviar (Enter)',
-                                child: InkWell(
-                                  key: const ValueKey<String>('desktop-chat-send'),
-                                  onTap: () => unawaited(_sendDesktopBox()),
-                                  borderRadius: BorderRadius.circular(999),
-                                  child: Container(
-                                    width: 36,
-                                    height: 36,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: hasText ? pal.brand : pal.brand.withValues(alpha: 0.28),
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: Icon(
-                                      Icons.arrow_upward_rounded,
-                                      size: 18,
-                                      color: hasText ? pal.onBrand : pal.text.withValues(alpha: 0.75),
+                                child: Material(
+                                  color: hasText ? pal.brand : pal.brand.withValues(alpha: 0.28),
+                                  shape: const CircleBorder(),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    key: const ValueKey<String>('desktop-chat-send'),
+                                    onTap: () => unawaited(_sendDesktopBox()),
+                                    child: SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: Icon(
+                                        Icons.arrow_upward_rounded,
+                                        size: 18,
+                                        color: hasText ? pal.onBrand : pal.text.withValues(alpha: 0.75),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -2735,7 +2890,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Enter envía · Shift+Enter nueva línea · pega o arrastra imágenes y archivos',
+                  'Enter envía · Shift+Enter nueva línea · Esc cancela/detiene · pega o arrastra archivos',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontFamily: Orbita.sans,
@@ -2743,10 +2898,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                     color: pal.faint,
                   ),
                 ),
-              ],
-            ),
-          ),
-        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
       ),
     );
   }
@@ -3111,7 +3270,7 @@ class _OlderRow extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!hasOlder) return _MorePill(label: moreLabel(0, expanded: true), onTap: onHide);
     final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
-    final Color ink = failed ? Orbita.waiting : (pal?.dim ?? Orbita.dim);
+    final Color ink = failed ? (pal?.waiting ?? Orbita.waiting) : (pal?.dim ?? Orbita.dim);
     const TextStyle style = TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w600);
     return Center(
       child: SelectionContainer.disabled(
@@ -3247,17 +3406,26 @@ class _Strip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: .08),
+    final Color textColor = pal?.isLight == true ? pal!.text : color;
+    return Semantics(
+      liveRegion: true,
+      button: onTap != null,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: pal?.line ?? Orbita.line),
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: pal?.isLight == true ? .14 : .08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: color.withValues(alpha: 0.45)),
+            ),
+            child: Text(text, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, fontWeight: FontWeight.w600, color: textColor)),
+          ),
         ),
-        child: Text(text, style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: color)),
       ),
     );
   }
@@ -3662,64 +3830,71 @@ class _ScrollRailSegmentState extends State<_ScrollRailSegment> {
 
   @override
   Widget build(BuildContext context) {
+    final bool reduced = MediaQuery.disableAnimationsOf(context);
     return Semantics(
       button: true,
       label: widget.tooltip,
       child: Tooltip(
         message: widget.tooltip,
         waitDuration: const Duration(milliseconds: 350),
-        child: Focus(
-          onFocusChange: (bool f) => setState(() => _focused = f),
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            onEnter: (_) => setState(() => _hover = true),
-            onExit: (_) => setState(() {
-              _hover = false;
-              _pressed = false;
-            }),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: (_) => setState(() => _pressed = true),
-              onTapUp: (_) => setState(() => _pressed = false),
-              onTapCancel: () => setState(() => _pressed = false),
-              onTap: widget.onTap,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 100),
-                width: widget.width,
-                height: widget.height,
-                decoration: BoxDecoration(
-                  color: _hover ? widget.hoverBg : widget.restBg,
-                  border: _focused ? Border.all(color: widget.focusColor, width: 1.5) : null,
-                ),
-                child: AnimatedScale(
-                  scale: _pressed ? 0.90 : 1.0,
-                  duration: const Duration(milliseconds: 90),
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: <Widget>[
-                      Transform.translate(
-                        offset: widget.iconOffset,
-                        child: Icon(
-                          widget.icon,
-                          size: 16,
-                          color: _hover ? widget.hoverFg : widget.fg,
-                        ),
+        child: FocusableActionDetector(
+          mouseCursor: SystemMouseCursors.click,
+          onShowHoverHighlight: (bool h) {
+            if (_hover != h && mounted) setState(() => _hover = h);
+          },
+          onShowFocusHighlight: (bool f) {
+            if (_focused != f && mounted) setState(() => _focused = f);
+          },
+          actions: <Type, Action<Intent>>{
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (ActivateIntent _) {
+                widget.onTap();
+                return null;
+              },
+            ),
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (_) => setState(() => _pressed = true),
+            onTapUp: (_) => setState(() => _pressed = false),
+            onTapCancel: () => setState(() => _pressed = false),
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: reduced ? Duration.zero : const Duration(milliseconds: 100),
+              width: widget.width,
+              height: widget.height,
+              decoration: BoxDecoration(
+                color: _hover ? widget.hoverBg : widget.restBg,
+                border: _focused ? Border.all(color: widget.focusColor, width: 1.5) : null,
+              ),
+              child: AnimatedScale(
+                scale: (!reduced && _pressed) ? 0.90 : 1.0,
+                duration: reduced ? Duration.zero : const Duration(milliseconds: 90),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    Transform.translate(
+                      offset: widget.iconOffset,
+                      child: Icon(
+                        widget.icon,
+                        size: 16,
+                        color: _hover ? widget.hoverFg : widget.fg,
                       ),
-                      if (widget.showLiveDot)
-                        Positioned(
-                          top: 5,
-                          right: 5,
-                          child: Container(
-                            width: 5,
-                            height: 5,
-                            decoration: BoxDecoration(
-                              color: widget.focusColor,
-                              shape: BoxShape.circle,
-                            ),
+                    ),
+                    if (widget.showLiveDot)
+                      Positioned(
+                        top: 5,
+                        right: 5,
+                        child: Container(
+                          width: 5,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: widget.focusColor,
+                            shape: BoxShape.circle,
                           ),
                         ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
               ),
             ),

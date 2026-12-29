@@ -127,11 +127,38 @@ class MdRule extends MdBlock {
   const MdRule();
 }
 
+/// Collapsible `<details><summary>...</summary>...</details>` block.
+class MdDetails extends MdBlock {
+  const MdDetails({
+    required this.summary,
+    required this.blocks,
+    this.initiallyOpen = false,
+    this.rawMarkdown = '',
+  });
+  final String summary;
+  final List<MdBlock> blocks;
+  final bool initiallyOpen;
+  final String rawMarkdown;
+
+  String get plainText => <String>[
+        if (summary.isNotEmpty) inlinePlain(summary),
+        markdownPlain(blocks),
+      ].where((String s) => s.isNotEmpty).join('\n');
+
+  String get markdownSource => rawMarkdown.isNotEmpty
+      ? rawMarkdown
+      : '<details${initiallyOpen ? ' open' : ''}>\n<summary>$summary</summary>\n\n${_blocksToMarkdown(blocks)}\n</details>';
+}
+
 /// Language of a fence info string: «rust» from «Rust title="x"» (<=24 chars).
+final RegExp _langSplitRe = RegExp(r'\s+');
+final RegExp _langBraceRe = RegExp(r'[{}.]');
+final RegExp _langCleanRe = RegExp(r'[^A-Za-z0-9_+#-]');
+
 String codeLang(String info) {
-  String first = info.split(RegExp(r'\s+')).first.split(',').first;
-  first = first.replaceAll(RegExp(r'[{}.]'), '');
-  final String clean = first.replaceAll(RegExp(r'[^A-Za-z0-9_+#-]'), '').toLowerCase();
+  String first = info.split(_langSplitRe).first.split(',').first;
+  first = first.replaceAll(_langBraceRe, '');
+  final String clean = first.replaceAll(_langCleanRe, '').toLowerCase();
   return clean.length > 24 ? clean.substring(0, 24) : clean;
 }
 
@@ -139,6 +166,18 @@ final RegExp _alertRe = RegExp(r'^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*',
 final RegExp _footnoteDefRe = RegExp(r'^\[\^([^\]]+)\]:\s*(.*)$');
 final RegExp _displayMathBlockRe = RegExp(r'^\s*\$\$\s*$');
 final RegExp _singleLineMathRe = RegExp(r'^\s*\$\$(.+?)\$\$\s*$');
+final RegExp _fenceLineRe = RegExp(r'^\s{0,3}(```+|~~~+)');
+final RegExp _backticksRe = RegExp(r'`+');
+final RegExp _alertClassRe = RegExp(r'markdown-alert-(note|tip|important|warning|caution)');
+final RegExp _detailsOpenRe = RegExp(r'^\s*<details(\s+open)?\s*>\s*$', caseSensitive: false);
+final RegExp _detailsCloseRe = RegExp(r'^\s*</details>\s*$', caseSensitive: false);
+final RegExp _summaryTagRe = RegExp(r'^\s*<summary>(.*?)</summary>\s*$', caseSensitive: false);
+final RegExp _extAlnumRe = RegExp(r'^[A-Za-z0-9]+$');
+final RegExp _hashLinePrefixRe = RegExp(r'^[Ll]+');
+final RegExp _hashLineRangeRe = RegExp(r'^[0-9L l-]+$');
+final RegExp _hashLineStripRe = RegExp(r'[Ll ]');
+final RegExp _colonLineRangeRe = RegExp(r'^(.+?):(\d+(?:[:\-]\d+)?)$');
+final RegExp _fracRe = RegExp(r'\\frac\{([^}]+)\}\{([^}]+)\}');
 
 String _preprocessSource(String raw, List<(String, String)> footnotes) {
   final List<String> lines = raw.replaceAll('\r\n', '\n').split('\n');
@@ -148,7 +187,7 @@ String _preprocessSource(String raw, List<(String, String)> footnotes) {
   int i = 0;
   while (i < lines.length) {
     final String line = lines[i];
-    final RegExpMatch? fm = RegExp(r'^\s{0,3}(```+|~~~+)').firstMatch(line);
+    final RegExpMatch? fm = _fenceLineRe.firstMatch(line);
     if (fm != null) {
       final String m = fm.group(1)!;
       if (!inFence) {
@@ -163,6 +202,48 @@ String _preprocessSource(String raw, List<(String, String)> footnotes) {
       continue;
     }
     if (!inFence) {
+      // Collect `<details><summary>...</summary>...</details>` blocks cleanly.
+      final RegExpMatch? dm = _detailsOpenRe.firstMatch(line);
+      if (dm != null) {
+        final bool initiallyOpen = dm.group(1) != null;
+        int depth = 1;
+        final List<String> innerLines = <String>[];
+        int j = i + 1;
+        while (j < lines.length && depth > 0) {
+          if (_detailsOpenRe.hasMatch(lines[j])) {
+            depth++;
+            innerLines.add(lines[j]);
+          } else if (_detailsCloseRe.hasMatch(lines[j])) {
+            depth--;
+            if (depth > 0) innerLines.add(lines[j]);
+          } else {
+            innerLines.add(lines[j]);
+          }
+          j++;
+        }
+        if (depth == 0) {
+          String summary = 'Detalles';
+          int bodyStart = 0;
+          while (bodyStart < innerLines.length && innerLines[bodyStart].trim().isEmpty) {
+            bodyStart++;
+          }
+          if (bodyStart < innerLines.length) {
+            final RegExpMatch? sm = _summaryTagRe.firstMatch(innerLines[bodyStart]);
+            if (sm != null) {
+              summary = sm.group(1)!.trim();
+              bodyStart++;
+            }
+          }
+          final String bodyText = innerLines.sublist(bodyStart).join('\n').trim();
+          final String payload = '${initiallyOpen ? '1' : '0'}|$summary\n$bodyText';
+          final String fence = payload.contains('````') ? '`````' : (payload.contains('```') ? '````' : '```');
+          out.add('$fence __cv_details__');
+          out.add(payload);
+          out.add(fence);
+          i = j;
+          continue;
+        }
+      }
       // Collect GFM footnote definitions `[^id]: text` so they render cleanly at the bottom.
       final RegExpMatch? fn = _footnoteDefRe.firstMatch(line);
       if (fn != null) {
@@ -234,13 +315,15 @@ String _inlineNodesToMd(List<md.Node>? nodes) {
           out.write('~~${_inlineNodesToMd(n.children)}~~');
         case 'code':
           final String c = _unescapeHtml(n.textContent);
-          final int ticks = RegExp(r'`+').allMatches(c).fold<int>(0, (int m, RegExpMatch x) => math.max(m, x.group(0)!.length));
+          final int ticks = _backticksRe.allMatches(c).fold<int>(0, (int m, RegExpMatch x) => math.max(m, x.group(0)!.length));
           final String f = '`' * (ticks + 1);
           final bool needsPad = c.startsWith('`') ||
               c.endsWith('`') ||
               (c.startsWith(' ') && c.endsWith(' ') && c.trim().isNotEmpty);
           final String pad = needsPad ? ' ' : '';
           out.write('$f$pad$c$pad$f');
+        case 'kbd' || 'mark' || 'sub' || 'sup':
+          out.write('<${n.tag}>${_inlineNodesToMd(n.children)}</${n.tag}>');
         case 'a':
           final String href = _unescapeHtml(n.attributes['href'] ?? '');
           final String label = _inlineNodesToMd(n.children);
@@ -358,6 +441,8 @@ String _blocksToMarkdown(List<MdBlock> blocks) {
         out.add(b.markdownSource);
       case MdListItem():
         out.add(_listItemsToMarkdown(<MdListItem>[b]));
+      case MdDetails():
+        out.add(b.markdownSource);
     }
   }
   return out.join('\n\n');
@@ -373,7 +458,7 @@ void _convertNode(md.Node node, List<MdBlock> out) {
   switch (node.tag) {
     case 'div':
       final String cls = node.attributes['class'] ?? '';
-      final RegExpMatch? am = RegExp(r'markdown-alert-(note|tip|important|warning|caution)').firstMatch(cls);
+      final RegExpMatch? am = _alertClassRe.firstMatch(cls);
       if (am != null) {
         final String kind = am.group(1)!;
         final List<MdBlock> inner = <MdBlock>[];
@@ -415,6 +500,17 @@ void _convertNode(md.Node node, List<MdBlock> out) {
       if (code.endsWith('\n')) code = code.substring(0, code.length - 1);
       if (lang == '__cv_math__') {
         out.add(MdMath(code.trim()));
+      } else if (lang == '__cv_details__') {
+        final int nl = code.indexOf('\n');
+        final String head = nl < 0 ? code : code.substring(0, nl);
+        final String body = nl < 0 ? '' : code.substring(nl + 1);
+        final bool initiallyOpen = head.startsWith('1|');
+        final String summary = head.length > 2 ? head.substring(2).trim() : 'Detalles';
+        out.add(MdDetails(
+          summary: summary.isEmpty ? 'Detalles' : summary,
+          blocks: parseMarkdown(body),
+          initiallyOpen: initiallyOpen,
+        ));
       } else {
         final String cleanLang = codeLang(lang);
         final String fence = code.contains('```') ? '````' : '```';
@@ -554,6 +650,9 @@ String markdownPlain(List<MdBlock> blocks) {
           out.write('\n');
           out.write(markdownPlain(children));
         }
+      case MdDetails():
+        sep();
+        out.write(b.plainText);
     }
   }
   return out.toString();
@@ -609,18 +708,18 @@ bool _hasFileExt(String path) {
   final int dot = name.lastIndexOf('.');
   if (dot <= 0 || dot >= name.length - 1) return false;
   final String ext = name.substring(dot + 1);
-  return ext.length <= 10 && RegExp(r'^[A-Za-z0-9]+$').hasMatch(ext);
+  return ext.length <= 10 && _extAlnumRe.hasMatch(ext);
 }
 
 (String, String) _splitPathLine(String raw) {
   final int hash = raw.indexOf('#');
   if (hash > 0) {
-    final String frag = raw.substring(hash + 1).replaceFirst(RegExp(r'^[Ll]+'), '');
-    if (frag.isNotEmpty && RegExp(r'^[0-9L l-]+$').hasMatch(frag)) {
-      return (raw.substring(0, hash), frag.replaceAll(RegExp(r'[Ll ]'), ''));
+    final String frag = raw.substring(hash + 1).replaceFirst(_hashLinePrefixRe, '');
+    if (frag.isNotEmpty && _hashLineRangeRe.hasMatch(frag)) {
+      return (raw.substring(0, hash), frag.replaceAll(_hashLineStripRe, ''));
     }
   }
-  final RegExpMatch? m = RegExp(r'^(.+?):(\d+(?:[:\-]\d+)?)$').firstMatch(raw);
+  final RegExpMatch? m = _colonLineRangeRe.firstMatch(raw);
   if (m != null) return (m.group(1)!, m.group(2)!);
   return (raw, '');
 }
@@ -667,7 +766,7 @@ String formatMathText(String tex) {
     r'\leftarrow': '←', r'\Rightarrow': '⇒', r'\sqrt': '√', r'\partial': '∂', r'\in': '∈',
   };
   sym.forEach((String k, String v) => s = s.replaceAll(k, v));
-  s = s.replaceAllMapped(RegExp(r'\\frac\{([^}]+)\}\{([^}]+)\}'), (Match m) => '(${m[1]})/(${m[2]})');
+  s = s.replaceAllMapped(_fracRe, (Match m) => '(${m[1]})/(${m[2]})');
   return s;
 }
 
@@ -686,7 +785,7 @@ String _unwrapCodeSpan(String raw) {
 final RegExp _inline = RegExp(
   r'\\([\\`*_{}\[\]()#+\-.!|])' // 1: backslash escape
   r'|(?<!`)(`+)(?!`)((?:(?!(?<!`)\2(?!`))[^\n])+?)(?<!`)\2(?!`)' // 2: code fence, 3: inline code body
-  r'|\$([^\$\n]+)\$' // 4: inline LaTeX math
+  r'|(?<![\\0-9])\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s|$))([^\$\n]+?)(?<!\s)\$(?![0-9])' // 4: inline LaTeX math (skips "$10 to $20")
   r'|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__' // 5,6: bold
   r'|~~([^~\n]+?)~~' // 7: strike
   r'|\*([^*\n]+?)\*|(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])' // 8,9: italic
@@ -695,7 +794,12 @@ final RegExp _inline = RegExp(
   r'|<((?:https?://|mailto:)[^>\s]+)>' // 14: autolink
   r'|(https?://[^\s<>`"]+)' // 15: bare URL
   r'|(file://[^\s<>`"]+)' // 16: bare file:// link
-  r'|(?<![A-Za-z0-9_./:-])((?:/[A-Za-z0-9._-]+/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10}|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}):\d+(?:[:\-]\d+)?|/(?:home|tmp|etc|var|usr|opt|srv)/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?|~/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?)', // 17: bare local path(:line)
+  r'|(?<![A-Za-z0-9_./:-])((?:/[A-Za-z0-9._-]+/[A-Za-z0-9._/\-]+\.[A-Za-z0-9]{1,10}|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}):\d+(?:[:\-]\d+)?|/(?:home|tmp|etc|var|usr|opt|srv)/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?|~/[A-Za-z0-9._/\-]+(?::\d+(?:[:\-]\d+)?)?)' // 17: bare local path(:line)
+  r'|<kbd>([^<\n]+)</kbd>' // 18: keyboard key cap
+  r'|<mark>([^<\n]+)</mark>' // 19: highlighted text
+  r'|<sup>([^<\n]+)</sup>' // 20: superscript
+  r'|<sub>([^<\n]+)</sub>', // 21: subscript
+  caseSensitive: false,
 );
 
 /// Strips markdown markers from inline text for the clipboard.
@@ -733,6 +837,14 @@ String inlinePlain(String text) {
       out.write(m.group(16));
     } else if (m.group(17) != null) {
       out.write(m.group(17));
+    } else if (m.group(18) != null) {
+      out.write(m.group(18));
+    } else if (m.group(19) != null) {
+      out.write(m.group(19));
+    } else if (m.group(20) != null) {
+      out.write(m.group(20));
+    } else if (m.group(21) != null) {
+      out.write(m.group(21));
     }
     at = m.end;
   }
@@ -873,12 +985,19 @@ class MarkdownLinkHandler {
 /// The handler is looked up when a link is tapped, never while building, so
 /// no message depends on the scope and a new handler rebuilds nothing.
 class MarkdownLinkScope extends InheritedWidget {
-  const MarkdownLinkScope({super.key, required this.handler, required super.child});
+  const MarkdownLinkScope({super.key, required this.handler, this.onRunCommand, required super.child});
 
   final MarkdownLinkHandler handler;
 
+  /// Optional callback allowing shell code blocks or command cards to prefill
+  /// the composer with a command (`Re-ejecutar` / `Al input`).
+  final void Function(String command)? onRunCommand;
+
   static MarkdownLinkHandler of(BuildContext context) =>
       context.getInheritedWidgetOfExactType<MarkdownLinkScope>()?.handler ?? MarkdownLinkHandler.clipboard;
+
+  static void Function(String command)? runCommandOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<MarkdownLinkScope>()?.onRunCommand;
 
   @override
   bool updateShouldNotify(MarkdownLinkScope old) => false;
@@ -924,12 +1043,20 @@ class MdInk {
     required this.link,
     required this.fileLink,
     required this.marker,
+    this.dim = Orbita.dim,
+    this.markBg = const Color(0x33FFAE1A),
+    this.kbdBg = Orbita.panel2,
+    this.kbdBorder = Orbita.line2,
   });
   final Color codeFg;
   final Color codeBg;
   final Color link;
   final Color fileLink;
   final Color marker;
+  final Color dim;
+  final Color markBg;
+  final Color kbdBg;
+  final Color kbdBorder;
 
   static const MdInk ai = MdInk(
     codeFg: Color(0xFFB7ADFF),
@@ -937,13 +1064,23 @@ class MdInk {
     link: Orbita.brand,
     fileLink: Orbita.working,
     marker: Orbita.brand,
+    dim: Orbita.dim,
+    markBg: Color(0x33FFAE1A),
+    kbdBg: Orbita.panel2,
+    kbdBorder: Orbita.line2,
   );
+
+  /// High-contrast user-bubble ink on `Orbita.brand` (`#8B7CFF`): `#080B11` = 6.03:1 AA.
   static const MdInk me = MdInk(
-    codeFg: Colors.white,
-    codeBg: Color(0x33FFFFFF),
-    link: Colors.white,
-    fileLink: Colors.white,
-    marker: Color(0xCCFFFFFF),
+    codeFg: Orbita.onBrand,
+    codeBg: Color(0x24080B11),
+    link: Orbita.onBrand,
+    fileLink: Orbita.onBrand,
+    marker: Color(0xCC080B11),
+    dim: Color(0xCC080B11),
+    markBg: Color(0x33080B11),
+    kbdBg: Color(0x24080B11),
+    kbdBorder: Color(0x66080B11),
   );
 
   static MdInk aiFor(DesktopPalette? pal) {
@@ -954,6 +1091,10 @@ class MdInk {
       link: pal.brand,
       fileLink: pal.working,
       marker: pal.brand,
+      dim: pal.dim,
+      markBg: pal.waiting.withValues(alpha: pal.isLight ? 0.24 : 0.22),
+      kbdBg: pal.panel2,
+      kbdBorder: pal.line2,
     );
   }
 
@@ -966,6 +1107,10 @@ class MdInk {
       link: ink,
       fileLink: ink,
       marker: ink.withValues(alpha: 0.8),
+      dim: ink.withValues(alpha: 0.8),
+      markBg: ink.withValues(alpha: 0.22),
+      kbdBg: ink.withValues(alpha: 0.16),
+      kbdBorder: ink.withValues(alpha: 0.45),
     );
   }
 
@@ -976,10 +1121,14 @@ class MdInk {
       codeBg == other.codeBg &&
       link == other.link &&
       fileLink == other.fileLink &&
-      marker == other.marker;
+      marker == other.marker &&
+      dim == other.dim &&
+      markBg == other.markBg &&
+      kbdBg == other.kbdBg &&
+      kbdBorder == other.kbdBorder;
 
   @override
-  int get hashCode => Object.hash(codeFg, codeBg, link, fileLink, marker);
+  int get hashCode => Object.hash(codeFg, codeBg, link, fileLink, marker, dim, markBg, kbdBg, kbdBorder);
 }
 
 /// Builds inline `InlineSpan`s (bold, italic, strike, code chip, math, footnote ref,
@@ -1086,7 +1235,7 @@ List<InlineSpan> inlineSpans(
     } else if (m.group(13) != null) {
       spans.add(TextSpan(
         text: '[${m.group(13)}]',
-        style: base.copyWith(fontSize: (base.fontSize ?? 14) * 0.78, color: Orbita.dim, fontWeight: FontWeight.w600),
+        style: base.copyWith(fontSize: (base.fontSize ?? 14) * 0.78, color: ink.dim, fontWeight: FontWeight.w600),
       ));
     } else if (m.group(14) != null) {
       final String? href = safeHref(m.group(14)!);
@@ -1113,6 +1262,23 @@ List<InlineSpan> inlineSpans(
         spans.add(TextSpan(text: rawPath));
       }
       if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
+    } else if (m.group(18) != null) {
+      spans.add(_kbdChip(m.group(18)!, base, ink));
+    } else if (m.group(19) != null) {
+      spans.add(TextSpan(
+        text: m.group(19),
+        style: base.copyWith(backgroundColor: ink.markBg, fontWeight: FontWeight.w500),
+      ));
+    } else if (m.group(20) != null) {
+      spans.add(TextSpan(
+        text: m.group(20),
+        style: base.copyWith(fontSize: (base.fontSize ?? 14) * 0.76, fontFeatures: const <FontFeature>[FontFeature.superscripts()]),
+      ));
+    } else if (m.group(21) != null) {
+      spans.add(TextSpan(
+        text: m.group(21),
+        style: base.copyWith(fontSize: (base.fontSize ?? 14) * 0.76, fontFeatures: const <FontFeature>[FontFeature.subscripts()]),
+      ));
     }
     at = m.end;
   }
@@ -1120,9 +1286,22 @@ List<InlineSpan> inlineSpans(
   return spans;
 }
 
-/// A backtick span. With [onTap] it is a link (a file or an address) in
-/// [linkInk]: underlined, with the hand cursor, reporting where it was pressed.
-WidgetSpan _codeChip(String text, TextStyle base, MdInk ink, {Color? linkInk, void Function(Offset? at)? onTap}) {
+/// A backtick span. Long non-link code spans use wrappable [TextSpan] so narrow
+/// viewports and `SelectionArea` never clip or break selection; short spans and
+/// links render as crisp inline chips (links keyboard-focusable via [InkWell]).
+InlineSpan _codeChip(String text, TextStyle base, MdInk ink, {Color? linkInk, void Function(Offset? at)? onTap}) {
+  if (onTap == null && (text.length > 36 || text.contains('\n'))) {
+    return TextSpan(
+      text: ' $text ',
+      style: TextStyle(
+        fontFamily: Orbita.mono,
+        fontSize: (base.fontSize ?? 14) * .88,
+        height: base.height,
+        color: ink.codeFg,
+        backgroundColor: ink.codeBg,
+      ),
+    );
+  }
   final Widget chip = Container(
     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
     decoration: BoxDecoration(
@@ -1148,19 +1327,47 @@ WidgetSpan _codeChip(String text, TextStyle base, MdInk ink, {Color? linkInk, vo
     baseline: TextBaseline.alphabetic,
     child: onTap == null
         ? chip
-        : MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: (TapDownDetails d) {
-                down = d.globalPosition;
-              },
-              onTap: () => onTap(down),
-              child: chip,
+        : Semantics(
+            link: true,
+            label: text,
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(5),
+                onTapDown: (TapDownDetails d) => down = d.globalPosition,
+                onTap: () => onTap(down),
+                child: chip,
+              ),
             ),
           ),
   );
 }
+
+WidgetSpan _kbdChip(String keyText, TextStyle base, MdInk ink) => WidgetSpan(
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(
+          color: ink.kbdBg,
+          borderRadius: BorderRadius.circular(4.5),
+          border: Border.all(color: ink.kbdBorder),
+          boxShadow: <BoxShadow>[
+            BoxShadow(color: ink.kbdBorder.withValues(alpha: 0.55), offset: const Offset(0, 1)),
+          ],
+        ),
+        child: Text(
+          keyText,
+          style: TextStyle(
+            fontFamily: Orbita.mono,
+            fontSize: (base.fontSize ?? 14) * .82,
+            fontWeight: FontWeight.w700,
+            height: 1.2,
+            color: base.color ?? Orbita.text,
+          ),
+        ),
+      ),
+    );
 
 WidgetSpan _mathChip(String text, TextStyle base, MdInk ink) => WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
@@ -1267,15 +1474,15 @@ class MarkdownView extends StatelessWidget {
     final DesktopPalette? pal = _mdPal(context);
     final ChatMarkdownStyle s = style ?? StylePrefs.instance.chatStyle.value;
     final Color textCol = pal?.text ?? Orbita.text;
-    final Color onBrand = pal?.onBrand ?? Colors.white;
-    final bool onBrandSurface = me && (s == ChatMarkdownStyle.tarjetas || s == ChatMarkdownStyle.documento);
+    final Color onBrand = pal?.onBrand ?? Orbita.onBrand;
+    final bool onBrandSurface = me && s == ChatMarkdownStyle.tarjetas;
     final TextStyle base = TextStyle(
       fontFamily: me ? (s == ChatMarkdownStyle.terminal ? Orbita.mono : Orbita.sans) : s.fontFamily,
       fontFamilyFallback: me ? null : s.fontFamilyFallback,
       fontSize: fontSize ?? s.fontSize,
       height: lineHeight ?? s.lineHeight,
-      // In `Lectura` the prompt sits on its «TÚ» surface in the text colour,
-      // the same on its way and delivered.
+      // In `Lectura` and `Documento` the prompt sits on its tinted surface in
+      // `textCol`; in `Tarjetas` it sits on `brand` in WCAG-AA `onBrand`.
       color: onBrandSurface ? onBrand : textCol,
     );
     final MdInk ink = onBrandSurface ? MdInk.meFor(pal) : MdInk.aiFor(pal);
@@ -1284,6 +1491,8 @@ class MarkdownView extends StatelessWidget {
 }
 
 const List<double> _headingSize = <double>[21, 18.5, 16, 15, 14.2, 13.4];
+const List<double> _docHeadingSize = <double>[23, 19, 16.5, 15.5, 14.5, 13.5];
+const List<double> _termHeadingSize = <double>[16.5, 15, 14, 13.5, 13, 12.5];
 
 double _numberWidth(int chars, double fontSize) => (chars * fontSize * .62 + 12).clamp(26, 56);
 
@@ -1336,24 +1545,42 @@ Widget _block(
       }
       final bool isTerminal = style == ChatMarkdownStyle.terminal;
       final bool isDenso = style == ChatMarkdownStyle.denso;
+      final bool isDoc = style == ChatMarkdownStyle.documento;
       final double sz = isTerminal
-          ? 14.5
-          : (isDenso ? (_headingSize[heading - 1] * 0.86) : _headingSize[heading - 1]);
+          ? _termHeadingSize[heading - 1]
+          : isDoc
+              ? _docHeadingSize[heading - 1]
+              : (isDenso ? (_headingSize[heading - 1] * 0.86) : _headingSize[heading - 1]);
       final TextStyle hs = base.copyWith(
         fontFamily: isTerminal ? Orbita.mono : Orbita.sans,
         fontSize: sz,
         fontWeight: FontWeight.w700,
         height: 1.3,
-        letterSpacing: isTerminal ? 0.5 : -0.2,
-        color: isTerminal ? brand : (heading == 6 ? dim : base.color),
+        letterSpacing: isTerminal ? 0.1 : -0.2,
+        color: isTerminal ? (heading <= 2 ? brand : base.color) : (heading == 6 ? dim : base.color),
       );
-      final Widget title = _RichMdText(isTerminal ? text.toUpperCase() : text, style: hs, ink: ink);
-      return Container(
-        padding: EdgeInsets.only(top: isDenso ? 4 : 6, bottom: (style == ChatMarkdownStyle.documento && heading == 2) ? 6 : 0),
-        decoration: (style == ChatMarkdownStyle.documento && heading == 2)
-            ? BoxDecoration(border: Border(bottom: BorderSide(color: line)))
-            : null,
-        child: title,
+      final Widget title = isTerminal
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: <Widget>[
+                Text(
+                  '${'#' * heading} ',
+                  style: hs.copyWith(color: dim, fontWeight: FontWeight.w600),
+                ),
+                Expanded(child: _RichMdText(text, style: hs, ink: ink)),
+              ],
+            )
+          : _RichMdText(text, style: hs, ink: ink);
+      return Semantics(
+        header: true,
+        child: Container(
+          padding: EdgeInsets.only(top: isDenso ? 4 : 6, bottom: (isDoc && heading == 2) ? 6 : 0),
+          decoration: (isDoc && heading == 2)
+              ? BoxDecoration(border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.7))))
+              : null,
+          child: title,
+        ),
       );
     case MdListItem():
       return _ListBlockView(items: <MdListItem>[b], base: base, ink: ink, showCopy: !me, style: style);
@@ -1361,19 +1588,32 @@ Widget _block(
       if (b.alert != null) return _Alert(quote: b, base: base, ink: ink, showCopy: !me, style: style);
       return _QuoteView(quote: b, base: base, ink: ink, showCopy: !me, style: style);
     case MdCode():
-      final bool lineNums = style == ChatMarkdownStyle.tarjetas || style == ChatMarkdownStyle.denso;
+      final bool isLectura = style == ChatMarkdownStyle.lectura;
+      final bool lineNums =
+          style == ChatMarkdownStyle.tarjetas || style == ChatMarkdownStyle.denso || style == ChatMarkdownStyle.terminal;
+      final int? foldAt = isLectura ? null : (style == ChatMarkdownStyle.denso ? 6 : 22);
       if (b.lang == 'mermaid') {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            MermaidCard(b.code),
-            const SizedBox(height: 8),
-            CodeBlockView(code: b.code, lang: b.lang, rawMarkdown: b.markdownSource, showLineNumbers: lineNums),
-          ],
-        );
+        if (isLectura) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              MermaidCard(b.code),
+              const SizedBox(height: 8),
+              CodeBlockView(code: b.code, lang: b.lang, rawMarkdown: b.markdownSource, showLineNumbers: lineNums),
+            ],
+          );
+        }
+        return _MermaidWithToggle(code: b.code, rawMarkdown: b.markdownSource, showLineNumbers: lineNums);
       }
-      return CodeBlockView(code: b.code, lang: b.lang, rawMarkdown: b.markdownSource, showLineNumbers: lineNums);
+      return CodeBlockView(
+        code: b.code,
+        lang: b.lang,
+        rawMarkdown: b.markdownSource,
+        showLineNumbers: lineNums,
+        foldLines: foldAt,
+        compactHeader: style == ChatMarkdownStyle.denso,
+      );
     case MdTable():
       return _TableView(
         b,
@@ -1382,17 +1622,24 @@ Widget _block(
         showCopy: !me,
         zebra: style == ChatMarkdownStyle.tarjetas,
         compact: style == ChatMarkdownStyle.denso,
+        mono: style == ChatMarkdownStyle.terminal,
+        foldRows: style == ChatMarkdownStyle.lectura ? null : (style == ChatMarkdownStyle.denso ? 5 : 12),
       );
     case MdMath(:final String tex):
       return _MathBlockView(mathBlock: b, tex: tex, showCopy: !me);
+    case MdDetails():
+      return _DetailsView(details: b, base: base, ink: ink, style: style);
     case MdRule():
       return Container(height: 1, color: line);
   }
 }
 
-/// Distinct top-level list block with visible `Copiar` + `MD` buttons + nested block support
-/// + real strikethrough on completed task items.
-class _ListBlockView extends StatelessWidget {
+/// Top-level list block.
+/// - In `Lectura`: keeps the exact original card + header layout untouched.
+/// - In non-`Lectura` views: renders frameless without box-in-box clutter,
+///   with tabular ordered numerals and locally interactive task checkboxes
+///   showing a compact `done/total` pill when ≥3 task items exist.
+class _ListBlockView extends StatefulWidget {
   const _ListBlockView({
     required this.items,
     required this.base,
@@ -1408,33 +1655,77 @@ class _ListBlockView extends StatelessWidget {
   final ChatMarkdownStyle style;
 
   @override
+  State<_ListBlockView> createState() => _ListBlockViewState();
+}
+
+class _ListBlockViewState extends State<_ListBlockView> {
+  final Map<int, bool> _localChecked = <int, bool>{};
+
+  bool _isChecked(int idx, MdListItem item) => _localChecked[idx] ?? (item.checked == true);
+
+  @override
   Widget build(BuildContext context) {
     final DesktopPalette? pal = _mdPal(context);
     final Color panel = pal?.panel ?? Orbita.panel;
     final Color panel2 = pal?.panel2 ?? Orbita.panel2;
     final Color line = pal?.line ?? Orbita.line;
     final Color dim = pal?.dim ?? Orbita.dim;
+    final Color brand = pal?.brand ?? Orbita.brand;
+    final bool isLectura = widget.style == ChatMarkdownStyle.lectura;
     final Map<int, int> widest = <int, int>{};
-    for (final MdListItem l in items) {
+    int taskTotal = 0;
+    int taskDone = 0;
+    for (final (int idx, MdListItem l) in widget.items.indexed) {
       if (l.marker != '•' && l.marker.length > (widest[l.indent] ?? 0)) {
         widest[l.indent] = l.marker.length;
       }
+      if (l.checked != null) {
+        taskTotal++;
+        if (_isChecked(idx, l)) taskDone++;
+      }
     }
-    final bool ordered = items.isNotEmpty && items.first.marker != '•';
-    final String title = '${ordered ? 'Lista numerada' : 'Lista'} · ${items.length}';
+    final bool ordered = widget.items.isNotEmpty && widget.items.first.marker != '•';
+    final String title = '${ordered ? 'Lista numerada' : 'Lista'} · ${widget.items.length}';
 
     final Widget rows = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        for (final (int idx, MdListItem item) in items.indexed) ...<Widget>[
-          if (idx > 0) SizedBox(height: style == ChatMarkdownStyle.denso ? 4 : 6),
-          _buildItem(context, item, widest[item.indent] ?? 0, dim),
+        if (!isLectura && taskTotal >= 3)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  key: const ValueKey<String>('checklist-progress-pill'),
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: brand.withValues(alpha: pal?.isLight == true ? 0.12 : 0.16),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: brand.withValues(alpha: 0.45)),
+                  ),
+                  child: Text(
+                    '$taskDone/$taskTotal completados',
+                    style: TextStyle(
+                      fontFamily: Orbita.mono,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: pal?.isLight == true ? pal!.text : brand,
+                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        for (final (int idx, MdListItem item) in widget.items.indexed) ...<Widget>[
+          if (idx > 0) SizedBox(height: widget.style == ChatMarkdownStyle.denso ? 4 : 6),
+          _buildItem(context, idx, item, widest[item.indent] ?? 0, dim, interactive: !isLectura),
         ],
       ],
     );
 
-    if (!showCopy) return rows;
+    if (!widget.showCopy || !isLectura) return rows;
 
     return Container(
       decoration: BoxDecoration(
@@ -1463,14 +1754,14 @@ class _ListBlockView extends StatelessWidget {
                 ),
                 BlockCopyActions(
                   kind: 'list',
-                  plainText: () => markdownPlain(items),
-                  markdownText: () => _listItemsToMarkdown(items),
+                  plainText: () => markdownPlain(widget.items),
+                  markdownText: () => _listItemsToMarkdown(widget.items),
                 ),
               ],
             ),
           ),
           Padding(
-            padding: EdgeInsets.fromLTRB(8, style == ChatMarkdownStyle.denso ? 6 : 8, 10, style == ChatMarkdownStyle.denso ? 6 : 8),
+            padding: EdgeInsets.fromLTRB(8, widget.style == ChatMarkdownStyle.denso ? 6 : 8, 10, widget.style == ChatMarkdownStyle.denso ? 6 : 8),
             child: rows,
           ),
         ],
@@ -1478,45 +1769,57 @@ class _ListBlockView extends StatelessWidget {
     );
   }
 
-  Widget _buildItem(BuildContext context, MdListItem item, int numberChars, Color dim) {
+  Widget _buildItem(BuildContext context, int idx, MdListItem item, int numberChars, Color dim, {required bool interactive}) {
     final bool bullet = item.marker == '•';
-    final bool done = item.checked == true;
+    final bool hasTask = item.checked != null;
+    final bool done = hasTask && _isChecked(idx, item);
     final TextStyle itemStyle = done
-        ? base.copyWith(color: dim, decoration: TextDecoration.lineThrough, decorationColor: dim)
-        : base;
-    final Widget mark = item.checked != null
+        ? widget.base.copyWith(color: dim, decoration: TextDecoration.lineThrough, decorationColor: dim)
+        : widget.base;
+    final double lineBoxH = (widget.base.fontSize ?? 14) * (widget.base.height ?? 1.5);
+    final Widget mark = hasTask
         ? Padding(
-            padding: EdgeInsets.only(top: ((base.fontSize ?? 14) * (base.height ?? 1.5) - 17) / 2),
-            child: _CheckBox(checked: item.checked!),
+            padding: EdgeInsets.only(top: ((lineBoxH - 24) / 2).clamp(0, 12)),
+            child: _CheckBox(
+              key: ValueKey<String>('md-task-$idx'),
+              checked: done,
+              onToggle: interactive
+                  ? () => setState(() => _localChecked[idx] = !done)
+                  : null,
+            ),
           )
         : bullet
             ? SizedBox(
-                height: (base.fontSize ?? 14) * (base.height ?? 1.5),
+                height: lineBoxH,
                 child: Center(
                   child: Container(
                     width: 6,
                     height: 6,
-                    decoration: BoxDecoration(color: ink.marker, shape: BoxShape.circle),
+                    decoration: BoxDecoration(color: widget.ink.marker, shape: BoxShape.circle),
                   ),
                 ),
               )
             : Text(
                 item.marker,
-                style: base.copyWith(fontFamily: Orbita.sans, color: ink.marker),
+                style: widget.base.copyWith(
+                  fontFamily: Orbita.sans,
+                  color: widget.ink.marker,
+                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                ),
                 textAlign: TextAlign.right,
                 maxLines: 1,
                 softWrap: false,
               );
     return Padding(
-      padding: EdgeInsets.only(left: item.indent * 20.0),
+      padding: EdgeInsets.only(left: item.indent * 18.0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           SizedBox(
-            width: item.checked != null || bullet ? 24 : _numberWidth(numberChars, base.fontSize ?? 14),
+            width: hasTask ? 28 : (bullet ? 24 : _numberWidth(numberChars, widget.base.fontSize ?? 14)),
             child: Align(
               alignment: Alignment.topRight,
-              child: Padding(padding: const EdgeInsets.only(right: 8), child: mark),
+              child: Padding(padding: EdgeInsets.only(right: hasTask ? 4 : 8), child: mark),
             ),
           ),
           Expanded(
@@ -1524,10 +1827,10 @@ class _ListBlockView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                if (item.text.isNotEmpty) _withMedia(item, item.text, _RichMdText(item.text, style: itemStyle, ink: ink)),
+                if (item.text.isNotEmpty) _withMedia(item, item.text, _RichMdText(item.text, style: itemStyle, ink: widget.ink)),
                 if (item.children.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 6),
-                  _blockColumn(context, item.children, base, ink, gap: 6, style: style),
+                  _blockColumn(context, item.children, widget.base, widget.ink, gap: 6, style: widget.style),
                 ],
               ],
             ),
@@ -1547,11 +1850,12 @@ class _MathBlockView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? pal = _mdPal(context);
-    final Color bg = pal?.isLight == true ? pal!.panel : (pal?.panel2 ?? Orbita.panel2);
+    final Color bg = pal?.isLight == true ? pal!.panel2 : (pal?.panel2 ?? Orbita.panel2);
     final Color line = pal?.line ?? Orbita.line;
     final Color dim = pal?.dim ?? Orbita.dim;
     final Color textCol = pal?.text ?? Orbita.text;
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: bg,
         border: Border.all(color: line),
@@ -1578,8 +1882,8 @@ class _MathBlockView extends StatelessWidget {
                 ],
               ),
             ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+          _EdgeFadeScroller(
+            fadeColor: bg,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             child: Text(
               formatMathText(tex),
@@ -1594,6 +1898,211 @@ class _MathBlockView extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Accessible native `<details><summary>` disclosure block with lazy body build
+/// and reduced-motion-aware transition.
+class _DetailsView extends StatefulWidget {
+  const _DetailsView({
+    required this.details,
+    required this.base,
+    required this.ink,
+    required this.style,
+  });
+
+  final MdDetails details;
+  final TextStyle base;
+  final MdInk ink;
+  final ChatMarkdownStyle style;
+
+  @override
+  State<_DetailsView> createState() => _DetailsViewState();
+}
+
+class _DetailsViewState extends State<_DetailsView> {
+  late bool _open = widget.details.initiallyOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final Color bg = pal?.isLight == true ? pal!.panel2 : (pal?.panel2 ?? Orbita.panel2).withValues(alpha: 0.45);
+    final Color line = pal?.line ?? Orbita.line;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final bool reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final Duration dur = reducedMotion ? Duration.zero : const Duration(milliseconds: 150);
+
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Semantics(
+            button: true,
+            expanded: _open,
+            label: inlinePlain(widget.details.summary),
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                key: const ValueKey<String>('md-details-toggle'),
+                onTap: () => setState(() => _open = !_open),
+                hoverColor: textCol.withValues(alpha: 0.06),
+                focusColor: (pal?.brand ?? Orbita.brand).withValues(alpha: 0.16),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                  child: Row(
+                    children: <Widget>[
+                      AnimatedRotation(
+                        turns: _open ? 0.25 : 0.0,
+                        duration: dur,
+                        child: Icon(Icons.chevron_right_rounded, size: 17, color: dim),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _RichMdText(
+                          widget.details.summary,
+                          style: widget.base.copyWith(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w600, height: 1.35, color: textCol),
+                          ink: widget.ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: dur,
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: _open
+                ? Container(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                    decoration: BoxDecoration(border: Border(top: BorderSide(color: line.withValues(alpha: 0.7)))),
+                    child: _blockColumn(context, widget.details.blocks, widget.base, widget.ink, gap: 8, style: widget.style),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Horizontal scroller with subtle 18 px edge-fade cues and desktop scrollbar
+/// when content exceeds the viewport width.
+class _EdgeFadeScroller extends StatefulWidget {
+  const _EdgeFadeScroller({
+    required this.fadeColor,
+    required this.child,
+    this.padding = EdgeInsets.zero,
+    this.showScrollbar = false,
+  });
+
+  final Color fadeColor;
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final bool showScrollbar;
+
+  @override
+  State<_EdgeFadeScroller> createState() => _EdgeFadeScrollerState();
+}
+
+class _EdgeFadeScrollerState extends State<_EdgeFadeScroller> {
+  final ScrollController _ctrl = ScrollController();
+  bool _fadeLeft = false;
+  bool _fadeRight = false;
+
+  void _sync() {
+    if (!_ctrl.hasClients) return;
+    final ScrollPosition p = _ctrl.position;
+    final bool l = p.extentBefore > 1.5;
+    final bool r = p.extentAfter > 1.5;
+    if (l != _fadeLeft || r != _fadeRight) {
+      setState(() {
+        _fadeLeft = l;
+        _fadeRight = r;
+      });
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl.addListener(_sync);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _sync();
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctrl.removeListener(_sync);
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget scroller = SingleChildScrollView(
+      controller: _ctrl,
+      scrollDirection: Axis.horizontal,
+      padding: widget.padding,
+      child: widget.child,
+    );
+    if (widget.showScrollbar) {
+      scroller = Scrollbar(
+        controller: _ctrl,
+        thumbVisibility: _fadeLeft || _fadeRight,
+        thickness: 5,
+        radius: const Radius.circular(999),
+        child: scroller,
+      );
+    }
+    return Stack(
+      children: <Widget>[
+        scroller,
+        if (_fadeLeft)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 18,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: <Color>[widget.fadeColor, widget.fadeColor.withValues(alpha: 0)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (_fadeRight)
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: 18,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: <Color>[widget.fadeColor.withValues(alpha: 0), widget.fadeColor],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1648,6 +2157,7 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
     BuildContext context, {
     required Key key,
     required String label,
+    required double minWidth,
     required IconData icon,
     required bool active,
     required String tooltip,
@@ -1656,38 +2166,49 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
     final DesktopPalette? pal = _mdPal(context);
     final Color done = pal?.done ?? Orbita.done;
     final Color dim = pal?.dim ?? Orbita.dim;
+    final Color textCol = pal?.text ?? Orbita.text;
     final Color bg = pal?.isLight == true ? pal!.panel : (pal?.bg ?? Orbita.bg).withValues(alpha: 0.55);
     final Color line2 = pal?.line2 ?? Orbita.line2;
-    final Color ink = active ? done : dim;
-    return Tooltip(
-      message: tooltip,
-      child: GestureDetector(
-        key: key,
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 28),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: active ? done.withValues(alpha: 0.14) : bg,
-            border: Border.all(color: active ? done.withValues(alpha: 0.55) : line2),
-            borderRadius: BorderRadius.circular(6),
+    final Color ink = active ? (pal?.isLight == true ? textCol : done) : dim;
+    final BorderRadius r = BorderRadius.circular(6);
+    return Semantics(
+      button: true,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: active ? done.withValues(alpha: pal?.isLight == true ? 0.18 : 0.16) : bg,
+          shape: RoundedRectangleBorder(
+            borderRadius: r,
+            side: BorderSide(color: active ? done.withValues(alpha: 0.65) : line2),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(active ? Icons.check_rounded : icon, size: 13, color: ink),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontFamily: Orbita.sans,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: ink,
-                ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: key,
+            onTap: onTap,
+            hoverColor: textCol.withValues(alpha: 0.08),
+            focusColor: (pal?.brand ?? Orbita.brand).withValues(alpha: 0.20),
+            child: Container(
+              constraints: BoxConstraints(minHeight: 28, minWidth: minWidth),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              alignment: Alignment.center,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(active ? Icons.check_rounded : icon, size: 13, color: ink),
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontFamily: Orbita.sans,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: ink,
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1703,7 +2224,8 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
           _btn(
             context,
             key: ValueKey<String>('copy-plain-${widget.kind}'),
-            label: _copied == 'plain' ? 'Copiado' : 'Copiar',
+            label: _copied == 'plain' ? 'Listo' : 'Copiar',
+            minWidth: 66,
             icon: Icons.content_copy_rounded,
             active: _copied == 'plain',
             tooltip: 'Copiar texto limpio',
@@ -1713,7 +2235,8 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
           _btn(
             context,
             key: ValueKey<String>('copy-md-${widget.kind}'),
-            label: _copied == 'md' ? 'MD listo' : 'MD',
+            label: _copied == 'md' ? 'OK' : 'MD',
+            minWidth: 46,
             icon: Icons.code_rounded,
             active: _copied == 'md',
             tooltip: 'Copiar como Markdown',
@@ -1746,50 +2269,82 @@ class _QuoteView extends StatelessWidget {
     final Color faint = pal?.faint ?? Orbita.faint;
     final Color brand = pal?.brand ?? Orbita.brand;
     final Color panel2 = pal?.panel2 ?? Orbita.panel2;
+    final bool isLectura = style == ChatMarkdownStyle.lectura;
     final TextStyle qStyle = base.copyWith(
       color: dim,
-      fontStyle: style == ChatMarkdownStyle.lectura || style == ChatMarkdownStyle.tarjetas ? FontStyle.italic : FontStyle.normal,
+      fontStyle: isLectura || style == ChatMarkdownStyle.tarjetas ? FontStyle.italic : FontStyle.normal,
     );
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 10, 10),
-      decoration: BoxDecoration(
-        color: pal?.isLight == true ? pal!.panel : panel2.withValues(alpha: 0.45),
-        borderRadius: const BorderRadius.only(topRight: Radius.circular(10), bottomRight: Radius.circular(10)),
-        border: Border(left: BorderSide(color: brand, width: 3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (showCopy)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      'Cita',
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: faint),
-                    ),
-                  ),
-                  BlockCopyActions(
+    if (!isLectura) {
+      return Container(
+        padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+        decoration: BoxDecoration(
+          color: pal?.isLight == true ? panel2.withValues(alpha: 0.55) : Colors.transparent,
+          border: Border(left: BorderSide(color: brand.withValues(alpha: 0.75), width: 3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            _blockColumn(context, quote.blocks, qStyle, ink, gap: 6, style: style),
+            if (showCopy)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: BlockCopyActions(
                     kind: 'quote',
                     plainText: () => quote.plainText,
                     markdownText: () => quote.markdownSource,
                   ),
-                ],
+                ),
               ),
-            ),
-          _blockColumn(context, quote.blocks, qStyle, ink, gap: 6, style: style),
-        ],
+          ],
+        ),
+      );
+    }
+    return ClipRRect(
+      borderRadius: const BorderRadius.only(topRight: Radius.circular(10), bottomRight: Radius.circular(10)),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 10, 10),
+        decoration: BoxDecoration(
+          color: pal?.isLight == true ? pal!.panel2 : panel2.withValues(alpha: 0.45),
+          border: Border(left: BorderSide(color: brand, width: 3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (showCopy)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        'Cita',
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: faint),
+                      ),
+                    ),
+                    BlockCopyActions(
+                      kind: 'quote',
+                      plainText: () => quote.plainText,
+                      markdownText: () => quote.markdownSource,
+                    ),
+                  ],
+                ),
+              ),
+            _blockColumn(context, quote.blocks, qStyle, ink, gap: 6, style: style),
+          ],
+        ),
       ),
     );
   }
 }
 
 class _CheckBox extends StatelessWidget {
-  const _CheckBox({required this.checked});
+  const _CheckBox({super.key, required this.checked, this.onToggle});
   final bool checked;
+  final VoidCallback? onToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -1797,15 +2352,31 @@ class _CheckBox extends StatelessWidget {
     final Color brand = pal?.brand ?? Orbita.brand;
     final Color onBrand = pal?.onBrand ?? Orbita.onBrand;
     final Color line2 = pal?.line2 ?? Orbita.line2;
-    return Container(
+    final Widget box = Container(
       width: 17,
       height: 17,
       decoration: BoxDecoration(
         color: checked ? brand : Colors.transparent,
         border: Border.all(color: checked ? brand : line2, width: 1.5),
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(4.5),
       ),
       child: checked ? Icon(Icons.check_rounded, size: 13, color: onBrand) : null,
+    );
+    if (onToggle == null) {
+      return Semantics(checked: checked, child: Padding(padding: const EdgeInsets.all(3.5), child: box));
+    }
+    return Semantics(
+      checked: checked,
+      button: true,
+      label: checked ? 'Tarea completada, activar para desmarcar' : 'Tarea pendiente, activar para marcar',
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onToggle,
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(padding: const EdgeInsets.all(3.5), child: box),
+        ),
+      ),
     );
   }
 }
@@ -1854,10 +2425,11 @@ class _Alert extends StatelessWidget {
     final Color line = pal?.line ?? Orbita.line;
     final String kind = quote.alert ?? 'note';
     final Color bar = _alertColor(kind, pal);
+    final String bodyFont = style == ChatMarkdownStyle.terminal ? Orbita.mono : Orbita.sans;
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: line),
+        border: Border.all(color: bar.withValues(alpha: 0.30)),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10),
@@ -1865,7 +2437,7 @@ class _Alert extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(12, 9, 10, 11),
           decoration: BoxDecoration(
             color: bar.withValues(alpha: pal?.isLight == true ? 0.12 : 0.09),
-            border: Border(left: BorderSide(color: bar, width: 4)),
+            border: Border(left: BorderSide(color: bar, width: 3.5)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1878,7 +2450,7 @@ class _Alert extends StatelessWidget {
                   Expanded(
                     child: Text(
                       _alertTitle(kind),
-                      style: base.copyWith(fontFamily: Orbita.sans, fontWeight: FontWeight.w700, color: bar),
+                      style: base.copyWith(fontFamily: bodyFont, fontWeight: FontWeight.w700, color: bar),
                     ),
                   ),
                   if (showCopy)
@@ -1891,7 +2463,7 @@ class _Alert extends StatelessWidget {
               ),
               if (quote.blocks.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 6),
-                _blockColumn(context, quote.blocks, base.copyWith(fontFamily: Orbita.sans), ink, gap: 6, style: style),
+                _blockColumn(context, quote.blocks, base.copyWith(fontFamily: bodyFont), ink, gap: 6, style: style),
               ],
             ],
           ),
@@ -1901,8 +2473,107 @@ class _Alert extends StatelessWidget {
   }
 }
 
-/// Fenced code block: fixed header with language, Wrap toggle, Copiar & MD buttons,
-/// optional line numbers (`tarjetas`/`denso`), and horizontally scrollable highlighted code.
+/// Mermaid diagram card with raw source code collapsed behind a keyboard-accessible
+/// «Código» toggle (used in non-`lectura` views to eliminate raw-source clutter).
+class _MermaidWithToggle extends StatefulWidget {
+  const _MermaidWithToggle({
+    required this.code,
+    required this.rawMarkdown,
+    required this.showLineNumbers,
+  });
+
+  final String code;
+  final String rawMarkdown;
+  final bool showLineNumbers;
+
+  @override
+  State<_MermaidWithToggle> createState() => _MermaidWithToggleState();
+}
+
+class _MermaidWithToggleState extends State<_MermaidWithToggle> {
+  bool _showSource = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = _mdPal(context);
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color line2 = pal?.line2 ?? Orbita.line2;
+    final Color textCol = pal?.text ?? Orbita.text;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        MermaidCard(widget.code),
+        const SizedBox(height: 6),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Semantics(
+            button: true,
+            expanded: _showSource,
+            label: _showSource ? 'Ocultar código Mermaid' : 'Ver código Mermaid',
+            child: Material(
+              color: Colors.transparent,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6), side: BorderSide(color: line2)),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const ValueKey<String>('mermaid-source-toggle'),
+                onTap: () => setState(() => _showSource = !_showSource),
+                hoverColor: textCol.withValues(alpha: 0.08),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(_showSource ? Icons.code_off_rounded : Icons.code_rounded, size: 13, color: dim),
+                      const SizedBox(width: 5),
+                      Text(
+                        _showSource ? 'Ocultar código Mermaid' : 'Ver código Mermaid',
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: dim),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_showSource) ...<Widget>[
+          const SizedBox(height: 6),
+          CodeBlockView(
+            code: widget.code,
+            lang: 'mermaid',
+            rawMarkdown: widget.rawMarkdown,
+            showLineNumbers: widget.showLineNumbers,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+bool _isShellLang(String lang) => const <String>{'sh', 'bash', 'zsh', 'shell', 'console', 'shellsession', 'fish'}.contains(lang.toLowerCase());
+
+bool _isDiffBlock(String lang, String code) {
+  final String l = lang.toLowerCase();
+  if (l == 'diff' || l == 'patch') return true;
+  if (l.isNotEmpty) return false;
+  final List<String> lines = code.split('\n').where((String s) => s.isNotEmpty).toList();
+  return lines.any((String s) => s.startsWith('@@') || s.startsWith('+++ ') || s.startsWith('--- ')) &&
+      lines.every((String s) =>
+          s.startsWith('+') || s.startsWith('-') || s.startsWith(' ') || s.startsWith('@') || s.startsWith('diff ') || s.startsWith('index '));
+}
+
+String _cleanShellForCopy(String code) {
+  final List<String> lines = code.split('\n');
+  final bool hasPrompt = lines.any((String l) => l.startsWith(r'$ '));
+  if (!hasPrompt) return code;
+  return lines.map((String l) => l.startsWith(r'$ ') ? l.substring(2) : l).join('\n');
+}
+
+/// Fenced code block: fixed header with language/diff summary (`+N −M`), Wrap toggle
+/// (WCAG-AA contrast globally), Copiar & MD buttons, optional shell «Al input» action,
+/// memoized syntax highlighting (never double-run), optional line numbers, and
+/// collapsible height cap on long blocks in non-`lectura` views.
 class CodeBlockView extends StatefulWidget {
   const CodeBlockView({
     super.key,
@@ -1910,11 +2581,15 @@ class CodeBlockView extends StatefulWidget {
     this.lang = '',
     this.rawMarkdown = '',
     this.showLineNumbers = false,
+    this.foldLines,
+    this.compactHeader = false,
   });
   final String code;
   final String lang;
   final String rawMarkdown;
   final bool showLineNumbers;
+  final int? foldLines;
+  final bool compactHeader;
 
   @override
   State<CodeBlockView> createState() => _CodeBlockViewState();
@@ -1922,6 +2597,41 @@ class CodeBlockView extends StatefulWidget {
 
 class _CodeBlockViewState extends State<CodeBlockView> {
   bool _wrap = false;
+  bool _expanded = false;
+
+  // Cached tokenization so Wrap/Expand toggles never re-run codeTokens().
+  String? _cacheLang;
+  String? _cacheCode;
+  List<(Tok, String)>? _cacheTokens;
+
+  List<(Tok, String)> _tokens() {
+    if (_cacheTokens != null && _cacheLang == widget.lang && _cacheCode == widget.code) {
+      return _cacheTokens!;
+    }
+    _cacheLang = widget.lang;
+    _cacheCode = widget.code;
+    _cacheTokens = widget.code.length > kHighlightLimit
+        ? <(Tok, String)>[(Tok.plain, widget.code)]
+        : codeTokens(widget.lang, widget.code);
+    return _cacheTokens!;
+  }
+
+  ({String file, int added, int removed}) _diffStats(List<String> lines) {
+    String file = '';
+    int added = 0;
+    int removed = 0;
+    for (final String l in lines) {
+      if (l.startsWith('+++ ')) {
+        final String p = l.substring(4).trim();
+        if (p != '/dev/null') file = p.startsWith('b/') ? p.substring(2) : p;
+      } else if (l.startsWith('+') && !l.startsWith('+++')) {
+        added++;
+      } else if (l.startsWith('-') && !l.startsWith('---')) {
+        removed++;
+      }
+    }
+    return (file: file, added: added, removed: removed);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1935,17 +2645,44 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final Color dim = pal?.dim ?? Orbita.dim;
     final Color faint = pal?.faint ?? Orbita.faint;
     final Color brand = pal?.brand ?? Orbita.brand;
+    final Color done = pal?.done ?? Orbita.done;
+    final Color err = pal?.err ?? Orbita.err;
 
-    final String label = widget.lang.isEmpty ? 'código' : widget.lang;
+    final List<String> allLines = widget.code.split('\n');
+    final int totalLines = allLines.length;
+    final bool isDiff = _isDiffBlock(widget.lang, widget.code);
+    final bool isShell = _isShellLang(widget.lang);
+    final bool canFold = widget.foldLines != null && totalLines > widget.foldLines!;
+    final bool folded = canFold && !_expanded;
+    final int visibleLines = folded ? widget.foldLines! : totalLines;
+    final ({String file, int added, int removed}) diffStats =
+        isDiff ? _diffStats(allLines) : (file: '', added: 0, removed: 0);
+
+    final String label = isDiff
+        ? (diffStats.file.isNotEmpty ? diffStats.file : 'diff')
+        : (widget.lang.isEmpty ? 'código' : widget.lang);
     final String mdSource =
         widget.rawMarkdown.isNotEmpty ? widget.rawMarkdown : '```${widget.lang}\n${widget.code}\n```';
+    final void Function(String)? runCmd = isShell ? MarkdownLinkScope.runCommandOf(context) : null;
     final TextStyle mono = TextStyle(fontFamily: Orbita.mono, fontSize: 13, height: 1.55, color: textCol);
-    final List<InlineSpan> spans = codeSpans(widget.lang, widget.code, mono, light: isLight, palette: pal);
-    final Widget codeWidget = widget.showLineNumbers
-        ? _numberedCode(mono, faint, isLight, pal)
-        : Text.rich(TextSpan(style: mono, children: spans), softWrap: _wrap);
+
+    final Widget codeWidget = isDiff
+        ? _diffCode(allLines, visibleLines, mono, pal, isLight)
+        : (widget.showLineNumbers || isShell || folded)
+            ? _numberedOrFoldedCode(mono, faint, isLight, pal, visibleLines, showNumbers: widget.showLineNumbers, stripShellDollar: isShell)
+            : Text.rich(
+                TextSpan(
+                  style: mono,
+                  children: <InlineSpan>[
+                    for (final (Tok kind, String piece) in _tokens())
+                      TextSpan(text: piece, style: codeTokenStyle(kind, mono, light: isLight, palette: pal)),
+                  ],
+                ),
+                softWrap: _wrap,
+              );
 
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: codeBg,
         border: Border.all(color: line),
@@ -1959,48 +2696,166 @@ class _CodeBlockViewState extends State<CodeBlockView> {
             padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
             decoration: BoxDecoration(
               color: headBg,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
               border: Border(bottom: BorderSide(color: line)),
             ),
-            child: Row(
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 4,
               children: <Widget>[
-                Expanded(
-                  child: Text(
-                    label,
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                SelectionContainer.disabled(
-                  child: GestureDetector(
-                    key: const ValueKey<String>('code-wrap-toggle'),
-                    onTap: () => setState(() => _wrap = !_wrap),
-                    behavior: HitTestBehavior.opaque,
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 28),
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                      margin: const EdgeInsets.only(right: 5),
-                      decoration: BoxDecoration(
-                        color: _wrap ? brand.withValues(alpha: 0.2) : codeBg.withValues(alpha: isLight ? 1.0 : 0.55),
-                        border: Border.all(color: _wrap ? brand : line2),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 260),
                       child: Text(
-                        'Wrap',
-                        style: TextStyle(
-                          fontFamily: Orbita.mono,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: _wrap ? brand : dim,
-                        ),
+                        label,
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                  ),
+                    if (isDiff && (diffStats.added > 0 || diffStats.removed > 0)) ...<Widget>[
+                      const SizedBox(width: 6),
+                      if (diffStats.added > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: done.withValues(alpha: isLight ? 0.16 : 0.14),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '+${diffStats.added}',
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: isLight ? const Color(0xFF0B4F32) : done,
+                              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                      if (diffStats.removed > 0) ...<Widget>[
+                        const SizedBox(width: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: err.withValues(alpha: isLight ? 0.16 : 0.14),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '−${diffStats.removed}',
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: isLight ? const Color(0xFF93182A) : err,
+                              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ] else if (!widget.compactHeader && totalLines > 1) ...<Widget>[
+                      const SizedBox(width: 6),
+                      Text(
+                        '$totalLines lín.',
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 10,
+                          color: faint,
+                          fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                BlockCopyActions(
-                  kind: 'code',
-                  plainText: () => widget.code,
-                  markdownText: () => mdSource,
+                SelectionContainer.disabled(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (runCmd != null) ...<Widget>[
+                        Semantics(
+                          button: true,
+                          label: 'Cargar comando en la caja de texto',
+                          child: Tooltip(
+                            message: 'Poner comando en el input (sin enviarlo)',
+                            child: Material(
+                              color: brand.withValues(alpha: isLight ? 0.14 : 0.18),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(6),
+                                side: BorderSide(color: brand.withValues(alpha: 0.55)),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                key: const ValueKey<String>('code-run-cmd'),
+                                onTap: () => runCmd(_cleanShellForCopy(widget.code).trim()),
+                                child: Container(
+                                  constraints: const BoxConstraints(minHeight: 28),
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                  alignment: Alignment.center,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Icon(Icons.terminal_rounded, size: 12.5, color: textCol),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'Al input',
+                                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: textCol),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                      ],
+                      Semantics(
+                        button: true,
+                        toggled: _wrap,
+                        label: _wrap ? 'Desactivar ajuste de línea' : 'Activar ajuste de línea',
+                        child: Tooltip(
+                          message: _wrap ? 'Desactivar ajuste de línea' : 'Ajustar líneas largas',
+                          child: Material(
+                            color: _wrap ? brand.withValues(alpha: isLight ? 0.18 : 0.24) : codeBg.withValues(alpha: isLight ? 1.0 : 0.55),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                              side: BorderSide(color: _wrap ? brand : line2),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              key: const ValueKey<String>('code-wrap-toggle'),
+                              onTap: () => setState(() => _wrap = !_wrap),
+                              hoverColor: textCol.withValues(alpha: 0.08),
+                              focusColor: brand.withValues(alpha: 0.22),
+                              child: Container(
+                                constraints: const BoxConstraints(minHeight: 28),
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  'Wrap',
+                                  style: TextStyle(
+                                    fontFamily: Orbita.mono,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    // Global WCAG >=4.5:1 AA fix on active Wrap pill across all 9 themes.
+                                    color: _wrap ? textCol : dim,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      BlockCopyActions(
+                        kind: 'code',
+                        plainText: () => isShell ? _cleanShellForCopy(widget.code) : widget.code,
+                        markdownText: () => mdSource,
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -2011,72 +2866,193 @@ class _CodeBlockViewState extends State<CodeBlockView> {
               child: codeWidget,
             )
           else
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
+            _EdgeFadeScroller(
+              fadeColor: codeBg,
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
               child: codeWidget,
+            ),
+          if (canFold)
+            SelectionContainer.disabled(
+              child: Semantics(
+                button: true,
+                expanded: _expanded,
+                label: _expanded ? 'Colapsar bloque de código' : 'Mostrar las $totalLines líneas completas',
+                child: Material(
+                  color: headBg.withValues(alpha: 0.75),
+                  child: InkWell(
+                    key: const ValueKey<String>('code-fold-toggle'),
+                    onTap: () => setState(() => _expanded = !_expanded),
+                    hoverColor: textCol.withValues(alpha: 0.06),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 30),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(border: Border(top: BorderSide(color: line))),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Icon(_expanded ? Icons.unfold_less_rounded : Icons.unfold_more_rounded, size: 14, color: dim),
+                          const SizedBox(width: 5),
+                          Text(
+                            _expanded ? 'Colapsar' : 'Ver todo ($totalLines líneas · +${totalLines - visibleLines})',
+                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: dim),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
         ],
       ),
     );
   }
 
-  Widget _numberedCode(TextStyle mono, Color faint, bool isLight, DesktopPalette? pal) {
-    final List<String> lines = widget.code.split('\n');
-    final int digits = lines.length.toString().length;
-    final double gutterW = (digits * 8.5 + 14).clamp(24, 52);
-    final List<List<InlineSpan>> perLine = <List<InlineSpan>>[<InlineSpan>[]];
-    if (widget.code.length > kHighlightLimit) {
-      for (final (int idx, String l) in lines.indexed) {
-        if (idx > 0) perLine.add(<InlineSpan>[]);
-        perLine.last.add(TextSpan(text: l, style: mono));
-      }
-    } else {
-      for (final (Tok kind, String piece) in codeTokens(widget.lang, widget.code)) {
-        final TextStyle st = codeTokenStyle(kind, mono, light: isLight, palette: pal);
-        final List<String> parts = piece.split('\n');
-        for (int p = 0; p < parts.length; p++) {
-          if (p > 0) perLine.add(<InlineSpan>[]);
-          if (parts[p].isNotEmpty) perLine.last.add(TextSpan(text: parts[p], style: st));
-        }
-      }
-    }
+  Widget _diffCode(List<String> lines, int count, TextStyle mono, DesktopPalette? pal, bool isLight) {
+    final Color done = pal?.done ?? Orbita.done;
+    final Color err = pal?.err ?? Orbita.err;
+    final Color working = pal?.working ?? Orbita.working;
+    final Color addFg = isLight ? const Color(0xFF0B4F32) : codeTokenStyle(Tok.added, mono, light: false, palette: pal).color!;
+    final Color delFg = isLight ? const Color(0xFF93182A) : codeTokenStyle(Tok.removed, mono, light: false, palette: pal).color!;
+    final Color metaFg = isLight ? const Color(0xFF1749B3) : working;
+    final int n = math.min(count, lines.length);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        for (int i = 0; i < perLine.length; i++)
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: _wrap ? MainAxisSize.max : MainAxisSize.min,
-            children: <Widget>[
-              SelectionContainer.disabled(
-                child: SizedBox(
-                  width: gutterW,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 10),
-                    child: Text(
-                      '${i + 1}',
-                      textAlign: TextAlign.right,
-                      style: mono.copyWith(color: faint),
-                    ),
-                  ),
-                ),
+        for (int i = 0; i < n; i++)
+          Builder(builder: (BuildContext _) {
+            final String l = lines[i];
+            final bool isHunk = l.startsWith('@@');
+            final bool isMeta = isHunk || l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ');
+            final bool isAdd = !isMeta && l.startsWith('+');
+            final bool isDel = !isMeta && l.startsWith('-');
+            final Color? bandBg = isHunk
+                ? working.withValues(alpha: isLight ? 0.14 : 0.13)
+                : isAdd
+                    ? done.withValues(alpha: isLight ? 0.15 : 0.13)
+                    : isDel
+                        ? err.withValues(alpha: isLight ? 0.14 : 0.13)
+                        : null;
+            final Color? gutter = isHunk ? metaFg : (isAdd ? done : (isDel ? err : null));
+            final TextStyle st = isMeta
+                ? mono.copyWith(color: metaFg, fontWeight: isHunk ? FontWeight.w700 : FontWeight.w600)
+                : isAdd
+                    ? mono.copyWith(color: addFg)
+                    : isDel
+                        ? mono.copyWith(color: delFg)
+                        : mono;
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0.5),
+              decoration: BoxDecoration(
+                color: bandBg,
+                border: gutter != null ? Border(left: BorderSide(color: gutter, width: 2.5)) : null,
               ),
-              if (_wrap)
-                Expanded(child: Text.rich(TextSpan(style: mono, children: perLine[i]), softWrap: true))
-              else
-                Text.rich(TextSpan(style: mono, children: perLine[i]), softWrap: false),
-            ],
-          ),
+              child: Text(l.isEmpty ? ' ' : l, style: st, softWrap: _wrap),
+            );
+          }),
       ],
     );
   }
+
+  Widget _numberedOrFoldedCode(
+    TextStyle mono,
+    Color faint,
+    bool isLight,
+    DesktopPalette? pal,
+    int maxLines, {
+    required bool showNumbers,
+    required bool stripShellDollar,
+  }) {
+    final List<List<InlineSpan>> perLine = <List<InlineSpan>>[<InlineSpan>[]];
+    for (final (Tok kind, String piece) in _tokens()) {
+      final TextStyle st = codeTokenStyle(kind, mono, light: isLight, palette: pal);
+      final List<String> parts = piece.split('\n');
+      for (int p = 0; p < parts.length; p++) {
+        if (p > 0) {
+          if (perLine.length >= maxLines) break;
+          perLine.add(<InlineSpan>[]);
+        }
+        if (parts[p].isNotEmpty) perLine.last.add(TextSpan(text: parts[p], style: st));
+      }
+      if (perLine.length >= maxLines && piece.contains('\n')) break;
+    }
+    final int shown = math.min(maxLines, perLine.length);
+    if (!showNumbers && !stripShellDollar) {
+      final List<InlineSpan> flat = <InlineSpan>[];
+      for (int i = 0; i < shown; i++) {
+        if (i > 0) flat.add(const TextSpan(text: '\n'));
+        flat.addAll(perLine[i]);
+      }
+      return Text.rich(TextSpan(style: mono, children: flat), softWrap: _wrap);
+    }
+    final int digits = shown.toString().length;
+    final double gutterW = (digits * 8.5 + 14).clamp(24, 52);
+    final List<String> rawLines = widget.code.split('\n');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (int i = 0; i < shown; i++)
+          Builder(builder: (BuildContext _) {
+            final bool hasDollar = stripShellDollar && i < rawLines.length && rawLines[i].startsWith(r'$ ');
+            final List<InlineSpan> lineSpans = hasDollar ? _stripLeadingDollar(perLine[i]) : perLine[i];
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: _wrap ? MainAxisSize.max : MainAxisSize.min,
+              children: <Widget>[
+                if (showNumbers)
+                  SelectionContainer.disabled(
+                    child: SizedBox(
+                      width: gutterW,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: Text(
+                          '${i + 1}',
+                          textAlign: TextAlign.right,
+                          style: mono.copyWith(
+                            color: faint,
+                            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (hasDollar)
+                  SelectionContainer.disabled(
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text(r'$', style: mono.copyWith(color: faint, fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                if (_wrap)
+                  Expanded(child: Text.rich(TextSpan(style: mono, children: lineSpans), softWrap: true))
+                else
+                  Text.rich(TextSpan(style: mono, children: lineSpans), softWrap: false),
+              ],
+            );
+          }),
+      ],
+    );
+  }
+
+  List<InlineSpan> _stripLeadingDollar(List<InlineSpan> spans) {
+    if (spans.isEmpty) return spans;
+    final InlineSpan first = spans.first;
+    if (first is TextSpan && (first.text ?? '').startsWith(r'$ ')) {
+      return <InlineSpan>[
+        TextSpan(text: first.text!.substring(2), style: first.style),
+        ...spans.skip(1),
+      ];
+    }
+    return spans;
+  }
 }
 
-/// Pipe table with fixed header (Copiar + MD never disappear on horizontal scroll),
-/// bounded O(R*C) column widths (no `IntrinsicColumnWidth` jank!), and zebra stripes in `tarjetas`.
-class _TableView extends StatelessWidget {
+/// Pipe table with fixed header, textScaler-aware bounded O(R*C) column widths,
+/// scrollbar + edge fade cues, tabular right-aligned numerals, optional row
+/// folding in non-`lectura` views, and fullscreen expand modal for wide tables.
+class _TableView extends StatefulWidget {
   const _TableView(
     this.table,
     this.base,
@@ -2084,6 +3060,8 @@ class _TableView extends StatelessWidget {
     this.showCopy = true,
     this.zebra = false,
     this.compact = false,
+    this.mono = false,
+    this.foldRows,
   });
   final MdTable table;
   final TextStyle base;
@@ -2091,22 +3069,51 @@ class _TableView extends StatelessWidget {
   final bool showCopy;
   final bool zebra;
   final bool compact;
+  final bool mono;
+  final int? foldRows;
 
-  Map<int, TableColumnWidth> _columnWidths(double availableWidth) {
-    final int cols = table.header.length;
-    if (cols == 0) return const <int, TableColumnWidth>{};
-    final List<int> maxChars = List<int>.filled(cols, 6);
+  @override
+  State<_TableView> createState() => _TableViewState();
+}
+
+class _TableViewState extends State<_TableView> {
+  bool _expanded = false;
+  late List<int> _maxChars;
+
+  @override
+  void initState() {
+    super.initState();
+    _computeChars();
+  }
+
+  @override
+  void didUpdateWidget(_TableView old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.table, widget.table)) _computeChars();
+  }
+
+  void _computeChars() {
+    final int cols = widget.table.header.length;
+    final List<int> maxChars = List<int>.filled(cols, 4);
     for (int c = 0; c < cols; c++) {
-      maxChars[c] = math.max(maxChars[c], inlinePlain(table.header[c]).length);
+      maxChars[c] = math.max(maxChars[c], inlinePlain(widget.table.header[c]).length);
     }
-    for (final List<String> r in table.rows) {
+    for (final List<String> r in widget.table.rows) {
       for (int c = 0; c < cols && c < r.length; c++) {
-        final String longestLine = inlinePlain(r[c]).split('\n').fold<String>('', (String a, String b) => b.length > a.length ? b : a);
+        final String longestLine =
+            inlinePlain(r[c]).split('\n').fold<String>('', (String a, String b) => b.length > a.length ? b : a);
         maxChars[c] = math.max(maxChars[c], longestLine.length);
       }
     }
+    _maxChars = maxChars;
+  }
+
+  Map<int, TableColumnWidth> _columnWidths(double availableWidth, double scaledFontSize) {
+    final int cols = widget.table.header.length;
+    if (cols == 0) return const <int, TableColumnWidth>{};
+    final double charW = scaledFontSize * 0.62;
     final List<double> widths = <double>[
-      for (int c = 0; c < cols; c++) (maxChars[c] * 8.2 + 28).clamp(88.0, 240.0),
+      for (int c = 0; c < cols; c++) (_maxChars[c] * charW + 24).clamp(52.0, 260.0),
     ];
     final double sum = widths.fold<double>(0, (double a, double b) => a + b);
     if (sum < availableWidth && availableWidth.isFinite && availableWidth > 0) {
@@ -2120,27 +3127,99 @@ class _TableView extends StatelessWidget {
     };
   }
 
+  void _openFullscreen(BuildContext context, DesktopPalette? pal) {
+    unawaited(showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => Dialog(
+        backgroundColor: pal?.panel ?? Orbita.panel,
+        insetPadding: const EdgeInsets.all(20),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: pal?.line2 ?? Orbita.line2),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1120, maxHeight: 720),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 8, 8),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        'Tabla · ${widget.table.rows.length} filas',
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 13.5, fontWeight: FontWeight.w700, color: pal?.text ?? Orbita.text),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Cerrar tabla',
+                      icon: Icon(Icons.close_rounded, size: 18, color: pal?.dim ?? Orbita.dim),
+                      onPressed: () => Navigator.of(ctx).pop(),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  child: _TableView(
+                    widget.table,
+                    widget.base,
+                    widget.ink,
+                    showCopy: true,
+                    zebra: widget.zebra,
+                    compact: widget.compact,
+                    mono: widget.mono,
+                    foldRows: null,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? pal = _mdPal(context);
     final bool isLight = pal?.isLight == true;
-    final Color tableBg = isLight ? pal!.panel : (pal?.bg ?? Orbita.bg);
-    final Color headBarBg = pal?.panel2 ?? Orbita.panel2;
-    final Color theadBg = isLight ? pal!.panel2.withValues(alpha: 0.7) : (pal?.panel ?? Orbita.panel);
+    final Color tableBg = isLight ? pal!.panel2 : (pal?.bg ?? Orbita.bg);
+    final Color headBarBg = isLight ? pal!.bg : (pal?.panel2 ?? Orbita.panel2);
+    final Color theadBg = isLight ? pal!.bg.withValues(alpha: 0.72) : (pal?.panel ?? Orbita.panel);
     final Color line = pal?.line ?? Orbita.line;
     final Color dim = pal?.dim ?? Orbita.dim;
-    final TextStyle cellStyle = base.copyWith(fontFamily: Orbita.sans, fontSize: compact ? 12.5 : 13.5, height: 1.4);
+    final Color textCol = pal?.text ?? Orbita.text;
+    final double cellSize = widget.compact ? 12.5 : 13.5;
+    final double scaledSize = MediaQuery.textScalerOf(context).scale(cellSize);
+    final TextStyle cellStyle = widget.base.copyWith(
+      fontFamily: widget.mono ? Orbita.mono : Orbita.sans,
+      fontSize: cellSize,
+      height: 1.4,
+    );
     final TextStyle headStyle = cellStyle.copyWith(fontWeight: FontWeight.w700);
-    final EdgeInsets cellPad = compact ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6) : const EdgeInsets.symmetric(horizontal: 11, vertical: 8);
-    final String rowLabel = table.rows.length == 1 ? 'Tabla · 1 fila' : 'Tabla · ${table.rows.length} filas';
+    final EdgeInsets cellPad = widget.compact
+        ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
+        : const EdgeInsets.symmetric(horizontal: 11, vertical: 8);
+    final int totalRows = widget.table.rows.length;
+    final bool canFold = widget.foldRows != null && totalRows > widget.foldRows!;
+    final bool folded = canFold && !_expanded;
+    final int visibleRows = folded ? widget.foldRows! : totalRows;
+    final String rowLabel = totalRows == 1 ? 'Tabla · 1 fila' : 'Tabla · $totalRows filas';
 
     Widget cell(String text, int col, TextStyle style) {
-      final MdAlign align = col < table.align.length ? table.align[col] : MdAlign.left;
+      final MdAlign align = col < widget.table.align.length ? widget.table.align[col] : MdAlign.left;
       final TextAlign ta = switch (align) {
         MdAlign.center => TextAlign.center,
         MdAlign.right => TextAlign.right,
         MdAlign.left => TextAlign.left,
       };
+      final TextStyle resolved = align == MdAlign.right
+          ? style.copyWith(fontFeatures: const <FontFeature>[FontFeature.tabularFigures()])
+          : style;
       return Padding(
         padding: cellPad,
         child: Align(
@@ -2149,12 +3228,13 @@ class _TableView extends StatelessWidget {
             MdAlign.right => Alignment.topRight,
             MdAlign.left => Alignment.topLeft,
           },
-          child: _RichMdText(text, style: style, ink: ink, textAlign: ta),
+          child: _RichMdText(text, style: resolved, ink: widget.ink, textAlign: ta),
         ),
       );
     }
 
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: tableBg,
         border: Border.all(color: line),
@@ -2164,63 +3244,127 @@ class _TableView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (showCopy)
+          if (widget.showCopy)
             Container(
               padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
               decoration: BoxDecoration(
                 color: headBarBg,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
                 border: Border(bottom: BorderSide(color: line)),
               ),
-              child: Row(
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6,
+                runSpacing: 4,
                 children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      rowLabel,
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
-                    ),
+                  Text(
+                    rowLabel,
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
                   ),
-                  BlockCopyActions(
-                    kind: 'table',
-                    plainText: () => table.plainText,
-                    markdownText: () => table.markdownSource,
+                  SelectionContainer.disabled(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (widget.table.header.length >= 4 || totalRows >= 8) ...<Widget>[
+                          Semantics(
+                            button: true,
+                            label: 'Abrir tabla en vista ampliada',
+                            child: Tooltip(
+                              message: 'Ver tabla ampliada',
+                              child: Material(
+                                color: Colors.transparent,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(6),
+                                  side: BorderSide(color: pal?.line2 ?? Orbita.line2),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  key: const ValueKey<String>('table-expand-modal'),
+                                  onTap: () => _openFullscreen(context, pal),
+                                  child: Container(
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    alignment: Alignment.center,
+                                    child: Icon(Icons.open_in_full_rounded, size: 13, color: dim),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        BlockCopyActions(
+                          kind: 'table',
+                          plainText: () => widget.table.plainText,
+                          markdownText: () => widget.table.markdownSource,
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
-          ClipRRect(
-            borderRadius: BorderRadius.vertical(
-              top: showCopy ? Radius.zero : const Radius.circular(9),
-              bottom: const Radius.circular(9),
-            ),
-            child: LayoutBuilder(
-              builder: (_, BoxConstraints box) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Table(
-                  columnWidths: _columnWidths(box.maxWidth),
-                  border: TableBorder(
-                    horizontalInside: BorderSide(color: line),
-                    verticalInside: BorderSide(color: line),
+          LayoutBuilder(
+            builder: (_, BoxConstraints box) => _EdgeFadeScroller(
+              fadeColor: tableBg,
+              showScrollbar: true,
+              child: Table(
+                columnWidths: _columnWidths(box.maxWidth, scaledSize),
+                border: TableBorder(
+                  horizontalInside: BorderSide(color: line.withValues(alpha: isLight ? 0.55 : 1.0)),
+                  verticalInside: BorderSide(color: line.withValues(alpha: isLight ? 0.55 : 1.0)),
+                ),
+                children: <TableRow>[
+                  TableRow(
+                    decoration: BoxDecoration(color: theadBg),
+                    children: <Widget>[
+                      for (int c = 0; c < widget.table.header.length; c++) cell(widget.table.header[c], c, headStyle),
+                    ],
                   ),
-                  children: <TableRow>[
+                  for (int rIdx = 0; rIdx < visibleRows; rIdx++)
                     TableRow(
-                      decoration: BoxDecoration(color: theadBg),
+                      decoration: (widget.zebra && rIdx.isOdd) ? BoxDecoration(color: headBarBg.withValues(alpha: 0.45)) : null,
                       children: <Widget>[
-                        for (int c = 0; c < table.header.length; c++) cell(table.header[c], c, headStyle),
+                        for (int c = 0; c < widget.table.header.length; c++)
+                          cell(c < widget.table.rows[rIdx].length ? widget.table.rows[rIdx][c] : '', c, cellStyle),
                       ],
                     ),
-                    for (final (int rIdx, List<String> r) in table.rows.indexed)
-                      TableRow(
-                        decoration: (zebra && rIdx.isOdd) ? BoxDecoration(color: headBarBg.withValues(alpha: 0.55)) : null,
-                        children: <Widget>[
-                          for (int c = 0; c < table.header.length; c++) cell(c < r.length ? r[c] : '', c, cellStyle),
-                        ],
-                      ),
-                  ],
-                ),
+                ],
               ),
             ),
           ),
+          if (canFold)
+            SelectionContainer.disabled(
+              child: Semantics(
+                button: true,
+                expanded: _expanded,
+                label: _expanded ? 'Colapsar filas de tabla' : 'Mostrar todas las $totalRows filas',
+                child: Material(
+                  color: headBarBg.withValues(alpha: 0.75),
+                  child: InkWell(
+                    key: const ValueKey<String>('table-fold-toggle'),
+                    onTap: () => setState(() => _expanded = !_expanded),
+                    hoverColor: textCol.withValues(alpha: 0.06),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 30),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(border: Border(top: BorderSide(color: line))),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Icon(_expanded ? Icons.unfold_less_rounded : Icons.unfold_more_rounded, size: 14, color: dim),
+                          const SizedBox(width: 5),
+                          Text(
+                            _expanded ? 'Colapsar' : 'Ver todas ($totalRows filas · +${totalRows - visibleRows})',
+                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: dim),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

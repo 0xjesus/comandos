@@ -58,7 +58,7 @@ class _OutboxBubbleState extends State<OutboxBubble> {
   Widget build(BuildContext context) => ValueListenableBuilder<ChatMarkdownStyle>(
         valueListenable: StylePrefs.instance.chatStyle,
         builder: (BuildContext context, ChatMarkdownStyle style, Widget? _) =>
-            _body(reading: style == ChatMarkdownStyle.lectura),
+            _body(reading: style != ChatMarkdownStyle.tarjetas),
       );
 
   Widget _body({required bool reading}) {
@@ -172,7 +172,7 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                     fontFamily: Orbita.sans,
                     fontSize: 14,
                     height: 1.5,
-                    color: pal?.onBrand ?? Colors.white,
+                    color: pal?.onBrand ?? Orbita.onBrand,
                   ),
                   onBrand: true,
                 ),

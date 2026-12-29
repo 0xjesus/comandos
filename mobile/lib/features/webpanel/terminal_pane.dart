@@ -57,13 +57,17 @@ class _TerminalPaneState extends State<TerminalPane> {
     super.initState();
     unawaited(StylePrefs.instance.load());
     StylePrefs.instance.terminalStyle.addListener(_styleChanged);
+    StylePrefs.instance.terminalFontStep.addListener(_styleChanged);
     _visible = WebPorts.visibility();
     _visible?.addListener(_visibilityChanged);
     if (_visible?.value ?? true) _attach();
   }
 
   void _styleChanged() {
-    _engine?.applyVisualStyle(StylePrefs.instance.terminalStyle.value);
+    _engine?.applyVisualStyle(
+      StylePrefs.instance.terminalStyle.value,
+      fontStep: StylePrefs.instance.terminalFontStep.value,
+    );
     if (mounted) setState(() {});
   }
 
@@ -111,6 +115,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   @override
   void dispose() {
     StylePrefs.instance.terminalStyle.removeListener(_styleChanged);
+    StylePrefs.instance.terminalFontStep.removeListener(_styleChanged);
     _hiddenTimer?.cancel();
     _visible?.removeListener(_visibilityChanged);
     _engine?.detach(this);
@@ -184,7 +189,11 @@ class _TerminalPaneState extends State<TerminalPane> {
         children: <Widget>[
           _TerminalStyleBar(
             current: preset,
+            fontStep: StylePrefs.instance.terminalFontStep.value,
             onSelect: (TerminalVisualStyle s) => StylePrefs.instance.setTerminalStyle(s),
+            onZoomUp: StylePrefs.instance.stepTerminalFontUp,
+            onZoomDown: StylePrefs.instance.stepTerminalFontDown,
+            onZoomReset: StylePrefs.instance.resetTerminalFontStep,
           ),
           Expanded(child: framed),
         ],
@@ -196,19 +205,31 @@ class _TerminalPaneState extends State<TerminalPane> {
 /// Compact, emoji-free 5-preset switcher bar for the mobile terminal view
 /// (`Linear` default 4E, `Studio` 4A, `Editorial` 4B, `Bloques` 4C, `Zen` 4D).
 class _TerminalStyleBar extends StatelessWidget {
-  const _TerminalStyleBar({required this.current, required this.onSelect});
+  const _TerminalStyleBar({
+    required this.current,
+    required this.fontStep,
+    required this.onSelect,
+    required this.onZoomUp,
+    required this.onZoomDown,
+    required this.onZoomReset,
+  });
 
   final TerminalVisualStyle current;
+  final int fontStep;
   final void Function(TerminalVisualStyle style) onSelect;
+  final VoidCallback onZoomUp;
+  final VoidCallback onZoomDown;
+  final VoidCallback onZoomReset;
 
   @override
   Widget build(BuildContext context) {
+    final bool atMax = fontStep >= StylePrefs.maxZoomSteps;
     return Material(
       type: MaterialType.transparency,
       child: Container(
         key: const ValueKey<String>('term-style-switcher'),
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        constraints: const BoxConstraints(minHeight: 36),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         decoration: const BoxDecoration(
           color: Orbita.bar,
           border: Border(bottom: BorderSide(color: Orbita.line)),
@@ -223,13 +244,13 @@ class _TerminalStyleBar extends StatelessWidget {
                 child: Row(
                   children: <Widget>[
                     for (final TerminalVisualStyle s in TerminalVisualStyle.values) ...<Widget>[
-                      GestureDetector(
+                      InkWell(
                         key: ValueKey<String>('term-style-opt-${s.id}'),
                         onTap: () => onSelect(s),
-                        behavior: HitTestBehavior.opaque,
+                        borderRadius: BorderRadius.circular(999),
                         child: Container(
                           margin: const EdgeInsets.only(right: 5),
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
                             color: s == current ? s.accent.withValues(alpha: 0.16) : Colors.transparent,
                             borderRadius: BorderRadius.circular(999),
@@ -254,6 +275,86 @@ class _TerminalStyleBar extends StatelessWidget {
                 ),
               ),
             ),
+            const SizedBox(width: 6),
+            Semantics(
+              label: 'Zoom de letra terminal, nivel $fontStep de ${StylePrefs.maxZoomSteps}',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (fontStep > 0) ...<Widget>[
+                    Tooltip(
+                      message: 'Reducir letra terminal',
+                      child: InkWell(
+                        key: const ValueKey<String>('mobile-term-zoom-dec'),
+                        onTap: onZoomDown,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Orbita.panel2,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Orbita.line2),
+                          ),
+                          child: const Text(
+                            'A−',
+                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: Orbita.text),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: 'Regresar letra terminal al tamaño default',
+                      child: InkWell(
+                        key: const ValueKey<String>('mobile-term-zoom-reset'),
+                        onTap: onZoomReset,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Orbita.brand.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Orbita.brand.withValues(alpha: 0.6)),
+                          ),
+                          child: Text(
+                            '$fontStep/4 ↺',
+                            style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: Orbita.text),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Tooltip(
+                    message: atMax
+                        ? 'Regresar letra terminal al tamaño default'
+                        : 'Agrandar letra terminal (${fontStep + 1}/4)',
+                    child: InkWell(
+                      key: const ValueKey<String>('mobile-term-zoom-inc'),
+                      onTap: onZoomUp,
+                      borderRadius: BorderRadius.circular(6),
+                      child: Container(
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 28),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: atMax ? Orbita.brand.withValues(alpha: 0.22) : Orbita.panel2,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: atMax ? Orbita.brand : Orbita.line2),
+                        ),
+                        child: Text(
+                          atMax ? 'A↺' : 'A+',
+                          style: const TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: Orbita.text),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -262,12 +363,14 @@ class _TerminalStyleBar extends StatelessWidget {
 }
 
 /// Safe CSS injection adjusting surface, padding, font-size and line-height inside
-/// the terminal WebView for the chosen [TerminalVisualStyle].
-String terminalVisualStyleScript(TerminalVisualStyle style) {
+/// the terminal WebView for the chosen [TerminalVisualStyle] and accessible [fontStep] (`0..4`).
+String terminalVisualStyleScript(TerminalVisualStyle style, {int fontStep = 0}) {
+  final int step = fontStep.clamp(0, StylePrefs.maxZoomSteps);
+  final double sizePx = style.fontSizePx + step * 2.0;
   final String css = 'html,body{background:${style.surfaceHex}!important;}'
       '.xterm{padding:${style.cssPaddingPx}px!important;}'
       '.xterm-viewport{background:${style.surfaceHex}!important;}'
-      '.xterm-rows{font-size:${style.fontSizePx}px!important;line-height:${style.lineHeight}!important;}';
+      '.xterm-rows{font-size:${sizePx}px!important;line-height:${style.lineHeight}!important;}';
   return '(function(){try{var id="cmd-term-preset-style";var el=document.getElementById(id);'
       'if(!el){el=document.createElement("style");el.id=id;document.head.appendChild(el);}'
       'el.textContent=${jsonEncode(css)};}catch(e){}})();';
@@ -503,9 +606,9 @@ class TerminalEngine {
     }
   }
 
-  void applyVisualStyle(TerminalVisualStyle style) {
+  void applyVisualStyle(TerminalVisualStyle style, {int fontStep = 0}) {
     if (!_ready || destroyed) return;
-    unawaited(surface.runJs(terminalVisualStyleScript(style)));
+    unawaited(surface.runJs(terminalVisualStyleScript(style, fontStep: fontStep)));
   }
 
   void _applyLook() {
@@ -532,7 +635,10 @@ class TerminalEngine {
         _ready = true;
         _post(kDockMessage);
         _applyLook();
-        applyVisualStyle(StylePrefs.instance.terminalStyle.value);
+        applyVisualStyle(
+          StylePrefs.instance.terminalStyle.value,
+          fontStep: StylePrefs.instance.terminalFontStep.value,
+        );
         final String? pane = _pane;
         if (pane != null) _post(selectPaneMessage(pane));
         _setStatus(TermStatus.ready);

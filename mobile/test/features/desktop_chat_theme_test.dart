@@ -77,7 +77,8 @@ void main() {
       for (final Tok kind in Tok.values) {
         expect(codeTokenStyle(kind, mono, palette: DesktopPalette.dia), codeTokenStyle(kind, mono, light: true));
       }
-      expect(codeBlockSurface(DesktopPalette.dia), DesktopPalette.dia.panel);
+      // Recessed well (`panel2`) distinct from `panel` cards while keeping all tokens >=5.5:1.
+      expect(codeBlockSurface(DesktopPalette.dia), DesktopPalette.dia.panel2);
     });
 
     test('Ubuntu: the comment comes from the palette and reads at 4.5:1 on the code block', () {

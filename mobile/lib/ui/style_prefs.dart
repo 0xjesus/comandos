@@ -7,7 +7,7 @@ import '../core/util/atomic_json_file.dart';
 import 'theme.dart';
 
 /// The 5 user-selectable Markdown chat reading styles (persisted).
-/// Default: [lectura] (1D · editorial serif).
+/// Default: [lectura] (1D · editorial serif — preserved untouched).
 enum ChatMarkdownStyle {
   lectura(
     id: 'lectura',
@@ -16,38 +16,53 @@ enum ChatMarkdownStyle {
     fontSize: 16.5,
     lineHeight: 1.7,
     blockGap: 12,
+    proseMaxWidth: 730,
+    wideMaxWidth: 730,
+    turnGap: 26,
   ),
   documento(
     id: 'documento',
     label: 'Documento',
-    subtitle: 'Sans amplio estilo documento limpio',
+    subtitle: 'Editorial amplio; tablas y código anchos',
     fontSize: 15.5,
-    lineHeight: 1.65,
+    lineHeight: 1.62,
     blockGap: 12,
+    proseMaxWidth: 760,
+    wideMaxWidth: 1120,
+    turnGap: 24,
   ),
   terminal(
     id: 'terminal',
     label: 'Terminal',
-    subtitle: 'Monoespaciado estilo CLI',
+    subtitle: 'Consola Ops: pasos abiertos y mono',
     fontSize: 13.5,
-    lineHeight: 1.52,
+    lineHeight: 1.48,
     blockGap: 8,
+    proseMaxWidth: 1280,
+    wideMaxWidth: 1280,
+    turnGap: 12,
   ),
   tarjetas(
     id: 'tarjetas',
     label: 'Tarjetas',
-    subtitle: 'Tarjeta elevada por respuesta',
+    subtitle: 'Tarjeta limpia con acciones arriba',
     fontSize: 15.0,
     lineHeight: 1.58,
     blockGap: 10,
+    proseMaxWidth: 880,
+    wideMaxWidth: 960,
+    turnGap: 16,
   ),
   denso(
     id: 'denso',
     label: 'Denso',
-    subtitle: 'Chat de trabajo compacto',
+    subtitle: 'Bitácora simétrica compacta multi-pane',
     fontSize: 13.5,
-    lineHeight: 1.42,
+    lineHeight: 1.44,
     blockGap: 6,
+    proseMaxWidth: 1100,
+    wideMaxWidth: 1100,
+    turnGap: 6,
   );
 
   const ChatMarkdownStyle({
@@ -57,6 +72,9 @@ enum ChatMarkdownStyle {
     required this.fontSize,
     required this.lineHeight,
     required this.blockGap,
+    required this.proseMaxWidth,
+    required this.wideMaxWidth,
+    required this.turnGap,
   });
 
   final String id;
@@ -65,6 +83,9 @@ enum ChatMarkdownStyle {
   final double fontSize;
   final double lineHeight;
   final double blockGap;
+  final double proseMaxWidth;
+  final double wideMaxWidth;
+  final double turnGap;
 
   String get fontFamily => switch (this) {
         ChatMarkdownStyle.lectura => Orbita.serif,
@@ -269,6 +290,19 @@ class StylePrefs {
   final ValueNotifier<TerminalVisualStyle> terminalStyle =
       ValueNotifier<TerminalVisualStyle>(TerminalVisualStyle.linear);
 
+  /// Global 4-step accessible font zoom for mobile WebView terminal (`0..4`,
+  /// `+2 px` per click; 5th click wraps back to default `0`).
+  final ValueNotifier<int> terminalFontStep = ValueNotifier<int>(0);
+
+  /// Global 4-step accessible text scale for Chat (`0..4`, applied via
+  /// `TextScaler` without re-tokenizing Markdown spans).
+  final ValueNotifier<int> chatFontStep = ValueNotifier<int>(0);
+
+  static const int maxZoomSteps = 4;
+  static const List<double> chatScaleFactors = <double>[1.0, 1.12, 1.24, 1.36, 1.50];
+
+  double get chatScaleFactor => chatScaleFactors[chatFontStep.value.clamp(0, maxZoomSteps)];
+
   Future<void> load() async {
     if (_loaded) return;
     _loaded = true;
@@ -276,6 +310,12 @@ class StylePrefs {
     if (m == null) return;
     chatStyle.value = ChatMarkdownStyle.parse(m['chatStyle']);
     terminalStyle.value = TerminalVisualStyle.parse(m['terminalStyle']);
+    if (m['terminalFontStep'] is num) {
+      terminalFontStep.value = (m['terminalFontStep']! as num).toInt().clamp(0, maxZoomSteps);
+    }
+    if (m['chatFontStep'] is num) {
+      chatFontStep.value = (m['chatFontStep']! as num).toInt().clamp(0, maxZoomSteps);
+    }
   }
 
   void setChatStyle(ChatMarkdownStyle style) {
@@ -290,9 +330,43 @@ class StylePrefs {
     unawaited(_save());
   }
 
+  void setTerminalFontStep(int step) {
+    final int clamped = step.clamp(0, maxZoomSteps);
+    if (terminalFontStep.value == clamped) return;
+    terminalFontStep.value = clamped;
+    unawaited(_save());
+  }
+
+  void stepTerminalFontUp({bool wrapToDefault = true}) {
+    final int cur = terminalFontStep.value;
+    setTerminalFontStep(cur >= maxZoomSteps ? (wrapToDefault ? 0 : maxZoomSteps) : cur + 1);
+  }
+
+  void stepTerminalFontDown() => setTerminalFontStep(terminalFontStep.value - 1);
+
+  void resetTerminalFontStep() => setTerminalFontStep(0);
+
+  void setChatFontStep(int step) {
+    final int clamped = step.clamp(0, maxZoomSteps);
+    if (chatFontStep.value == clamped) return;
+    chatFontStep.value = clamped;
+    unawaited(_save());
+  }
+
+  void stepChatFontUp({bool wrapToDefault = true}) {
+    final int cur = chatFontStep.value;
+    setChatFontStep(cur >= maxZoomSteps ? (wrapToDefault ? 0 : maxZoomSteps) : cur + 1);
+  }
+
+  void stepChatFontDown() => setChatFontStep(chatFontStep.value - 1);
+
+  void resetChatFontStep() => setChatFontStep(0);
+
   Future<void> _save() => _store.write(<String, Object?>{
         'chatStyle': chatStyle.value.id,
         'terminalStyle': terminalStyle.value.id,
+        'terminalFontStep': terminalFontStep.value,
+        'chatFontStep': chatFontStep.value,
       });
 
   @visibleForTesting
