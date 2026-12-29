@@ -87,6 +87,7 @@ pub struct Draft {
     pub panes: usize,
     pub agent: String,
     pub model: String,
+    pub effort: String,
     pub prompt: String,
     pub reply: String,
     pub ask: Value,
@@ -109,6 +110,7 @@ pub struct PaneDraft {
     pub ts: f64,
     pub agent: String,
     pub model: String,
+    pub effort: String,
     pub account: String,
     /// Its account as the tabs show it («signara»); empty: not worth showing.
     pub account_label: String,
@@ -144,6 +146,31 @@ impl FeedState {
 
 fn text<'a>(item: &'a Map<String, Value>, key: &str) -> &'a str {
     item.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Reasoning effort for a pane: explicit `effort` / `reasoning_effort` from
+/// `/state`, or, for Antigravity (`agy`) where `/state` leaves `effort` empty
+/// and encodes it in the model id (`gemini-4-neon-xhigh`), the trailing level.
+fn resolve_effort(item: &Map<String, Value>) -> String {
+    let explicit = text(item, "effort").trim();
+    if !explicit.is_empty() {
+        return explicit.to_owned();
+    }
+    let fallback = text(item, "reasoning_effort").trim();
+    if !fallback.is_empty() {
+        return fallback.to_owned();
+    }
+    if text(item, "agent") == "agy" {
+        let model = text(item, "model").trim().to_ascii_lowercase();
+        for lvl in ["xhigh", "high", "medium", "low", "minimal"] {
+            if let Some(prefix) = model.strip_suffix(&format!("-{lvl}"))
+                && !prefix.is_empty()
+            {
+                return lvl.to_owned();
+            }
+        }
+    }
+    String::new()
 }
 
 /// Un pane vivo con agente de una sesión visible, con id de pane válido.
@@ -281,6 +308,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                     ts: *ts,
                     agent: text(item, "agent").to_owned(),
                     model: short_model(text(item, "model")),
+                    effort: resolve_effort(item),
                     account: text(item, "account").to_owned(),
                     account_label: String::new(),
                     reply: plain(said_of(item), MAX_PANE_REPLY),
@@ -303,6 +331,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                             ts: sh.get("ts").and_then(Value::as_f64).unwrap_or(0.0),
                             agent: String::new(),
                             model: String::new(),
+                            effort: String::new(),
                             account: String::new(),
                             account_label: String::new(),
                             reply: String::new(),
@@ -339,6 +368,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                 panes: count,
                 agent: text(item, "agent").to_owned(),
                 model: short_model(text(item, "model")),
+                effort: resolve_effort(item),
                 prompt: String::new(),
                 reply: plain(said, MAX_REPLY),
                 ask,
@@ -393,6 +423,7 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
                 "workSince": work_since(&mut work, format!("{}|{}", d.session, p.pane), p.state == State::Work, p.ts, now),
                 "agent": p.agent,
                 "model": p.model,
+                "effort": p.effort,
                 "account": p.account,
                 "accountLabel": p.account_label,
                 "reply": p.reply,
@@ -409,6 +440,7 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
                 "panes": d.panes,
                 "agent": d.agent,
                 "model": d.model,
+                "effort": d.effort,
                 "prompt": d.prompt,
                 "reply": d.reply,
                 "ask": d.ask,
@@ -967,8 +999,8 @@ mod tests {
             keys,
             [
                 "session", "label", "state", "unread", "ts", "seen", "pane", "panes", "agent",
-                "model", "prompt", "reply", "ask", "workSince", "accountLabel", "guardHealth",
-                "paneList"
+                "model", "effort", "prompt", "reply", "ask", "workSince", "accountLabel",
+                "guardHealth", "paneList"
             ]
         );
         assert_eq!(entry["guardHealth"]["status"], "ok");
@@ -1053,5 +1085,46 @@ mod tests {
         assert_eq!(drafts[0].pane_list[0].pane, "%1");
         assert_eq!(drafts[0].pane_list[1].pane, "%2");
         assert_eq!(drafts[0].pane_list[1].agent, "");
+    }
+
+    #[test]
+    fn effort_propagates_to_feed_and_infers_agy_suffix() {
+        let items = vec![
+            json!({
+                "session": "term-claude",
+                "pane": "%1",
+                "alive": true,
+                "agent": "claude",
+                "model": "claude-opus-5-6",
+                "effort": "xhigh",
+                "ts": 100.0
+            }),
+            json!({
+                "session": "term-agy",
+                "pane": "%2",
+                "alive": true,
+                "agent": "agy",
+                "model": "gemini-4-neon-high",
+                "effort": "",
+                "ts": 99.0
+            }),
+            json!({
+                "session": "term-qwen",
+                "pane": "%3",
+                "alive": true,
+                "agent": "opencode",
+                "model": "qwen-max",
+                "effort": "",
+                "ts": 98.0
+            }),
+        ];
+        let body = feed_json(120.0, &assemble(&items, &HashMap::new()), &HashMap::new());
+        let sessions = body["sessions"].as_array().unwrap();
+        assert_eq!(sessions[0]["effort"], "xhigh");
+        assert_eq!(sessions[0]["paneList"][0]["effort"], "xhigh");
+        assert_eq!(sessions[1]["effort"], "high");
+        assert_eq!(sessions[1]["paneList"][0]["effort"], "high");
+        assert_eq!(sessions[2]["effort"], "");
+        assert_eq!(sessions[2]["paneList"][0]["effort"], "");
     }
 }

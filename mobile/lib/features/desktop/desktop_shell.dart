@@ -1559,7 +1559,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                       SessionState.idle => pal.done,
                     };
                     final Color mc = motorColor(pal, p.agent);
-                    final String badgeText = motorLetters(p.agent);
+                    final String eff = effectivePaneEffort(p.agent, p.model, p.effort);
                     final String agentDisplay = switch (p.agent) {
                       'claude' => 'Claude',
                       'codex' => 'Codex',
@@ -1618,40 +1618,45 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                                 Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
                                 const SizedBox(width: 6),
                                 if (p.agent.isNotEmpty) ...<Widget>[
+                                  MotorIconBadge(agent: p.agent, size: 18, iconSize: 12),
+                                  const SizedBox(width: 6),
+                                ],
+                                Flexible(
+                                  child: Text(
+                                    label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: Orbita.sans,
+                                      fontSize: 12,
+                                      fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+                                      color: on ? pal.text : pal.dim,
+                                    ),
+                                  ),
+                                ),
+                                if (eff.isNotEmpty) ...<Widget>[
+                                  const SizedBox(width: 5),
                                   Container(
-                                    width: 18,
-                                    height: 18,
-                                    alignment: Alignment.center,
+                                    key: ValueKey<String>('desktop-subtab-effort-${p.pane}'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                                     decoration: BoxDecoration(
-                                      color: mc.withValues(alpha: 0.22),
+                                      color: mc.withValues(alpha: pal.isLight ? 0.12 : 0.16),
                                       borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: mc.withValues(alpha: 0.45)),
                                     ),
                                     child: Text(
-                                      badgeText,
+                                      eff,
+                                      maxLines: 1,
                                       style: TextStyle(
                                         fontFamily: Orbita.mono,
-                                        fontSize: pal.isLight ? 10 : 9.5,
-                                        fontWeight: FontWeight.w800,
-                                color: motorInk(pal, mc),
-                                height: 1,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        Flexible(
-                          child: Text(
-                            label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: Orbita.sans,
-                              fontSize: 12,
-                              fontWeight: on ? FontWeight.w600 : FontWeight.w500,
-                              color: on ? pal.text : pal.dim,
-                            ),
-                          ),
-                        ),
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w700,
+                                        color: motorInk(pal, mc),
+                                        height: 1.05,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                         if (paneGuard != null && guardTone != null) ...<Widget>[
                           const SizedBox(width: 6),
                           Container(
@@ -1922,6 +1927,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       model: activePaneSummary != null
           ? (activePaneSummary.agent.isEmpty ? '' : activePaneSummary.model)
           : (e?.model ?? ''),
+      effort: activePaneSummary != null
+          ? (activePaneSummary.agent.isEmpty ? '' : activePaneSummary.effort)
+          : (e?.effort ?? ''),
       account: activePaneSummary != null ? activePaneSummary.accountLabel : (e == null ? '' : splitAccount(e, activePane)),
       guardHealth: activeGuard,
     );

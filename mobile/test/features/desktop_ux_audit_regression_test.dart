@@ -14,9 +14,12 @@ import 'package:comandos_mobile/core/outbox/outbox.dart';
 import 'package:comandos_mobile/core/outbox/outbox_store.dart';
 import 'package:comandos_mobile/core/polling/app_visibility.dart';
 import 'package:comandos_mobile/features/chat/ask_card.dart';
+import 'package:comandos_mobile/features/chat/pane_rows.dart';
 import 'package:comandos_mobile/features/desktop/desktop_shell.dart';
 import 'package:comandos_mobile/features/desktop/modals/news_reader_pane.dart';
+import 'package:comandos_mobile/features/desktop/pane_header_bar.dart';
 import 'package:comandos_mobile/features/shell/shell_controller.dart';
+import 'package:comandos_mobile/features/usage/usage_logos.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
 import 'package:comandos_mobile/ui/stepped_ticker.dart';
 import 'package:comandos_mobile/ui/web_kit.dart';
@@ -319,5 +322,135 @@ void main() {
     expect(find.byKey(const ValueKey<String>('desktop-remote-terminal-notice')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  });
+
+  testWidgets('PaneHeaderBar shows vector provider icon + effort pill without overflow (claude & agy)',
+      (WidgetTester tester) async {
+    const PaneRow claude = PaneRow(
+      pane: '%1',
+      agent: 'claude',
+      model: 'claude-opus-5-6',
+      effort: 'xhigh',
+      account: 'main',
+    );
+    const PaneRow agy = PaneRow(
+      pane: '%2',
+      agent: 'agy',
+      model: 'gemini-4-neon-xhigh',
+      effort: '',
+      account: 'main',
+    );
+
+    for (final DesktopPalette pal in <DesktopPalette>[DesktopPalette.noche, DesktopPalette.dia]) {
+      for (final PaneRow row in <PaneRow>[claude, agy]) {
+        for (final double width in <double>[220, 320, 480, 960]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: pal.toThemeData(),
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: width,
+                    child: PaneHeaderBar(
+                      session: 'term-1',
+                      sessionTitle: 'ComandOS',
+                      row: row,
+                      guardHealth: const GuardHealth(tokens: 42000),
+                      extSummary: const <String, Object?>{},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull, reason: '${pal.id} ${row.agent} @ $width px');
+          expect(find.byType(UsageLogo), findsOneWidget);
+        }
+      }
+    }
+
+    // Wide Claude pane shows model + explicit xhigh effort pill + Claude logo.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: const Scaffold(
+          body: SizedBox(
+            width: 960,
+            child: PaneHeaderBar(
+              session: 'term-1',
+              sessionTitle: 'ComandOS',
+              row: claude,
+              guardHealth: GuardHealth(),
+              extSummary: <String, Object?>{},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('motor-logo-claude')), findsOneWidget);
+    expect(find.text('claude-opus-5-6'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('pane-effort-pill-%1')), findsOneWidget);
+    expect(find.text('xhigh'), findsOneWidget);
+
+    // Wide Antigravity pane infers xhigh from gemini-4-neon-xhigh and avoids repeating the suffix.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: const Scaffold(
+          body: SizedBox(
+            width: 960,
+            child: PaneHeaderBar(
+              session: 'term-1',
+              sessionTitle: 'ComandOS',
+              row: agy,
+              guardHealth: GuardHealth(),
+              extSummary: <String, Object?>{},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('motor-logo-agy')), findsOneWidget);
+    expect(find.text('gemini-4-neon'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('pane-effort-pill-%2')), findsOneWidget);
+    expect(find.text('xhigh'), findsOneWidget);
+
+    // Effort propagates through SessionSummary.tryParse, signature, and paneRowsFor.
+    final SessionSummary s1 = SessionSummary.tryParse(const <String, Object?>{
+      'session': 's1',
+      'label': 'S1',
+      'state': 'idle',
+      'ts': 100.0,
+      'agent': 'claude',
+      'model': 'opus-5.6',
+      'effort': 'high',
+      'paneList': <Object?>[
+        <String, Object?>{'pane': '%1', 'state': 'idle', 'ts': 100.0, 'agent': 'claude', 'model': 'opus-5.6', 'effort': 'high'},
+      ],
+    })!;
+    final SessionSummary s2 = SessionSummary.tryParse(const <String, Object?>{
+      'session': 's1',
+      'label': 'S1',
+      'state': 'idle',
+      'ts': 100.0,
+      'agent': 'claude',
+      'model': 'opus-5.6',
+      'effort': 'xhigh',
+      'paneList': <Object?>[
+        <String, Object?>{'pane': '%1', 'state': 'idle', 'ts': 100.0, 'agent': 'claude', 'model': 'opus-5.6', 'effort': 'xhigh'},
+      ],
+    })!;
+    expect(s1.effort, 'high');
+    expect(s1.paneList.first.effort, 'high');
+    expect(s1.signature, isNot(s2.signature));
+
+    final List<PaneRow> rows = paneRowsFor(const <Object?>[
+      <String, Object?>{'session': 's1', 'pane': '%1', 'alive': true, 'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'xhigh'},
+    ], 's1');
+    expect(rows.single.effort, 'xhigh');
   });
 }

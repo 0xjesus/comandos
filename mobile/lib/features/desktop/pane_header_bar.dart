@@ -13,6 +13,7 @@ import '../../ui/theme.dart';
 import '../../ui/widgets/guard_health_pill.dart';
 import '../chat/pane_extensions.dart';
 import '../chat/pane_rows.dart';
+import '../usage/usage_logos.dart';
 import 'desktop_api.dart';
 import 'pane_chip_popover.dart';
 
@@ -48,6 +49,57 @@ String motorLetters(String agent) => switch (agent) {
       'muse' => 'M',
       _ => 'SH',
     };
+
+/// Crisp provider badge shared by [PaneHeaderBar] and split sub-tabs: renders
+/// the real vector [UsageLogo] for known agents (`claude`, `codex`, `agy`,
+/// `grok`, `opencode`, `omp`, `muse`), falling back to [motorLetters] for
+/// bare shells or unknown engines.
+class MotorIconBadge extends StatelessWidget {
+  const MotorIconBadge({
+    super.key,
+    required this.agent,
+    this.size = 18,
+    this.iconSize = 12,
+  });
+
+  final String agent;
+  final double size;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final Color mc = motorColor(pal, agent);
+    final bool hasLogo = hasUsageLogo(agent);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: mc.withValues(alpha: hasLogo ? (pal.isLight ? 0.14 : 0.16) : 0.22),
+        borderRadius: BorderRadius.circular(4.5),
+        border: Border.all(color: mc.withValues(alpha: hasLogo ? 0.45 : 0.6)),
+      ),
+      child: hasLogo
+          ? UsageLogo(
+              agent,
+              key: ValueKey<String>('motor-logo-$agent'),
+              size: iconSize,
+              ink: pal.text,
+            )
+          : Text(
+              motorLetters(agent),
+              style: TextStyle(
+                fontFamily: Orbita.mono,
+                fontSize: pal.isLight ? 10 : 8.5,
+                fontWeight: FontWeight.w800,
+                color: motorInk(pal, mc),
+                height: 1,
+              ),
+            ),
+    );
+  }
+}
 
 /// Zone C — Single Clean Workspace Context Header (`minHeight: 34`, `padding: 5px 14px`, `bg: panel`):
 /// - Left: Session title (`13px/700`) + `|` + `[14×14` colored motor badge `AG`/`A`/`O`/`G]`
@@ -172,7 +224,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     if (raw == null) return;
     final DesktopApi api = DesktopApi(raw);
     final List<String> candidates = <String>[];
-    String currentEffort = '';
+    String currentEffort = effectivePaneEffort(widget.row.agent, widget.row.model, widget.row.effort);
     setState(() => _loadingModels = true);
     try {
       // Bounded: a server that never answers falls back to the presets below
@@ -228,7 +280,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
         }
       }
       if (res[2] case final ModelStatusInfo st) {
-        currentEffort = st.effort;
+        if (st.effort.isNotEmpty) currentEffort = st.effort;
       }
     } catch (_) {
       // Fallback presets below.
@@ -458,12 +510,16 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     required double width,
   }) {
     const double dividerW = 21; // 1 px rule + 10 px margin on each side
-    const double modelChromeW = 48; // badge 16 + gaps 12 + check 12 + padding 8
+    const double modelChromeW = 50; // badge 18 + gaps 10 + check 12 + padding 8 + safety 2
     const double startAiW = 140;
+    final String eff = isShell ? '' : effectivePaneEffort(r.agent, r.model, r.effort);
+    final double effortChromeW = (!_switchingModel && eff.isNotEmpty) ? 54 : 0;
     final double w = width.isFinite ? width : 600;
-    final double controlMin = isShell ? startAiW : modelChromeW + 56;
+    final double controlMin = isShell ? startAiW : modelChromeW + 56 + effortChromeW;
     final bool showTitle = w >= controlMin + dividerW + 48;
-    final bool showModelText = showTitle || w - modelChromeW >= 28;
+    final double controlW = showTitle ? (w - dividerW) * 0.6 : w;
+    final bool showModelText = showTitle || controlW - modelChromeW >= 28;
+    final bool showEffortPill = !_switchingModel && showModelText && eff.isNotEmpty && controlW >= modelChromeW + effortChromeW + 32;
     final bool startAiIconOnly = isShell && !showTitle && w < startAiW;
 
     final Widget control;
@@ -509,14 +565,18 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
         ),
       );
     } else {
-      // [16x16 colored motor badge] + clickable `model ✓`
-      final String modelText = _switchingModel ? 'Cambiando…' : (r.model.isNotEmpty ? r.model : r.agent);
+      // [18x18 vector provider badge] + clickable `model [effort] ✓`
+      final String rawModel = r.model.isNotEmpty ? r.model : r.agent;
+      final String modelText = _switchingModel ? 'Cambiando…' : modelDisplayWithoutEffort(r.agent, rawModel, eff);
+      final String tooltipModel = eff.isNotEmpty && !modelText.toLowerCase().contains(eff.toLowerCase())
+          ? '$modelText · $eff'
+          : modelText;
       control = Tooltip(
         message: _loadingModels
             ? 'Cargando modelos…'
             : showModelText
-                ? 'Cambiar modelo / esfuerzo'
-                : '$modelText · cambiar modelo / esfuerzo',
+                ? 'Cambiar modelo / esfuerzo${eff.isNotEmpty ? ' ($eff)' : ''}'
+                : '$tooltipModel · cambiar modelo / esfuerzo',
         child: InkWell(
           key: ValueKey<String>('pane-model-switcher-${r.pane}'),
           onTap: _switchingModel || _loadingModels ? null : () => unawaited(_openModelSwitcher()),
@@ -531,26 +591,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Container(
-                  width: 16,
-                  height: 16,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: mc.withValues(alpha: 0.22),
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: mc.withValues(alpha: 0.6)),
-                  ),
-                  child: Text(
-                    motorLetters(r.agent),
-                    style: TextStyle(
-                      fontFamily: Orbita.mono,
-                      fontSize: pal.isLight ? 10 : 8.5,
-                      fontWeight: FontWeight.w800,
-                      color: motorInk(pal, mc),
-                      height: 1,
-                    ),
-                  ),
-                ),
+                MotorIconBadge(agent: r.agent, size: 18, iconSize: 12),
                 if (showModelText) ...<Widget>[
                   const SizedBox(width: 6),
                   Flexible(
@@ -569,6 +610,29 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
                       ),
                     ),
                   ),
+                  if (showEffortPill) ...<Widget>[
+                    const SizedBox(width: 5),
+                    Container(
+                      key: ValueKey<String>('pane-effort-pill-${r.pane}'),
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: mc.withValues(alpha: pal.isLight ? 0.12 : 0.16),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: mc.withValues(alpha: 0.45)),
+                      ),
+                      child: Text(
+                        eff,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: motorInk(pal, mc),
+                          height: 1.05,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 4),
                   Icon(Icons.check_rounded, size: 12, color: pal.done),
                 ],
@@ -689,7 +753,7 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
             Wrap(
               spacing: 6,
               children: <Widget>[
-                for (final String eff in const <String>['', 'low', 'medium', 'high', 'max'])
+                for (final String eff in const <String>['', 'low', 'medium', 'high', 'xhigh', 'max'])
                   ChoiceChip(
                     label: Text(eff.isEmpty ? 'Auto' : eff, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
                     selected: _effort == eff,

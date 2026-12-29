@@ -1881,24 +1881,33 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         children: <Widget>[
           // Desktop: the pane header above carries the title and the style pill.
           if (!w.terminal && !isDesktop)
-            _Head(
-              title: w.title,
-              subtitle: w.subtitle,
-              agent: _agent,
-              account: w.account,
-              styleChip: _headStyleChip(),
-              rightChip: _headRightChip(),
-              onAutoCall: () => unawaited(
-                CallScreen.open(
-                  context,
-                  session: session,
-                  sessionTitle: w.title,
-                  pane: _pane,
+            Builder(builder: (BuildContext _) {
+              final PaneRow? activeRow = _panes.rows.where((PaneRow r) => r.pane == (_pane ?? '')).firstOrNull;
+              final String headEffort = effectivePaneEffort(
+                _agent,
+                activeRow?.model ?? (w.subtitle ?? ''),
+                activeRow?.effort ?? '',
+              );
+              return _Head(
+                title: w.title,
+                subtitle: w.subtitle,
+                effort: headEffort,
+                agent: _agent,
+                account: w.account,
+                styleChip: _headStyleChip(),
+                rightChip: _headRightChip(),
+                onAutoCall: () => unawaited(
+                  CallScreen.open(
+                    context,
+                    session: session,
+                    sessionTitle: w.title,
+                    pane: _pane,
+                  ),
                 ),
-              ),
-              onPrev: w.onPrev,
-              onNext: w.onNext,
-            ),
+                onPrev: w.onPrev,
+                onNext: w.onNext,
+              );
+            }),
           Expanded(
             child: w.terminal
                 // A phone's terminal draws no guard: this pane's handoff job
@@ -2900,6 +2909,7 @@ class _Head extends StatelessWidget {
   const _Head({
     required this.title,
     this.subtitle,
+    this.effort = '',
     this.agent = '',
     this.account = '',
     required this.styleChip,
@@ -2917,6 +2927,7 @@ class _Head extends StatelessWidget {
   /// Unified 2B right chip (guard status merged into account/MCP/skills chip).
   final Widget rightChip;
   final String? subtitle;
+  final String effort;
 
   /// «signara»: after the model line, with a person mark.
   final String account;
@@ -2970,6 +2981,29 @@ class _Head extends StatelessWidget {
                         style: const TextStyle(
                             fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w600, color: Orbita.dim),
                       ),
+                    if (effort.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: 5),
+                      Container(
+                        key: const ValueKey<String>('head-effort'),
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: Orbita.brand.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: Orbita.brand.withValues(alpha: 0.4)),
+                        ),
+                        child: Text(
+                          effort,
+                          maxLines: 1,
+                          style: const TextStyle(
+                            fontFamily: Orbita.mono,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: Orbita.text,
+                            height: 1.05,
+                          ),
+                        ),
+                      ),
+                    ],
                     if (account.isNotEmpty) ...<Widget>[
                       const SizedBox(width: 6),
                       WebIcon(WebIcons.user, size: 10.5, color: Orbita.dim),

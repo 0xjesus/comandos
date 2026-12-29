@@ -99,6 +99,7 @@ class PaneSummary {
     required this.ts,
     this.agent = '',
     this.model = '',
+    this.effort = '',
     this.account = '',
     this.accountLabel = '',
     this.reply = '',
@@ -111,6 +112,7 @@ class PaneSummary {
   final double ts;
   final String agent;
   final String model;
+  final String effort;
   final String account;
 
   /// The account's short name for the tab («signara», «main»); empty: not shown.
@@ -131,6 +133,7 @@ class PaneSummary {
       ts: readDouble(m, 'ts'),
       agent: readString(m, 'agent'),
       model: readString(m, 'model'),
+      effort: readString(m, 'effort'),
       account: readString(m, 'account'),
       accountLabel: readString(m, 'accountLabel'),
       reply: readString(m, 'reply'),
@@ -189,6 +192,7 @@ class SessionSummary {
     this.panes = 1,
     this.agent = '',
     this.model = '',
+    this.effort = '',
     this.accountLabel = '',
     this.prompt = '',
     this.reply = '',
@@ -213,6 +217,7 @@ class SessionSummary {
   final int panes;
   final String agent;
   final String model;
+  final String effort;
 
   /// The short account name of its chosen [pane] («signara»); empty: not shown.
   final String accountLabel;
@@ -243,7 +248,7 @@ class SessionSummary {
 
   /// Everything a row shows. Equal signatures ⇒ the row need not rebuild.
   String get signature =>
-      '$label\u0001${state.name}\u0001$unread\u0001${ts.floor()}\u0001$agent\u0001$model'
+      '$label\u0001${state.name}\u0001$unread\u0001${ts.floor()}\u0001$agent\u0001$model\u0001$effort'
       '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince\u0001$accountLabel'
       '\u0001${guardHealth.signature}\u0001${aiControl?.signature ?? ''}'
       '\u0001${launchedByAi ? (launchedBy ?? 'ai') : ''}';
@@ -269,6 +274,7 @@ class SessionSummary {
       panes: readInt(m, 'panes', 1),
       agent: readString(m, 'agent'),
       model: readString(m, 'model'),
+      effort: readString(m, 'effort'),
       accountLabel: readString(m, 'accountLabel'),
       prompt: readString(m, 'prompt'),
       reply: readString(m, 'reply'),

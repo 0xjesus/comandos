@@ -15,6 +15,7 @@ class PaneRow {
     required this.pane,
     this.agent = '',
     this.model = '',
+    this.effort = '',
     this.status = '',
     this.active = false,
     this.title = '',
@@ -25,6 +26,7 @@ class PaneRow {
   final String pane;
   final String agent;
   final String model;
+  final String effort;
 
   /// `waiting` | `working` | `done` | `idle` (the dot colour of `.cv-pane i`).
   final String status;
@@ -47,6 +49,7 @@ class PaneRow {
       other.pane == pane &&
       other.agent == agent &&
       other.model == model &&
+      other.effort == effort &&
       other.status == status &&
       other.title == title &&
       other.account == account &&
@@ -54,7 +57,7 @@ class PaneRow {
       other.guardHealth == guardHealth;
 
   @override
-  int get hashCode => Object.hash(pane, agent, model, status, active, title, account, guardHealth);
+  int get hashCode => Object.hash(pane, agent, model, effort, status, active, title, account, guardHealth);
 }
 
 int paneNumber(String pane) => int.tryParse(pane.startsWith('%') ? pane.substring(1) : pane) ?? 1 << 62;
@@ -71,10 +74,12 @@ List<PaneRow> paneRowsFor(Object? json, String session) {
     if (s != session || p is! String || p.isEmpty || it['alive'] != true) continue;
     if (out.any((PaneRow r) => r.pane == p)) continue;
     String str(String k) => it[k] is String ? it[k] as String : '';
+    final String effort = str('effort').isNotEmpty ? str('effort') : str('reasoning_effort');
     out.add(PaneRow(
       pane: p,
       agent: str('agent'),
       model: str('model'),
+      effort: effort,
       status: str('status'),
       active: it['paneActive'] == true,
       title: str('agentTitle'),
@@ -99,6 +104,35 @@ List<PaneRow> paneRowsFor(Object? json, String session) {
   }
   final PaneRow active = rows.firstWhere((PaneRow r) => r.active, orElse: () => rows.first);
   return (pane: active.pane, closed: false);
+}
+
+/// Effective reasoning effort for a pane: explicit [effort], else for
+/// Antigravity (`agy`) where the model id itself carries the level
+/// (`gemini-4-neon-xhigh`), the trailing level suffix.
+String effectivePaneEffort(String agent, String model, String effort) {
+  final String explicit = effort.trim();
+  if (explicit.isNotEmpty) return explicit;
+  if (agent == 'agy') {
+    final String lower = model.trim().toLowerCase();
+    for (final String lvl in const <String>['xhigh', 'high', 'medium', 'low', 'minimal']) {
+      if (lower.endsWith('-$lvl') && lower.length > lvl.length + 1) {
+        return lvl;
+      }
+    }
+  }
+  return '';
+}
+
+/// Model label for a header that renders [effort] in a separate pill: strips
+/// the redundant trailing `-<effort>` suffix on Antigravity ids
+/// (`gemini-4-neon-xhigh` + `xhigh` -> `gemini-4-neon`).
+String modelDisplayWithoutEffort(String agent, String model, String effort) {
+  final String m = model.trim();
+  final String e = effort.trim();
+  if (agent == 'agy' && e.isNotEmpty && m.toLowerCase().endsWith('-${e.toLowerCase()}') && m.length > e.length + 1) {
+    return m.substring(0, m.length - e.length - 1);
+  }
+  return m;
 }
 
 /// «Claude · opus-5.5», «Codex · gpt-6-astra», «Terminal» (`pane_label`).
@@ -230,12 +264,14 @@ String? splitWorkFor(SessionSummary e, String? pane, double now) {
 (int, int, PaneRow, double?) _splitPane(SessionSummary e, String? pane) {
   final List<PaneSummary> panes = <PaneSummary>[...e.paneList]
     ..sort((PaneSummary a, PaneSummary b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
-  if (panes.isEmpty) return (0, 0, PaneRow(pane: e.pane ?? '', agent: e.agent, model: e.model), e.workSince);
+  if (panes.isEmpty) {
+    return (0, 0, PaneRow(pane: e.pane ?? '', agent: e.agent, model: e.model, effort: e.effort), e.workSince);
+  }
   int i = panes.indexWhere((PaneSummary p) => p.pane == pane);
   if (i < 0) i = panes.indexWhere((PaneSummary p) => p.pane == e.pane);
   if (i < 0) i = 0;
   final PaneSummary p = panes[i];
-  return (i, panes.length, PaneRow(pane: p.pane, agent: p.agent, model: p.model), p.workSince);
+  return (i, panes.length, PaneRow(pane: p.pane, agent: p.agent, model: p.model, effort: p.effort), p.workSince);
 }
 
 /// Polls the pane rows of one session while visible. The web page polls
