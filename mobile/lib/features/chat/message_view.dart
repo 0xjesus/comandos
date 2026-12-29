@@ -835,15 +835,19 @@ class _AiCard extends StatelessWidget {
                       children: <Widget>[
                         Container(width: 6, height: 6, decoration: BoxDecoration(color: brand, shape: BoxShape.circle)),
                         const SizedBox(width: 6),
-                        Text(
-                          _artifactSummary(message),
-                          style: TextStyle(
-                            fontFamily: Orbita.mono,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.4,
-                            color: dpal?.dim ?? Orbita.dim,
-                            height: 1,
+                        Flexible(
+                          child: Text(
+                            _artifactSummary(message),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.4,
+                              color: dpal?.dim ?? Orbita.dim,
+                              height: 1.2,
+                            ),
                           ),
                         ),
                       ],

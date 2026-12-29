@@ -2223,8 +2223,10 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
   @override
   Widget build(BuildContext context) {
     return SelectionContainer.disabled(
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        spacing: 5,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
           _btn(
             context,
@@ -2236,7 +2238,6 @@ class _BlockCopyActionsState extends State<BlockCopyActions> {
             tooltip: 'Copiar texto limpio',
             onTap: () => unawaited(_copy(markdown: false)),
           ),
-          const SizedBox(width: 5),
           _btn(
             context,
             key: ValueKey<String>('copy-md-${widget.kind}'),
@@ -2712,12 +2713,14 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 260),
-                      child: Text(
-                        label,
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
-                        overflow: TextOverflow.ellipsis,
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 260),
+                        child: Text(
+                          label,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                     if (isDiff && (diffStats.added > 0 || diffStats.removed > 0)) ...<Widget>[
@@ -2775,10 +2778,12 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                   ],
                 ),
                 SelectionContainer.disabled(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                  child: Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
-                      if (runCmd != null) ...<Widget>[
+                      if (runCmd != null)
                         Semantics(
                           button: true,
                           label: 'Cargar comando en la caja de texto',
@@ -2819,8 +2824,6 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 5),
-                      ],
                       Semantics(
                         button: true,
                         toggled: _wrap,
@@ -2863,7 +2866,6 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 5),
                       BlockCopyActions(
                         kind: 'code',
                         plainText: () => isShell ? _cleanShellForCopy(widget.code) : widget.code,
@@ -3277,10 +3279,12 @@ class _TableViewState extends State<_TableView> {
                     style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: dim),
                   ),
                   SelectionContainer.disabled(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    child: Wrap(
+                      spacing: 5,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
-                        if (widget.table.header.length >= 4 || totalRows >= 8) ...<Widget>[
+                        if (widget.table.header.length >= 4 || totalRows >= 8)
                           Semantics(
                             button: true,
                             label: 'Abrir tabla en vista ampliada',
@@ -3311,8 +3315,6 @@ class _TableViewState extends State<_TableView> {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 5),
-                        ],
                         BlockCopyActions(
                           kind: 'table',
                           plainText: () => widget.table.plainText,

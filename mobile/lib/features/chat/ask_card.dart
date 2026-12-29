@@ -202,9 +202,13 @@ class AskCard extends StatelessWidget {
     return Semantics(
       liveRegion: risk == _DecisionRisk.destructive,
       child: _Frame(budget: maxHeight, risk: risk, children: <Widget>[
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
           children: <Widget>[
-            Expanded(child: _Title(title, risk: risk)),
+            _Title(title, risk: risk),
             if (onKey != null)
               _KeyChip(
                 key: const ValueKey<String>('ask-cancel-esc'),
