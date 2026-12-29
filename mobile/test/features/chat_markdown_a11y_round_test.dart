@@ -205,11 +205,11 @@ Pulsa <kbd>Esc</kbd> para <mark>cancelar</mark>.
     await tester.pump();
     expect(find.text('Lista · 2'), findsNothing);
 
-    // Terminal auto-opens _ToolLines and folds >12 lines.
+    // Terminal auto-opens _ToolLines and folds >24 lines.
     StylePrefs.instance.setChatStyle(ChatMarkdownStyle.terminal);
     final ChatMessage toolMsg = ChatMessage(
       ChatRole.tool,
-      <String>[for (int i = 1; i <= 16; i++) '\$ cmd-$i'].join('\n'),
+      <String>[for (int i = 1; i <= 28; i++) '\$ cmd-$i'].join('\n'),
       id: 't1',
     );
     final BubbleEdits edits = BubbleEdits();
@@ -398,5 +398,59 @@ Fórmula inline \(\frac{a+b}{c}\) y bloque:
     expect(find.byKey(const ValueKey<String>('table-copy-csv')), findsOneWidget);
     final MdTable tbl = parseMarkdown(rich).whereType<MdTable>().first;
     expect(tbl.csvText, 'Nombre,Valor\n"Alfa, uno",10');
+  });
+
+  testWidgets('Bloque 2: per-pane style override, Tarjetas artifact tabs, Denso 1-line code fold & Documento headings',
+      (WidgetTester tester) async {
+    // 1. Per-pane override leaves global Lectura untouched.
+    expect(StylePrefs.instance.chatStyle.value, ChatMarkdownStyle.lectura);
+    StylePrefs.instance.setPaneChatStyle('sess-1:%2', ChatMarkdownStyle.denso);
+    expect(StylePrefs.instance.chatStyle.value, ChatMarkdownStyle.lectura);
+    expect(StylePrefs.instance.chatStyleForPane('sess-1:%2'), ChatMarkdownStyle.denso);
+    expect(StylePrefs.instance.chatStyleForPane('sess-1:%1'), ChatMarkdownStyle.lectura);
+
+    // 2. Tarjetas interactive tabs isolate code vs tables cleanly.
+    final ChatMessage msg = ChatMessage(
+      ChatRole.assistant,
+      '## Plan de cambio\n\nTexto explicativo.\n\n```dart\nfinal a = 1;\nfinal b = 2;\nfinal c = 3;\n```\n\n| K | V |\n|---|---|\n| x | 9 |',
+      id: 'b2-ai',
+    );
+    expect(messageHeadings(msg), <(int, String)>[(2, 'Plan de cambio')]);
+
+    final BubbleEdits edits = BubbleEdits();
+    addTearDown(edits.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: ChatStyleScope(
+            style: ChatMarkdownStyle.tarjetas,
+            child: SingleChildScrollView(child: MessageView(msg, edits: edits, desktop: true)),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('tarjetas-tab-code')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('tarjetas-tab-tables')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('tarjetas-tab-code')));
+    await tester.pump();
+    expect(find.text('Texto explicativo.'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('code-wrap-toggle')), findsOneWidget);
+
+    // 3. Denso collapses multi-line code (>2 lines) to 1-line summary bar by default.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: ChatStyleScope(
+            style: ChatMarkdownStyle.denso,
+            child: SingleChildScrollView(child: MessageView(msg, edits: edits, desktop: true)),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('code-fold-toggle')), findsOneWidget);
   });
 }

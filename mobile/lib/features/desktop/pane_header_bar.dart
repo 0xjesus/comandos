@@ -393,7 +393,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
               // in a split. Always there in chat: it is the one place on the
               // desktop where the style is chosen.
               if (widget.showChatStyle) ...<Widget>[
-                _ChatStylePill(pane: r.pane, labelled: paneW >= 700),
+                _ChatStylePill(pane: r.pane, paneKey: '${widget.session}:${r.pane}', labelled: paneW >= 700),
                 const SizedBox(width: 6),
               ] else if (showTermZoom) ...<Widget>[
                 _TerminalZoomControl(pane: r.pane, full: fullTermZoom),
@@ -922,23 +922,77 @@ class _SplitGlyphPainter extends CustomPainter {
   bool shouldRepaint(_SplitGlyphPainter old) => old.axis != axis || old.color != color;
 }
 
-/// `Aa Lectura ▾`: the reading style of the chat, in the pane header. It is
-/// one setting for every chat, so every pill follows a change made in any.
+/// `Aa Lectura ▾`: the reading style of the chat, in the pane header.
+/// Supports global default (`Lectura`) AND optional per-pane override so a
+/// secondary split can run `Terminal` or `Denso` without affecting the main pane.
 class _ChatStylePill extends StatelessWidget {
-  const _ChatStylePill({required this.pane, required this.labelled});
+  const _ChatStylePill({required this.pane, required this.paneKey, required this.labelled});
 
   final String pane;
+  final String paneKey;
 
   /// With the name of the style; `Aa ▾` alone when the pane is tight.
   final bool labelled;
+
+  static Widget _styleGlyph(ChatMarkdownStyle s, Color fg, Color accent) {
+    Widget bar(double w, Color c) => Container(
+          width: w,
+          height: 2,
+          decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(1)),
+        );
+    return Container(
+      width: 18,
+      height: 16,
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: fg.withValues(alpha: 0.35)),
+      ),
+      child: switch (s) {
+        ChatMarkdownStyle.lectura => Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[bar(11, fg), bar(9, fg.withValues(alpha: 0.6)), bar(10, fg.withValues(alpha: 0.6))],
+          ),
+        ChatMarkdownStyle.documento => Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[bar(7, accent), bar(11, fg.withValues(alpha: 0.85)), bar(7, fg.withValues(alpha: 0.5))],
+          ),
+        ChatMarkdownStyle.terminal => Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[bar(5, accent), bar(10, fg.withValues(alpha: 0.75)), bar(8, accent.withValues(alpha: 0.7))],
+          ),
+        ChatMarkdownStyle.tarjetas => Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Container(height: 4, decoration: BoxDecoration(color: accent.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(1.5))),
+              Container(height: 4, decoration: BoxDecoration(color: fg.withValues(alpha: 0.4), borderRadius: BorderRadius.circular(1.5))),
+            ],
+          ),
+        ChatMarkdownStyle.denso => Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Row(children: <Widget>[bar(3, accent), const SizedBox(width: 1.5), Expanded(child: bar(6, fg.withValues(alpha: 0.7)))]),
+              Row(children: <Widget>[bar(3, fg.withValues(alpha: 0.5)), const SizedBox(width: 1.5), Expanded(child: bar(6, fg.withValues(alpha: 0.7)))]),
+              Row(children: <Widget>[bar(3, accent), const SizedBox(width: 1.5), Expanded(child: bar(5, fg.withValues(alpha: 0.5)))]),
+            ],
+          ),
+      },
+    );
+  }
 
   Future<void> _open(BuildContext context, DesktopPalette pal) async {
     final RenderBox? box = context.findRenderObject() as RenderBox?;
     final RenderBox? overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
     if (box == null || overlay == null || !box.hasSize) return;
     final Offset at = box.localToGlobal(Offset(0, box.size.height + 4), ancestor: overlay);
-    final ChatMarkdownStyle current = StylePrefs.instance.chatStyle.value;
-    final ChatMarkdownStyle? picked = await showMenu<ChatMarkdownStyle>(
+    final bool isOverridden = StylePrefs.instance.hasPaneOverride(paneKey);
+    final ChatMarkdownStyle current = StylePrefs.instance.chatStyleForPane(paneKey);
+    bool perPaneMode = isOverridden;
+
+    final String? picked = await showMenu<String>(
       context: context,
       color: pal.panel2,
       elevation: 8,
@@ -949,18 +1003,55 @@ class _ChatStylePill extends StatelessWidget {
         (overlay.size.width - at.dx - box.size.width).clamp(0.0, overlay.size.width),
         (overlay.size.height - at.dy).clamp(0.0, overlay.size.height),
       ),
-      items: <PopupMenuEntry<ChatMarkdownStyle>>[
-        for (final ChatMarkdownStyle s in ChatMarkdownStyle.values)
-          PopupMenuItem<ChatMarkdownStyle>(
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          enabled: false,
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: StatefulBuilder(
+            builder: (BuildContext _, StateSetter setLocal) => Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'Aplicar a:',
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: pal.dim),
+                  ),
+                ),
+                _ZoomMiniBtn(
+                  key: const ValueKey<String>('chat-style-scope-global'),
+                  label: 'Global',
+                  tooltip: 'Cambiar estilo en todos los panes',
+                  enabled: true,
+                  highlighted: !perPaneMode,
+                  onTap: () => setLocal(() => perPaneMode = false),
+                ),
+                const SizedBox(width: 4),
+                _ZoomMiniBtn(
+                  key: const ValueKey<String>('chat-style-scope-pane'),
+                  label: 'Solo pane',
+                  tooltip: 'Aplicar solo en este pane (mantiene default global)',
+                  enabled: true,
+                  highlighted: perPaneMode,
+                  onTap: () => setLocal(() => perPaneMode = true),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const PopupMenuDivider(height: 6),
+        for (final (int idx, ChatMarkdownStyle s) in ChatMarkdownStyle.values.indexed)
+          PopupMenuItem<String>(
             key: ValueKey<String>('desktop-chat-style-${s.id}'),
-            value: s,
-            height: 44,
+            value: s.id,
+            height: 46,
             child: Row(
               children: <Widget>[
                 SizedBox(
-                  width: 22,
+                  width: 20,
                   child: s == current ? Icon(Icons.check_rounded, size: 15, color: pal.brand) : null,
                 ),
+                _styleGlyph(s, pal.text, pal.brand),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -984,11 +1075,37 @@ class _ChatStylePill extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SizedBox(width: 6),
+                Text(
+                  '⌥⇧${idx + 1}',
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 9.5,
+                    color: pal.faint,
+                    fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (isOverridden)
+          PopupMenuItem<String>(
+            key: const ValueKey<String>('desktop-chat-style-clear-override'),
+            value: '__clear__',
+            height: 36,
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.restart_alt_rounded, size: 14, color: pal.brand),
+                const SizedBox(width: 8),
+                Text(
+                  'Volver al global (${StylePrefs.instance.chatStyle.value.label})',
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: pal.brand),
+                ),
               ],
             ),
           ),
         const PopupMenuDivider(height: 8),
-        PopupMenuItem<ChatMarkdownStyle>(
+        PopupMenuItem<String>(
           enabled: false,
           height: 42,
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1001,7 +1118,13 @@ class _ChatStylePill extends StatelessWidget {
                   Expanded(
                     child: Text(
                       'Texto ($pct%)',
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: pal.text),
+                      style: TextStyle(
+                        fontFamily: Orbita.sans,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: pal.text,
+                        fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                   _ZoomMiniBtn(
@@ -1037,50 +1160,74 @@ class _ChatStylePill extends StatelessWidget {
         ),
       ],
     );
-    if (picked != null) StylePrefs.instance.setChatStyle(picked);
+    if (picked == null) return;
+    if (picked == '__clear__') {
+      StylePrefs.instance.setPaneChatStyle(paneKey, null);
+      return;
+    }
+    final ChatMarkdownStyle chosen = ChatMarkdownStyle.parse(picked);
+    if (perPaneMode) {
+      StylePrefs.instance.setPaneChatStyle(paneKey, chosen);
+    } else {
+      StylePrefs.instance.setPaneChatStyle(paneKey, null);
+      StylePrefs.instance.setChatStyle(chosen);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    return ValueListenableBuilder<ChatMarkdownStyle>(
-      valueListenable: StylePrefs.instance.chatStyle,
-      builder: (BuildContext context, ChatMarkdownStyle style, Widget? _) => Tooltip(
-        message: 'Estilo del chat: ${style.label}',
-        child: InkWell(
-          key: ValueKey<String>('pane-chat-style-$pane'),
-          onTap: () => unawaited(_open(context, pal)),
-          borderRadius: BorderRadius.circular(999),
-          hoverColor: pal.text.withValues(alpha: 0.10),
-          focusColor: pal.text.withValues(alpha: 0.16),
-          child: Ink(
-            height: 24,
-            padding: const EdgeInsets.only(left: 9, right: 5),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: pal.line2, width: pal.isContrast ? 1.5 : 1),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  'Aa',
-                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text),
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
+      builder: (BuildContext context, Widget? _) {
+        final ChatMarkdownStyle style = StylePrefs.instance.chatStyleForPane(paneKey);
+        final bool overridden = StylePrefs.instance.hasPaneOverride(paneKey);
+        return Tooltip(
+          message: overridden
+              ? 'Estilo solo en este pane: ${style.label} (global: ${StylePrefs.instance.chatStyle.value.label})'
+              : 'Estilo del chat: ${style.label} (Alt+Shift+1..5)',
+          child: InkWell(
+            key: ValueKey<String>('pane-chat-style-$pane'),
+            onTap: () => unawaited(_open(context, pal)),
+            borderRadius: BorderRadius.circular(999),
+            hoverColor: pal.text.withValues(alpha: 0.10),
+            focusColor: pal.text.withValues(alpha: 0.16),
+            child: Ink(
+              height: 24,
+              padding: const EdgeInsets.only(left: 9, right: 5),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: overridden ? pal.brand : pal.line2,
+                  width: (pal.isContrast || overridden) ? 1.5 : 1,
                 ),
-                if (labelled) ...<Widget>[
-                  const SizedBox(width: 6),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (overridden) ...<Widget>[
+                    Container(width: 5, height: 5, decoration: BoxDecoration(color: pal.brand, shape: BoxShape.circle)),
+                    const SizedBox(width: 4),
+                  ],
                   Text(
-                    style.label,
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w500, color: pal.dim),
+                    'Aa',
+                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w700, color: pal.text),
                   ),
+                  if (labelled) ...<Widget>[
+                    const SizedBox(width: 6),
+                    Text(
+                      style.label,
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w500, color: pal.dim),
+                    ),
+                  ],
+                  const SizedBox(width: 2),
+                  Icon(Icons.expand_more_rounded, size: 14, color: pal.dim),
                 ],
-                const SizedBox(width: 2),
-                Icon(Icons.expand_more_rounded, size: 14, color: pal.dim),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

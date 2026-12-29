@@ -236,6 +236,8 @@ class _SessionViewState extends State<SessionView> {
   }
 }
 
+enum _TerminalOpsFilter { all, commands, errors }
+
 class _SessionBody extends StatefulWidget {
   const _SessionBody({super.key, required this.view});
   final SessionView view;
@@ -330,6 +332,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   String _searchQuery = '';
   List<int> _searchMatches = const <int>[];
   int _searchCursor = 0;
+
+  // Terminal Ops view filter (`all` | `commands` | `errors`).
+  _TerminalOpsFilter _opsFilter = _TerminalOpsFilter.all;
+
+  String get _paneStyleKey => '$session:${_pane ?? ''}';
+  ChatMarkdownStyle get _activeChatStyle => StylePrefs.instance.chatStyleForPane(_paneStyleKey);
 
   final ValueNotifier<({bool showUp, bool showDown, bool hasLiveBelow, int unreadCount, bool quiet})> _jumpNav =
       ValueNotifier<({bool showUp, bool showDown, bool hasLiveBelow, int unreadCount, bool quiet})>(
@@ -708,6 +716,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   void _openChatStylePicker() {
+    FocusManager.instance.primaryFocus?.unfocus();
     final DesktopPalette? pal = w.desktopPalette;
     final Color panel = pal?.panel ?? Orbita.panel;
     final Color panel2 = pal?.panel2 ?? Orbita.panel2;
@@ -884,7 +893,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               key: const ValueKey<String>('chat-style-switcher'),
               onTap: _openChatStylePicker,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 30),
+                constraints: const BoxConstraints(minHeight: 36),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                   child: Center(
@@ -1078,7 +1087,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   bool _hasHiddenOlder() {
-    final List<ChatMessage> msgs = _chat.messages;
+    final ChatMarkdownStyle chatStyle = _activeChatStyle;
+    final List<ChatMessage> rawMsgs = _chat.messages;
+    final List<ChatMessage> msgs = (chatStyle == ChatMarkdownStyle.terminal && _opsFilter != _TerminalOpsFilter.all)
+        ? rawMsgs
+            .where((ChatMessage m) =>
+                _opsFilter == _TerminalOpsFilter.errors ? messageHasError(m) : messageHasCommand(m))
+            .toList()
+        : rawMsgs;
     if (msgs.isEmpty) return _chat.hasOlder;
     final _FeedShape? s = _shape;
     final int from = s != null && identical(s.msgs, msgs) ? s.from : foldIndex(msgs);
@@ -1167,7 +1183,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final List<int> matches = <int>[];
     if (q.isNotEmpty) {
       final String low = q.toLowerCase();
-      final List<ChatMessage> msgs = _chat.messages;
+      final ChatMarkdownStyle chatStyle = _activeChatStyle;
+    final List<ChatMessage> rawMsgs = _chat.messages;
+    final List<ChatMessage> msgs = (chatStyle == ChatMarkdownStyle.terminal && _opsFilter != _TerminalOpsFilter.all)
+        ? rawMsgs
+            .where((ChatMessage m) =>
+                _opsFilter == _TerminalOpsFilter.errors ? messageHasError(m) : messageHasCommand(m))
+            .toList()
+        : rawMsgs;
       for (int i = 0; i < msgs.length; i++) {
         if (plainOf(msgs[i]).toLowerCase().contains(low)) {
           matches.add(i);
@@ -1192,7 +1215,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   }
 
   void _jumpToMessageIndex(int idx) {
-    final List<ChatMessage> msgs = _chat.messages;
+    final ChatMarkdownStyle chatStyle = _activeChatStyle;
+    final List<ChatMessage> rawMsgs = _chat.messages;
+    final List<ChatMessage> msgs = (chatStyle == ChatMarkdownStyle.terminal && _opsFilter != _TerminalOpsFilter.all)
+        ? rawMsgs
+            .where((ChatMessage m) =>
+                _opsFilter == _TerminalOpsFilter.errors ? messageHasError(m) : messageHasCommand(m))
+            .toList()
+        : rawMsgs;
     if (idx < 0 || idx >= msgs.length) return;
     _edits.finishOpen();
     _manualFold = false;
@@ -1224,6 +1254,30 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (ev.logicalKey == LogicalKeyboardKey.escape && _searchOpen) {
       _closeSearch();
       return KeyEventResult.handled;
+    }
+    // Alt+Shift+1..5 switches the active chat reading view quickly.
+    if (!w.terminal &&
+        HardwareKeyboard.instance.isAltPressed &&
+        HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      final int? idx = switch (ev.logicalKey) {
+        LogicalKeyboardKey.digit1 => 0,
+        LogicalKeyboardKey.digit2 => 1,
+        LogicalKeyboardKey.digit3 => 2,
+        LogicalKeyboardKey.digit4 => 3,
+        LogicalKeyboardKey.digit5 => 4,
+        _ => null,
+      };
+      if (idx != null && idx < ChatMarkdownStyle.values.length) {
+        final ChatMarkdownStyle chosen = ChatMarkdownStyle.values[idx];
+        if (StylePrefs.instance.hasPaneOverride(_paneStyleKey)) {
+          StylePrefs.instance.setPaneChatStyle(_paneStyleKey, chosen);
+        } else {
+          StylePrefs.instance.setChatStyle(chosen);
+        }
+        return KeyEventResult.handled;
+      }
     }
     return KeyEventResult.ignored;
   }
@@ -1979,7 +2033,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
   void _toggleMore() {
     _edits.finishOpen();
-    final List<ChatMessage> msgs = _chat.messages;
+    final ChatMarkdownStyle chatStyle = _activeChatStyle;
+    final List<ChatMessage> rawMsgs = _chat.messages;
+    final List<ChatMessage> msgs = (chatStyle == ChatMarkdownStyle.terminal && _opsFilter != _TerminalOpsFilter.all)
+        ? rawMsgs
+            .where((ChatMessage m) =>
+                _opsFilter == _TerminalOpsFilter.errors ? messageHasError(m) : messageHasCommand(m))
+            .toList()
+        : rawMsgs;
     if (!_expanded) {
       // Older messages open above the last answer, which becomes the centre
       // (the pill and the padding above it leave): it stays where it is.
@@ -2168,22 +2229,30 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                     child: MarkdownLinkScope(
                                       handler: _links,
                                       onRunCommand: _prefillCommand,
-                                      child: ValueListenableBuilder<int>(
-                                        valueListenable: StylePrefs.instance.chatFontStep,
-                                        builder: (BuildContext ctx, int step, Widget? child) {
+                                      child: ListenableBuilder(
+                                        listenable: Listenable.merge(<Listenable>[
+                                          StylePrefs.instance.chatFontStep,
+                                          StylePrefs.instance.chatStyle,
+                                          StylePrefs.instance.paneChatOverrides,
+                                        ]),
+                                        builder: (BuildContext ctx, Widget? child) {
+                                          final int step = StylePrefs.instance.chatFontStep.value;
                                           final double factor = StylePrefs.chatScaleFactors[step.clamp(0, StylePrefs.maxZoomSteps)];
                                           final MediaQueryData mq = MediaQuery.of(ctx);
                                           final double curScale = mq.textScaler.scale(1.0);
                                           final double clamped = (curScale * factor).clamp(0.8, 2.0);
-                                          final Widget body = MarkdownSearchScope(
-                                            query: _searchOpen ? _searchQuery : '',
-                                            activeMessageId: (_searchOpen &&
-                                                    _searchMatches.isNotEmpty &&
-                                                    _searchCursor < _searchMatches.length &&
-                                                    _searchMatches[_searchCursor] < _chat.messages.length)
-                                                ? _chat.messages[_searchMatches[_searchCursor]].id
-                                                : null,
-                                            child: child!,
+                                          final Widget body = ChatStyleScope(
+                                            style: _activeChatStyle,
+                                            child: MarkdownSearchScope(
+                                              query: _searchOpen ? _searchQuery : '',
+                                              activeMessageId: (_searchOpen &&
+                                                      _searchMatches.isNotEmpty &&
+                                                      _searchCursor < _searchMatches.length &&
+                                                      _searchMatches[_searchCursor] < _chat.messages.length)
+                                                  ? _chat.messages[_searchMatches[_searchCursor]].id
+                                                  : null,
+                                              child: child!,
+                                            ),
                                           );
                                           if ((clamped - curScale).abs() < 0.01) return body;
                                           return MediaQuery(
@@ -2219,9 +2288,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                       ),
                                     ),
                                   ),
-                                ValueListenableBuilder<ChatMarkdownStyle>(
-                                  valueListenable: StylePrefs.instance.chatStyle,
-                                  builder: (BuildContext ctx, ChatMarkdownStyle st, Widget? _) {
+                                ListenableBuilder(
+                                  listenable: Listenable.merge(<Listenable>[
+                                    StylePrefs.instance.chatStyle,
+                                    StylePrefs.instance.paneChatOverrides,
+                                  ]),
+                                  builder: (BuildContext ctx, Widget? _) {
+                                    final ChatMarkdownStyle st = _activeChatStyle;
                                     final double railW = isDesktop ? 36.0 : 44.0;
                                     final double contentW = st.wideMaxWidth;
                                     final double gutter = (box.maxWidth - contentW) / 2.0;
@@ -2330,11 +2403,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final double maxHeight =
         askDockHeight(available, desktop: isDesktop, keyboard: keyboard > 0, reserve: reserve);
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[_chat, StylePrefs.instance.chatStyle]),
+      listenable: Listenable.merge(<Listenable>[_chat, StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
       builder: (BuildContext context, Widget? _) {
         final List<PaneRow> others = _otherAskingPanes;
         final PaneRow? other = others.isEmpty ? null : others.first;
-        final ChatMarkdownStyle st = StylePrefs.instance.chatStyle.value;
+        final ChatMarkdownStyle st = _activeChatStyle;
         final double dockMaxW = st == ChatMarkdownStyle.lectura ? 794.0 : math.min(st.wideMaxWidth + 64.0, 1180.0);
         return AskDock(
           ask: _chat.ask,
@@ -2391,7 +2464,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             // gets its pill when it does.
             // `feedRev`, not the controller: the open question is drawn out
             // of this list, and its cursor moving is not a reason to rebuild it.
-            listenable: Listenable.merge(<Listenable>[_chat.feedRev, _outbox, _slashCatalog.version, StylePrefs.instance.chatStyle]),
+            listenable: Listenable.merge(<Listenable>[
+              _chat.feedRev,
+              _outbox,
+              _slashCatalog.version,
+              StylePrefs.instance.chatStyle,
+              StylePrefs.instance.paneChatOverrides,
+            ]),
             builder: (BuildContext context, Widget? _) => _buildScroll(),
           ),
         ),
@@ -2402,18 +2481,252 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   Widget _buildScroll() {
     final ApiException? error = _chat.error;
     final DesktopPalette? pal = w.desktopPalette;
+    final ChatMarkdownStyle st = _activeChatStyle;
     final Widget scroll = _scrollView();
-    if (error == null) return scroll;
+    final Widget? modeBar = st == ChatMarkdownStyle.documento
+        ? _documentoTocBar(pal)
+        : (st == ChatMarkdownStyle.terminal ? _terminalOpsBar(pal) : null);
+    if (error == null && modeBar == null) return scroll;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _Strip(
-          text: error.userMessage,
-          color: _chat.gone ? (pal?.err ?? Orbita.err) : (pal?.waiting ?? Orbita.waiting),
-          onTap: _chat.gone ? null : _chat.poke,
-        ),
+        if (error != null)
+          _Strip(
+            text: error.userMessage,
+            color: _chat.gone ? (pal?.err ?? Orbita.err) : (pal?.waiting ?? Orbita.waiting),
+            onTap: _chat.gone ? null : _chat.poke,
+          ),
+        if (modeBar != null) modeBar,
         Expanded(child: scroll),
       ],
+    );
+  }
+
+  Widget? _documentoTocBar(DesktopPalette? pal) {
+    final List<ChatMessage> msgs = _chat.messages;
+    if (msgs.isEmpty) return null;
+    final List<(int msgIdx, int level, String title)> entries = <(int, int, String)>[];
+    for (int i = 0; i < msgs.length; i++) {
+      for (final (int lvl, String title) in messageHeadings(msgs[i])) {
+        entries.add((i, lvl, title));
+      }
+    }
+    if (entries.isEmpty) return null;
+    final Color bg = pal?.panel ?? Orbita.panel;
+    final Color line = pal?.line ?? Orbita.line;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color brand = pal?.brand ?? Orbita.brand;
+
+    Future<void> copyThreadMd() async {
+      final String fullMd = msgs
+          .map((ChatMessage m) => switch (m.role) {
+                ChatRole.user => '### Tú\n\n${m.text}',
+                ChatRole.assistant => m.text,
+                ChatRole.tool => '```text\n${m.text}\n```',
+              })
+          .join('\n\n---\n\n');
+      await Clipboard.setData(ClipboardData(text: fullMd));
+      if (!mounted) return;
+      _say('Hilo copiado como Markdown');
+    }
+
+    return Container(
+      key: const ValueKey<String>('documento-toc-bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg.withValues(alpha: 0.9),
+        border: Border(bottom: BorderSide(color: line)),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: <Widget>[
+          PopupMenuButton<int>(
+            key: const ValueKey<String>('documento-toc-menu'),
+            tooltip: 'Saltar a cualquier sección del documento',
+            color: pal?.panel2 ?? Orbita.panel2,
+            onSelected: _jumpToMessageIndex,
+            itemBuilder: (BuildContext _) => <PopupMenuEntry<int>>[
+              for (final (int idx, int lvl, String title) in entries.take(40))
+                PopupMenuItem<int>(
+                  value: idx,
+                  height: 34,
+                  child: Padding(
+                    padding: EdgeInsets.only(left: (lvl - 1).clamp(0, 4) * 10.0),
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: Orbita.sans,
+                        fontSize: lvl <= 2 ? 12.5 : 11.5,
+                        fontWeight: lvl <= 2 ? FontWeight.w600 : FontWeight.w400,
+                        color: textCol,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: brand.withValues(alpha: pal?.isLight == true ? 0.10 : 0.15),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: brand.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.toc_rounded, size: 14, color: brand),
+                  const SizedBox(width: 5),
+                  Text(
+                    'Índice (${entries.length})',
+                    style: TextStyle(
+                      fontFamily: Orbita.sans,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: textCol,
+                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  Icon(Icons.expand_more_rounded, size: 14, color: dim),
+                ],
+              ),
+            ),
+          ),
+          Material(
+            color: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(6),
+              side: BorderSide(color: line),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey<String>('documento-copy-thread'),
+              onTap: () => unawaited(copyThreadMd()),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.description_outlined, size: 13, color: dim),
+                    const SizedBox(width: 5),
+                    Text('Copiar hilo MD', style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: dim)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget? _terminalOpsBar(DesktopPalette? pal) {
+    final List<ChatMessage> msgs = _chat.messages;
+    if (msgs.isEmpty) return null;
+    int cmdCount = 0;
+    int errCount = 0;
+    int firstErrIdx = -1;
+    for (int i = 0; i < msgs.length; i++) {
+      if (messageHasCommand(msgs[i])) cmdCount++;
+      if (messageHasError(msgs[i])) {
+        errCount++;
+        firstErrIdx = i;
+      }
+    }
+    final Color bg = pal?.bar ?? Orbita.bar;
+    final Color line = pal?.line ?? Orbita.line;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color dim = pal?.dim ?? Orbita.dim;
+    final Color brand = pal?.brand ?? Orbita.brand;
+    final Color errCol = pal?.err ?? Orbita.err;
+
+    Widget chip(String label, _TerminalOpsFilter f, {Color? accent, Key? key}) {
+      final bool active = _opsFilter == f;
+      final Color col = accent ?? brand;
+      return Material(
+        color: active ? col.withValues(alpha: pal?.isLight == true ? 0.14 : 0.22) : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(6),
+          side: BorderSide(color: active ? col.withValues(alpha: 0.7) : line),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: key,
+          onTap: () => setState(() => _opsFilter = f),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 24),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 10.5,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: active ? textCol : (accent != null && errCount > 0 ? accent : dim),
+                    fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const ValueKey<String>('terminal-ops-bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        border: Border(bottom: BorderSide(color: line)),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: <Widget>[
+          Wrap(
+            spacing: 5,
+            runSpacing: 4,
+            children: <Widget>[
+              chip('Todo (${msgs.length})', _TerminalOpsFilter.all, key: const ValueKey<String>('ops-filter-all')),
+              chip('Comandos ($cmdCount)', _TerminalOpsFilter.commands, key: const ValueKey<String>('ops-filter-cmds')),
+              chip('Errores ($errCount)', _TerminalOpsFilter.errors, accent: errCol, key: const ValueKey<String>('ops-filter-errs')),
+            ],
+          ),
+          if (firstErrIdx >= 0)
+            Material(
+              color: errCol.withValues(alpha: 0.14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(6),
+                side: BorderSide(color: errCol.withValues(alpha: 0.5)),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const ValueKey<String>('ops-jump-err'),
+                onTap: () => _jumpToMessageIndex(firstErrIdx),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  child: Text(
+                    'Último error ↓',
+                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal?.isLight == true ? textCol : errCol),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -2421,7 +2734,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (!_chat.loaded && _chat.error == null) {
       return ListView(padding: const EdgeInsets.fromLTRB(12, 14, 12, 20), children: const <Widget>[ChatSkeleton()]);
     }
-    final List<ChatMessage> msgs = _chat.messages;
+    final ChatMarkdownStyle chatStyle = _activeChatStyle;
+    final List<ChatMessage> rawMsgs = _chat.messages;
+    final List<ChatMessage> msgs = (chatStyle == ChatMarkdownStyle.terminal && _opsFilter != _TerminalOpsFilter.all)
+        ? rawMsgs
+            .where((ChatMessage m) =>
+                _opsFilter == _TerminalOpsFilter.errors ? messageHasError(m) : messageHasCommand(m))
+            .toList()
+        : rawMsgs;
     final List<OutboxItem> all = _outbox.itemsFor(session);
     // The item being edited lives in the composer now. In a split session a
     // message shows only in the pane it went to.
@@ -2457,7 +2777,6 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     // what follows grow down, what is before it grows up, so older messages
     // come in above without moving what is on screen. Folded, everything is
     // in the lower sliver, as one plain list.
-    final ChatMarkdownStyle chatStyle = StylePrefs.instance.chatStyle.value;
     final double turnGap = isDesktop ? chatStyle.turnGap : math.min(chatStyle.turnGap, 12.0);
     final int n = msgs.length;
     final int? gapAt = _expanded ? _chat.gapIndex : null;
@@ -2755,9 +3074,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       child: LayoutBuilder(
         builder: (BuildContext _, BoxConstraints dockBox) {
           final double side = dockBox.maxWidth < 520 ? 12.0 : 32.0;
-          return ValueListenableBuilder<ChatMarkdownStyle>(
-            valueListenable: StylePrefs.instance.chatStyle,
-            builder: (BuildContext _, ChatMarkdownStyle st, Widget? _) {
+          return ListenableBuilder(
+            listenable: Listenable.merge(<Listenable>[StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
+            builder: (BuildContext _, Widget? _) {
+              final ChatMarkdownStyle st = _activeChatStyle;
               final double dockMaxW = st == ChatMarkdownStyle.lectura ? 794.0 : math.min(st.wideMaxWidth + 64.0, 1180.0);
               return Center(
                 child: ConstrainedBox(

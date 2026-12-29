@@ -34,18 +34,18 @@ enum ChatMarkdownStyle {
   terminal(
     id: 'terminal',
     label: 'Terminal',
-    subtitle: 'Consola Ops: pasos abiertos y mono',
+    subtitle: 'Consola Ops: logs y comandos primero',
     fontSize: 13.5,
-    lineHeight: 1.48,
+    lineHeight: 1.5,
     blockGap: 8,
-    proseMaxWidth: 1280,
+    proseMaxWidth: 820,
     wideMaxWidth: 1280,
-    turnGap: 12,
+    turnGap: 10,
   ),
   tarjetas(
     id: 'tarjetas',
     label: 'Tarjetas',
-    subtitle: 'Tarjeta limpia con acciones arriba',
+    subtitle: 'Mesa de artefactos: tabs Código/Tablas',
     fontSize: 15.0,
     lineHeight: 1.58,
     blockGap: 10,
@@ -56,13 +56,13 @@ enum ChatMarkdownStyle {
   denso(
     id: 'denso',
     label: 'Denso',
-    subtitle: 'Bitácora simétrica compacta multi-pane',
+    subtitle: 'Bitácora multi-pane de máxima señal',
     fontSize: 13.5,
     lineHeight: 1.44,
     blockGap: 6,
     proseMaxWidth: 1100,
     wideMaxWidth: 1100,
-    turnGap: 6,
+    turnGap: 4,
   );
 
   const ChatMarkdownStyle({
@@ -89,8 +89,9 @@ enum ChatMarkdownStyle {
 
   String get fontFamily => switch (this) {
         ChatMarkdownStyle.lectura => Orbita.serif,
-        ChatMarkdownStyle.terminal => Orbita.mono,
-        ChatMarkdownStyle.documento || ChatMarkdownStyle.tarjetas || ChatMarkdownStyle.denso => Orbita.sans,
+        // Terminal Ops uses crisp sans for AI narrative prose while commands,
+        // tool logs, headings, code, and tables stay in UbuntuSansMono.
+        ChatMarkdownStyle.terminal || ChatMarkdownStyle.documento || ChatMarkdownStyle.tarjetas || ChatMarkdownStyle.denso => Orbita.sans,
       };
 
   List<String>? get fontFamilyFallback => this == ChatMarkdownStyle.lectura ? Orbita.serifFallback : null;
@@ -287,6 +288,36 @@ class StylePrefs {
   bool _loaded = false;
 
   final ValueNotifier<ChatMarkdownStyle> chatStyle = ValueNotifier<ChatMarkdownStyle>(ChatMarkdownStyle.lectura);
+
+  /// Ephemeral per-pane view overrides (keyed by `"$session:$pane"`). Lets a
+  /// secondary split use `Terminal` or `Denso` while keeping `Lectura` global.
+  final ValueNotifier<Map<String, ChatMarkdownStyle>> paneChatOverrides =
+      ValueNotifier<Map<String, ChatMarkdownStyle>>(const <String, ChatMarkdownStyle>{});
+
+  ChatMarkdownStyle chatStyleForPane(String? paneKey) {
+    if (paneKey == null || paneKey.isEmpty) return chatStyle.value;
+    return paneChatOverrides.value[paneKey] ?? chatStyle.value;
+  }
+
+  bool hasPaneOverride(String? paneKey) =>
+      paneKey != null && paneKey.isNotEmpty && paneChatOverrides.value.containsKey(paneKey);
+
+  void setPaneChatStyle(String paneKey, ChatMarkdownStyle? style) {
+    if (paneKey.isEmpty) return;
+    final Map<String, ChatMarkdownStyle> cur = paneChatOverrides.value;
+    if (style == null) {
+      if (!cur.containsKey(paneKey)) return;
+      final Map<String, ChatMarkdownStyle> next = Map<String, ChatMarkdownStyle>.of(cur)..remove(paneKey);
+      paneChatOverrides.value = Map<String, ChatMarkdownStyle>.unmodifiable(next);
+      return;
+    }
+    if (cur[paneKey] == style) return;
+    paneChatOverrides.value = Map<String, ChatMarkdownStyle>.unmodifiable(<String, ChatMarkdownStyle>{
+      ...cur,
+      paneKey: style,
+    });
+  }
+
   final ValueNotifier<TerminalVisualStyle> terminalStyle =
       ValueNotifier<TerminalVisualStyle>(TerminalVisualStyle.linear);
 

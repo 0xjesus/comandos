@@ -1140,6 +1140,21 @@ Widget _withMedia(MdBlock b, String text, Widget child) {
   );
 }
 
+/// Inherited active [ChatMarkdownStyle] for the enclosing pane (supports
+/// per-pane overrides while defaulting to [StylePrefs.instance.chatStyle]).
+class ChatStyleScope extends InheritedWidget {
+  const ChatStyleScope({super.key, required this.style, required super.child});
+  final ChatMarkdownStyle style;
+
+  static ChatMarkdownStyle of(BuildContext context) {
+    final ChatStyleScope? scope = context.dependOnInheritedWidgetOfExactType<ChatStyleScope>();
+    return scope?.style ?? StylePrefs.instance.chatStyle.value;
+  }
+
+  @override
+  bool updateShouldNotify(ChatStyleScope old) => old.style != style;
+}
+
 /// Inherited search query for in-chat `Ctrl+F` highlighting without reparsing
 /// the Markdown AST.
 class MarkdownSearchScope extends InheritedWidget {
@@ -1777,10 +1792,11 @@ class MarkdownView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? pal = _mdPal(context);
-    final ChatMarkdownStyle s = style ?? StylePrefs.instance.chatStyle.value;
+    final ChatMarkdownStyle s = style ?? ChatStyleScope.of(context);
     final Color textCol = pal?.text ?? Orbita.text;
     final Color onBrand = pal?.onBrand ?? Orbita.onBrand;
-    final bool onBrandSurface = me && s == ChatMarkdownStyle.tarjetas;
+    // Only mobile `Lectura` renders user prompts inside a solid `brand` bubble.
+    final bool onBrandSurface = me && s == ChatMarkdownStyle.lectura && pal == null;
     final TextStyle base = TextStyle(
       fontFamily: me ? (s == ChatMarkdownStyle.terminal ? Orbita.mono : Orbita.sans) : s.fontFamily,
       fontFamilyFallback: me ? null : s.fontFamilyFallback,
@@ -1917,7 +1933,9 @@ Widget _block(
       final bool isLectura = style == ChatMarkdownStyle.lectura;
       final bool lineNums =
           style == ChatMarkdownStyle.tarjetas || style == ChatMarkdownStyle.denso || style == ChatMarkdownStyle.terminal;
-      final int? foldAt = isLectura ? null : (style == ChatMarkdownStyle.denso ? 6 : 22);
+      // In Denso, collapse multi-line code blocks (>2 lines) to a 1-line summary
+      // bar (`dart · 42 lín. · Ver código`) so dense logs stay scannable.
+      final int? foldAt = isLectura ? null : (style == ChatMarkdownStyle.denso ? 0 : 22);
       if (b.lang == 'mermaid') {
         if (isLectura) {
           return Column(
@@ -2996,8 +3014,10 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final int totalLines = allLines.length;
     final bool isDiff = _isDiffBlock(widget.lang, widget.code);
     final bool isShell = _isShellLang(widget.lang);
-    final bool canFold = widget.foldLines != null && totalLines > widget.foldLines!;
+    final bool canFold = widget.foldLines != null &&
+        (widget.foldLines == 0 ? totalLines > 2 : totalLines > widget.foldLines!);
     final bool folded = canFold && !_expanded;
+    final bool hideBody = folded && widget.foldLines == 0;
     final int visibleLines = folded ? widget.foldLines! : totalLines;
     final ({String file, int added, int removed}) diffStats =
         isDiff ? _diffStats(allLines) : (file: '', added: 0, removed: 0);
@@ -3225,17 +3245,19 @@ class _CodeBlockViewState extends State<CodeBlockView> {
               ],
             ),
           ),
-          if (_wrap)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
-              child: codeWidget,
-            )
-          else
-            _EdgeFadeScroller(
-              fadeColor: codeBg,
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
-              child: codeWidget,
-            ),
+          if (!hideBody) ...<Widget>[
+            if (_wrap)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+                child: codeWidget,
+              )
+            else
+              _EdgeFadeScroller(
+                fadeColor: codeBg,
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+                child: codeWidget,
+              ),
+          ],
           if (canFold)
             SelectionContainer.disabled(
               child: Semantics(
@@ -3257,9 +3279,17 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                         children: <Widget>[
                           Icon(_expanded ? Icons.unfold_less_rounded : Icons.unfold_more_rounded, size: 14, color: dim),
                           const SizedBox(width: 5),
-                          Text(
-                            _expanded ? 'Colapsar' : 'Ver todo ($totalLines líneas · +${totalLines - visibleLines})',
-                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: dim),
+                          Flexible(
+                            child: Text(
+                              _expanded
+                                  ? 'Colapsar'
+                                  : (hideBody
+                                      ? 'Ver código ($totalLines lín.)'
+                                      : 'Ver todo ($totalLines líneas · +${totalLines - visibleLines})'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: dim),
+                            ),
                           ),
                         ],
                       ),
@@ -4020,9 +4050,13 @@ class _TableViewState extends State<_TableView> {
                         children: <Widget>[
                           Icon(_expanded ? Icons.unfold_less_rounded : Icons.unfold_more_rounded, size: 14, color: dim),
                           const SizedBox(width: 5),
-                          Text(
-                            _expanded ? 'Colapsar' : 'Ver todas ($totalRows filas · +${totalRows - visibleRows})',
-                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: dim),
+                          Flexible(
+                            child: Text(
+                              _expanded ? 'Colapsar' : 'Ver todas ($totalRows filas · +${totalRows - visibleRows})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, fontWeight: FontWeight.w600, color: dim),
+                            ),
                           ),
                         ],
                       ),
