@@ -542,6 +542,37 @@ class NativeBridge :
                     result.success(false)
                 }
             }
+            "prepareMediaPlayback" -> {
+                // Only reset communication routing when no active voice call is running.
+                // Ensures "Leer" / inline audio always plays on media output (phone loudspeaker
+                // or car Bluetooth A2DP stereo), never stuck on earpiece / SCO call mode.
+                if (!VoiceCallService.running) {
+                    try {
+                        val am = context.getSystemService(android.media.AudioManager::class.java)
+                        if (am != null) {
+                            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                                try {
+                                    am.clearCommunicationDevice()
+                                } catch (_: Exception) {
+                                }
+                            }
+                            @Suppress("DEPRECATION")
+                            try {
+                                if (am.isBluetoothScoOn) {
+                                    am.stopBluetoothSco()
+                                    am.isBluetoothScoOn = false
+                                }
+                            } catch (_: Exception) {
+                            }
+                            if (am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION) {
+                                am.mode = android.media.AudioManager.MODE_NORMAL
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                result.success(!VoiceCallService.running)
+            }
             else -> result.notImplemented()
         }
     }

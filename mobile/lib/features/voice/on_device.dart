@@ -6,6 +6,7 @@ import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
+import 'audio_out.dart';
 import 'voice_settings.dart';
 
 /// Android's own text-to-speech (free, offline with the installed voices).
@@ -107,6 +108,7 @@ class FlutterTtsSpeech implements DeviceSpeech {
     if (t.isEmpty) return true;
     _end(false);
     try {
+      await ensureMediaAudioSession();
       await (_setup ??= _init());
       await _setLanguage(language);
       // flutter_tts on Android: 0.5 is the normal rate.

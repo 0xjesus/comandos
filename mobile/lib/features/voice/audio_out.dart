@@ -7,31 +7,45 @@ import 'dart:typed_data';
 import 'package:audio_session/audio_session.dart';
 import 'package:just_audio/just_audio.dart';
 
+import '../../core/platform/native_channel.dart';
 import 'speech.dart';
 
-const AudioSessionConfiguration _session = AudioSessionConfiguration(
-  androidAudioAttributes: AndroidAudioAttributes(
-    contentType: AndroidAudioContentType.speech,
-    usage: AndroidAudioUsage.assistanceNavigationGuidance,
-  ),
+/// Media playback attributes for message read-aloud («Leer») and inline chat
+/// audio: `USAGE_MEDIA` routes to the phone's loudspeaker when unplugged and
+/// automatically to car Bluetooth A2DP / Android Auto speakers when connected,
+/// never to the earpiece.
+const AndroidAudioAttributes kMediaAudioAttributes = AndroidAudioAttributes(
+  contentType: AndroidAudioContentType.speech,
+  usage: AndroidAudioUsage.media,
+);
+
+const AudioSessionConfiguration _mediaSession = AudioSessionConfiguration(
+  avAudioSessionCategory: AVAudioSessionCategory.playback,
+  avAudioSessionCategoryOptions: AVAudioSessionCategoryOptions.duckOthers,
+  avAudioSessionMode: AVAudioSessionMode.spokenAudio,
+  androidAudioAttributes: kMediaAudioAttributes,
   androidAudioFocusGainType: AndroidAudioFocusGainType.gainTransientMayDuck,
   androidWillPauseWhenDucked: true,
 );
 
-bool _sessionConfigured = false;
-
-Future<void> _ensureSession() async {
-  if (_sessionConfigured) return;
-  _sessionConfigured = true;
+/// Reconfigures the global [AudioSession] to media playback (`USAGE_MEDIA`)
+/// before reading messages or playing inline audio. Never skipped via a stale
+/// flag because Modo auto / [PingPongCallAudioOut] switches the shared
+/// [AudioSession] to `voiceCommunication` during calls.
+Future<void> ensureMediaAudioSession() async {
   try {
-    await (await AudioSession.instance).configure(_session);
+    await NativeChannel.instance.prepareMediaPlayback();
+  } catch (_) {}
+  try {
+    final AudioSession session = await AudioSession.instance;
+    await session.configure(_mediaSession);
   } catch (_) {}
 }
 
 /// While the mic records, other audio (music in the car) pauses so it is
 /// not recorded on top of the voice: transient exclusive focus.
 Future<void> holdFocusForRecording() async {
-  await _ensureSession();
+  await ensureMediaAudioSession();
   try {
     await (await AudioSession.instance)
         .setActive(true, androidAudioFocusGainType: AndroidAudioFocusGainType.gainTransientExclusive);
@@ -45,11 +59,10 @@ Future<void> releaseAudioFocus() async {
   } catch (_) {}
 }
 
-/// just_audio player, created on first play and freed by [dispose] (the
-/// speech service disposes it after 30 s idle). Audio focus: transient,
-/// "may duck" (music lowers its volume instead of stopping), navigation
-/// guidance usage, so it behaves like a GPS voice over the car's Bluetooth.
-/// Routing follows Android's default (Bluetooth when connected).
+/// just_audio player for message read-aloud («Leer»), created on first play and
+/// freed by [dispose] (the speech service disposes it after 30 s idle). Uses
+/// `USAGE_MEDIA` + transient ducking so messages play through the phone speaker
+/// or connected car Bluetooth stereo, never the voice-call earpiece.
 class JustAudioOut implements AudioOut {
   AudioPlayer? _player;
   bool _stopped = false;
@@ -57,9 +70,10 @@ class JustAudioOut implements AudioOut {
   @override
   Future<bool> play(String path, double speed) async {
     _stopped = false;
-    await _ensureSession();
-    final AudioPlayer p = _player ??= AudioPlayer();
+    await ensureMediaAudioSession();
+    final AudioPlayer p = _player ??= AudioPlayer(androidApplyAudioAttributes: true);
     try {
+      await p.setAndroidAudioAttributes(kMediaAudioAttributes);
       await p.setFilePath(path);
       if (_stopped) return false;
       await p.setSpeed(speed);

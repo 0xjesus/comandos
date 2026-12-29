@@ -53,29 +53,33 @@ class PingPongCallAudioOut implements CallAudioOut {
   AudioPlayer? _earconPlayer;
   FlutterTts? _localTts;
   bool _localTtsReady = false;
-  bool _sessionConfigured = false;
   int _gen = 0;
   int _seq = 0;
 
+  static const AndroidAudioAttributes _callAudioAttributes = AndroidAudioAttributes(
+    contentType: AndroidAudioContentType.speech,
+    usage: AndroidAudioUsage.voiceCommunication,
+  );
+
   static const AudioSessionConfiguration _callSession = AudioSessionConfiguration(
-    androidAudioAttributes: AndroidAudioAttributes(
-      contentType: AndroidAudioContentType.speech,
-      usage: AndroidAudioUsage.voiceCommunication,
-    ),
+    androidAudioAttributes: _callAudioAttributes,
     androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
     androidWillPauseWhenDucked: false,
   );
 
   Future<void> _ensurePlayers() async {
-    if (!_sessionConfigured) {
-      _sessionConfigured = true;
-      try {
-        await (await AudioSession.instance).configure(_callSession);
-      } catch (_) {}
-    }
+    try {
+      await (await AudioSession.instance).configure(_callSession);
+    } catch (_) {}
+    final bool createdA = _a == null;
+    final bool createdB = _b == null;
+    final bool createdE = _earconPlayer == null;
     _a ??= AudioPlayer(handleInterruptions: false, androidApplyAudioAttributes: true);
     _b ??= AudioPlayer(handleInterruptions: false, androidApplyAudioAttributes: true);
     _earconPlayer ??= AudioPlayer(handleInterruptions: false, androidApplyAudioAttributes: true);
+    if (createdA) await _a!.setAndroidAudioAttributes(_callAudioAttributes);
+    if (createdB) await _b!.setAndroidAudioAttributes(_callAudioAttributes);
+    if (createdE) await _earconPlayer!.setAndroidAudioAttributes(_callAudioAttributes);
   }
 
   Future<String?> _synthesizeLocal(String text, String dir, int seq) async {

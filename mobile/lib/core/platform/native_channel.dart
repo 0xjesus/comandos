@@ -224,6 +224,16 @@ class NativeChannel implements NotificationPlatform {
   Future<bool> openUrl(String url) async =>
       await _call<bool>('openUrl', <String, Object?>{'url': url}) ?? false;
 
+  /// Brings the native desktop window to the foreground (used on macOS when `app-focus.json` fires).
+  Future<bool> activateWindow() async =>
+      await _call<bool>('activateWindow') ?? false;
+
+  /// Ensures Android AudioManager is back in `MODE_NORMAL` (when no voice call
+  /// is active) so message read-aloud and inline audio route to the phone
+  /// loudspeaker or car Bluetooth A2DP stereo instead of the earpiece.
+  Future<bool> prepareMediaPlayback() async =>
+      await _call<bool>('prepareMediaPlayback') ?? false;
+
   /// Asks for the car's microphone over Bluetooth (Android 12+).
   Future<bool> requestBluetooth() async => await _call<bool>('requestBluetooth') ?? false;
 

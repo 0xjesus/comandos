@@ -15,6 +15,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../../core/config/paired_server.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
+import '../voice/audio_out.dart';
 
 /// True on desktop OSes (Linux/macOS/Windows) where WebKit/WebView is strictly
 /// forbidden (0% WebKit).
@@ -1382,7 +1383,9 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
         _loading = true;
         _error = null;
       });
-      final AudioPlayer p = AudioPlayer();
+      await ensureMediaAudioSession();
+      final AudioPlayer p = AudioPlayer(androidApplyAudioAttributes: true);
+      await p.setAndroidAudioAttributes(kMediaAudioAttributes);
       _player = p;
       _stateSub = p.playerStateStream.listen((PlayerState s) {
         if (!mounted) return;
