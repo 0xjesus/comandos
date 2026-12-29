@@ -80,6 +80,7 @@ class WebButton extends StatefulWidget {
 
 class _WebButtonState extends State<WebButton> {
   bool _down = false;
+  bool _focused = false;
 
   void _set(bool v) {
     if (_down != v && mounted) setState(() => _down = v);
@@ -108,8 +109,9 @@ class _WebButtonState extends State<WebButton> {
                 ? cDone
                 : (p?.dim ?? Orbita.dim));
     final double dy = _down ? 2 : -1;
+    final bool noAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     Widget key = AnimatedContainer(
-      duration: const Duration(milliseconds: 60),
+      duration: noAnim ? Duration.zero : const Duration(milliseconds: 60),
       curve: Curves.linear,
       transform: Matrix4.translationValues(0, dy, 0),
       width: widget.size,
@@ -119,7 +121,10 @@ class _WebButtonState extends State<WebButton> {
       decoration: BoxDecoration(
         color: face,
         borderRadius: BorderRadius.circular(widget.radius),
-        border: Border.all(color: border),
+        border: Border.all(
+          color: _focused ? cBrand : border,
+          width: _focused ? 2 : 1,
+        ),
         boxShadow: _down || !enabled
             ? const <BoxShadow>[]
             : <BoxShadow>[
@@ -143,14 +148,29 @@ class _WebButtonState extends State<WebButton> {
       ),
     );
     key = Opacity(opacity: enabled ? 1 : .55, child: key);
-    Widget out = GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: enabled ? (_) => _set(true) : null,
-      onTapUp: enabled ? (_) => _set(false) : null,
-      onTapCancel: enabled ? () => _set(false) : null,
-      onTap: widget.onTap,
-      onLongPress: widget.onLongPress,
-      child: key,
+    Widget out = FocusableActionDetector(
+      enabled: enabled,
+      mouseCursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+      onShowFocusHighlight: (bool f) {
+        if (_focused != f && mounted) setState(() => _focused = f);
+      },
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (ActivateIntent _) {
+            widget.onTap?.call();
+            return null;
+          },
+        ),
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: enabled ? (_) => _set(true) : null,
+        onTapUp: enabled ? (_) => _set(false) : null,
+        onTapCancel: enabled ? () => _set(false) : null,
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        child: key,
+      ),
     );
     out = Semantics(button: true, enabled: enabled, selected: widget.on, label: widget.tooltip, child: out);
     if (widget.tooltip != null) {

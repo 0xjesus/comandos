@@ -630,7 +630,7 @@ class _PaneBtn extends StatelessWidget {
         hoverColor: pal.text.withValues(alpha: 0.10),
         focusColor: pal.text.withValues(alpha: 0.16),
         child: Padding(
-          padding: const EdgeInsets.all(4),
+          padding: const EdgeInsets.all(5),
           child: Icon(icon, size: 14, color: color ?? pal.dim),
         ),
       ),

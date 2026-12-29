@@ -17,6 +17,36 @@ bool get isDesktopPlatform {
   return Platform.isLinux || Platform.isMacOS || Platform.isWindows;
 }
 
+/// Formats a desktop keyboard shortcut using `⌘` / `⌘⇧` on macOS (unless
+/// [forceCtrl] is true, e.g. for `Ctrl+Tab`), and `Ctrl+` elsewhere.
+String desktopShortcut(String key, {bool shift = false, bool forceCtrl = false}) {
+  if (!kIsWeb && Platform.isMacOS && !forceCtrl) {
+    return shift ? '⌘⇧$key' : '⌘$key';
+  }
+  return shift ? 'Ctrl+Shift+$key' : 'Ctrl+$key';
+}
+
+/// True when [host] points at the local loopback interface.
+bool isLoopbackHost(String host) {
+  final String h = host.trim().toLowerCase();
+  return h == '127.0.0.1' || h == 'localhost' || h == '::1';
+}
+
+/// True when the desktop app is bound to a remote `cc-dash` (either directly
+/// over a non-loopback host, or over an explicit SSH tunnel flagged via
+/// `COMANDOS_REMOTE=1` or a non-default `COMANDOS_DASH_PORT`).
+bool isRemoteDesktopServer(PairedServer? server) {
+  if (kIsWeb) return false;
+  final String envRemote = (Platform.environment['COMANDOS_REMOTE'] ?? '').trim().toLowerCase();
+  if (envRemote == '1' || envRemote == 'true' || envRemote == 'yes') return true;
+  if (server != null && !isLoopbackHost(server.host)) return true;
+  if (Platform.environment['FLUTTER_TEST'] != 'true') {
+    final String envPort = (Platform.environment['COMANDOS_DASH_PORT'] ?? '').trim();
+    if (envPort.isNotEmpty && envPort != '4777') return true;
+  }
+  return false;
+}
+
 /// Auto-connecting desktop credential store: reads `~/.claude/hooks/dash-token`
 /// (or `COMANDOS_DASH_TOKEN`) and connects directly to `http://127.0.0.1:4777`
 /// without any manual pairing screen.
@@ -45,7 +75,11 @@ class LocalDesktopCredentialStore implements CredentialStore {
 
     final String envHost = Platform.environment['COMANDOS_DASH_HOST']?.trim() ?? '';
     final String envPortStr = Platform.environment['COMANDOS_DASH_PORT']?.trim() ?? '';
-    final int resolvedPort = int.tryParse(envPortStr) ?? port;
+    final String envScheme = Platform.environment['COMANDOS_DASH_SCHEME']?.trim().toLowerCase() ?? '';
+    final String resolvedScheme = (envScheme == 'https' || envScheme == 'http') ? envScheme : 'http';
+    final int? resolvedPort = envPortStr.isNotEmpty
+        ? int.tryParse(envPortStr)
+        : (resolvedScheme == 'https' ? null : port);
     final String resolvedHost = envHost.isNotEmpty ? envHost : host;
 
     String token = Platform.environment['COMANDOS_DASH_TOKEN']?.trim() ?? '';
@@ -67,7 +101,7 @@ class LocalDesktopCredentialStore implements CredentialStore {
     return PairedServer(
       host: resolvedHost,
       port: resolvedPort,
-      scheme: 'http',
+      scheme: resolvedScheme,
       token: token,
     );
   }

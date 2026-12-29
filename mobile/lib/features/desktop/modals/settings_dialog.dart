@@ -31,8 +31,10 @@ Future<void> showSettingsDialog(
     context: context,
     builder: (BuildContext ctx) {
       final Size sz = MediaQuery.sizeOf(ctx);
-      final double w = (sz.width * 0.84).clamp(640.0, 1240.0);
-      final double h = (sz.height * 0.84).clamp(420.0, 820.0);
+      final double maxW = (sz.width - 40).clamp(320.0, 1240.0);
+      final double maxH = (sz.height - 40).clamp(320.0, 820.0);
+      final double w = (sz.width * 0.84).clamp(320.0, maxW);
+      final double h = (sz.height * 0.84).clamp(320.0, maxH);
       return Dialog(
         backgroundColor: Colors.transparent,
         insetPadding: const EdgeInsets.all(20),
@@ -459,42 +461,46 @@ class _SettingsDialogState extends State<SettingsDialog> {
           Material(
             color: pal.bar,
             child: Container(
-              height: 44,
+              constraints: const BoxConstraints(minHeight: 44),
               padding: const EdgeInsets.only(left: 8, right: 6),
               decoration: BoxDecoration(border: Border(bottom: BorderSide(color: pal.line))),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: <Widget>[
                   Expanded(
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
                           for (int i = 0; i < tabs.length; i++)
-                            InkWell(
-                              key: ValueKey<String>('settings-nav-${tabs[i].$1}'),
-                              onTap: () => setState(() => _tabIndex = i),
-                              hoverColor: pal.text.withValues(alpha: 0.06),
-                              focusColor: pal.brand.withValues(alpha: 0.18),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12),
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  border: Border(
-                                    bottom: BorderSide(
-                                      color: _tabIndex == i ? pal.brand : Colors.transparent,
-                                      width: 2,
+                            Semantics(
+                              button: true,
+                              selected: _tabIndex == i,
+                              child: InkWell(
+                                key: ValueKey<String>('settings-nav-${tabs[i].$1}'),
+                                onTap: () => setState(() => _tabIndex = i),
+                                hoverColor: pal.text.withValues(alpha: 0.06),
+                                focusColor: pal.brand.withValues(alpha: 0.18),
+                                child: Container(
+                                  constraints: const BoxConstraints(minHeight: 44),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    border: Border(
+                                      bottom: BorderSide(
+                                        color: _tabIndex == i ? pal.brand : Colors.transparent,
+                                        width: 2,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                child: Text(
-                                  tabs[i].$2,
-                                  style: TextStyle(
-                                    fontFamily: Orbita.sans,
-                                    fontSize: 12,
-                                    fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
-                                    color: _tabIndex == i ? pal.text : pal.dim,
+                                  child: Text(
+                                    tabs[i].$2,
+                                    style: TextStyle(
+                                      fontFamily: Orbita.sans,
+                                      fontSize: 12,
+                                      fontWeight: _tabIndex == i ? FontWeight.w700 : FontWeight.w500,
+                                      color: _tabIndex == i ? pal.text : pal.dim,
+                                    ),
                                   ),
                                 ),
                               ),

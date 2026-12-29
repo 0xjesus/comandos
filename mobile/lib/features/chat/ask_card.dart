@@ -1085,6 +1085,7 @@ class _Option extends StatefulWidget {
 class _OptionState extends State<_Option> {
   bool _down = false;
   bool _hover = false;
+  bool _focused = false;
 
   @override
   void initState() {
@@ -1132,7 +1133,7 @@ class _OptionState extends State<_Option> {
     final bool enabled = widget.onTap != null;
     final bool submit = o.kind == AskKind.submit;
     final bool chat = o.kind == AskKind.chat;
-    final bool lit = enabled && (_down || _hover || widget.armed);
+    final bool lit = enabled && (_down || _hover || _focused || widget.armed);
     final String mark = o.checked == true
         ? '☑'
         : o.checked == false
@@ -1151,7 +1152,10 @@ class _OptionState extends State<_Option> {
         color: face,
         borderRadius: BorderRadius.circular(12),
         // The chat row draws its border dashed (below); same box either way.
-        border: Border.all(color: chat ? Colors.transparent : border),
+        border: Border.all(
+          color: chat && !_focused ? Colors.transparent : border,
+          width: _focused ? 2 : 1,
+        ),
       ),
       child: submit
           ? Center(
@@ -1202,10 +1206,21 @@ class _OptionState extends State<_Option> {
       opacity: enabled || widget.readOnly ? 1 : .55,
       child: Transform.translate(offset: Offset(0, _down && enabled ? 1 : 0), child: box),
     );
-    out = MouseRegion(
-      cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-      onEnter: (_) => _setHover(true),
-      onExit: (_) => _setHover(false),
+    out = FocusableActionDetector(
+      enabled: enabled,
+      mouseCursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+      onShowHoverHighlight: _setHover,
+      onShowFocusHighlight: (bool f) {
+        if (_focused != f && mounted) setState(() => _focused = f);
+      },
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (ActivateIntent _) {
+            widget.onTap?.call();
+            return null;
+          },
+        ),
+      },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapDown: enabled ? (_) => _setDown(true) : null,

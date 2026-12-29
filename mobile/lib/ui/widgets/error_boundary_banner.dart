@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/error_reporter.dart';
 import '../../core/locator.dart';
+import '../palettes.dart';
 import '../theme.dart';
 import 'banner_strip.dart';
 
@@ -15,6 +16,7 @@ class ErrorBoundaryBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final ErrorReporter? reporter = sl.maybe<ErrorReporter>();
     if (reporter == null) return child;
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
     return Stack(
       children: <Widget>[
         child,
@@ -32,7 +34,7 @@ class ErrorBoundaryBanner extends StatelessWidget {
                   type: MaterialType.transparency,
                   child: BannerStrip(
                     text: text,
-                    color: Orbita.waiting,
+                    color: pal?.waiting ?? Orbita.waiting,
                     icon: Icons.info_outline,
                     onClose: reporter.dismiss,
                   ),

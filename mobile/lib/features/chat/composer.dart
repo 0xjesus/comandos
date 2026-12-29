@@ -6,6 +6,7 @@ import '../../core/locator.dart';
 import '../../core/outbox/drafts.dart';
 import '../../core/outbox/outbox.dart';
 import '../../core/outbox/outbox_item.dart';
+import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
 import '../voice/chat_voice.dart';
@@ -277,9 +278,15 @@ class _ComposerState extends State<Composer> {
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
             child: Text(
               blocked,
-              maxLines: 1,
+              maxLines: 2,
+              softWrap: true,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontFamily: Orbita.sans, color: Orbita.waiting, fontSize: 12.5, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontFamily: Orbita.sans,
+                color: Theme.of(context).extension<DesktopPalette>()?.waiting ?? Orbita.waiting,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         if (len > Outbox.maxChars - 2000)
@@ -288,76 +295,92 @@ class _ComposerState extends State<Composer> {
             child: Text(
               tooLong ? '$len / ${Outbox.maxChars}: demasiado largo, divídelo' : '$len / ${Outbox.maxChars}',
               textAlign: TextAlign.right,
-              style: TextStyle(fontFamily: Orbita.sans, color: tooLong ? Orbita.err : Orbita.faint, fontSize: 12),
+              style: TextStyle(
+                fontFamily: Orbita.sans,
+                color: tooLong
+                    ? (Theme.of(context).extension<DesktopPalette>()?.err ?? Orbita.err)
+                    : (Theme.of(context).extension<DesktopPalette>()?.faint ?? Orbita.faint),
+                fontSize: 12,
+              ),
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              if (widget.onToggleDockKeys != null) ...<Widget>[
-                WebButton(
-                  key: const ValueKey<String>('dock-keys-toggle'),
-                  size: 42,
-                  radius: 12,
-                  lip: 2,
-                  face: Orbita.panel,
-                  ink: widget.dockKeysOpen ? Orbita.brand : Orbita.dim,
-                  on: widget.dockKeysOpen,
-                  tooltip: widget.dockKeysOpen ? 'Ocultar teclas rápidas' : 'Teclas rápidas (Esc, Ctrl+C, Paneles…)',
-                  onTap: widget.onToggleDockKeys,
-                  child: Icon(
-                    Icons.keyboard_alt_outlined,
-                    size: 19,
-                    color: widget.dockKeysOpen ? Orbita.brand : Orbita.dim,
-                  ),
-                ),
-                const SizedBox(width: 6),
-              ],
-              Expanded(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: 44, maxHeight: maxBox),
-                  child: _field(
-                    TextField(
-                    controller: _ctl,
-                    focusNode: widget.focusNode,
-                    minLines: 1,
-                    maxLines: 6,
-                    keyboardType: TextInputType.multiline,
-                    textInputAction: TextInputAction.newline,
-                    textCapitalization: TextCapitalization.sentences,
-                    cursorColor: Orbita.brand,
-                    style: const TextStyle(fontFamily: Orbita.sans, fontSize: 16, height: 1.3, color: Orbita.text),
-                    decoration: InputDecoration(
-                      hintText: widget.hint,
-                      hintMaxLines: 1,
-                      hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 16, height: 1.3, color: Orbita.text.withValues(alpha: .5)),
-                      isDense: true,
-                      filled: true,
-                      fillColor: Orbita.bg,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                      border: _border(Orbita.line2),
-                      enabledBorder: _border(Orbita.line2),
-                      focusedBorder: _border(Orbita.brand),
+        Builder(builder: (BuildContext context) {
+          final DesktopPalette? p = Theme.of(context).extension<DesktopPalette>();
+          final Color cPanel = p?.panel ?? Orbita.panel;
+          final Color cBg = p?.bg ?? Orbita.bg;
+          final Color cText = p?.text ?? Orbita.text;
+          final Color cDim = p?.dim ?? Orbita.dim;
+          final Color cBrand = p?.brand ?? Orbita.brand;
+          final Color cLine2 = p?.line2 ?? Orbita.line2;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                if (widget.onToggleDockKeys != null) ...<Widget>[
+                  WebButton(
+                    key: const ValueKey<String>('dock-keys-toggle'),
+                    palette: p,
+                    size: 42,
+                    radius: 12,
+                    lip: 2,
+                    face: cPanel,
+                    ink: widget.dockKeysOpen ? cBrand : cDim,
+                    on: widget.dockKeysOpen,
+                    tooltip: widget.dockKeysOpen ? 'Ocultar teclas rápidas' : 'Teclas rápidas (Esc, Ctrl+C, Paneles…)',
+                    onTap: widget.onToggleDockKeys,
+                    child: Icon(
+                      Icons.keyboard_alt_outlined,
+                      size: 19,
+                      color: widget.dockKeysOpen ? cBrand : cDim,
                     ),
                   ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: 44, maxHeight: maxBox),
+                    child: _field(
+                      TextField(
+                        controller: _ctl,
+                        focusNode: widget.focusNode,
+                        minLines: 1,
+                        maxLines: 6,
+                        keyboardType: TextInputType.multiline,
+                        textInputAction: TextInputAction.newline,
+                        textCapitalization: TextCapitalization.sentences,
+                        cursorColor: cBrand,
+                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 16, height: 1.3, color: cText),
+                        decoration: InputDecoration(
+                          hintText: widget.hint,
+                          hintMaxLines: 1,
+                          hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 16, height: 1.3, color: cText.withValues(alpha: .5)),
+                          isDense: true,
+                          filled: true,
+                          fillColor: cBg,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                          border: _border(cLine2),
+                          enabledBorder: _border(cLine2),
+                          focusedBorder: _border(cBrand),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              if (_voice != null) DictationMic(owner: widget.session),
-              if (_voice != null)
-                DictationSendKey(
-                  owner: widget.session,
-                  idle: _sendKey(),
-                  onSend: _voiceAway,
-                )
-              else
-                _sendKey(),
-            ],
-          ),
-        ),
+                const SizedBox(width: 8),
+                if (_voice != null) DictationMic(owner: widget.session),
+                if (_voice != null)
+                  DictationSendKey(
+                    owner: widget.session,
+                    idle: _sendKey(p),
+                    onSend: _voiceAway,
+                  )
+                else
+                  _sendKey(p),
+              ],
+            ),
+          );
+        }),
       ],
     );
   }
@@ -389,21 +412,29 @@ class _ComposerState extends State<Composer> {
   }
 
   /// The round brand arrow (`.cv-send`).
-  Widget _sendKey() => WebButton(
-        tooltip: 'Enviar; vacío envía Enter',
-        onTap: _send,
-        brand: true,
-        size: 44,
-        radius: 22,
-        lip: 2,
-        child: _sending
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white, backgroundColor: Colors.white30),
-              )
-            : const WebIcon(WebIcons.send, size: 20, color: Colors.white, semanticLabel: 'Enviar'),
-      );
+  Widget _sendKey(DesktopPalette? p) {
+    final Color onBrand = p?.onBrand ?? Orbita.onBrand;
+    return WebButton(
+      palette: p,
+      tooltip: 'Enviar; vacío envía Enter',
+      onTap: _send,
+      brand: true,
+      size: 44,
+      radius: 22,
+      lip: 2,
+      child: _sending
+          ? SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: onBrand,
+                backgroundColor: onBrand.withValues(alpha: 0.30),
+              ),
+            )
+          : WebIcon(WebIcons.send, size: 20, color: onBrand, semanticLabel: 'Enviar'),
+    );
+  }
 
   static OutlineInputBorder _border(Color c) =>
       OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c));

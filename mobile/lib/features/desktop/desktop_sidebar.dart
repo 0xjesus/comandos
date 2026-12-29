@@ -12,6 +12,7 @@ import '../../core/models/json_read.dart';
 import '../../core/config/app_build_info.dart';
 import '../../core/models/session_feed.dart';
 import '../../core/models/usage_limits.dart';
+import '../../core/platform/desktop_env.dart';
 import '../../core/polling/app_visibility.dart';
 import '../../core/polling/poller.dart';
 import '../../ui/palettes.dart';
@@ -109,35 +110,36 @@ class _DesktopSidebarState extends State<DesktopSidebar> {
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     return RepaintBoundary(
-      child: Container(
-        decoration: BoxDecoration(
-          color: pal.isGlass ? pal.bg.withValues(alpha: 0.88) : pal.bg,
-          border: Border(right: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            _SidebarTopUtilityBar(
-              onNewSession: widget.onNewSession,
-              onOpenRemote: widget.onOpenRemote,
-              onToggleNews: widget.onToggleNews,
-              onOpenSettings: widget.onOpenSettings,
-              newsOpen: widget.newsOpen,
-            ),
-            _SidebarTabBar(
-              tab: widget.tab,
-              feed: widget.feed,
-              onChanged: widget.onTabChanged,
-            ),
-            Expanded(
-              child: switch (widget.tab) {
-                DesktopSidebarTab.sesiones => _SesionesPane(
-                    feed: widget.feed,
-                    chip: _chip,
-                    onChip: (FeedChip c) => setState(() => _chip = c),
-                    searchController: _search,
-                    query: _query,
-                    activeSession: widget.activeSession,
+      child: Material(
+        color: pal.isGlass ? pal.bg.withValues(alpha: 0.88) : pal.bg,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(right: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _SidebarTopUtilityBar(
+                onNewSession: widget.onNewSession,
+                onOpenRemote: widget.onOpenRemote,
+                onToggleNews: widget.onToggleNews,
+                onOpenSettings: widget.onOpenSettings,
+                newsOpen: widget.newsOpen,
+              ),
+              _SidebarTabBar(
+                tab: widget.tab,
+                feed: widget.feed,
+                onChanged: widget.onTabChanged,
+              ),
+              Expanded(
+                child: switch (widget.tab) {
+                  DesktopSidebarTab.sesiones => _SesionesPane(
+                      feed: widget.feed,
+                      chip: _chip,
+                      onChip: (FeedChip c) => setState(() => _chip = c),
+                      searchController: _search,
+                      query: _query,
+                      activeSession: widget.activeSession,
                     onSelect: widget.onSelectSession,
                   ),
                 DesktopSidebarTab.consumos => _ConsumosPane(
@@ -155,6 +157,7 @@ class _DesktopSidebarState extends State<DesktopSidebar> {
             ),
             const _SidebarBuildFooter(),
           ],
+        ),
         ),
       ),
     );
@@ -229,7 +232,7 @@ class _SidebarBuildFooterState extends State<_SidebarBuildFooter> {
     };
 
     return Container(
-      height: 24,
+      constraints: const BoxConstraints(minHeight: 24),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: pal.bg,
@@ -244,6 +247,8 @@ class _SidebarBuildFooterState extends State<_SidebarBuildFooter> {
               child: InkWell(
                 onTap: _copyBuild,
                 borderRadius: BorderRadius.circular(4),
+                hoverColor: pal.text.withValues(alpha: 0.08),
+                focusColor: pal.brand.withValues(alpha: 0.18),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 3),
                   child: Row(
@@ -261,7 +266,7 @@ class _SidebarBuildFooterState extends State<_SidebarBuildFooter> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontFamily: 'monospace',
+                            fontFamily: Orbita.mono,
                             fontSize: 10.5,
                             color: _snap.status == DesktopBuildStatus.restartToUpdate ? pal.waiting : pal.faint,
                             fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
@@ -278,7 +283,11 @@ class _SidebarBuildFooterState extends State<_SidebarBuildFooter> {
             InkWell(
               onTap: () => unawaited(AppBuildInfo.relaunchDesktop()),
               borderRadius: BorderRadius.circular(4),
-              child: Padding(
+              hoverColor: pal.waiting.withValues(alpha: 0.14),
+              focusColor: pal.waiting.withValues(alpha: 0.24),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 24),
+                alignment: Alignment.center,
                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                 child: Text(
                   '↻ Reiniciar',
@@ -377,22 +386,28 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
         key: key,
         onTap: onTap,
         borderRadius: BorderRadius.circular(7),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 24),
+        hoverColor: pal.text.withValues(alpha: 0.08),
+        focusColor: pal.brand.withValues(alpha: 0.20),
+        child: Ink(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          alignment: Alignment.center,
           decoration: BoxDecoration(
             color: bg,
             borderRadius: BorderRadius.circular(7),
             border: Border.all(color: border, width: pal.isContrast ? 1.4 : 1),
           ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontFamily: Orbita.sans,
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: ink,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 20),
+            child: Center(
+              widthFactor: 1,
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontFamily: Orbita.sans,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: ink,
+                ),
+              ),
             ),
           ),
         ),
@@ -400,79 +415,96 @@ class _SidebarTopUtilityBarState extends State<_SidebarTopUtilityBar> {
       return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
     }
 
-    return Container(
+    return Material(
       key: const ValueKey<String>('desktop-sb-top'),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: pal.panel,
-        border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-      ),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+      color: pal.panel,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: LayoutBuilder(
+            builder: (BuildContext _, BoxConstraints c) {
+              final bool showClock = c.maxWidth >= 325;
+              return Row(
                 children: <Widget>[
-                  pill(
-                    key: const ValueKey<String>('desktop-sidebar-new'),
-                    label: '+ Nueva',
-                    tooltip: 'Nueva sesión (Ctrl+Shift+N)',
-                    onTap: widget.onNewSession,
-                    primary: true,
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          pill(
+                            key: const ValueKey<String>('desktop-sidebar-new'),
+                            label: '+ Nueva',
+                            tooltip: 'Nueva sesión (${desktopShortcut('N', shift: true)})',
+                            onTap: widget.onNewSession,
+                            primary: true,
+                          ),
+                          const SizedBox(width: 4),
+                          pill(
+                            key: const ValueKey<String>('desktop-top-remote'),
+                            label: 'Remoto',
+                            tooltip: 'Acceso remoto y QR móvil',
+                            onTap: widget.onOpenRemote,
+                          ),
+                          const SizedBox(width: 4),
+                          pill(
+                            key: const ValueKey<String>('desktop-top-news'),
+                            label: 'Resúmenes',
+                            tooltip: 'Lector de Resúmenes diarios',
+                            onTap: widget.onToggleNews,
+                            active: widget.newsOpen,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
+                  if (showClock) ...<Widget>[
+                    const SizedBox(width: 4),
+                    Text(
+                      _time,
+                      key: const ValueKey<String>('desktop-sb-clock'),
+                      style: TextStyle(
+                        fontFamily: Orbita.mono,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: pal.faint,
+                        fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 4),
-                  pill(
-                    key: const ValueKey<String>('desktop-top-remote'),
-                    label: 'Remoto',
-                    tooltip: 'Acceso remoto y QR móvil',
-                    onTap: widget.onOpenRemote,
-                  ),
-                  const SizedBox(width: 4),
-                  pill(
-                    key: const ValueKey<String>('desktop-top-news'),
-                    label: 'Resúmenes',
-                    tooltip: 'Lector de Resúmenes diarios',
-                    onTap: widget.onToggleNews,
-                    active: widget.newsOpen,
+                  Tooltip(
+                    message: 'Ajustes (${desktopShortcut(',')})',
+                    child: InkWell(
+                      key: const ValueKey<String>('desktop-top-settings'),
+                      onTap: widget.onOpenSettings,
+                      borderRadius: BorderRadius.circular(7),
+                      hoverColor: pal.text.withValues(alpha: 0.08),
+                      focusColor: pal.brand.withValues(alpha: 0.20),
+                      child: Ink(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(color: pal.line, width: pal.isContrast ? 1.4 : 1),
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 18, minHeight: 20),
+                          child: Center(
+                            widthFactor: 1,
+                            child: Icon(Icons.settings_outlined, size: 14, color: pal.dim),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
-              ),
-            ),
+              );
+            },
           ),
-          const SizedBox(width: 4),
-          Text(
-            _time,
-            key: const ValueKey<String>('desktop-sb-clock'),
-            style: TextStyle(
-              fontFamily: Orbita.mono,
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: pal.faint,
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-            ),
-          ),
-          const SizedBox(width: 4),
-          Tooltip(
-            message: 'Ajustes (Ctrl+,)',
-            child: InkWell(
-              key: const ValueKey<String>('desktop-top-settings'),
-              onTap: widget.onOpenSettings,
-              borderRadius: BorderRadius.circular(7),
-              child: Container(
-                constraints: const BoxConstraints(minWidth: 26, minHeight: 24),
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(7),
-                  border: Border.all(color: pal.line, width: pal.isContrast ? 1.4 : 1),
-                ),
-                child: Icon(Icons.settings_outlined, size: 14, color: pal.dim),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -612,23 +644,30 @@ class _SidebarTabBar extends StatelessWidget {
         );
       }
       return Expanded(
-        child: InkWell(
-          key: ValueKey<String>('desktop-sb-${t.name}'),
-          onTap: () => onChanged(t),
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: on ? pal.brand.withValues(alpha: 0.11) : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: on ? pal.brand.withValues(alpha: 0.45) : pal.line.withValues(alpha: 0.55),
-                width: pal.isContrast ? 1.4 : 1,
+        child: Semantics(
+          button: true,
+          selected: on,
+          child: InkWell(
+            key: ValueKey<String>('desktop-sb-${t.name}'),
+            onTap: () => onChanged(t),
+            borderRadius: BorderRadius.circular(8),
+            hoverColor: pal.text.withValues(alpha: 0.08),
+            focusColor: pal.brand.withValues(alpha: 0.20),
+            child: Ink(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              decoration: BoxDecoration(
+                color: on ? pal.brand.withValues(alpha: 0.11) : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: on ? pal.brand.withValues(alpha: 0.45) : pal.line.withValues(alpha: 0.55),
+                  width: pal.isContrast ? 1.4 : 1,
+                ),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 22),
+                child: Center(child: content),
               ),
             ),
-            child: content,
           ),
         ),
       );
@@ -784,7 +823,9 @@ class _SesionesPane extends StatelessWidget {
                         key: ValueKey<String>('desktop-chip-${c.name}'),
                         onTap: () => onChip(c),
                         borderRadius: BorderRadius.circular(999),
-                        child: Container(
+                        hoverColor: pal.text.withValues(alpha: 0.08),
+                        focusColor: pal.brand.withValues(alpha: 0.20),
+                        child: Ink(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
                             color: c == chip
@@ -815,6 +856,7 @@ class _SesionesPane extends StatelessWidget {
                                   fontFamily: Orbita.mono,
                                   fontSize: 11,
                                   color: c == chip ? pal.text.withValues(alpha: 0.85) : pal.faint,
+                                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
                                 ),
                               ),
                             ],
@@ -829,8 +871,8 @@ class _SesionesPane extends StatelessWidget {
             // Row 4 — Full-width search input (`Filtrar sesiones…`, NO + button!)
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-              child: SizedBox(
-                height: 28,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 28),
                 child: TextField(
                   key: const ValueKey<String>('desktop-session-search'),
                   controller: searchController,
@@ -843,6 +885,7 @@ class _SesionesPane extends StatelessWidget {
                     suffixIcon: query.isEmpty
                         ? null
                         : IconButton(
+                            tooltip: 'Limpiar búsqueda',
                             icon: Icon(Icons.close_rounded, size: 13, color: pal.dim),
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
@@ -1015,21 +1058,26 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
           onHoverChanged: (bool h) {
             if (_hovered != h && mounted) setState(() => _hovered = h);
           },
-          child: InkWell(
-            key: ValueKey<String>('desktop-row-${e.session}'),
-            onTap: widget.onTap,
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 56),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-              decoration: projectRowDecoration(
-                pal: pal,
-                active: widget.active,
-                hovered: _hovered,
-                mark: mark,
-                ptint: ptint,
-              ),
-              child: Row(
+          child: Semantics(
+            selected: widget.active,
+            child: InkWell(
+              key: ValueKey<String>('desktop-row-${e.session}'),
+              onTap: widget.onTap,
+              borderRadius: BorderRadius.circular(10),
+              hoverColor: pal.text.withValues(alpha: 0.06),
+              focusColor: pal.brand.withValues(alpha: 0.18),
+              child: Ink(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                decoration: projectRowDecoration(
+                  pal: pal,
+                  active: widget.active,
+                  hovered: _hovered,
+                  mark: mark,
+                  ptint: ptint,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   // 32px rounded square avatar (radius 10px) + 15px circular agent mini-badge
@@ -1205,6 +1253,8 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
               ),
             ),
           ),
+        ),
+        ),
         );
       },
     );
@@ -1346,7 +1396,7 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
     final bool fresh = _forceFresh;
     _forceFresh = false;
     final Duration next = await _load(fresh: fresh);
-    if (_visibility?.focused == false) {
+    if (_visibility?.focused.value == false) {
       return next < _unfocusedPoll ? _unfocusedPoll : next;
     }
     return next;

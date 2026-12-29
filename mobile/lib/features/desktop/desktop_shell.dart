@@ -18,6 +18,7 @@ import '../../core/connection.dart';
 import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
 import '../../core/outbox/outbox.dart';
+import '../../core/platform/desktop_env.dart';
 import '../../core/platform/native_channel.dart';
 import '../../core/polling/app_visibility.dart';
 import '../../ui/palettes.dart';
@@ -38,6 +39,7 @@ import '../shell/tabs_controller.dart';
 import 'ai_control_badge.dart';
 import 'context_guard_banner.dart';
 import 'desktop_api.dart';
+import 'desktop_audio.dart';
 import 'desktop_sidebar.dart';
 import 'desktop_toast_host.dart';
 import 'live_surfaces.dart';
@@ -180,54 +182,67 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _startFocusFileWatcher();
   }
 
+  bool _focusPollBusy = false;
+
   /// Watches `~/.claude/hooks/app-focus.json` written by `POST /focus` (e.g.
   /// clicking «Abrir» on a desktop notification) so ComandOS Desktop jumps
   /// straight to the requested session and split pane instead of spawning an
-  /// external terminal window.
+  /// external terminal window. Uses async I/O and pauses while hidden.
   void _startFocusFileWatcher() {
     if (Platform.environment['FLUTTER_TEST'] == 'true') return;
     if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) return;
     final String home = Platform.environment['HOME'] ?? '';
     if (home.isEmpty) return;
     final File focusFile = File('$home/.claude/hooks/app-focus.json');
+    unawaited(_seedFocusFileState(focusFile));
+    _focusFileTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted || !_appVisible.value || _focusPollBusy) return;
+      unawaited(_pollFocusFile(focusFile));
+    });
+  }
+
+  Future<void> _seedFocusFileState(File focusFile) async {
     try {
-      if (focusFile.existsSync()) {
-        _lastFocusMtime = focusFile.statSync().modified;
-        final Object? raw = jsonDecode(focusFile.readAsStringSync());
-        if (raw is Map && raw['ts'] is num) {
-          _lastFocusTs = (raw['ts'] as num).toDouble();
-        }
+      final FileStat stat = await focusFile.stat();
+      if (stat.type == FileSystemEntityType.notFound) return;
+      _lastFocusMtime = stat.modified;
+      final Object? raw = jsonDecode(await focusFile.readAsString());
+      if (raw is Map && raw['ts'] is num) {
+        _lastFocusTs = (raw['ts'] as num).toDouble();
       }
     } catch (_) {
       // Ignore unreadable focus file at startup.
     }
-    _focusFileTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      if (!mounted) return;
-      try {
-        final FileStat stat = focusFile.statSync();
-        if (stat.type == FileSystemEntityType.notFound) return;
-        if (_lastFocusMtime != null && stat.modified == _lastFocusMtime) return;
-        _lastFocusMtime = stat.modified;
-        final Object? raw = jsonDecode(focusFile.readAsStringSync());
-        if (raw is! Map) return;
-        final double ts = raw['ts'] is num ? (raw['ts'] as num).toDouble() : 0;
-        if (ts > 0 && ts <= _lastFocusTs) return;
-        if (ts > 0) _lastFocusTs = ts;
-        final String sess = raw['session'] is String ? (raw['session'] as String).trim() : '';
-        if (sess.isEmpty) return;
-        final String? pane = raw['pane'] is String && (raw['pane'] as String).startsWith('%')
-            ? raw['pane'] as String
-            : null;
-        _openSession(sess, pane: pane);
-        _feed.poke();
-        _tabs.poke();
-        if (Platform.isMacOS) {
-          unawaited(NativeChannel.instance.activateWindow());
-        }
-      } catch (_) {
-        // Best-effort stat/read while file may be mid-write.
+  }
+
+  Future<void> _pollFocusFile(File focusFile) async {
+    _focusPollBusy = true;
+    try {
+      final FileStat stat = await focusFile.stat();
+      if (!mounted || stat.type == FileSystemEntityType.notFound) return;
+      if (_lastFocusMtime != null && stat.modified == _lastFocusMtime) return;
+      _lastFocusMtime = stat.modified;
+      final Object? raw = jsonDecode(await focusFile.readAsString());
+      if (!mounted || raw is! Map) return;
+      final double ts = raw['ts'] is num ? (raw['ts'] as num).toDouble() : 0;
+      if (ts > 0 && ts <= _lastFocusTs) return;
+      if (ts > 0) _lastFocusTs = ts;
+      final String sess = raw['session'] is String ? (raw['session'] as String).trim() : '';
+      if (sess.isEmpty) return;
+      final String? pane = raw['pane'] is String && (raw['pane'] as String).startsWith('%')
+          ? raw['pane'] as String
+          : null;
+      _openSession(sess, pane: pane);
+      _feed.poke();
+      _tabs.poke();
+      if (Platform.isMacOS) {
+        unawaited(NativeChannel.instance.activateWindow());
       }
-    });
+    } catch (_) {
+      // Best-effort stat/read while file may be mid-write.
+    } finally {
+      _focusPollBusy = false;
+    }
   }
 
   Future<void> _restoreAndApplyStartMode() async {
@@ -1084,103 +1099,115 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           backgroundColor: pal.bg,
         body: _PaletteCanvas(
           palette: pal,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              if (_sidebarOpen) ...<Widget>[
-                SizedBox(
-                  width: _sidebarWidth,
-                  child: ListenableBuilder(
-                    listenable: Listenable.merge(<Listenable>[_shell, _feed, panePicks]),
-                    builder: (BuildContext context, Widget? _) => DesktopSidebar(
-                      feed: _feed,
-                      activeSession: _shell.active,
-                      activePane: _shell.pane ?? savedPanes[_shell.active ?? ''],
-                      activeAccountId: _activeAccountId(),
-                      tab: _sidebarTab,
-                      onTabChanged: (DesktopSidebarTab t) => setState(() => _sidebarTab = t),
-                      onSelectSession: (SessionSummary e) => _openSession(e.session, pane: e.pane),
-                      onOpenSshSession: (String session, {String? note}) {
-                        _tabs.poke();
-                        _feed.poke();
-                        _openSession(session, forceTerminal: true);
-                        if (note != null && note.isNotEmpty) _toast(note);
-                      },
-                      onNewSession: _newSession,
-                      onOpenRemote: _openRemote,
-                      onToggleNews: _toggleNews,
-                      onOpenSettings: _openSettings,
-                      newsOpen: _isNewsOpen,
-                      onManageServers: _openServers,
-                    ),
-                  ),
-                ),
-                _SidebarDragHandle(
-                  onDelta: (double dx) {
-                    setState(() {
-                      _sidebarWidth = (_sidebarWidth + dx).clamp(300.0, 432.0);
-                    });
-                  },
-                ),
-              ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    _DesktopStatusStrip(feed: _feed, onOpen: _openSession),
-                    // Zone A — Tab Strip (ABOVE WORKSPACE ONLY!)
-                    RepaintBoundary(
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints rootBox) {
+              final double maxSb = rootBox.maxWidth.isFinite
+                  ? math.max(260.0, rootBox.maxWidth * 0.34)
+                  : 432.0;
+              final double effectiveSbW = math.min(_sidebarWidth, maxSb);
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (_sidebarOpen) ...<Widget>[
+                    SizedBox(
+                      width: effectiveSbW,
                       child: ListenableBuilder(
-                        listenable: Listenable.merge(<Listenable>[
-                          _tabs,
-                          _feed,
-                          _shell,
-                          _catchUp,
-                          DesktopPaletteController.instance.projectTint,
-                        ]),
-                        builder: (BuildContext context, Widget? _) => _WorkspaceTabStrip(
-                          sidebarOpen: _sidebarOpen,
-                          onToggleSidebar: () => setState(() => _sidebarOpen = !_sidebarOpen),
-                          tabs: _tabs.tabs,
-                          feed: _feed.feed,
+                        listenable: Listenable.merge(<Listenable>[_shell, panePicks]),
+                        builder: (BuildContext context, Widget? _) => DesktopSidebar(
+                          feed: _feed,
                           activeSession: _shell.active,
-                          rowsMode: _tabsRowsMode,
-                          chatMode: _shell.chatMode,
-                          catchUpOn: _catchUp.on,
-                          focusShelfOpen: _focusShelfOpen,
-                          onSelectTab: (String s) => _openSession(s),
-                          onCloseTab: _closeTab,
-                          onStepTab: _stepTab,
-                          onToggleCatchUp: _toggleCatchUp,
-                          onToggleMode: () => _setMode(chat: !_shell.chatMode),
+                          activePane: _shell.pane ?? savedPanes[_shell.active ?? ''],
+                          activeAccountId: _activeAccountId(),
+                          tab: _sidebarTab,
+                          onTabChanged: (DesktopSidebarTab t) => setState(() => _sidebarTab = t),
+                          onSelectSession: (SessionSummary e) => _openSession(e.session, pane: e.pane),
+                          onOpenSshSession: (String session, {String? note}) {
+                            _tabs.poke();
+                            _feed.poke();
+                            _openSession(session, forceTerminal: true);
+                            if (note != null && note.isNotEmpty) _toast(note);
+                          },
                           onNewSession: _newSession,
-                          onToggleRowsMode: _toggleTabsRowsMode,
-                          onOpenSwitcher: _openQuickSwitcher,
-                          onCloseEmptyShells: () => unawaited(_showCloseEmptyShellsDialog()),
-                          onToggleFocusShelf: () => setState(() => _focusShelfOpen = !_focusShelfOpen),
+                          onOpenRemote: _openRemote,
+                          onToggleNews: _toggleNews,
+                          onOpenSettings: _openSettings,
+                          newsOpen: _isNewsOpen,
+                          onManageServers: _openServers,
                         ),
                       ),
                     ),
-                    // Below Tab Strip: Workspace (+ optional Right Focus Shelf / Right Resúmenes / Bottom Extensions Drawer)
-                    Expanded(
-                      // In-app notices while the window has focus (outside it, notifyd).
-                      child: DesktopToastHost(
-                        visibleSession: AppNavigator.visibleChat,
-                        onOpen: (String s, String? p) {
-                          // The notice may outlive its session.
-                          if (_feed.entry(s) == null && _tabs.find(s) == null) {
-                            _toast('Esa sesión ya no está abierta.');
-                            return;
-                          }
-                          _openSession(s, pane: p);
-                        },
-                        child: _buildRightBody(pal),
-                      ),
+                    _AccessibleSplitter(
+                      key: const ValueKey<String>('desktop-sidebar-resizer'),
+                      axis: Axis.horizontal,
+                      label: 'Redimensionar barra lateral',
+                      thickness: 4,
+                      onDelta: (double dx) {
+                        setState(() {
+                          _sidebarWidth = (effectiveSbW + dx).clamp(260.0, math.min(432.0, maxSb));
+                        });
+                      },
                     ),
                   ],
-                ),
-              ),
-            ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        _DesktopStatusStrip(feed: _feed, onOpen: _openSession),
+                        // Zone A — Tab Strip (ABOVE WORKSPACE ONLY!)
+                        RepaintBoundary(
+                          child: ListenableBuilder(
+                            listenable: Listenable.merge(<Listenable>[
+                              _tabs,
+                              _feed,
+                              _shell,
+                              _catchUp,
+                              DesktopPaletteController.instance.projectTint,
+                            ]),
+                            builder: (BuildContext context, Widget? _) => _WorkspaceTabStrip(
+                              sidebarOpen: _sidebarOpen,
+                              onToggleSidebar: () => setState(() => _sidebarOpen = !_sidebarOpen),
+                              tabs: _tabs.tabs,
+                              feed: _feed.feed,
+                              activeSession: _shell.active,
+                              rowsMode: _tabsRowsMode && !(_isNewsOpen && !_newsShowTerminal),
+                              chatMode: _shell.chatMode,
+                              catchUpOn: _catchUp.on,
+                              focusShelfOpen: _focusShelfOpen,
+                              onSelectTab: (String s) => _openSession(s),
+                              onCloseTab: _closeTab,
+                              onStepTab: _stepTab,
+                              onToggleCatchUp: _toggleCatchUp,
+                              onToggleMode: () => _setMode(chat: !_shell.chatMode),
+                              onNewSession: _newSession,
+                              onToggleRowsMode: _toggleTabsRowsMode,
+                              onOpenSwitcher: _openQuickSwitcher,
+                              onCloseEmptyShells: () => unawaited(_showCloseEmptyShellsDialog()),
+                              onToggleFocusShelf: () => setState(() => _focusShelfOpen = !_focusShelfOpen),
+                            ),
+                          ),
+                        ),
+                        // Below Tab Strip: Workspace (+ optional Right Focus Shelf / Right Resúmenes / Bottom Extensions Drawer)
+                        Expanded(
+                          // In-app notices while the window has focus (outside it, notifyd).
+                          child: DesktopToastHost(
+                            visibleSession: AppNavigator.visibleChat,
+                            onOpen: (String s, String? p) {
+                              // The notice may outlive its session.
+                              if (_feed.entry(s) == null && _tabs.find(s) == null) {
+                                _toast('Esa sesión ya no está abierta.');
+                                return;
+                              }
+                              _openSession(s, pane: p);
+                            },
+                            child: _buildRightBody(pal),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -1229,30 +1256,26 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           if (!_newsShowTerminal) return over(reader);
           // RIGHT docked split: 42% Workspace left | draggable divider | 58% Resúmenes right (40–70%)
           final double totalW = c.maxWidth;
+          if (totalW < 640) return over(reader);
           final double readerW = (totalW * _newsRightFraction).clamp(totalW * 0.40, totalW * 0.70);
           return Row(
             key: const ValueKey<String>('desktop-news-split-row'),
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Expanded(child: workspace(hidden: false)),
-              MouseRegion(
-                cursor: SystemMouseCursors.resizeColumn,
-                child: GestureDetector(
-                  key: const ValueKey<String>('desktop-news-split-divider'),
-                  behavior: HitTestBehavior.opaque,
-                  onHorizontalDragUpdate: (DragUpdateDetails d) {
-                    if (totalW <= 0) return;
-                    setState(() {
-                      _newsRightFraction = ((readerW - d.delta.dx) / totalW).clamp(0.40, 0.70);
-                    });
-                  },
-                  child: Container(
-                    width: 6,
-                    color: pal.line,
-                    alignment: Alignment.center,
-                    child: Container(width: 2, height: 36, color: pal.brand.withValues(alpha: 0.7)),
-                  ),
-                ),
+              _AccessibleSplitter(
+                key: const ValueKey<String>('desktop-news-split-divider'),
+                axis: Axis.horizontal,
+                label: 'Redimensionar lector de Resúmenes',
+                thickness: 6,
+                background: pal.line,
+                gripColor: pal.brand.withValues(alpha: 0.7),
+                onDelta: (double dx) {
+                  if (totalW <= 0) return;
+                  setState(() {
+                    _newsRightFraction = ((readerW - dx) / totalW).clamp(0.40, 0.70);
+                  });
+                },
               ),
               SizedBox(width: readerW, child: reader),
             ],
@@ -1293,17 +1316,15 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 children: <Widget>[
                   Expanded(child: mainArea),
                   if (showFocus) ...<Widget>[
-                    MouseRegion(
-                      cursor: SystemMouseCursors.resizeColumn,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onHorizontalDragUpdate: (DragUpdateDetails d) {
-                          setState(() {
-                            _focusShelfWidth = (focusW - d.delta.dx).clamp(300.0, 440.0);
-                          });
-                        },
-                        child: Container(width: 4, color: Colors.transparent),
-                      ),
+                    _AccessibleSplitter(
+                      axis: Axis.horizontal,
+                      label: 'Redimensionar repisa de foco',
+                      thickness: 4,
+                      onDelta: (double dx) {
+                        setState(() {
+                          _focusShelfWidth = (focusW - dx).clamp(300.0, 440.0);
+                        });
+                      },
                     ),
                     SizedBox(
                       width: focusW,
@@ -1318,31 +1339,20 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
             ),
             if (_extensionsShelfOpen) ...<Widget>[
               // Bottom resizable Extensions Shelf drawer (min 180px, default 320px, 6px drag handle)
-              MouseRegion(
-                cursor: SystemMouseCursors.resizeRow,
-                child: GestureDetector(
-                  key: const ValueKey<String>('desktop-extensions-drag-handle'),
-                  behavior: HitTestBehavior.opaque,
-                  onVerticalDragUpdate: (DragUpdateDetails d) {
-                    setState(() {
-                      _extensionsShelfHeight =
-                          (extH - d.delta.dy).clamp(math.min(180.0, extMax), math.min(560.0, extMax));
-                    });
-                  },
-                  child: Container(
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: pal.bar,
-                      border: Border(top: BorderSide(color: pal.line)),
-                    ),
-                    alignment: Alignment.center,
-                    child: Container(
-                      width: 36,
-                      height: 2,
-                      decoration: BoxDecoration(color: pal.line2, borderRadius: BorderRadius.circular(2)),
-                    ),
-                  ),
-                ),
+              _AccessibleSplitter(
+                key: const ValueKey<String>('desktop-extensions-drag-handle'),
+                axis: Axis.vertical,
+                label: 'Redimensionar panel de extensiones',
+                thickness: 6,
+                background: pal.bar,
+                borderTop: pal.line,
+                gripColor: pal.line2,
+                onDelta: (double dy) {
+                  setState(() {
+                    _extensionsShelfHeight =
+                        (extH - dy).clamp(math.min(180.0, extMax), math.min(560.0, extMax));
+                  });
+                },
               ),
               SizedBox(
                 height: extH,
@@ -1375,131 +1385,147 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     ];
     final String? activePane = session == null ? null : (savedPanes[session] ?? _shell.pane ?? cur?.pane);
 
-    return Container(
+    return Material(
       key: const ValueKey<String>('desktop-focus-shelf'),
-      decoration: BoxDecoration(
-        color: pal.panel,
-        border: Border(left: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Container(
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: pal.bar,
-              border: Border(bottom: BorderSide(color: pal.line)),
-            ),
-            child: Row(
-              children: <Widget>[
-                Text(
-                  'FOCO + REPISA',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.dim),
-                ),
-                const Spacer(),
-                IconButton(
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-                  icon: Icon(Icons.close_rounded, size: 15, color: pal.dim),
-                  onPressed: () => setState(() => _focusShelfOpen = false),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(10),
-              children: <Widget>[
-                if (panes.isNotEmpty) ...<Widget>[
-                  Text(
-                    'PANES EN ESTA SESIÓN',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.faint),
+      color: pal.panel,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(left: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Container(
+              constraints: BoxConstraints(minHeight: pal.isContrast ? 35.5 : 35),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: pal.bar,
+                border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      'FOCO + REPISA',
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.dim),
+                    ),
                   ),
-                  const SizedBox(height: 6),
-                  for (final PaneSummary p in panes)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: InkWell(
-                        onTap: () {
-                          if (session != null) _openSession(session, pane: p.pane);
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: p.pane == activePane ? pal.brand.withValues(alpha: 0.14) : pal.panel2,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: p.pane == activePane ? pal.brand : pal.line),
-                          ),
-                          child: Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  '${p.pane} · ${p.agent.isEmpty ? 'shell' : p.agent}${p.model.isNotEmpty ? ' · ${tabModelShort(p.model)}' : ''}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily: Orbita.mono,
-                                    fontSize: 11,
-                                    color: p.pane == activePane ? pal.brand : pal.text,
+                  const Spacer(),
+                  IconButton(
+                    tooltip: 'Cerrar repisa',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    icon: Icon(Icons.close_rounded, size: 15, color: pal.dim),
+                    onPressed: () => setState(() => _focusShelfOpen = false),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.all(10),
+                children: <Widget>[
+                  if (panes.isNotEmpty) ...<Widget>[
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        'PANES EN ESTA SESIÓN',
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.faint),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final PaneSummary p in panes)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: InkWell(
+                          onTap: () {
+                            if (session != null) _openSession(session, pane: p.pane);
+                          },
+                          borderRadius: BorderRadius.circular(8),
+                          hoverColor: pal.text.withValues(alpha: 0.08),
+                          focusColor: pal.brand.withValues(alpha: 0.18),
+                          child: Ink(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: p.pane == activePane ? pal.brand.withValues(alpha: 0.14) : pal.panel2,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: p.pane == activePane ? pal.brand : pal.line),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text(
+                                    '${p.pane} · ${p.agent.isEmpty ? 'shell' : p.agent}${p.model.isNotEmpty ? ' · ${tabModelShort(p.model)}' : ''}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: Orbita.mono,
+                                      fontSize: 11,
+                                      color: p.pane == activePane ? pal.brand : pal.text,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
+                    const SizedBox(height: 10),
+                  ],
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      'TE ESPERA (${waiting.length})',
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.brand),
                     ),
-                  const SizedBox(height: 10),
+                  ),
+                  const SizedBox(height: 6),
+                  if (waiting.isEmpty)
+                    Text(
+                      'No hay otras sesiones esperando.',
+                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
+                    )
+                  else
+                    for (final SessionSummary w in waiting)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: InkWell(
+                          onTap: () => _openSession(w.session, pane: w.pane),
+                          borderRadius: BorderRadius.circular(8),
+                          hoverColor: pal.text.withValues(alpha: 0.08),
+                          focusColor: pal.brand.withValues(alpha: 0.22),
+                          child: Ink(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: pal.brand.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: pal.brand.withValues(alpha: 0.55)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  w.label,
+                                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  feedQuote(w).isNotEmpty ? feedQuote(w) : feedVerb(w),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: pal.dim),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                 ],
-                Text(
-                  'TE ESPERA (${waiting.length})',
-                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: pal.brand),
-                ),
-                const SizedBox(height: 6),
-                if (waiting.isEmpty)
-                  Text(
-                    'No hay otras sesiones esperando.',
-                    style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
-                  )
-                else
-                  for (final SessionSummary w in waiting)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: InkWell(
-                        onTap: () => _openSession(w.session, pane: w.pane),
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: pal.brand.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: pal.brand.withValues(alpha: 0.55)),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                w.label,
-                                style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                feedQuote(w).isNotEmpty ? feedQuote(w) : feedVerb(w),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: pal.dim),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-              ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1509,95 +1535,103 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   /// with status dot + colored motor badge + pane title + `20×20` `×`.
   Widget _buildPaneSubTabs(DesktopPalette pal, String session, List<PaneSummary> panes, String? activePane) {
     if (panes.length < 2) return const SizedBox.shrink();
-    return Container(
+    return Material(
       key: const ValueKey<String>('desktop-pane-subtabs'),
-      padding: const EdgeInsets.fromLTRB(10, 5, 10, 0),
-      decoration: BoxDecoration(
-        color: pal.bar,
-        border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: <Widget>[
-            for (int i = 0; i < panes.length; i++) ...<Widget>[
-              if (i > 0) const SizedBox(width: 4),
-              Builder(builder: (BuildContext _) {
-                final PaneSummary p = panes[i];
-                final bool on = p.pane == activePane || (activePane == null && i == 0);
-                final Color dot = switch (p.state) {
-                  SessionState.ask || SessionState.limit => pal.waiting,
-                  SessionState.work => pal.brand,
-                  SessionState.idle => pal.done,
-                };
-                final Color mc = motorColor(pal, p.agent);
-                final String badgeText = motorLetters(p.agent);
-                final String agentDisplay = switch (p.agent) {
-                  'claude' => 'Claude',
-                  'codex' => 'Codex',
-                  'agy' => 'Antigravity',
-                  'grok' => 'Grok',
-                  'opencode' => 'OpenCode',
-                  'omp' => 'Oh My Pi',
-                  'muse' => 'Muse',
-                  _ => p.agent.isEmpty ? 'Terminal' : p.agent,
-                };
-                final String label =
-                    '${i + 1} · $agentDisplay${p.accountLabel.isNotEmpty ? ' · ${p.accountLabel}' : ''}';
-                final PaneGuardInfo? paneGuard = PaneGuardInfo.resolve(
-                  session: session,
-                  pane: p.pane,
-                  project: p.pane,
-                  guardHealth: p.guardHealth,
-                  alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
-                  warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
-                );
-                final Color? guardTone = paneGuard == null
-                    ? null
-                    : ((paneGuard.urgent || paneGuard.sleepActive) ? pal.err : pal.waiting);
-                return InkWell(
-                  key: ValueKey<String>('desktop-subtab-${p.pane}'),
-                  onTap: () => _openSession(session, pane: p.pane),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 28, maxWidth: 320),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: on ? pal.panel : (guardTone != null ? guardTone.withValues(alpha: 0.08) : Colors.transparent),
-                      borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-                      border: on
-                          // One color on the three sides: a rounded border
-                          // with two visible colors asserts in debug and
-                          // paints square corners in release.
-                          ? Border(
-                              top: BorderSide(color: guardTone ?? pal.line2),
-                              left: BorderSide(color: guardTone ?? pal.line2),
-                              right: BorderSide(color: guardTone ?? pal.line2),
-                            )
-                          : (guardTone != null
-                              ? Border(top: BorderSide(color: guardTone.withValues(alpha: 0.65)))
-                              : null),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
-                        const SizedBox(width: 6),
-                        if (p.agent.isNotEmpty) ...<Widget>[
-                          Container(
-                            width: 15,
-                            height: 15,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: mc.withValues(alpha: 0.22),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              badgeText,
-                              style: TextStyle(
-                                fontFamily: Orbita.mono,
-                                fontSize: pal.isLight ? 10 : 8.5,
-                                fontWeight: FontWeight.w800,
+      color: pal.bar,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 5, 10, 0),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: <Widget>[
+                for (int i = 0; i < panes.length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(width: 4),
+                  Builder(builder: (BuildContext _) {
+                    final PaneSummary p = panes[i];
+                    final bool on = p.pane == activePane || (activePane == null && i == 0);
+                    final Color dot = switch (p.state) {
+                      SessionState.ask || SessionState.limit => pal.waiting,
+                      SessionState.work => pal.brand,
+                      SessionState.idle => pal.done,
+                    };
+                    final Color mc = motorColor(pal, p.agent);
+                    final String badgeText = motorLetters(p.agent);
+                    final String agentDisplay = switch (p.agent) {
+                      'claude' => 'Claude',
+                      'codex' => 'Codex',
+                      'agy' => 'Antigravity',
+                      'grok' => 'Grok',
+                      'opencode' => 'OpenCode',
+                      'omp' => 'Oh My Pi',
+                      'muse' => 'Muse',
+                      _ => p.agent.isEmpty ? 'Terminal' : p.agent,
+                    };
+                    final String label =
+                        '${i + 1} · $agentDisplay${p.accountLabel.isNotEmpty ? ' · ${p.accountLabel}' : ''}';
+                    final PaneGuardInfo? paneGuard = PaneGuardInfo.resolve(
+                      session: session,
+                      pane: p.pane,
+                      project: p.pane,
+                      guardHealth: p.guardHealth,
+                      alerts: _feed.feed?.contextAlerts ?? const <ContextLimitAlert>[],
+                      warnings: _feed.feed?.contextWarnings ?? const <ContextLimitAlert>[],
+                    );
+                    final Color? guardTone = paneGuard == null
+                        ? null
+                        : ((paneGuard.urgent || paneGuard.sleepActive) ? pal.err : pal.waiting);
+                    return Semantics(
+                      button: true,
+                      selected: on,
+                      child: InkWell(
+                        key: ValueKey<String>('desktop-subtab-${p.pane}'),
+                        onTap: () => _openSession(session, pane: p.pane),
+                        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                        hoverColor: pal.text.withValues(alpha: 0.08),
+                        focusColor: pal.brand.withValues(alpha: 0.18),
+                        child: Ink(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: on ? pal.panel : (guardTone != null ? guardTone.withValues(alpha: 0.08) : Colors.transparent),
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                            border: on
+                                // One color on the three sides: a rounded border
+                                // with two visible colors asserts in debug and
+                                // paints square corners in release.
+                                ? Border(
+                                    top: BorderSide(color: guardTone ?? pal.line2),
+                                    left: BorderSide(color: guardTone ?? pal.line2),
+                                    right: BorderSide(color: guardTone ?? pal.line2),
+                                  )
+                                : (guardTone != null
+                                    ? Border(top: BorderSide(color: guardTone.withValues(alpha: 0.65)))
+                                    : null),
+                          ),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 24, maxWidth: 320),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+                                const SizedBox(width: 6),
+                                if (p.agent.isNotEmpty) ...<Widget>[
+                                  Container(
+                                    width: 18,
+                                    height: 18,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: mc.withValues(alpha: 0.22),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      badgeText,
+                                      style: TextStyle(
+                                        fontFamily: Orbita.mono,
+                                        fontSize: pal.isLight ? 10 : 9.5,
+                                        fontWeight: FontWeight.w800,
                                 color: motorInk(pal, mc),
                                 height: 1,
                               ),
@@ -1658,13 +1692,17 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                       ],
                     ),
                   ),
-                );
+                ),
+              ),
+            );
               }),
             ],
           ],
         ),
       ),
-    );
+    ),
+  ),
+);
   }
 
 
@@ -1710,8 +1748,8 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
             : 'Selecciona una sesión en la barra lateral o crea una nueva.';
     return Center(
       key: ValueKey<String>(loading ? 'desktop-workspace-loading' : failed ? 'desktop-workspace-error' : 'desktop-workspace-empty'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -1742,6 +1780,93 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         ),
       ),
     );
+  }
+
+  Widget _buildRemoteTerminalNotice(DesktopPalette pal, String title) {
+    final String host = sl.maybe<Connection>()?.server?.displayHost ?? 'servidor remoto';
+    return Center(
+      key: const ValueKey<String>('desktop-remote-terminal-notice'),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: pal.panel,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: pal.line2),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Icon(Icons.lan_outlined, size: 20, color: pal.brand),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Sesión remota · $title',
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: pal.text,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Esta ventana está conectada a ComandOS en $host. '
+                  'El modo Chat funciona al 100% en vivo, pero la terminal embebida '
+                  'solo engancha sesiones tmux locales de este equipo.',
+                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, height: 1.45, color: pal.dim),
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    FilledButton.icon(
+                      key: const ValueKey<String>('desktop-remote-back-to-chat'),
+                      onPressed: () => _setMode(chat: true),
+                      icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),
+                      label: const Text('Volver a Chat'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const ValueKey<String>('desktop-remote-open-webterm'),
+                      onPressed: () => unawaited(_openRemoteWebterm()),
+                      icon: Icon(Icons.open_in_new_rounded, size: 16, color: pal.brand),
+                      label: Text('Abrir terminal web', style: TextStyle(color: pal.text)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openRemoteWebterm() async {
+    final DesktopApi? api = _api;
+    if (api == null) return;
+    try {
+      final Map<String, Object?> st = await api.getRemoteState();
+      final Object? urls = st['urls'];
+      final String termUrl = urls is Map && urls['terminal'] is String ? (urls['terminal']! as String).trim() : '';
+      if (termUrl.isNotEmpty) {
+        await DesktopAudio.openExternal(termUrl);
+        return;
+      }
+    } catch (_) {
+      // Fall through to toast.
+    }
+    _toast('Activa «Terminal web» en Remoto para abrir la terminal desde el navegador.');
   }
 
   Widget _buildSurface(DesktopPalette pal, String session, {required bool chat}) {
@@ -1802,6 +1927,15 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     );
 
     if (!chat) {
+      if (widget.ptyStarter == null && isRemoteDesktopServer(sl.maybe<Connection>()?.server)) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _buildPaneSubTabs(pal, session, panes, activePane),
+            Expanded(child: _buildRemoteTerminalNotice(pal, title)),
+          ],
+        );
+      }
       // One terminal attached to the tmux window: its native splits are the
       // split view. (A column per pane attached the whole window N times.)
       return Column(
@@ -1984,39 +2118,53 @@ class _PaletteCanvas extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (palette.isGlass) {
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: palette.bg,
-          gradient: RadialGradient(
-            center: const Alignment(-0.7, -1.0),
-            radius: 1.35,
-            colors: <Color>[
-              palette.brand.withValues(alpha: 0.16),
-              palette.glow.withValues(alpha: 0.22),
-              palette.bg,
-            ],
-            stops: const <double>[0.0, 0.35, 0.85],
+      return Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          RepaintBoundary(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: palette.bg,
+                gradient: RadialGradient(
+                  center: const Alignment(-0.7, -1.0),
+                  radius: 1.35,
+                  colors: <Color>[
+                    palette.brand.withValues(alpha: 0.16),
+                    palette.glow.withValues(alpha: 0.22),
+                    palette.bg,
+                  ],
+                  stops: const <double>[0.0, 0.35, 0.85],
+                ),
+              ),
+            ),
           ),
-        ),
-        child: child,
+          child,
+        ],
       );
     }
     if (palette.isNeon) {
       return Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: palette.bg,
-              gradient: RadialGradient(
-                center: const Alignment(0.6, -1.0),
-                radius: 1.2,
-                colors: <Color>[palette.glow.withValues(alpha: 0.5), palette.bg],
-              ),
+          RepaintBoundary(
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: palette.bg,
+                    gradient: RadialGradient(
+                      center: const Alignment(0.6, -1.0),
+                      radius: 1.2,
+                      colors: <Color>[palette.glow.withValues(alpha: 0.5), palette.bg],
+                    ),
+                  ),
+                ),
+                IgnorePointer(
+                  child: CustomPaint(painter: _NeonGridPainter(palette.brand.withValues(alpha: 0.045))),
+                ),
+              ],
             ),
-          ),
-          IgnorePointer(
-            child: CustomPaint(painter: _NeonGridPainter(palette.brand.withValues(alpha: 0.045))),
           ),
           child,
         ],
@@ -2192,7 +2340,9 @@ class _WorkspaceTabStrip extends StatelessWidget {
     final Widget sidebarBtn = Padding(
       padding: const EdgeInsets.only(left: 4, right: 2, top: 4, bottom: 4),
       child: Tooltip(
-        message: sidebarOpen ? 'Ocultar barra lateral (Ctrl+Shift+B)' : 'Mostrar barra lateral (Ctrl+Shift+B)',
+        message: sidebarOpen
+            ? 'Ocultar barra lateral (${desktopShortcut('B', shift: true)})'
+            : 'Mostrar barra lateral (${desktopShortcut('B', shift: true)})',
         child: InkWell(
           key: const ValueKey<String>('desktop-toggle-sidebar'),
           onTap: onToggleSidebar,
@@ -2251,14 +2401,16 @@ class _WorkspaceTabStrip extends StatelessWidget {
           _StripIconBtn(
             key: const ValueKey<String>('desktop-mode-toggle'),
             icon: chatMode ? Icons.terminal_rounded : Icons.chat_bubble_outline_rounded,
-            tooltip: chatMode ? 'Cambiar a Terminal (Ctrl+Shift+T)' : 'Cambiar a Chat (Ctrl+Shift+T)',
+            tooltip: chatMode
+                ? 'Cambiar a Terminal (${desktopShortcut('T', shift: true)})'
+                : 'Cambiar a Chat (${desktopShortcut('T', shift: true)})',
             active: !chatMode,
             onTap: onToggleMode,
           ),
           _StripIconBtn(
             key: const ValueKey<String>('desktop-top-new-tab'),
             icon: Icons.add_rounded,
-            tooltip: 'Nueva sesión (Ctrl+Shift+N)',
+            tooltip: 'Nueva sesión (${desktopShortcut('N', shift: true)})',
             onTap: onNewSession,
           ),
           _StripIconBtn(
@@ -2280,7 +2432,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
           _StripIconBtn(
             key: const ValueKey<String>('desktop-top-focus'),
             icon: Icons.view_column_outlined,
-            tooltip: 'Foco + Repisa (Ctrl+Shift+M)',
+            tooltip: 'Foco + Repisa (${desktopShortcut('M', shift: true)})',
             active: focusShelfOpen,
             onTap: onToggleFocusShelf,
             last: true,
@@ -2290,6 +2442,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
       ),
     );
 
+    final double maxRowsH = (MediaQuery.sizeOf(context).height * 0.25).clamp(72.0, 168.0);
     return Container(
       key: const ValueKey<String>('desktop-workspace-tabstrip'),
       decoration: BoxDecoration(
@@ -2301,40 +2454,49 @@ class _WorkspaceTabStrip extends StatelessWidget {
       child: Material(
         type: MaterialType.transparency,
         child: rowsMode
-            // Full multi-row board: all open tabs visible at once, zero scroll,
-            // zero cut-off rows.
-            ? Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  sidebarBtn,
-                  Expanded(
-                    child: Padding(
-                      key: const ValueKey<String>('desktop-tabs-grid'),
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        children: tabChips,
-                      ),
-                    ),
-                  ),
-                  rightControls,
-                ],
-              )
-            : SizedBox(
-                height: _kStripHeight,
+            // Bounded multi-row board: caps height at <=25% of viewport (72..168 px)
+            // with vertical scrolling so many open tabs never crush the workspace or Resúmenes.
+            ? ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxRowsH),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     sidebarBtn,
-                    // Open tabs: one row that scrolls sideways, whatever their number.
                     Expanded(
-                      child: _TabRowScroller(
-                        fade: pal.bar,
-                        children: tabChips,
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Padding(
+                          key: const ValueKey<String>('desktop-tabs-grid'),
+                          padding: EdgeInsets.zero,
+                          child: Wrap(
+                            spacing: 4,
+                            runSpacing: 4,
+                            children: tabChips,
+                          ),
+                        ),
                       ),
                     ),
                     rightControls,
                   ],
+                ),
+              )
+            : ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: _kStripHeight),
+                child: SizedBox(
+                  height: _kStripHeight,
+                  child: Row(
+                    children: <Widget>[
+                      sidebarBtn,
+                      // Open tabs: one row that scrolls sideways, whatever their number.
+                      Expanded(
+                        child: _TabRowScroller(
+                          fade: pal.bar,
+                          children: tabChips,
+                        ),
+                      ),
+                      rightControls,
+                    ],
+                  ),
                 ),
               ),
       ),
@@ -2506,7 +2668,7 @@ class _StripArrowBtn extends StatelessWidget {
         hoverColor: pal.text.withValues(alpha: 0.10),
         focusColor: pal.text.withValues(alpha: 0.16),
         child: SizedBox(
-          width: 22,
+          width: 24,
           height: 28,
           child: Icon(icon, size: 18, color: pal.dim),
         ),
@@ -2537,9 +2699,8 @@ class _TabSwitcherBtn extends StatelessWidget {
   final int unread;
   final VoidCallback onTap;
 
-  /// The shell opens the switcher with Ctrl+K and with Ctrl+Shift+P. Ctrl+K is
-  /// tmux's while the terminal has focus, so the one named is the other.
-  static const String _keys = 'Ctrl+Shift+P';
+  /// The shell opens the switcher with Ctrl+K/Cmd+K and Ctrl+Shift+P/Cmd+Shift+P.
+  static String get _keys => desktopShortcut('P', shift: true);
 
   String get _tooltip {
     if (waiting > 0) {
@@ -2667,7 +2828,7 @@ class _StripIconBtn extends StatelessWidget {
 }
 
 /// The room after a tab's name for its one signal, or for × under the pointer.
-const double _kTabSlot = 18;
+const double _kTabSlot = 24;
 
 /// One open tab: its project, its name and a slot of fixed width that holds at
 /// most one signal (working, waiting or unread), or × while the pointer is over
@@ -2700,6 +2861,7 @@ class _SessionTabChip extends StatefulWidget {
 
 class _SessionTabChipState extends State<_SessionTabChip> {
   bool _hovered = false;
+  bool _focused = false;
 
   /// The row this tab is the active one of; null for any other tab.
   _TabRowScrollerState? _row;
@@ -2853,7 +3015,7 @@ class _SessionTabChipState extends State<_SessionTabChip> {
         : heavy
             ? pal.text
             : pal.dim;
-    final bool closing = widget.onClose != null && _hovered;
+    final bool closing = widget.onClose != null && (_hovered || _focused);
     final TextStyle nameStyle = TextStyle(
       fontFamily: Orbita.sans,
       fontSize: 12,
@@ -2901,6 +3063,9 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                   child: InkWell(
                     key: ValueKey<String>('desktop-tab-${widget.tab.session}'),
                     onTap: widget.onTap,
+                    onFocusChange: (bool f) {
+                      if (_focused != f && mounted) setState(() => _focused = f);
+                    },
                     borderRadius: BorderRadius.circular(8),
                     // An inactive tab already lifts its face under the pointer.
                     hoverColor: widget.active || waiting ? ink.withValues(alpha: 0.08) : Colors.transparent,
@@ -3037,32 +3202,103 @@ class _SessionTabChipState extends State<_SessionTabChip> {
   }
 }
 
-class _SidebarDragHandle extends StatefulWidget {
-  const _SidebarDragHandle({required this.onDelta});
+/// Keyboard-accessible + pointer-draggable pane splitter (WCAG 2.1.1 / 2.5.7).
+class _AccessibleSplitter extends StatefulWidget {
+  const _AccessibleSplitter({
+    super.key,
+    required this.axis,
+    required this.label,
+    required this.onDelta,
+    this.thickness = 4,
+    this.background,
+    this.borderTop,
+    this.gripColor,
+  });
 
+  final Axis axis;
+  final String label;
   final ValueChanged<double> onDelta;
+  final double thickness;
+  final Color? background;
+  final Color? borderTop;
+  final Color? gripColor;
 
   @override
-  State<_SidebarDragHandle> createState() => _SidebarDragHandleState();
+  State<_AccessibleSplitter> createState() => _AccessibleSplitterState();
 }
 
-class _SidebarDragHandleState extends State<_SidebarDragHandle> {
+class _AccessibleSplitterState extends State<_AccessibleSplitter> {
   bool _hover = false;
+  bool _focused = false;
+
+  static const double _kStep = 24;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
-    return MouseRegion(
-      cursor: SystemMouseCursors.resizeColumn,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        key: const ValueKey<String>('desktop-sidebar-resizer'),
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragUpdate: (DragUpdateDetails d) => widget.onDelta(d.delta.dx),
-        child: Container(
-          width: 4,
-          color: _hover ? pal.brand.withValues(alpha: 0.35) : Colors.transparent,
+    final bool horiz = widget.axis == Axis.horizontal;
+    final Color fill = _focused
+        ? pal.brand.withValues(alpha: 0.55)
+        : (_hover ? pal.brand.withValues(alpha: 0.35) : (widget.background ?? Colors.transparent));
+    final Widget grip = widget.gripColor == null
+        ? const SizedBox.shrink()
+        : Container(
+            width: horiz ? 2 : 36,
+            height: horiz ? 36 : 2,
+            decoration: BoxDecoration(
+              color: _focused ? pal.brand : widget.gripColor,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          );
+
+    return Semantics(
+      label: widget.label,
+      slider: true,
+      onIncrease: () => widget.onDelta(_kStep),
+      onDecrease: () => widget.onDelta(-_kStep),
+      child: Focus(
+        onFocusChange: (bool f) {
+          if (_focused != f && mounted) setState(() => _focused = f);
+        },
+        onKeyEvent: (FocusNode _, KeyEvent ev) {
+          if (ev is! KeyDownEvent && ev is! KeyRepeatEvent) return KeyEventResult.ignored;
+          if (horiz && ev.logicalKey == LogicalKeyboardKey.arrowLeft) {
+            widget.onDelta(-_kStep);
+            return KeyEventResult.handled;
+          }
+          if (horiz && ev.logicalKey == LogicalKeyboardKey.arrowRight) {
+            widget.onDelta(_kStep);
+            return KeyEventResult.handled;
+          }
+          if (!horiz && ev.logicalKey == LogicalKeyboardKey.arrowUp) {
+            widget.onDelta(-_kStep);
+            return KeyEventResult.handled;
+          }
+          if (!horiz && ev.logicalKey == LogicalKeyboardKey.arrowDown) {
+            widget.onDelta(_kStep);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: MouseRegion(
+          cursor: horiz ? SystemMouseCursors.resizeColumn : SystemMouseCursors.resizeRow,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragUpdate: horiz ? (DragUpdateDetails d) => widget.onDelta(d.delta.dx) : null,
+            onVerticalDragUpdate: !horiz ? (DragUpdateDetails d) => widget.onDelta(d.delta.dy) : null,
+            child: Container(
+              width: horiz ? widget.thickness : null,
+              height: horiz ? null : widget.thickness,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: fill,
+                border: widget.borderTop == null ? null : Border(top: BorderSide(color: widget.borderTop!)),
+              ),
+              child: grip,
+            ),
+          ),
         ),
       ),
     );
@@ -3079,30 +3315,38 @@ class _DesktopStatusStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
     final Connection connection = sl.get<Connection>();
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        ValueListenableBuilder<bool>(
-          valueListenable: connection.tokenRejected,
-          builder: (BuildContext context, bool rejected, Widget? _) => rejected
-              ? BannerStrip(
-                  text: 'El servidor local rechazó ~/.claude/hooks/dash-token. Revisa que cc-dash esté activo.',
-                  color: pal.err,
-                  onTap: feed.refresh,
-                )
-              : const SizedBox.shrink(),
-        ),
-        ListenableBuilder(
-          listenable: feed,
-          builder: (BuildContext context, Widget? _) {
-            final ApiException? e = feed.error;
-            if (e == null || !feed.loadedOnce || e is UnauthorizedException) return const SizedBox.shrink();
-            return BannerStrip(text: e.userMessage, color: pal.waiting, onTap: feed.refresh);
-          },
-        ),
-        OutboxIndicator(outbox: sl.get<Outbox>(), onOpen: onOpen, onlyAttention: true),
-      ],
+    final bool remote = isRemoteDesktopServer(connection.server);
+    final String host = connection.server?.displayHost ?? '127.0.0.1:4777';
+    final String rejectedMsg = remote
+        ? 'El servidor remoto ($host) rechazó el token. Revisa COMANDOS_DASH_TOKEN o el túnel.'
+        : 'El servidor local ($host) rechazó ~/.claude/hooks/dash-token. Revisa que cc-dash esté activo.';
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          ValueListenableBuilder<bool>(
+            valueListenable: connection.tokenRejected,
+            builder: (BuildContext context, bool rejected, Widget? _) => rejected
+                ? BannerStrip(
+                    text: rejectedMsg,
+                    color: pal.err,
+                    onTap: feed.refresh,
+                  )
+                : const SizedBox.shrink(),
+          ),
+          ListenableBuilder(
+            listenable: feed,
+            builder: (BuildContext context, Widget? _) {
+              final ApiException? e = feed.error;
+              if (e == null || !feed.loadedOnce || e is UnauthorizedException) return const SizedBox.shrink();
+              return BannerStrip(text: e.userMessage, color: pal.waiting, onTap: feed.refresh);
+            },
+          ),
+          OutboxIndicator(outbox: sl.get<Outbox>(), onOpen: onOpen, onlyAttention: true),
+        ],
+      ),
     );
   }
 }

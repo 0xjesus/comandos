@@ -491,7 +491,7 @@ void main() {
     for (final String s in <String>['local', 's1', 's2', 's3', 's4', 's5']) {
       final Rect chip = tester.getRect(_tab(s));
       final Rect room = tester.getRect(slot(s));
-      expect(room.size, const Size(18, 18), reason: s);
+      expect(room.size, const Size(24, 24), reason: s);
       expect(chip.right - room.right, closeTo(5, 0.01), reason: '$s: the slot ends the chip');
     }
     expect(find.descendant(of: slot('s1'), matching: find.byKey(const ValueKey<String>('work-ring'))), findsOneWidget);
@@ -753,6 +753,8 @@ void main() {
     // Narrower than the app's own minimum, to leave the row less than a chip
     // plus both gradients.
     await _pumpShell(tester, count: 24);
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-toggle-sidebar')));
+    await tester.pump();
     for (int i = 0; i < 4; i++) {
       await tester.tap(find.byKey(const ValueKey<String>('desktop-tab-next')));
       await tester.pump();
@@ -776,6 +778,8 @@ void main() {
   testWidgets('a row narrower than the active tab shows the start of its name and stays still',
       (WidgetTester tester) async {
     await _pumpShell(tester, count: 24);
+    await tester.tap(find.byKey(const ValueKey<String>('desktop-toggle-sidebar')));
+    await tester.pump();
     for (int i = 0; i < 4; i++) {
       await tester.tap(find.byKey(const ValueKey<String>('desktop-tab-next')));
       await tester.pump();

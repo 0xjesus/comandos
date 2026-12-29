@@ -1327,8 +1327,14 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         ),
         items: <PopupMenuEntry<String>>[
           if (sel.isNotEmpty)
-            const PopupMenuItem<String>(value: 'copy', child: Text('Copiar selección (Ctrl+Shift+C)')),
-          const PopupMenuItem<String>(value: 'paste', child: Text('Pegar (Ctrl+Shift+V)')),
+            PopupMenuItem<String>(
+              value: 'copy',
+              child: Text(Platform.isMacOS ? 'Copiar selección (⌘C)' : 'Copiar selección (Ctrl+Shift+C)'),
+            ),
+          PopupMenuItem<String>(
+            value: 'paste',
+            child: Text(Platform.isMacOS ? 'Pegar (⌘V)' : 'Pegar (Ctrl+Shift+V)'),
+          ),
           if (detectedUrl != null) ...<PopupMenuEntry<String>>[
             const PopupMenuDivider(),
             const PopupMenuItem<String>(value: 'open_url', child: Text('Abrir enlace en navegador')),
@@ -1798,7 +1804,7 @@ class _TerminalLinkHint extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 Text(
-                  'Ctrl+clic para abrir',
+                  Platform.isMacOS ? '⌘+clic para abrir' : 'Ctrl+clic para abrir',
                   style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: pal.text),
                 ),
                 const SizedBox(width: 8),

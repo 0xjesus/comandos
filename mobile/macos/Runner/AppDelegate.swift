@@ -333,14 +333,46 @@ final class MacNotifyLoopbackServer {
     }
   }
 
+  private static func resolveDashConfig() -> (baseUrl: String, token: String) {
+    let env = ProcessInfo.processInfo.environment
+    let host = (env["COMANDOS_DASH_HOST"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let port = (env["COMANDOS_DASH_PORT"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let schemeRaw = (env["COMANDOS_DASH_SCHEME"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let scheme = (schemeRaw == "https" || schemeRaw == "http") ? schemeRaw : "http"
+    let resolvedHost = host.isEmpty ? "127.0.0.1" : host
+    let resolvedPort = port.isEmpty ? (scheme == "https" ? "" : "4777") : port
+    let baseUrl = resolvedPort.isEmpty ? "\(scheme)://\(resolvedHost)" : "\(scheme)://\(resolvedHost):\(resolvedPort)"
+
+    var token = (env["COMANDOS_DASH_TOKEN"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if token.isEmpty {
+      let tokenPath = (NSHomeDirectory() as NSString).appendingPathComponent(".claude/hooks/dash-token")
+      if let raw = try? String(contentsOfFile: tokenPath, encoding: .utf8) {
+        token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+    }
+    return (baseUrl, token)
+  }
+
   static func postDash(path: String, body: [String: Any]) {
-    guard let url = URL(string: "http://127.0.0.1:4777\(path)"),
+    let cfg = resolveDashConfig()
+    guard let url = URL(string: "\(cfg.baseUrl)\(path)"),
           let data = try? JSONSerialization.data(withJSONObject: body) else { return }
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    if !cfg.token.isEmpty {
+      req.setValue("Bearer \(cfg.token)", forHTTPHeaderField: "Authorization")
+    }
     req.httpBody = data
     req.timeoutInterval = 5
-    URLSession.shared.dataTask(with: req).resume()
+    URLSession.shared.dataTask(with: req) { _, resp, err in
+      let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+      if err != nil || status < 200 || status >= 300 {
+        DispatchQueue.main.async {
+          NSApp.activate(ignoringOtherApps: true)
+          NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        }
+      }
+    }.resume()
   }
 }

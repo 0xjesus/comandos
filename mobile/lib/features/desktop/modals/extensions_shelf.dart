@@ -898,11 +898,14 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
                       builder: (BuildContext context, BoxConstraints c) {
                         // Con el cajón al mínimo no caben las cabeceras de columna.
                         final bool headers = c.maxHeight >= 56;
+                        final bool showTemplates = c.maxWidth >= 640;
                         return Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
-                            SizedBox(width: 142, child: _buildTemplatesColumn(pal, headers: headers)),
-                            Container(width: 1, color: pal.line),
+                            if (showTemplates) ...<Widget>[
+                              SizedBox(width: 142, child: _buildTemplatesColumn(pal, headers: headers)),
+                              Container(width: 1, color: pal.line),
+                            ],
                             Expanded(
                               child: _buildZone(
                                 pal,

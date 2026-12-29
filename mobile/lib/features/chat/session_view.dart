@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
@@ -2546,7 +2547,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                               }
                               if (ev is KeyDownEvent &&
                                   ev.logicalKey == LogicalKeyboardKey.keyV &&
-                                  HardwareKeyboard.instance.isControlPressed &&
+                                  (defaultTargetPlatform == TargetPlatform.macOS
+                                      ? (HardwareKeyboard.instance.isMetaPressed &&
+                                          !HardwareKeyboard.instance.isControlPressed)
+                                      : HardwareKeyboard.instance.isControlPressed) &&
                                   !HardwareKeyboard.instance.isShiftPressed &&
                                   !HardwareKeyboard.instance.isAltPressed) {
                                 unawaited(_pasteDesktopClipboard());

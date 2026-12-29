@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../core/models/session_feed.dart';
+import '../palettes.dart';
 import '../theme.dart';
 
 const String _kGuardShieldSvg =
@@ -29,11 +30,14 @@ class GuardVisual {
 
   static const Color okGreen = Color(0xFF3FB950);
 
-  static GuardVisual of(GuardHealth health) {
+  static GuardVisual of(GuardHealth health, {DesktopPalette? palette}) {
     final int tokK = health.tokens ~/ 1000;
+    final Color errCol = palette?.err ?? Orbita.err;
+    final Color warnCol = palette?.waiting ?? Orbita.waiting;
+    final Color okCol = palette?.done ?? okGreen;
     if (health.sleepActive) {
       return GuardVisual(
-        color: Orbita.err,
+        color: errCol,
         icon: Icons.error_outline_rounded,
         label: health.label.isNotEmpty ? health.label : 'sleep',
         tooltip: 'Alerta Guard · proceso sleep detectado',
@@ -42,7 +46,7 @@ class GuardVisual {
     }
     if (health.isDanger) {
       return GuardVisual(
-        color: Orbita.err,
+        color: errCol,
         icon: Icons.error_outline_rounded,
         label: health.label.isNotEmpty ? health.label : '${tokK}k',
         tooltip: 'Alerta Guard · contexto crítico (${tokK}k tok)',
@@ -51,7 +55,7 @@ class GuardVisual {
     }
     if (health.isWarn) {
       return GuardVisual(
-        color: Orbita.waiting,
+        color: warnCol,
         icon: Icons.warning_amber_rounded,
         label: health.label.isNotEmpty ? health.label : '${tokK}k',
         tooltip: 'Guard activo · contexto alto (${tokK}k tok)',
@@ -59,7 +63,7 @@ class GuardVisual {
       );
     }
     return GuardVisual(
-      color: okGreen,
+      color: okCol,
       icon: Icons.check_circle_outline,
       label: health.label.isNotEmpty ? health.label : 'OK',
       tooltip: health.tokens >= 1000
@@ -71,8 +75,7 @@ class GuardVisual {
 }
 
 /// Compact vector guard health badge shown on session cards.
-/// Strictly emoji-free: uses Material vector icons + Orbita colors (green `#3FB950`,
-/// amber `Orbita.waiting`, red `Orbita.err`).
+/// Strictly emoji-free: uses Material vector icons + theme-aware semantic colors.
 class GuardHealthPill extends StatelessWidget {
   const GuardHealthPill({
     super.key,
@@ -89,7 +92,8 @@ class GuardHealthPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final GuardVisual v = GuardVisual.of(health);
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final GuardVisual v = GuardVisual.of(health, palette: pal);
     return Tooltip(
       message: v.tooltip,
       child: Container(

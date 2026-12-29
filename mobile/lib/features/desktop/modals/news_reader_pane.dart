@@ -1335,80 +1335,72 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
 
   Widget _buildHeader(DesktopPalette pal) {
     return Container(
-      height: 44,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      constraints: const BoxConstraints(minHeight: 44),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
         color: pal.bar,
         border: Border(bottom: BorderSide(color: pal.line)),
       ),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            _barButton(
+              pal,
+              key: const ValueKey<String>('news-close-btn'),
+              label: 'Volver',
+              icon: Icons.arrow_back_rounded,
+              onTap: widget.onClose,
+            ),
+            _barButton(
+              pal,
+              key: const ValueKey<String>('news-view-edition'),
+              label: 'Resúmenes',
+              active: _view == _ReaderView.edition,
+              onTap: () => setState(() => _view = _ReaderView.edition),
+            ),
+            _barButton(
+              pal,
+              key: const ValueKey<String>('news-view-saved'),
+              label: 'Guardados',
+              active: _view == _ReaderView.saved,
+              onTap: () => unawaited(_loadSaved()),
+            ),
+            _barButton(
+              pal,
+              key: const ValueKey<String>('news-view-notes'),
+              label: 'Mis notas',
+              active: _view == _ReaderView.notes,
+              onTap: () => unawaited(_loadGlobalNotes(_globalNotesQueryCtrl.text)),
+            ),
+            if (widget.onToggleTerminalSplit != null)
               _barButton(
                 pal,
-                key: const ValueKey<String>('news-close-btn'),
-                label: 'Volver',
-                icon: Icons.arrow_back_rounded,
-                onTap: widget.onClose,
+                key: const ValueKey<String>('news-toggle-terminal-btn'),
+                label: widget.showTerminalSplit ? 'Solo lector' : 'Ver terminal',
+                icon: widget.showTerminalSplit ? Icons.fullscreen_rounded : Icons.vertical_split_rounded,
+                onTap: widget.onToggleTerminalSplit,
               ),
-              const SizedBox(width: 12),
-              _barButton(
-                pal,
-                key: const ValueKey<String>('news-view-edition'),
-                label: 'Resúmenes',
-                active: _view == _ReaderView.edition,
-                onTap: () => setState(() => _view = _ReaderView.edition),
-              ),
-              const SizedBox(width: 4),
-              _barButton(
-                pal,
-                key: const ValueKey<String>('news-view-saved'),
-                label: 'Guardados',
-                active: _view == _ReaderView.saved,
-                onTap: () => unawaited(_loadSaved()),
-              ),
-              const SizedBox(width: 4),
-              _barButton(
-                pal,
-                key: const ValueKey<String>('news-view-notes'),
-                label: 'Mis notas',
-                active: _view == _ReaderView.notes,
-                onTap: () => unawaited(_loadGlobalNotes(_globalNotesQueryCtrl.text)),
-              ),
-              if (widget.onToggleTerminalSplit != null) ...<Widget>[
-                const SizedBox(width: 12),
-                _barButton(
-                  pal,
-                  key: const ValueKey<String>('news-toggle-terminal-btn'),
-                  label: widget.showTerminalSplit ? 'Solo lector' : 'Ver terminal',
-                  icon: widget.showTerminalSplit ? Icons.fullscreen_rounded : Icons.vertical_split_rounded,
-                  onTap: widget.onToggleTerminalSplit,
-                ),
-              ],
-              const SizedBox(width: 12),
-              _barButton(
-                pal,
-                key: const ValueKey<String>('news-font-minus'),
-                label: 'A−',
-                mono: true,
-                tooltip: 'Texto más pequeño',
-                onTap: _fontStep > 0 ? () => setState(() => _fontStep--) : null,
-              ),
-              const SizedBox(width: 4),
-              _barButton(
-                pal,
-                key: const ValueKey<String>('news-font-plus'),
-                label: 'A+',
-                mono: true,
-                tooltip: 'Texto más grande',
-                onTap: _fontStep < _bodySizes.length - 1 ? () => setState(() => _fontStep++) : null,
-              ),
-            ],
-          ),
+            _barButton(
+              pal,
+              key: const ValueKey<String>('news-font-minus'),
+              label: 'A−',
+              mono: true,
+              tooltip: 'Texto más pequeño',
+              onTap: _fontStep > 0 ? () => setState(() => _fontStep--) : null,
+            ),
+            _barButton(
+              pal,
+              key: const ValueKey<String>('news-font-plus'),
+              label: 'A+',
+              mono: true,
+              tooltip: 'Texto más grande',
+              onTap: _fontStep < _bodySizes.length - 1 ? () => setState(() => _fontStep++) : null,
+            ),
+          ],
         ),
       ),
     );
@@ -1428,51 +1420,44 @@ class _NewsReaderPaneState extends State<NewsReaderPane> {
 
   Widget _buildDayAndSlotsBar(DesktopPalette pal) {
     return Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      constraints: const BoxConstraints(minHeight: 40),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
         color: pal.panel,
         border: Border(bottom: BorderSide(color: pal.line)),
       ),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              _barIconButton(
-                pal,
-                key: const ValueKey<String>('news-prev-day'),
-                tooltip: 'Día anterior',
-                icon: Icons.chevron_left_rounded,
-                onPressed: () => _goToDay(-1),
-              ),
-              const SizedBox(width: 4),
-              _barButton(
-                pal,
-                key: const ValueKey<String>('news-calendar-btn'),
-                label: _selectedDate,
-                icon: Icons.calendar_today_rounded,
-                mono: true,
-                tooltip: 'Elegir fecha',
-                onTap: () => unawaited(_pickCalendarDate()),
-              ),
-              const SizedBox(width: 4),
-              _barIconButton(
-                pal,
-                key: const ValueKey<String>('news-next-day'),
-                tooltip: 'Día siguiente',
-                icon: Icons.chevron_right_rounded,
-                onPressed: () => _goToDay(1),
-              ),
-              const SizedBox(width: 12),
-              for (final String slot in _slots) ...<Widget>[
-                _buildSlotChip(pal, slot),
-                const SizedBox(width: 4),
-              ],
-            ],
-          ),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            _barIconButton(
+              pal,
+              key: const ValueKey<String>('news-prev-day'),
+              tooltip: 'Día anterior',
+              icon: Icons.chevron_left_rounded,
+              onPressed: () => _goToDay(-1),
+            ),
+            _barButton(
+              pal,
+              key: const ValueKey<String>('news-calendar-btn'),
+              label: _selectedDate,
+              icon: Icons.calendar_today_rounded,
+              mono: true,
+              tooltip: 'Elegir fecha',
+              onTap: () => unawaited(_pickCalendarDate()),
+            ),
+            _barIconButton(
+              pal,
+              key: const ValueKey<String>('news-next-day'),
+              tooltip: 'Día siguiente',
+              icon: Icons.chevron_right_rounded,
+              onPressed: () => _goToDay(1),
+            ),
+            for (final String slot in _slots) _buildSlotChip(pal, slot),
+          ],
         ),
       ),
     );

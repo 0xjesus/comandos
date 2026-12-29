@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../palettes.dart';
 import '../theme.dart';
 
 /// A thin full-width notice («Sin conexión…»), styled like the web's `.alert`:
@@ -25,6 +26,11 @@ class BannerStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final Color panelCol = pal?.panel ?? Orbita.panel;
+    final Color lineCol = pal?.line ?? Orbita.line;
+    final Color textCol = pal?.text ?? Orbita.text;
+    final Color dimCol = pal?.dim ?? Orbita.dim;
     return Semantics(
       button: onTap != null,
       child: GestureDetector(
@@ -33,10 +39,10 @@ class BannerStrip extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minHeight: 44),
           decoration: BoxDecoration(
-            color: Orbita.panel,
+            color: panelCol,
             border: Border(
               left: BorderSide(color: color, width: 3),
-              bottom: const BorderSide(color: Orbita.line),
+              bottom: BorderSide(color: lineCol),
             ),
           ),
           padding: const EdgeInsets.only(left: 12, right: 4),
@@ -47,7 +53,7 @@ class BannerStrip extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Text(
                     text,
-                    style: const TextStyle(fontFamily: Orbita.sans, color: Orbita.text, fontSize: 13, height: 1.35),
+                    style: TextStyle(fontFamily: Orbita.sans, color: textCol, fontSize: 13, height: 1.35),
                   ),
                 ),
               ),
@@ -57,14 +63,25 @@ class BannerStrip extends StatelessWidget {
                 Semantics(
                   label: 'Cerrar aviso',
                   button: true,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onClose,
-                    child: const SizedBox(
-                      width: 44,
-                      height: 44,
-                      child: Center(
-                        child: Text('×', style: TextStyle(fontSize: 18, height: 1, color: Orbita.dim)),
+                  child: FocusableActionDetector(
+                    mouseCursor: SystemMouseCursors.click,
+                    actions: <Type, Action<Intent>>{
+                      ActivateIntent: CallbackAction<ActivateIntent>(
+                        onInvoke: (ActivateIntent _) {
+                          onClose?.call();
+                          return null;
+                        },
+                      ),
+                    },
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: onClose,
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Text('×', style: TextStyle(fontSize: 18, height: 1, color: dimCol)),
+                        ),
                       ),
                     ),
                   ),

@@ -37,8 +37,8 @@ class SplitCloseKey extends StatelessWidget {
           onTap: locked ? null : onClose,
           borderRadius: BorderRadius.circular(4),
           child: SizedBox(
-            width: 20,
-            height: 20,
+            width: 24,
+            height: 24,
             child: Center(
               child: Icon(Icons.close_rounded, size: 12, color: locked ? color.withValues(alpha: 0.35) : color),
             ),

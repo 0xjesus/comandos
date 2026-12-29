@@ -66,14 +66,16 @@ class ProjectAvatar extends StatelessWidget {
     final double r = projectRadius(size);
     final BorderRadius radius = BorderRadius.circular(r);
     final Color pc = look == null ? pal.brand : (look.tint ?? look.mono);
-    final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final bool still = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) || !TickerMode.of(context);
 
     final Widget face = _buildFace(pal, look, img, radius);
-    final Widget filtered = ColorFiltered(
-      key: ValueKey<String>('proj-calm-$session'),
-      colorFilter: _lit ? litProjectFilter : calmProjectFilter,
-      child: face,
-    );
+    final Widget filtered = _lit
+        ? KeyedSubtree(key: ValueKey<String>('proj-calm-$session'), child: face)
+        : ColorFiltered(
+            key: ValueKey<String>('proj-calm-$session'),
+            colorFilter: calmProjectFilter,
+            child: face,
+          );
 
     Widget body;
     if (!working || still) {

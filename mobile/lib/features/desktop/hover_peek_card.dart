@@ -276,10 +276,12 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
     final String? workFor = mark == FeedMark.working ? splitWorkFor(e, e.pane, widget.now) : null;
     final List<AskOption> opts = _options;
 
-    return GestureDetector(
-      key: ValueKey<String>('hover-peek-${e.session}'),
-      onTap: widget.onOpen,
-      behavior: HitTestBehavior.opaque,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: ValueKey<String>('hover-peek-${e.session}'),
+        onTap: widget.onOpen,
+        behavior: HitTestBehavior.opaque,
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
@@ -465,6 +467,7 @@ class _HoverPeekCardState extends State<HoverPeekCard> {
             ],
           ],
         ),
+      ),
       ),
     );
   }

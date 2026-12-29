@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/outbox/outbox.dart';
 import '../format.dart';
+import '../palettes.dart';
 import '../theme.dart';
 import 'banner_strip.dart';
 
@@ -26,6 +27,7 @@ class OutboxIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
     return ListenableBuilder(
       listenable: outbox,
       builder: (BuildContext context, Widget? _) {
@@ -41,7 +43,7 @@ class OutboxIndicator extends StatelessWidget {
             : plural(pending, 'mensaje por enviar', 'mensajes por enviar');
         return BannerStrip(
           text: text,
-          color: attention > 0 ? Orbita.err : Orbita.working,
+          color: attention > 0 ? (pal?.err ?? Orbita.err) : (pal?.working ?? Orbita.working),
           onTap: () => onOpen(session),
         );
       },
