@@ -386,4 +386,30 @@ void main() {
     // The phone keeps its fixed Noche colours.
     expect(wcagContrastRatio(MeSurface.labelInk(null), MeSurface.fill(null)), greaterThanOrEqualTo(4.5));
   });
+
+  testWidgets('non-Lectura views anchor short feeds right above composer and align flush on desktop',
+      (WidgetTester tester) async {
+    transcript = first;
+    for (final ChatMarkdownStyle st in const <ChatMarkdownStyle>[
+      ChatMarkdownStyle.documento,
+      ChatMarkdownStyle.terminal,
+      ChatMarkdownStyle.tarjetas,
+      ChatMarkdownStyle.denso,
+    ]) {
+      StylePrefs.instance.setChatStyle(st);
+      await open(tester, palette: DesktopPalette.noche);
+      await poll(tester, first);
+      final Rect lastMsg = tester.getRect(find.byType(MessageView).last);
+      final Rect box = tester.getRect(find.byKey(const ValueKey<String>('desktop-chat-box')));
+      final double verticalGap = box.top - lastMsg.bottom;
+      expect(verticalGap, greaterThanOrEqualTo(0), reason: '${st.id} must not overlap composer');
+      expect(verticalGap, lessThanOrEqualTo(32),
+          reason: '${st.id} must not leave a giant gap between content and composer (got $verticalGap)');
+      expect((box.left - lastMsg.left).abs(), lessThanOrEqualTo(1.5),
+          reason: '${st.id} left edge must align flush with composer');
+      expect((box.right - lastMsg.right).abs(), lessThanOrEqualTo(1.5),
+          reason: '${st.id} right edge must align flush with composer');
+      await close(tester);
+    }
+  });
 }

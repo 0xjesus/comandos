@@ -64,6 +64,32 @@ int foldIndex(List<ChatMessage> messages) {
   return u >= 0 ? u : 0;
 }
 
+/// Style-aware initial visible window when collapsed:
+/// - `lectura`: untouched (`foldIndex` — starts at last agent answer).
+/// - `documento` / `tarjetas`: includes the user prompt paired with the latest answer.
+/// - `terminal`: last 6 messages so commands, tool outputs and answers show together.
+/// - `denso`: last 12 messages so the high-signal log immediately uses the viewport.
+int styleFoldIndex(List<ChatMessage> messages, ChatMarkdownStyle style) {
+  if (messages.isEmpty || style == ChatMarkdownStyle.lectura) return foldIndex(messages);
+  switch (style) {
+    case ChatMarkdownStyle.lectura:
+      return foldIndex(messages);
+    case ChatMarkdownStyle.documento:
+    case ChatMarkdownStyle.tarjetas:
+      final int a = messages.lastIndexWhere((ChatMessage m) => m.role == ChatRole.assistant);
+      if (a <= 0) return foldIndex(messages);
+      for (int i = a - 1; i >= 0; i--) {
+        if (messages[i].role == ChatRole.user) return i;
+        if (messages[i].role == ChatRole.assistant) break;
+      }
+      return a;
+    case ChatMarkdownStyle.terminal:
+      return math.max(0, messages.length - 6);
+    case ChatMarkdownStyle.denso:
+      return math.max(0, messages.length - 12);
+  }
+}
+
 /// «Ver 9 mensajes anteriores» / «Ver 1 mensaje anterior» / «Ocultar mensajes anteriores».
 /// [more]: older ones can still be loaded, so no count is the whole of them.
 String moreLabel(int folded, {required bool expanded, bool more = false}) {
@@ -323,6 +349,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// Desktop, folded: the first message shown. What the reader already sees
   /// is not folded away again when the next answer starts ([_stableFold]).
   ChatMessage? _foldFloor;
+  ChatMarkdownStyle? _foldFloorStyle;
 
   /// One end-of-frame move to the bottom is waiting ([_jumpToBottomSoon]).
   bool _bottomQueued = false;
@@ -1443,7 +1470,11 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// when the next answer begins, the prompt just sent and the answer before
   /// it stay on screen and the conversation grows downwards, instead of
   /// everything above the new answer folding away under the reader's eyes.
-  int _stableFold(List<ChatMessage> msgs, int folded) {
+  int _stableFold(List<ChatMessage> msgs, int folded, ChatMarkdownStyle style) {
+    if (_foldFloorStyle != style) {
+      _foldFloorStyle = style;
+      _foldFloor = null;
+    }
     if (msgs.isEmpty) return folded;
     int from = folded;
     final ChatMessage? floor = _foldFloor;
@@ -1461,6 +1492,23 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     }
     _foldFloor = msgs[from];
     return from;
+  }
+
+  /// Unified horizontal feed & composer gutter so content, mode bars and dock
+  /// align on the exact same vertical axis at every viewport width.
+  double _feedSidePadding(double maxWidth, {required bool isDesktop, required ChatMarkdownStyle style}) {
+    if (style == ChatMarkdownStyle.lectura) {
+      return isDesktop ? (maxWidth < 520 ? 12.0 : 32.0) : 12.0;
+    }
+    if (!isDesktop) return style == ChatMarkdownStyle.denso ? 8.0 : 10.0;
+    if (maxWidth < 520) return 10.0;
+    if (maxWidth < 820) return 16.0;
+    return 20.0;
+  }
+
+  double _dockMaxWidth(ChatMarkdownStyle style, double side) {
+    if (style == ChatMarkdownStyle.lectura) return 794.0;
+    return style.wideMaxWidth + side * 2;
   }
 
   /// Length of the feed from its centre to its end ([PinnedScrollController.trailingExtent]).
@@ -1543,12 +1591,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     if (at > 0) {
       // A tool line under an answer sits closer to it (8 px) than the first
       // message did to the row above it: its text must not move either.
-      final double gap = w.desktopPalette != null ? 26 : 12;
+      final ChatMarkdownStyle st = _activeChatStyle;
+      final double gap = w.desktopPalette != null ? st.turnGap : math.min(st.turnGap, 12.0);
       final bool docks = top.role == ChatRole.tool && now[at - 1].role == ChatRole.assistant;
+      final double toolShift = math.max(0.0, gap - 8.0);
       if (s.anchor != s.from) {
-        _recentreOn(top, shift: docks ? gap - 8 : 0);
-      } else if (docks) {
-        _scroll.moveOrigin(gap - 8);
+        _recentreOn(top, shift: docks ? toolShift : 0);
+      } else if (docks && toolShift > 0) {
+        _scroll.moveOrigin(toolShift);
       }
       return;
     }
@@ -2554,95 +2604,111 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
     return Container(
       key: const ValueKey<String>('documento-toc-bar'),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       decoration: BoxDecoration(
         color: bg.withValues(alpha: 0.9),
         border: Border(bottom: BorderSide(color: line)),
       ),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 8,
-        runSpacing: 4,
-        children: <Widget>[
-          PopupMenuButton<int>(
-            key: const ValueKey<String>('documento-toc-menu'),
-            tooltip: 'Saltar a cualquier sección del documento',
-            color: pal?.panel2 ?? Orbita.panel2,
-            onSelected: _jumpToMessageIndex,
-            itemBuilder: (BuildContext _) => <PopupMenuEntry<int>>[
-              for (final (int idx, int lvl, String title) in entries.take(40))
-                PopupMenuItem<int>(
-                  value: idx,
-                  height: 34,
-                  child: Padding(
-                    padding: EdgeInsets.only(left: (lvl - 1).clamp(0, 4) * 10.0),
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: Orbita.sans,
-                        fontSize: lvl <= 2 ? 12.5 : 11.5,
-                        fontWeight: lvl <= 2 ? FontWeight.w600 : FontWeight.w400,
-                        color: textCol,
+      child: LayoutBuilder(
+        builder: (BuildContext _, BoxConstraints barBox) {
+          final bool isDesk = pal != null;
+          final double side = _feedSidePadding(barBox.maxWidth, isDesktop: isDesk, style: ChatMarkdownStyle.documento);
+          final Widget row = Padding(
+            padding: EdgeInsets.symmetric(horizontal: side, vertical: 3),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: <Widget>[
+                PopupMenuButton<int>(
+                  key: const ValueKey<String>('documento-toc-menu'),
+                  tooltip: 'Saltar a cualquier sección del documento',
+                  color: pal?.panel2 ?? Orbita.panel2,
+                  onSelected: _jumpToMessageIndex,
+                  itemBuilder: (BuildContext _) => <PopupMenuEntry<int>>[
+                    for (final (int idx, int lvl, String title) in entries.take(40))
+                      PopupMenuItem<int>(
+                        value: idx,
+                        height: 34,
+                        child: Padding(
+                          padding: EdgeInsets.only(left: (lvl - 1).clamp(0, 4) * 10.0),
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: Orbita.sans,
+                              fontSize: lvl <= 2 ? 12.5 : 11.5,
+                              fontWeight: lvl <= 2 ? FontWeight.w600 : FontWeight.w400,
+                              color: textCol,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: brand.withValues(alpha: pal?.isLight == true ? 0.10 : 0.15),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: brand.withValues(alpha: 0.45)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.toc_rounded, size: 13.5, color: brand),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Índice (${entries.length})',
+                          style: TextStyle(
+                            fontFamily: Orbita.sans,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: textCol,
+                            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        Icon(Icons.expand_more_rounded, size: 13.5, color: dim),
+                      ],
+                    ),
+                  ),
+                ),
+                Material(
+                  color: Colors.transparent,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    side: BorderSide(color: line),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const ValueKey<String>('documento-copy-thread'),
+                    onTap: () => unawaited(copyThreadMd()),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(Icons.description_outlined, size: 12.5, color: dim),
+                          const SizedBox(width: 5),
+                          Text('Copiar hilo MD', style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: dim)),
+                        ],
                       ),
                     ),
                   ),
                 ),
-            ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: brand.withValues(alpha: pal?.isLight == true ? 0.10 : 0.15),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: brand.withValues(alpha: 0.45)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(Icons.toc_rounded, size: 14, color: brand),
-                  const SizedBox(width: 5),
-                  Text(
-                    'Índice (${entries.length})',
-                    style: TextStyle(
-                      fontFamily: Orbita.sans,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: textCol,
-                      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-                    ),
+              ],
+            ),
+          );
+          return isDesk
+              ? Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: _dockMaxWidth(ChatMarkdownStyle.documento, side)),
+                    child: SizedBox(width: double.infinity, child: row),
                   ),
-                  const SizedBox(width: 3),
-                  Icon(Icons.expand_more_rounded, size: 14, color: dim),
-                ],
-              ),
-            ),
-          ),
-          Material(
-            color: Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(6),
-              side: BorderSide(color: line),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: const ValueKey<String>('documento-copy-thread'),
-              onTap: () => unawaited(copyThreadMd()),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(Icons.description_outlined, size: 13, color: dim),
-                    const SizedBox(width: 5),
-                    Text('Copiar hilo MD', style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: dim)),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
+                )
+              : row;
+        },
       ),
     );
   }
@@ -2706,47 +2772,63 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
     return Container(
       key: const ValueKey<String>('terminal-ops-bar'),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       decoration: BoxDecoration(
         color: bg,
         border: Border(bottom: BorderSide(color: line)),
       ),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 8,
-        runSpacing: 4,
-        children: <Widget>[
-          Wrap(
-            spacing: 5,
-            runSpacing: 4,
-            children: <Widget>[
-              chip('Todo (${msgs.length})', _TerminalOpsFilter.all, key: const ValueKey<String>('ops-filter-all')),
-              chip('Comandos ($cmdCount)', _TerminalOpsFilter.commands, key: const ValueKey<String>('ops-filter-cmds')),
-              chip('Errores ($errCount)', _TerminalOpsFilter.errors, accent: errCol, key: const ValueKey<String>('ops-filter-errs')),
-            ],
-          ),
-          if (firstErrIdx >= 0)
-            Material(
-              color: errCol.withValues(alpha: 0.14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(6),
-                side: BorderSide(color: errCol.withValues(alpha: 0.5)),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                key: const ValueKey<String>('ops-jump-err'),
-                onTap: () => _jumpToMessageIndex(firstErrIdx),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                  child: Text(
-                    'Último error ↓',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal?.isLight == true ? textCol : errCol),
-                  ),
+      child: LayoutBuilder(
+        builder: (BuildContext _, BoxConstraints barBox) {
+          final bool isDesk = pal != null;
+          final double side = _feedSidePadding(barBox.maxWidth, isDesktop: isDesk, style: ChatMarkdownStyle.terminal);
+          final Widget row = Padding(
+            padding: EdgeInsets.symmetric(horizontal: side, vertical: 3),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: <Widget>[
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  children: <Widget>[
+                    chip('Todo (${msgs.length})', _TerminalOpsFilter.all, key: const ValueKey<String>('ops-filter-all')),
+                    chip('Comandos ($cmdCount)', _TerminalOpsFilter.commands, key: const ValueKey<String>('ops-filter-cmds')),
+                    chip('Errores ($errCount)', _TerminalOpsFilter.errors, accent: errCol, key: const ValueKey<String>('ops-filter-errs')),
+                  ],
                 ),
-              ),
+                if (firstErrIdx >= 0)
+                  Material(
+                    color: errCol.withValues(alpha: 0.14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(6),
+                      side: BorderSide(color: errCol.withValues(alpha: 0.5)),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: const ValueKey<String>('ops-jump-err'),
+                      onTap: () => _jumpToMessageIndex(firstErrIdx),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        child: Text(
+                          'Último error ↓',
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal?.isLight == true ? textCol : errCol),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-        ],
+          );
+          return isDesk
+              ? Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: _dockMaxWidth(ChatMarkdownStyle.terminal, side)),
+                    child: SizedBox(width: double.infinity, child: row),
+                  ),
+                )
+              : row;
+        },
       ),
     );
   }
@@ -2773,8 +2855,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final HubApproval? hubApproval = _chat.hubApproval;
     final bool working = _chat.working && ask == null && hubApproval == null;
     final bool isDesktop = w.desktopPalette != null;
-    final int folded = foldIndex(msgs);
-    final int from = _expanded ? 0 : (isDesktop ? _stableFold(msgs, folded) : folded);
+    final int folded = styleFoldIndex(msgs, chatStyle);
+    final int from = _expanded ? 0 : (isDesktop ? _stableFold(msgs, folded, chatStyle) : folded);
     final bool hasOlder = _chat.hasOlder;
     final bool more = (_expanded ? folded : from) > 0 || hasOlder;
     String? empty;
@@ -2825,8 +2907,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final int below = n - anchor;
     final int gapSlot = gapAt != null && gapAt > anchor && gapAt < n ? gapAt - anchor : -1;
     final int rows = lead + below + (gapSlot >= 0 ? 1 : 0);
-    final double padTop = isDesktop ? 24 : 14;
-    final double padBottom = isDesktop ? 28 : 20;
+    final bool isLectura = chatStyle == ChatMarkdownStyle.lectura;
+    final double padTop = isLectura ? (isDesktop ? 24 : 14) : (isDesktop ? 10 : 8);
+    final double padBottom = isLectura ? (isDesktop ? 28 : 20) : (isDesktop ? 10 : 8);
 
     Key msgKey(ChatMessage m) => m.id.isNotEmpty ? ValueKey<String>('m:${m.id}') : ObjectKey(m);
     int? msgIndexForKey(Key key) {
@@ -2858,7 +2941,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       final ChatMessage msg = msgs[i];
       final bool dockedTool = i > from && msg.role == ChatRole.tool && msgs[i - 1].role == ChatRole.assistant;
       final bool first = i == from && !topRow && lead == 0;
-      return item(_view(msg), key: msgKey(msg), gap: first ? 0 : (dockedTool ? 8 : turnGap), bounded: true);
+      final double msgGap = first
+          ? 0
+          : (i == from && lead == 1)
+              ? math.max(turnGap, 8.0)
+              : (dockedTool ? math.min(turnGap, 8.0) : turnGap);
+      return item(_view(msg), key: msgKey(msg), gap: msgGap, bounded: true);
     }
 
     // What follows the messages: a handful of pieces, built whole.
@@ -2929,10 +3017,49 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       return t == null ? null : rows + t;
     }
 
+    final int lowerCount = rows + tail.length;
+    // In non-Lectura views, anchor short feeds to the bottom right above the
+    // composer so there is NEVER a 200-500 px black void between content and input.
+    // Taller feeds naturally exceed viewport height and scroll normally.
+    final bool bottomAnchorShortFeed = !isLectura && anchor == from && lowerCount <= 24;
+
     return LayoutBuilder(
       builder: (BuildContext _, BoxConstraints viewBox) {
-        final double padSide = isDesktop ? (viewBox.maxWidth < 520 ? 12.0 : (chatStyle == ChatMarkdownStyle.terminal ? 18.0 : 32.0)) : 12.0;
+        final double padSide = _feedSidePadding(viewBox.maxWidth, isDesktop: isDesktop, style: chatStyle);
         final EdgeInsets sides = EdgeInsets.symmetric(horizontal: padSide);
+        final Widget lowerSliver = bottomAnchorShortFeed
+            ? SliverToBoxAdapter(
+                key: _centerKey,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: viewBox.maxHeight.isFinite ? viewBox.maxHeight : 0),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(padSide, _expanded ? 0 : padTop, padSide, padBottom),
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          for (int slot = 0; slot < lowerCount; slot++) lower(context, slot),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : SliverPadding(
+                key: _centerKey,
+                padding: EdgeInsets.fromLTRB(padSide, _expanded ? 0 : padTop, padSide, padBottom),
+                sliver: SliverList(
+                  key: _lowerKey,
+                  delegate: SliverChildBuilderDelegate(
+                    lower,
+                    childCount: lowerCount,
+                    addRepaintBoundaries: false,
+                    findChildIndexCallback: lowerIndexOf,
+                  ),
+                ),
+              );
         final Widget feedView = CustomScrollView(
           key: const ValueKey<String>('cv-feed'),
           controller: _scroll,
@@ -2972,19 +3099,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                 ),
               ),
             ),
-            SliverPadding(
-              key: _centerKey,
-              padding: EdgeInsets.fromLTRB(padSide, _expanded ? 0 : padTop, padSide, padBottom),
-              sliver: SliverList(
-                key: _lowerKey,
-                delegate: SliverChildBuilderDelegate(
-                  lower,
-                  childCount: rows + tail.length,
-                  addRepaintBoundaries: false,
-                  findChildIndexCallback: lowerIndexOf,
-                ),
-              ),
-            ),
+            lowerSliver,
           ],
         );
         return isDesktop
@@ -3097,17 +3212,18 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       color: desktopChatSurface(pal),
       child: LayoutBuilder(
         builder: (BuildContext _, BoxConstraints dockBox) {
-          final double side = dockBox.maxWidth < 520 ? 12.0 : 32.0;
           return ListenableBuilder(
             listenable: Listenable.merge(<Listenable>[StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
             builder: (BuildContext _, Widget? _) {
               final ChatMarkdownStyle st = _activeChatStyle;
-              final double dockMaxW = st == ChatMarkdownStyle.lectura ? 794.0 : math.min(st.wideMaxWidth + 64.0, 1180.0);
+              final bool isLectura = st == ChatMarkdownStyle.lectura;
+              final double side = _feedSidePadding(dockBox.maxWidth, isDesktop: true, style: st);
+              final double dockMaxW = _dockMaxWidth(st, side);
               return Center(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: dockMaxW),
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(side, 6, side, 14),
+                    padding: EdgeInsets.fromLTRB(side, isLectura ? 6 : 4, side, isLectura ? 14 : 8),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3174,10 +3290,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                     final bool hasText = _text.text.trim().isNotEmpty;
                     return Container(
                       key: const ValueKey<String>('desktop-chat-box'),
-                      padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+                      padding: isLectura
+                          ? const EdgeInsets.fromLTRB(16, 10, 10, 10)
+                          : const EdgeInsets.fromLTRB(14, 8, 8, 8),
                       decoration: BoxDecoration(
                         color: pal.panel,
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(isLectura ? 20 : 16),
                         border: Border.all(color: pal.line2),
                       ),
                       child: Column(
@@ -3285,7 +3403,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                             ),
                             ),
                           ),
-                          const SizedBox(height: 8),
+                          SizedBox(height: isLectura ? 8 : 6),
                           Row(
                             children: <Widget>[
                               Tooltip(
@@ -3404,13 +3522,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                     );
                   },
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: isLectura ? 8 : 5),
                 Text(
                   'Enter envía · Shift+Enter nueva línea · Esc cancela/detiene · pega o arrastra archivos',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontFamily: Orbita.sans,
-                    fontSize: 11.5,
+                    fontSize: isLectura ? 11.5 : 11,
                     color: pal.faint,
                   ),
                 ),

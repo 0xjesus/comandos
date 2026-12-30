@@ -427,104 +427,106 @@ class _MeBubble extends StatelessWidget {
             );
           }
           if (style == ChatMarkdownStyle.denso) {
-            return Container(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.6)))),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  SizedBox(
-                    width: 48,
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(
-                        'TÚ',
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: dim),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        SlashPillText(
-                          key: const ValueKey<String>('cv-me-command'),
-                          name: command,
-                          args: message.cmdArgs,
-                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 13, height: 1.45, color: dpal?.text ?? Orbita.text),
-                          palette: dpal,
+            return LayoutBuilder(
+              builder: (BuildContext _, BoxConstraints box) {
+                final double railW = box.maxWidth < 420 ? 36 : 42;
+                return Container(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.55)))),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      SizedBox(
+                        width: railW,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            'TÚ',
+                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: brand),
+                          ),
                         ),
-                        const SizedBox(height: 4),
-                        cmdActions,
-                      ],
-                    ),
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            SlashPillText(
+                              key: const ValueKey<String>('cv-me-command'),
+                              name: command,
+                              args: message.cmdArgs,
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 13, height: 1.42, color: dpal?.text ?? Orbita.text),
+                              palette: dpal,
+                            ),
+                            const SizedBox(height: 3),
+                            cmdActions,
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                );
+              },
             );
           }
           if (style == ChatMarkdownStyle.documento || style == ChatMarkdownStyle.terminal) {
             return Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 7),
+              padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
               decoration: BoxDecoration(
                 color: style == ChatMarkdownStyle.terminal ? panel : panel.withValues(alpha: dpal?.isLight == true ? 1.0 : 0.65),
                 borderRadius: BorderRadius.circular(style == ChatMarkdownStyle.terminal ? 6 : 8),
                 border: Border.all(color: line),
               ),
-              child: Column(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  SlashPillText(
-                    key: const ValueKey<String>('cv-me-command'),
-                    name: command,
-                    args: message.cmdArgs,
-                    style: TextStyle(
-                      fontFamily: style == ChatMarkdownStyle.terminal ? Orbita.mono : Orbita.sans,
-                      fontSize: style == ChatMarkdownStyle.terminal ? 13.5 : 14.5,
-                      height: 1.5,
-                      color: dpal?.text ?? Orbita.text,
+                  Expanded(
+                    child: SlashPillText(
+                      key: const ValueKey<String>('cv-me-command'),
+                      name: command,
+                      args: message.cmdArgs,
+                      style: TextStyle(
+                        fontFamily: style == ChatMarkdownStyle.terminal ? Orbita.mono : Orbita.sans,
+                        fontSize: style == ChatMarkdownStyle.terminal ? 13.5 : 14,
+                        height: 1.45,
+                        color: dpal?.text ?? Orbita.text,
+                      ),
+                      palette: dpal,
                     ),
-                    palette: dpal,
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(width: 8),
                   cmdActions,
                 ],
               ),
             );
           }
-          return Align(
-            alignment: Alignment.centerRight,
+          // Tarjetas slash command: matches calm left-accented prompt band.
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(10),
             child: Container(
-              padding: const EdgeInsets.fromLTRB(14, 9, 14, 7),
+              padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
               decoration: BoxDecoration(
-                color: brand,
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(18),
-                  topRight: Radius.circular(18),
-                  bottomLeft: Radius.circular(18),
-                  bottomRight: Radius.circular(4),
-                ),
+                color: brand.withValues(alpha: dpal?.isLight == true ? 0.08 : 0.11),
+                border: Border(left: BorderSide(color: brand, width: 2.5)),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                mainAxisSize: MainAxisSize.min,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  SlashPillText(
-                    key: const ValueKey<String>('cv-me-command'),
-                    name: command,
-                    args: message.cmdArgs,
-                    style: TextStyle(
-                      fontFamily: Orbita.sans,
-                      fontSize: 14,
-                      height: 1.5,
-                      color: dpal?.onBrand ?? Orbita.onBrand,
+                  Expanded(
+                    child: SlashPillText(
+                      key: const ValueKey<String>('cv-me-command'),
+                      name: command,
+                      args: message.cmdArgs,
+                      style: TextStyle(
+                        fontFamily: Orbita.sans,
+                        fontSize: 14,
+                        height: 1.45,
+                        color: dpal?.text ?? Orbita.text,
+                      ),
+                      palette: dpal,
                     ),
-                    palette: dpal,
-                    onBrand: true,
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(width: 8),
                   cmdActions,
                 ],
               ),
@@ -559,34 +561,41 @@ class _MeBubble extends StatelessWidget {
           return ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: Container(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+              padding: const EdgeInsets.fromLTRB(12, 7, 10, 7),
               decoration: BoxDecoration(
                 color: dpal?.isLight == true ? dpal!.panel2.withValues(alpha: 0.72) : panel.withValues(alpha: 0.72),
                 border: Border(left: BorderSide(color: brand, width: 3)),
               ),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Text(
-                    '› TÚ',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.7, color: dim),
-                  ),
-                  const SizedBox(height: 5),
-                  MarkdownView(blocks, fontSize: 15, lineHeight: 1.58, me: true, style: style),
-                  const SizedBox(height: 6),
                   Wrap(
-                    spacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
                     children: <Widget>[
-                      if (desktop) ...<Widget>[
-                        _DesktopActPill(text: () => plainOf(message), label: 'Copiar'),
-                        _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado'),
-                      ] else ...<Widget>[
-                        CopyAct(text: () => plainOf(message), label: 'Copiar'),
-                        CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
-                      ],
+                      Text(
+                        'TÚ',
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.7, color: dim),
+                      ),
+                      Wrap(
+                        spacing: 6,
+                        children: <Widget>[
+                          if (desktop) ...<Widget>[
+                            _DesktopActPill(text: () => plainOf(message), label: 'Copiar'),
+                            _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado'),
+                          ] else ...<Widget>[
+                            CopyAct(text: () => plainOf(message), label: 'Copiar'),
+                            CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                          ],
+                        ],
+                      ),
                     ],
                   ),
+                  const SizedBox(height: 4),
+                  MarkdownView(blocks, fontSize: 14.5, lineHeight: 1.52, me: true, style: style),
                 ],
               ),
             ),
@@ -594,52 +603,70 @@ class _MeBubble extends StatelessWidget {
         }
 
         if (style == ChatMarkdownStyle.terminal) {
+          final Widget termActions = Wrap(
+            spacing: 5,
+            runSpacing: 4,
+            children: <Widget>[
+              if (desktop) ...<Widget>[
+                _DesktopActPill(text: () => plainOf(message), label: 'Copiar'),
+                _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado'),
+              ] else ...<Widget>[
+                CopyAct(text: () => plainOf(message), label: 'Copiar'),
+                CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+              ],
+            ],
+          );
           return Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
             decoration: BoxDecoration(
               color: panel,
               borderRadius: BorderRadius.circular(6),
               border: Border.all(color: line),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8, top: 1),
-                      child: Text(
-                        '❯',
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 13.5, fontWeight: FontWeight.w700, color: brand),
+            child: desktop
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Padding(
+                        padding: const EdgeInsets.only(right: 7, top: 1),
+                        child: Text(
+                          '>',
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 13.5, fontWeight: FontWeight.w700, color: brand),
+                        ),
                       ),
-                    ),
-                    Expanded(child: MarkdownView(blocks, fontSize: 13.5, lineHeight: 1.48, me: true, style: style)),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  children: <Widget>[
-                    if (desktop) ...<Widget>[
-                      _DesktopActPill(text: () => plainOf(message), label: 'Copiar'),
-                      _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado'),
-                    ] else ...<Widget>[
-                      CopyAct(text: () => plainOf(message), label: 'Copiar'),
-                      CopyAct(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', iconData: Icons.code_rounded),
+                      Expanded(child: MarkdownView(blocks, fontSize: 13.5, lineHeight: 1.44, me: true, style: style)),
+                      const SizedBox(width: 8),
+                      termActions,
                     ],
-                  ],
-                ),
-              ],
-            ),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.only(right: 7, top: 1),
+                            child: Text(
+                              '>',
+                              style: TextStyle(fontFamily: Orbita.mono, fontSize: 13.5, fontWeight: FontWeight.w700, color: brand),
+                            ),
+                          ),
+                          Expanded(child: MarkdownView(blocks, fontSize: 13.5, lineHeight: 1.44, me: true, style: style)),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      termActions,
+                    ],
+                  ),
           );
         }
 
         if (style == ChatMarkdownStyle.denso) {
           return LayoutBuilder(
             builder: (BuildContext _, BoxConstraints box) {
-              final double railW = box.maxWidth < 420 ? 34 : 44;
+              final double railW = box.maxWidth < 420 ? 36 : 42;
               return Container(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 decoration: BoxDecoration(border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.55)))),
@@ -657,7 +684,7 @@ class _MeBubble extends StatelessWidget {
                       ),
                     ),
                     Expanded(
-                      child: MarkdownView(blocks, fontSize: 13, lineHeight: 1.42, me: true, style: style),
+                      child: MarkdownView(blocks, fontSize: 13, lineHeight: 1.4, me: true, style: style),
                     ),
                     const SizedBox(width: 6),
                     if (desktop)
@@ -671,12 +698,12 @@ class _MeBubble extends StatelessWidget {
           );
         }
 
-        // `Tarjetas` (Mesa de Artefactos): calm left-accented tinted prompt band
-        // subordinate to the AI deliverable card (no loud WhatsApp brand block).
+        // `Tarjetas` (Mesa de Artefactos): compact left-accented tinted prompt band
+        // subordinate to the AI deliverable card.
         return ClipRRect(
           borderRadius: BorderRadius.circular(10),
           child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
             decoration: BoxDecoration(
               color: brand.withValues(alpha: dpal?.isLight == true ? 0.08 : 0.11),
               border: Border(left: BorderSide(color: brand, width: 2.5)),
@@ -709,8 +736,8 @@ class _MeBubble extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 5),
-                MarkdownView(blocks, fontSize: 14, lineHeight: 1.5, me: true, style: style),
+                const SizedBox(height: 4),
+                MarkdownView(blocks, fontSize: 14, lineHeight: 1.48, me: true, style: style),
               ],
             ),
           ),
@@ -798,10 +825,10 @@ class _AiCardState extends State<_AiCard> {
 
         final EdgeInsets pad = switch (style) {
           ChatMarkdownStyle.lectura => desktop ? EdgeInsets.zero : const EdgeInsets.fromLTRB(12, 10, 12, 8),
-          ChatMarkdownStyle.documento => const EdgeInsets.fromLTRB(9, 9, 9, 8),
-          ChatMarkdownStyle.terminal => const EdgeInsets.fromLTRB(12, 7, 10, 7),
-          ChatMarkdownStyle.tarjetas => const EdgeInsets.fromLTRB(12, 10, 12, 8),
-          ChatMarkdownStyle.denso => const EdgeInsets.fromLTRB(0, 4, 0, 4),
+          ChatMarkdownStyle.documento => desktop ? const EdgeInsets.fromLTRB(0, 2, 0, 8) : const EdgeInsets.fromLTRB(2, 4, 2, 8),
+          ChatMarkdownStyle.terminal => const EdgeInsets.fromLTRB(10, 6, 8, 6),
+          ChatMarkdownStyle.tarjetas => desktop ? const EdgeInsets.fromLTRB(12, 9, 12, 8) : const EdgeInsets.fromLTRB(10, 8, 10, 7),
+          ChatMarkdownStyle.denso => const EdgeInsets.fromLTRB(0, 3, 0, 3),
         };
 
         final Widget actions = desktop
@@ -919,50 +946,48 @@ class _AiCardState extends State<_AiCard> {
           );
         }
 
+        final bool tarjetasHasArtifacts = codeBlocks.isNotEmpty || tableBlocks.isNotEmpty;
         final Widget content = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             if (style == ChatMarkdownStyle.tarjetas) ...<Widget>[
-              // Tarjetas (Mesa de Artefactos): clickable artifact tabs + top-pinned actions.
-              Container(
-                padding: const EdgeInsets.only(bottom: 8),
-                margin: const EdgeInsets.only(bottom: 10),
-                decoration: BoxDecoration(border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.6)))),
-                child: Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: <Widget>[
-                    Wrap(
-                      spacing: 5,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: <Widget>[
-                        Container(width: 6, height: 6, decoration: BoxDecoration(color: brand, shape: BoxShape.circle)),
-                        if (codeBlocks.isNotEmpty || tableBlocks.isNotEmpty) ...<Widget>[
-                          tabPill('Todo', _TarjetasFilter.all, key: const ValueKey<String>('tarjetas-tab-all')),
-                          if (codeBlocks.isNotEmpty)
-                            tabPill('Código (${codeBlocks.length})', _TarjetasFilter.code, key: const ValueKey<String>('tarjetas-tab-code')),
-                          if (tableBlocks.isNotEmpty)
-                            tabPill('Tablas (${tableBlocks.length})', _TarjetasFilter.tables, key: const ValueKey<String>('tarjetas-tab-tables')),
-                        ] else
-                          Text(
-                            'IA',
-                            style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: dim),
-                          ),
-                      ],
-                    ),
-                    actions,
-                  ],
+              // Tarjetas: show sleek 1-line artifact tabs ONLY when code/tables exist
+              // (zero empty header on plain cards; actions stay cleanly at card footer so
+              // mobile never wraps into a 90px header stack).
+              if (tarjetasHasArtifacts)
+                Container(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  margin: const EdgeInsets.only(bottom: 8),
+                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.55)))),
+                  child: Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Container(width: 6, height: 6, decoration: BoxDecoration(color: brand, shape: BoxShape.circle)),
+                      tabPill('Todo', _TarjetasFilter.all, key: const ValueKey<String>('tarjetas-tab-all')),
+                      if (codeBlocks.isNotEmpty)
+                        tabPill('Código (${codeBlocks.length})', _TarjetasFilter.code, key: const ValueKey<String>('tarjetas-tab-code')),
+                      if (tableBlocks.isNotEmpty)
+                        tabPill('Tablas (${tableBlocks.length})', _TarjetasFilter.tables, key: const ValueKey<String>('tarjetas-tab-tables')),
+                    ],
+                  ),
                 ),
-              ),
               body,
+              SizedBox(height: desktop ? 7 : 6),
+              actions,
             ] else if (style == ChatMarkdownStyle.denso) ...<Widget>[
-              // Denso: slim top action row right beside collapsible IA badge (saves ~35% height).
               body,
-              const SizedBox(height: 4),
+              const SizedBox(height: 3),
+              actions,
+            ] else if (style == ChatMarkdownStyle.terminal) ...<Widget>[
+              body,
+              const SizedBox(height: 5),
+              actions,
+            ] else if (style == ChatMarkdownStyle.documento) ...<Widget>[
+              body,
+              SizedBox(height: desktop ? 7 : 5),
               actions,
             ] else ...<Widget>[
               body,
@@ -971,7 +996,7 @@ class _AiCardState extends State<_AiCard> {
             ],
             if (edited != null && !editing)
               Padding(
-                padding: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.only(top: 6),
                 child: Text('Editado solo aquí',
                     style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: faint)),
               ),
@@ -1017,15 +1042,15 @@ class _AiCardState extends State<_AiCard> {
           );
         }
 
-        // Denso: elastic left rail (`IA` clickable to collapse long answers) + hairline divider.
+        // Denso: slim aligned left rail (`IA` clickable to collapse long answers) + hairline divider.
         if (style == ChatMarkdownStyle.denso) {
           final bool canCollapse = !editing && plainOf(message).length > 260;
           return LayoutBuilder(
             builder: (BuildContext _, BoxConstraints box) {
-              final double railW = box.maxWidth < 420 ? 34 : 44;
+              final double railW = box.maxWidth < 420 ? 36 : 42;
               return Container(
                 key: ValueKey<String>('ai-card-${style.id}'),
-                padding: const EdgeInsets.symmetric(vertical: 5),
+                padding: const EdgeInsets.symmetric(vertical: 4),
                 decoration: BoxDecoration(
                   border: Border(bottom: BorderSide(color: editing ? brand : line.withValues(alpha: 0.55))),
                 ),
@@ -1041,9 +1066,24 @@ class _AiCardState extends State<_AiCard> {
                               borderRadius: BorderRadius.circular(4),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(vertical: 2),
-                                child: Text(
-                                  _densoCollapsed ? 'IA ▸' : 'IA ▾',
-                                  style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: brand),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Text(
+                                        'IA',
+                                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: brand),
+                                      ),
+                                      const SizedBox(width: 1),
+                                      Icon(
+                                        _densoCollapsed ? Icons.chevron_right_rounded : Icons.expand_more_rounded,
+                                        size: 11,
+                                        color: brand,
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             )
@@ -1069,7 +1109,7 @@ class _AiCardState extends State<_AiCard> {
             : panel;
         final Color border = editing ? brand : (isTarjetas ? line2 : line);
         final BorderRadius radius = isTarjetas
-            ? BorderRadius.circular(14)
+            ? BorderRadius.circular(12)
             : const BorderRadius.only(
                 topLeft: Radius.circular(18),
                 topRight: Radius.circular(18),
@@ -1558,21 +1598,26 @@ class _ToolLinesState extends State<_ToolLines> {
         );
 
         if (style == ChatMarkdownStyle.denso) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              SizedBox(
-                width: 48,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    'CMD',
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, color: hasErr ? errCol : faintCol),
+          return LayoutBuilder(
+            builder: (BuildContext _, BoxConstraints box) {
+              final double railW = box.maxWidth < 420 ? 36 : 42;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: railW,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'CMD',
+                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 9.5, fontWeight: FontWeight.w700, color: hasErr ? errCol : faintCol),
+                      ),
+                    ),
                   ),
-                ),
-              ),
-              Expanded(child: card),
-            ],
+                  Expanded(child: card),
+                ],
+              );
+            },
           );
         }
         return Align(alignment: Alignment.centerLeft, child: card);

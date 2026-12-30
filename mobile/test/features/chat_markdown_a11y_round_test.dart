@@ -453,4 +453,55 @@ Fórmula inline \(\frac{a+b}{c}\) y bloque:
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('code-fold-toggle')), findsOneWidget);
   });
+
+  testWidgets('Numbered code blocks never truncate the last line (Terminal/Tarjetas/Denso regression)',
+      (WidgetTester tester) async {
+    final List<MdBlock> blocks = parseMarkdown(
+      '```dart\nfinal session = await AudioSession.instance;\nawait session.setActive(true);\n```',
+    );
+    for (final ChatMarkdownStyle st in const <ChatMarkdownStyle>[
+      ChatMarkdownStyle.terminal,
+      ChatMarkdownStyle.tarjetas,
+      ChatMarkdownStyle.denso,
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DesktopPalette.noche.toThemeData(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: MarkdownView(blocks, style: st),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('setActive(true);', findRichText: true), findsOneWidget,
+          reason: '${st.id} must render full final code line');
+    }
+  });
+
+  testWidgets('Tarjetas omits empty artifact header bar on plain prose cards & keeps widths uniform',
+      (WidgetTester tester) async {
+    for (final ChatMarkdownStyle st in ChatMarkdownStyle.values) {
+      expect(st.proseMaxWidth, st.wideMaxWidth,
+          reason: '${st.id} must not leave asymmetric right-side dead voids');
+    }
+    final ChatMessage plainMsg = ChatMessage(ChatRole.assistant, 'Respuesta breve sin código ni tablas.', id: 't-plain');
+    final BubbleEdits edits = BubbleEdits();
+    addTearDown(edits.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: ChatStyleScope(
+            style: ChatMarkdownStyle.tarjetas,
+            child: SingleChildScrollView(child: MessageView(plainMsg, edits: edits, desktop: true)),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('tarjetas-tab-all')), findsNothing);
+    expect(find.text('Respuesta breve sin código ni tablas.'), findsOneWidget);
+  });
 }

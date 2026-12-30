@@ -3557,17 +3557,21 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     required bool stripShellDollar,
   }) {
     final List<List<InlineSpan>> perLine = <List<InlineSpan>>[<InlineSpan>[]];
+    bool hitLimit = false;
     for (final (Tok kind, String piece) in _tokens()) {
       final TextStyle st = codeTokenStyle(kind, mono, light: isLight, palette: pal);
       final List<String> parts = piece.split('\n');
       for (int p = 0; p < parts.length; p++) {
         if (p > 0) {
-          if (perLine.length >= maxLines) break;
+          if (perLine.length >= maxLines) {
+            hitLimit = true;
+            break;
+          }
           perLine.add(<InlineSpan>[]);
         }
         if (parts[p].isNotEmpty) perLine.last.add(TextSpan(text: parts[p], style: st));
       }
-      if (perLine.length >= maxLines && piece.contains('\n')) break;
+      if (hitLimit) break;
     }
     final int shown = math.min(maxLines, perLine.length);
     final double scaledFont = MediaQuery.textScalerOf(context).scale(mono.fontSize ?? 13);

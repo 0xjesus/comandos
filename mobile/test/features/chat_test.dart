@@ -792,7 +792,7 @@ void main() {
       }
       await tester.tap(find.byKey(const ValueKey<String>('chat-style-opt-terminal')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey<String>('ai-card-terminal')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('ai-card-terminal')), findsAtLeastNWidgets(1));
       // Restore default Lectura
       await tester.tap(find.byKey(const ValueKey<String>('chat-style-switcher')));
       await tester.pumpAndSettle();

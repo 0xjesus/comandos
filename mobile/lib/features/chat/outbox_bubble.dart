@@ -5,6 +5,7 @@ import '../../ui/palettes.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
+import 'markdown.dart';
 import 'message_view.dart';
 import 'slash_popup.dart';
 
@@ -55,13 +56,16 @@ class _OutboxBubbleState extends State<OutboxBubble> {
   bool _confirm = false;
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<ChatMarkdownStyle>(
-        valueListenable: StylePrefs.instance.chatStyle,
-        builder: (BuildContext context, ChatMarkdownStyle style, Widget? _) =>
-            _body(reading: style != ChatMarkdownStyle.tarjetas),
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge(<Listenable>[StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
+        builder: (BuildContext context, Widget? _) {
+          final ChatMarkdownStyle style = ChatStyleScope.of(context);
+          return _body(style: style);
+        },
       );
 
-  Widget _body({required bool reading}) {
+  Widget _body({required ChatMarkdownStyle style}) {
+    final bool reading = style == ChatMarkdownStyle.lectura || style != ChatMarkdownStyle.tarjetas;
     final OutboxItem item = widget.item;
     final bool promptOpen = item.waitCode == WaitCode.promptOpen;
     // The status line sits straight on the feed background, so on desktop
@@ -144,46 +148,46 @@ class _OutboxBubbleState extends State<OutboxBubble> {
         child: _text(MeSurface.textStyle(pal, faded: faded), onBrand: false),
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        FractionallySizedBox(
-          widthFactor: .85,
-          alignment: Alignment.centerRight,
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: Opacity(
-              opacity: faded ? .6 : 1,
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-                decoration: BoxDecoration(
-                  color: pal?.brand ?? Orbita.brand,
-                  border: needsHuman ? Border.all(color: color, width: 2) : null,
-                  borderRadius: const BorderRadius.only(
-                    topLeft: Radius.circular(18),
-                    topRight: Radius.circular(18),
-                    bottomLeft: Radius.circular(18),
-                    bottomRight: Radius.circular(4),
-                  ),
-                ),
-                child: _text(
-                  TextStyle(
-                    fontFamily: Orbita.sans,
-                    fontSize: 14,
-                    height: 1.5,
-                    color: pal?.onBrand ?? Orbita.onBrand,
-                  ),
-                  onBrand: true,
-                ),
-              ),
+    // In Tarjetas, match the calm left-accented prompt band of delivered `_MeBubble`
+    // (no jarring right-aligned WhatsApp bubble jump on delivery).
+    final Color brand = pal?.brand ?? Orbita.brand;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Opacity(
+        opacity: faded ? 0.72 : 1.0,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+          decoration: BoxDecoration(
+            color: brand.withValues(alpha: pal?.isLight == true ? 0.08 : 0.11),
+            border: Border(
+              left: BorderSide(color: needsHuman ? color : brand, width: 2.5),
             ),
           ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                'TÚ',
+                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.6, color: brand),
+              ),
+              const SizedBox(height: 4),
+              _text(
+                TextStyle(
+                  fontFamily: Orbita.sans,
+                  fontSize: 14,
+                  height: 1.48,
+                  color: pal?.text ?? Orbita.text,
+                ),
+                onBrand: false,
+              ),
+              const SizedBox(height: 4),
+              statusLine,
+              if (actions != null) ...<Widget>[const SizedBox(height: 6), actions],
+            ],
+          ),
         ),
-        const SizedBox(height: 4),
-        Padding(padding: const EdgeInsets.only(right: 4), child: statusLine),
-        if (actions != null) ...<Widget>[const SizedBox(height: 6), actions],
-      ],
+      ),
     );
   }
 
