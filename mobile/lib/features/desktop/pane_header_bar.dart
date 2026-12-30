@@ -107,6 +107,37 @@ class MotorIconBadge extends StatelessWidget {
 /// - Right: chat style pill (`Aa Lectura ▾`, chat mode only) + Unified 2B Chip
 ///   (`[🛡 145k | ✨ · 1/1 MCP · 77 sk]`, `radius: 999px`) + the split pair
 ///   (one segmented control: right | down) + split close `×` (only if `panes > 1`).
+/// Resolves the initial reasoning effort for [_ModelPickerDialog] so it never
+/// disagrees with the live AppBar badge.
+///
+/// `/model/status` returns the last persisted `/model/switch` operation from the
+/// operation journal, which can be hours or months stale if the user later
+/// changed model/effort directly in the CLI (`/effort xhigh`, `/model`, reopen).
+/// Only an active in-flight switch (`status.busy`) may override a live observed
+/// effort; otherwise live [observedEffort] always wins.
+String resolvePickerEffort({
+  required String observedEffort,
+  required String observedModel,
+  ModelStatusInfo? status,
+}) {
+  final String live = observedEffort.trim().toLowerCase();
+  final String stEff = status?.effort.trim().toLowerCase() ?? '';
+  if (status != null && status.busy && stEff.isNotEmpty) {
+    return stEff;
+  }
+  if (live.isNotEmpty) {
+    return live;
+  }
+  if (status != null && stEff.isNotEmpty) {
+    final String stModel = status.model.trim();
+    final String obsModel = observedModel.trim();
+    if (stModel.isEmpty || obsModel.isEmpty || stModel == obsModel) {
+      return stEff;
+    }
+  }
+  return '';
+}
+
 class PaneHeaderBar extends StatefulWidget {
   const PaneHeaderBar({
     super.key,
@@ -280,7 +311,11 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
         }
       }
       if (res[2] case final ModelStatusInfo st) {
-        if (st.effort.isNotEmpty) currentEffort = st.effort;
+        currentEffort = resolvePickerEffort(
+          observedEffort: currentEffort,
+          observedModel: widget.row.model,
+          status: st,
+        );
       }
     } catch (_) {
       // Fallback presets below.
@@ -724,7 +759,7 @@ class _ModelPickerDialog extends StatefulWidget {
 
 class _ModelPickerDialogState extends State<_ModelPickerDialog> {
   String _query = '';
-  late String _effort = widget.currentEffort;
+  late String _effort = widget.currentEffort.trim().toLowerCase();
 
   @override
   Widget build(BuildContext context) {
@@ -732,6 +767,17 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
     final List<String> filtered = _query.isEmpty
         ? widget.models
         : widget.models.where((String m) => m.toLowerCase().contains(_query)).toList();
+    final List<String> effortChoices = <String>[
+      '',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+      if (_effort.isNotEmpty &&
+          !const <String>['low', 'medium', 'high', 'xhigh', 'max'].contains(_effort))
+        _effort,
+    ];
 
     return AlertDialog(
       backgroundColor: pal.panel,
@@ -757,8 +803,9 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
             const SizedBox(height: 8),
             Wrap(
               spacing: 6,
+              runSpacing: 6,
               children: <Widget>[
-                for (final String eff in const <String>['', 'low', 'medium', 'high', 'xhigh', 'max'])
+                for (final String eff in effortChoices)
                   ChoiceChip(
                     label: Text(eff.isEmpty ? 'Auto' : eff, style: const TextStyle(fontFamily: Orbita.mono, fontSize: 11)),
                     selected: _effort == eff,
@@ -795,6 +842,11 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancelar')),
+        if (widget.currentModel.isNotEmpty && _effort != widget.currentEffort.trim().toLowerCase())
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop((model: widget.currentModel, effort: _effort)),
+            child: const Text('Aplicar esfuerzo'),
+          ),
       ],
     );
   }
