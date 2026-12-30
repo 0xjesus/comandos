@@ -162,6 +162,25 @@ class ModelOption {
 }
 
 @immutable
+class ChatSearchHit {
+  const ChatSearchHit({
+    required this.session,
+    required this.pane,
+    required this.role,
+    required this.snippet,
+    required this.count,
+    this.tsMs,
+  });
+
+  final String session;
+  final String pane;
+  final String role;
+  final String snippet;
+  final int count;
+  final int? tsMs;
+}
+
+@immutable
 class ModelStatusInfo {
   const ModelStatusInfo({
     this.busy = false,
@@ -1059,6 +1078,34 @@ class DesktopApi {
 
   Future<Map<String, Object?>> renameTab({required String session, required String label}) async =>
       (await _api.requestOk('POST', '/tab-register', body: <String, Object?>{'session': session, 'label': label})).map;
+
+  /// Full-text search across all live sessions' transcripts (`POST /chat/search`).
+  Future<List<ChatSearchHit>> searchChats(String query, {int limit = 40}) async {
+    final String q = query.trim();
+    if (q.length < 2) return const <ChatSearchHit>[];
+    final ApiResponse r = await _api.request(
+      'POST',
+      '/chat/search',
+      body: <String, Object?>{'q': q, 'limit': limit},
+      timeout: const Duration(seconds: 6),
+    );
+    if (!r.ok) return const <ChatSearchHit>[];
+    final List<ChatSearchHit> out = <ChatSearchHit>[];
+    for (final Map<String, Object?> m in readMapList(r.map, 'matches')) {
+      final String sess = readString(m, 'session');
+      if (sess.isEmpty) continue;
+      final Object? rawTs = m['ts'];
+      out.add(ChatSearchHit(
+        session: sess,
+        pane: readString(m, 'pane'),
+        role: readString(m, 'role'),
+        snippet: readString(m, 'snippet'),
+        count: readInt(m, 'count', 1),
+        tsMs: rawTs is num ? rawTs.toInt() : null,
+      ));
+    }
+    return out;
+  }
 
   Future<String> stt({
     required Uint8List audio,

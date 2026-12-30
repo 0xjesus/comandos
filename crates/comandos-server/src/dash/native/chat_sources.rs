@@ -353,6 +353,36 @@ pub fn opencode_page(db: &str, session: &str, before: Option<&str>, limit: usize
     Some(collect(&key, limit, &mut back))
 }
 
+/// Searches up to `max_rows` most recent OpenCode `part` rows of `session`
+/// (newest-first) and calls `visit(role, text, ts)` on each decoded message.
+pub(super) fn opencode_scan_recent(
+    db: &str,
+    session: &str,
+    max_rows: usize,
+    visit: &mut dyn FnMut(&'static str, &str, Option<i64>) -> bool,
+) {
+    let Ok(conn) = open(db) else { return };
+    let Ok(mut stmt) = conn.prepare(
+        "select p.time_created, m.data, p.data from part p join message m on m.id = p.message_id \
+         where p.session_id = ?1 order by p.time_created desc, p.id desc limit ?2",
+    ) else {
+        return;
+    };
+    let Ok(rows) = stmt.query_map(params![session, max_rows as i64], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+    }) else {
+        return;
+    };
+    for row in rows.flatten() {
+        let (time, message, part) = row;
+        if let Some((role, text)) = opencode_line(&message, &part) {
+            if !visit(role, &text, normalize_epoch_ms(time)) {
+                break;
+            }
+        }
+    }
+}
+
 /// What one part row says, if anything.
 fn opencode_line(message: &str, part: &str) -> Option<(&'static str, String)> {
     let message = serde_json::from_str::<Value>(message).ok()?;
@@ -462,6 +492,58 @@ impl Backward for AgyBack {
 
     fn resume(&self) -> String {
         format!("{}.0", self.next.max(0))
+    }
+}
+
+/// Scans up to `max_steps` most recent Antigravity user/assistant steps
+/// (newest-first, bounded by `max_bytes` payload) and calls `visit(role, text, ts)`.
+pub(super) fn agy_scan_recent(
+    db: &str,
+    max_steps: usize,
+    max_bytes: usize,
+    visit: &mut dyn FnMut(&'static str, &str, Option<i64>) -> bool,
+) {
+    let Ok(conn) = open(db) else { return };
+    let rows: Vec<(i64, Option<Vec<u8>>, Option<Vec<u8>>)> = if let Ok(mut stmt) = conn.prepare(
+        "select step_type, step_payload, metadata from steps \
+         where step_type in (14, 15) order by idx desc limit ?1",
+    ) {
+        stmt.query_map(params![max_steps as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect()
+    } else if let Ok(mut stmt) = conn.prepare(
+        "select step_type, step_payload from steps \
+         where step_type in (14, 15) order by idx desc limit ?1",
+    ) {
+        stmt.query_map(params![max_steps as i64], |r| Ok((r.get(0)?, r.get(1)?, None)))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect()
+    } else {
+        return;
+    };
+    let mut bytes = 0usize;
+    let mut stop = false;
+    for (kind, payload, meta) in rows {
+        if stop {
+            break;
+        }
+        let Some(payload) = payload else { continue };
+        bytes += payload.len();
+        let ts = meta.as_deref().and_then(agy_metadata_ts);
+        agy_lines(kind, &payload, &mut |_, role, text| {
+            if !stop && !visit(role, &text, ts) {
+                stop = true;
+            }
+        });
+        if bytes >= max_bytes {
+            break;
+        }
     }
 }
 

@@ -61,6 +61,11 @@ pub const ROUTES: &[Entry] = &[
         key: Key::Path("/chat/open-file"),
         route: NativeRoute::ChatOpenFile,
     },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/chat/search"),
+        route: NativeRoute::ChatSearch,
+    },
 ];
 const TAIL: u64 = 1536 * 1024;
 /// A screenshot or a pasted image is one record of a megabyte or more, so a few of
@@ -1643,6 +1648,341 @@ pub async fn open_file_answer(request: &Request) -> Answer {
     }
 }
 
+/// Bounded full-text search across all live sessions' transcripts (`POST /chat/search`).
+const SEARCH_FILE_TAIL: u64 = 4 * 1024 * 1024;
+const SEARCH_AGY_STEPS: usize = 300;
+const SEARCH_AGY_BYTES: usize = 12 * 1024 * 1024;
+const SEARCH_OPENCODE_ROWS: usize = 300;
+const SEARCH_BUDGET: Duration = Duration::from_millis(1500);
+const SEARCH_SNIPPET_CHARS: usize = 120;
+
+fn search_gate() -> &'static tokio::sync::Semaphore {
+    static GATE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Semaphore::new(2))
+}
+
+/// Lowercase + Spanish/Latin diacritic folding (1 char -> 1 char for clean index mapping).
+pub(super) fn fold_search(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let f = match c {
+            'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
+            'É' | 'È' | 'Ê' | 'Ë' | 'é' | 'è' | 'ê' | 'ë' => 'e',
+            'Í' | 'Ì' | 'Î' | 'Ï' | 'í' | 'ì' | 'î' | 'ï' => 'i',
+            'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' | 'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+            'Ú' | 'Ù' | 'Û' | 'Ü' | 'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'Ñ' | 'ñ' => 'n',
+            'Ç' | 'ç' => 'c',
+            c if c.is_ascii_uppercase() => c.to_ascii_lowercase(),
+            c => c.to_lowercase().next().unwrap_or(c),
+        };
+        out.push(f);
+    }
+    out
+}
+
+/// Extracts a compact single-line snippet (~120 chars) centered around the first
+/// matching term in `text` (accent- and case-insensitive).
+pub(super) fn extract_snippet(text: &str, terms: &[String]) -> Option<String> {
+    if terms.is_empty() {
+        return None;
+    }
+    // Collapse whitespace/newlines first so snippet indices are clean and readable.
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() {
+        return None;
+    }
+    let folded = fold_search(&clean);
+    let mut match_byte: Option<usize> = None;
+    for t in terms {
+        if let Some(pos) = folded.find(t.as_str()) {
+            match_byte = Some(match_byte.map_or(pos, |cur| cur.min(pos)));
+        }
+    }
+    let pos_byte = match_byte?;
+    // Map byte offset in `folded` -> char index -> char slice of `clean`.
+    let match_char = folded[..pos_byte].chars().count();
+    let chars: Vec<char> = clean.chars().collect();
+    let total = chars.len();
+    let half = SEARCH_SNIPPET_CHARS / 2;
+    let start = match_char.saturating_sub(half);
+    let end = (start + SEARCH_SNIPPET_CHARS).min(total);
+    let start = end.saturating_sub(SEARCH_SNIPPET_CHARS);
+    let body: String = chars[start..end].iter().collect();
+    let mut out = String::with_capacity(body.len() + 6);
+    if start > 0 {
+        out.push('…');
+    }
+    out.push_str(body.trim());
+    if end < total {
+        out.push('…');
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone)]
+struct SearchHit {
+    session: String,
+    pane: String,
+    role: &'static str,
+    snippet: String,
+    count: usize,
+    ts: Option<i64>,
+}
+
+/// Scans decoded messages (newest-first) for `terms`. Prefers messages containing
+/// ALL terms; falls back to sessions where every term appears somewhere across
+/// the conversation so multi-word queries work across turns too.
+struct SearchAcc<'a> {
+    terms: &'a [String],
+    seen_terms: Vec<bool>,
+    best_all: Option<(&'static str, String, Option<i64>)>,
+    best_any: Option<(&'static str, String, Option<i64>)>,
+    count_all: usize,
+    count_any: usize,
+}
+
+impl<'a> SearchAcc<'a> {
+    fn new(terms: &'a [String]) -> Self {
+        Self {
+            terms,
+            seen_terms: vec![false; terms.len()],
+            best_all: None,
+            best_any: None,
+            count_all: 0,
+            count_any: 0,
+        }
+    }
+
+    fn feed(&mut self, role: &'static str, text: &str, ts: Option<i64>) {
+        if text.is_empty() {
+            return;
+        }
+        let folded = fold_search(text);
+        let mut hit_any = false;
+        let mut hit_all = true;
+        for (i, t) in self.terms.iter().enumerate() {
+            if folded.contains(t.as_str()) {
+                hit_any = true;
+                self.seen_terms[i] = true;
+            } else {
+                hit_all = false;
+            }
+        }
+        if hit_all {
+            self.count_all += 1;
+            if self.best_all.is_none()
+                && let Some(snip) = extract_snippet(text, self.terms)
+            {
+                self.best_all = Some((role, snip, ts));
+            }
+        } else if hit_any {
+            self.count_any += 1;
+            if self.best_any.is_none()
+                && let Some(snip) = extract_snippet(text, self.terms)
+            {
+                self.best_any = Some((role, snip, ts));
+            }
+        }
+    }
+
+    fn finish(self) -> Option<(&'static str, String, usize, Option<i64>)> {
+        if let Some((role, snip, ts)) = self.best_all {
+            return Some((role, snip, self.count_all, ts));
+        }
+        if self.seen_terms.iter().all(|&b| b)
+            && let Some((role, snip, ts)) = self.best_any
+        {
+            return Some((role, snip, self.count_any.max(1), ts));
+        }
+        None
+    }
+}
+
+fn search_jsonl_file(path: &str, terms: &[String]) -> Option<(&'static str, String, usize, Option<i64>)> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let from = len.saturating_sub(SEARCH_FILE_TAIL);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(SEARCH_FILE_TAIL).read_to_end(&mut bytes).ok()?;
+    let start = if from == 0 {
+        0
+    } else {
+        bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1)
+    };
+    let slice = &bytes[start..];
+    // Fast pre-check on raw folded tail before parsing JSON records: skips
+    // non-matching transcripts in <1 ms.
+    let raw_folded = fold_search(&String::from_utf8_lossy(slice));
+    if !terms.iter().all(|t| raw_folded.contains(t.as_str())) {
+        return None;
+    }
+    let lines = file_lines(slice, from + start as u64, None);
+    let mut acc = SearchAcc::new(terms);
+    for line in lines.iter().rev() {
+        acc.feed(line.role, &line.text, line.ts);
+    }
+    acc.finish()
+}
+
+/// `POST /chat/search` `{q, limit?}`: searches full conversation text across all
+/// live sessions (Claude, Codex, Oh My Pi, Muse, OpenCode, Antigravity).
+pub async fn search_answer(native: &Arc<Native>, request: &Request) -> Answer {
+    let Some(body) = request.data.as_ref().and_then(Value::as_object) else {
+        return error(StatusCode::BAD_REQUEST, "Expected search request");
+    };
+    let raw_q = body.get("q").and_then(Value::as_str).unwrap_or("").trim();
+    if raw_q.len() > 160 || raw_q.chars().any(char::is_control) {
+        return error(StatusCode::BAD_REQUEST, "Invalid query");
+    }
+    let folded_q = fold_search(raw_q);
+    let terms: Vec<String> = folded_q
+        .split_whitespace()
+        .filter(|t| !t.is_empty())
+        .take(6)
+        .map(str::to_owned)
+        .collect();
+    if terms.is_empty() || folded_q.chars().count() < 2 {
+        return reply(StatusCode::OK, &json!({"ok": true, "q": raw_q, "matches": []}));
+    }
+    let limit = body
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(40usize, |n| n.clamp(1, 100) as usize);
+
+    let Ok(Ok(_permit)) = tokio::time::timeout(GATE_WAIT, search_gate().acquire()).await else {
+        return error(StatusCode::TOO_MANY_REQUESTS, "Search busy");
+    };
+
+    let rows = match native
+        .options()
+        .tmux
+        .run(&["list-panes", "-a", "-F", "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}"])
+        .await
+    {
+        Ok(v) if v.ok => v.stdout,
+        _ => return reply(StatusCode::OK, &json!({"ok": true, "q": raw_q, "matches": []})),
+    };
+    let mut panes: Vec<(String, String, String, String)> = rows
+        .lines()
+        .filter_map(|row| {
+            let c: Vec<_> = row.splitn(4, '\t').collect();
+            (c.len() == 4).then(|| (c[0].into(), c[1].into(), c[2].into(), c[3].into()))
+        })
+        .collect();
+    let proc_root = native.options().proc_root.clone();
+    let home = native.options().home.clone();
+    let q_owned = raw_q.to_owned();
+
+    let matches = tokio::task::spawn_blocking(move || -> Vec<Value> {
+        let started = Instant::now();
+        for p in &mut panes {
+            if let Ok(pid) = p.2.parse() {
+                p.3 = comandos_runtime::agent_procs::foreground_command(&proc_root, pid, &p.3);
+            }
+        }
+        let inspector = PaneInspector::new(&home, &proc_root).ok();
+        let mut by_session: HashMap<String, SearchHit> = HashMap::new();
+        let now = Instant::now();
+
+        for (sess, pane, pid, command) in panes {
+            if started.elapsed() >= SEARCH_BUDGET {
+                break;
+            }
+            // Resolve source from cache first; inspect only on cache miss.
+            let mut source_key_opt: Option<String> = {
+                let cache = paths().lock().unwrap_or_else(|e| e.into_inner());
+                cache.get(&pane).and_then(|(at, cpid, ccmd, path, _)| {
+                    (cpid == &pid && ccmd == &command && at.elapsed() < PATH_TTL * 4).then(|| path.clone())
+                })
+            };
+            if source_key_opt.is_none()
+                && let Some(insp) = &inspector
+                && let Ok(pid_n) = pid.parse()
+                && let Ok(snapshot) = insp.inspect(&PaneRef { id: &pane, pid: pid_n, command: &command })
+            {
+                let agent = snapshot.get("agent").and_then(Value::as_str).unwrap_or("");
+                if matches!(agent, "claude" | "codex" | "omp" | "muse" | "opencode" | "agy") {
+                    let path = if matches!(agent, "claude" | "codex") {
+                        let p = session_configuration::snapshot_transcript_at(&home, &snapshot)
+                            .unwrap_or_default();
+                        if p.is_empty() { p } else { continued(p) }
+                    } else {
+                        chat_sources::locate(&home, &proc_root, &snapshot)
+                            .map(|s| s.key())
+                            .unwrap_or_default()
+                    };
+                    if !path.is_empty() {
+                        paths().lock().unwrap_or_else(|e| e.into_inner()).insert(
+                            pane.clone(),
+                            (now, pid.clone(), command.clone(), path.clone(), agent.to_owned()),
+                        );
+                        source_key_opt = Some(path);
+                    }
+                }
+            }
+            let Some(src_key) = source_key_opt else { continue };
+            let hit = match Source::from_key(&src_key) {
+                Source::File(path) => search_jsonl_file(&path, &terms),
+                Source::Agy(db) => {
+                    let mut acc = SearchAcc::new(&terms);
+                    chat_sources::agy_scan_recent(&db, SEARCH_AGY_STEPS, SEARCH_AGY_BYTES, &mut |r, t, ts| {
+                        acc.feed(r, t, ts);
+                        started.elapsed() < SEARCH_BUDGET
+                    });
+                    acc.finish()
+                }
+                Source::OpenCode { db, session: oc_sess } => {
+                    let mut acc = SearchAcc::new(&terms);
+                    chat_sources::opencode_scan_recent(&db, &oc_sess, SEARCH_OPENCODE_ROWS, &mut |r, t, ts| {
+                        acc.feed(r, t, ts);
+                        started.elapsed() < SEARCH_BUDGET
+                    });
+                    acc.finish()
+                }
+            };
+            if let Some((role, snippet, count, ts)) = hit {
+                by_session
+                    .entry(sess.clone())
+                    .and_modify(|existing| {
+                        existing.count += count;
+                        if ts.unwrap_or(0) > existing.ts.unwrap_or(0) {
+                            existing.pane = pane.clone();
+                            existing.role = role;
+                            existing.snippet = snippet.clone();
+                            existing.ts = ts;
+                        }
+                    })
+                    .or_insert(SearchHit { session: sess, pane, role, snippet, count, ts });
+            }
+        }
+
+        let mut list: Vec<SearchHit> = by_session.into_values().collect();
+        list.sort_by(|a, b| b.ts.unwrap_or(0).cmp(&a.ts.unwrap_or(0)).then_with(|| b.count.cmp(&a.count)));
+        list.truncate(limit);
+        list.into_iter()
+            .map(|h| {
+                let mut obj = json!({
+                    "session": h.session,
+                    "pane": h.pane,
+                    "role": h.role,
+                    "snippet": h.snippet,
+                    "count": h.count,
+                });
+                if let Some(ts) = h.ts {
+                    obj["ts"] = json!(ts);
+                }
+                obj
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+
+    reply(StatusCode::OK, &json!({"ok": true, "q": q_owned, "matches": matches}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2241,6 +2581,44 @@ mod tests {
         assert_eq!(msgs[1].ts, Some(1798609765000));
         assert_eq!(msgs[0].to_json(false)["ts"], serde_json::json!(1798609757879i64));
         assert_eq!(msgs[1].to_json(true)["ts"], serde_json::json!(1798609765000i64));
+    }
+
+    #[test]
+    fn search_matches_accents_and_extracts_centered_snippet() {
+        assert_eq!(super::fold_search("Cotización de Menú Ñandú"), "cotizacion de menu nandu");
+        let terms = vec!["cotizacion".to_owned()];
+        let snip = super::extract_snippet(
+            "Las pruebas quedan en pausa hasta saber por qué falla la cotización en SAVA.",
+            &terms,
+        )
+        .expect("snippet");
+        assert!(snip.contains("cotización"));
+
+        let dir = std::env::temp_dir().join(format!("comandos-chat-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("conv.jsonl");
+        let rows = [
+            r#"{"type":"user","timestamp":"2026-12-30T05:00:00Z","message":{"content":"revisa SAVA por favor"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-30T05:01:00Z","message":{"content":[{"type":"text","text":"Falla la cotización al generar la orden."}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-30T05:02:00Z","message":{"content":"ok gracias"}}"#,
+        ]
+        .join("\n");
+        std::fs::write(&file, rows).unwrap();
+
+        // Single-word accent-insensitive match finds the assistant reply with ts.
+        let hit = super::search_jsonl_file(file.to_str().unwrap(), &terms).expect("hit");
+        assert_eq!(hit.0, "a");
+        assert!(hit.1.contains("cotización"));
+        assert_eq!(hit.2, 1);
+        assert!(hit.3.is_some());
+
+        // Multi-word across turns ("sava" in turn 1 + "cotizacion" in turn 2) also matches.
+        let multi = vec!["sava".to_owned(), "cotizacion".to_owned()];
+        let hit2 = super::search_jsonl_file(file.to_str().unwrap(), &multi).expect("cross-turn hit");
+        assert!(hit2.1.contains("cotización") || hit2.1.contains("SAVA"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Read-only timing on a real transcript, nothing of its text printed:

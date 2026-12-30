@@ -121,6 +121,7 @@ pub enum NativeRoute {
     Chat,
     ChatMedia,
     ChatOpenFile,
+    ChatSearch,
     Feed(feed::FeedRoute),
     /// `/tts`: la voz de Edge para el Modo auto del teléfono (solo nativa).
     Tts,
@@ -215,6 +216,7 @@ impl NativeRoute {
             | NativeRoute::Chat
             | NativeRoute::ChatMedia
             | NativeRoute::ChatOpenFile
+            | NativeRoute::ChatSearch
             | NativeRoute::Feed(_)
             | NativeRoute::Tts
             | NativeRoute::Stt
@@ -1120,6 +1122,7 @@ impl Native {
             NativeRoute::Chat => chat::answer(self, request).await,
             NativeRoute::ChatMedia => chat::media_answer(request).await,
             NativeRoute::ChatOpenFile => chat::open_file_answer(request).await,
+            NativeRoute::ChatSearch => chat::search_answer(self, request).await,
             NativeRoute::Tts => tts::answer(self, request).await,
             NativeRoute::Stt => stt::answer(self, request).await,
             NativeRoute::ChatAnswer => ask::answer(self, request).await,

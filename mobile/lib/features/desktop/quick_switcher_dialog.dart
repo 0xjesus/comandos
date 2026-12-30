@@ -1,13 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/api/api_client.dart';
+import '../../core/connection.dart';
+import '../../core/locator.dart';
 import '../../core/models/session_feed.dart';
 import '../../ui/palettes.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets/async_view.dart';
 import '../../ui/widgets/skeletons.dart';
 import '../sessions/sections.dart';
+import 'desktop_api.dart';
+import 'desktop_sidebar.dart';
 import 'project_avatar.dart';
 
 /// Quick Switcher (`Ctrl+K`): fuzzy search across sessions + `Ctrl+W` to close tab.
@@ -78,7 +85,8 @@ class QuickSwitcherDialog extends StatefulWidget {
   final ValueListenable<List<SessionSummary>?>? liveSessions;
 
   /// Fuzzy subsequence + substring score (higher is better, -1 = no match).
-  static int fuzzyScore(String query, String haystack) => _fuzzyScoreLower(query, haystack.toLowerCase());
+  static int fuzzyScore(String query, String haystack) =>
+      _fuzzyScoreLower(foldSessionSearch(query), foldSessionSearch(haystack));
 
   @override
   State<QuickSwitcherDialog> createState() => _QuickSwitcherDialogState();
@@ -112,11 +120,19 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
   int _selected = 0;
   bool _closing = false;
 
+  // Búsqueda full-text sobre la conversación real (POST /chat/search).
+  Timer? _searchDebounce;
+  int _searchGen = 0;
+  bool _searching = false;
+  Map<String, ChatSearchHit> _remoteHits = const <String, ChatSearchHit>{};
+  int _remoteHitsRev = 0;
+
   // Filtro memoizado: ni se ordena ni se pasa a minúsculas en cada build
   // (mover la selección con ↑/↓ reconstruye, pero no vuelve a filtrar).
   List<SessionSummary>? _memoSource;
   List<String> _memoHaystacks = const <String>[];
   String? _memoQuery;
+  int _memoHitsRev = -1;
   List<SessionSummary> _memoOut = const <SessionSummary>[];
 
   @override
@@ -136,11 +152,49 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     widget.liveSessions?.removeListener(_onLive);
     _ctrl.dispose();
     _focus.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _scheduleRemoteSearch(String raw) {
+    _searchDebounce?.cancel();
+    final String q = raw.trim();
+    if (q.length < 2) {
+      _searchGen++;
+      if (_searching || _remoteHits.isNotEmpty) {
+        _searching = false;
+        _remoteHits = const <String, ChatSearchHit>{};
+        _remoteHitsRev++;
+      }
+      return;
+    }
+    if (sl.maybe<Connection>()?.api == null) return;
+    final int gen = ++_searchGen;
+    _searching = true;
+    _searchDebounce = Timer(const Duration(milliseconds: 220), () => unawaited(_runRemoteSearch(q, gen)));
+  }
+
+  Future<void> _runRemoteSearch(String q, int gen) async {
+    final ComandosApi? raw = sl.maybe<Connection>()?.api;
+    if (raw == null) {
+      if (mounted && gen == _searchGen) setState(() => _searching = false);
+      return;
+    }
+    try {
+      final List<ChatSearchHit> hits = await DesktopApi(raw).searchChats(q);
+      if (!mounted || gen != _searchGen) return;
+      setState(() {
+        _searching = false;
+        _remoteHits = <String, ChatSearchHit>{for (final ChatSearchHit h in hits) h.session: h};
+        _remoteHitsRev++;
+      });
+    } catch (_) {
+      if (mounted && gen == _searchGen) setState(() => _searching = false);
+    }
   }
 
   void _onLive() {
@@ -173,19 +227,29 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
     if (!identical(source, _memoSource)) {
       _memoSource = source;
       _memoHaystacks = <String>[
-        for (final SessionSummary s in source) '${s.label} ${s.session} ${s.agent} ${s.model} ${s.reply}'.toLowerCase(),
+        for (final SessionSummary s in source)
+          foldSessionSearch('${s.label} ${s.session} ${s.agent} ${s.model} ${s.reply} ${s.prompt} ${s.ask?.question ?? ''}'),
       ];
       _memoQuery = null;
     }
-    if (_memoQuery != _query) {
+    if (_memoQuery != _query || _memoHitsRev != _remoteHitsRev) {
       _memoQuery = _query;
+      _memoHitsRev = _remoteHitsRev;
       if (_query.isEmpty) {
         _memoOut = source;
       } else {
+        final String foldedQ = foldSessionSearch(_query);
         final List<(int, SessionSummary)> scored = <(int, SessionSummary)>[];
         for (int i = 0; i < source.length; i++) {
-          final int sc = _fuzzyScoreLower(_query, _memoHaystacks[i]);
-          if (sc > 0) scored.add((sc, source[i]));
+          final SessionSummary s = source[i];
+          int sc = _fuzzyScoreLower(foldedQ, _memoHaystacks[i]);
+          final ChatSearchHit? hit = _remoteHits[s.session];
+          if (hit != null) {
+            // Boost full-text transcript matches so they surface alongside title matches.
+            final int hitScore = 50 + hit.count.clamp(1, 30);
+            if (hitScore > sc) sc = hitScore;
+          }
+          if (sc > 0) scored.add((sc, s));
         }
         scored.sort(((int, SessionSummary) a, (int, SessionSummary) b) => b.$1.compareTo(a.$1));
         _memoOut = <SessionSummary>[for (final (int, SessionSummary) x in scored) x.$2];
@@ -307,6 +371,7 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                     setState(() {
                       _query = q;
                       _selected = 0;
+                      _scheduleRemoteSearch(v);
                     });
                     if (_scroll.hasClients) _scroll.jumpTo(0);
                   },
@@ -315,8 +380,17 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                   },
                   style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
                   decoration: InputDecoration(
-                    hintText: 'Ir a sesión… (↑/↓ Enter abrir · Ctrl+W cerrar)',
-                    prefixIcon: Icon(Icons.search_rounded, size: 16, color: pal.brand),
+                    hintText: 'Buscar sesión o texto… (↑/↓ Enter abrir · Ctrl+W cerrar)',
+                    prefixIcon: _searching
+                        ? Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 1.6, color: pal.brand),
+                            ),
+                          )
+                        : Icon(Icons.search_rounded, size: 16, color: pal.brand),
                     isDense: true,
                   ),
                 ),
@@ -333,6 +407,7 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
   Widget _buildRow(DesktopPalette pal, SessionSummary s, {required bool selected}) {
     final bool isCur = s.session == widget.activeSession;
     final FeedMark mark = feedMark(s);
+    final ChatSearchHit? hit = _query.length >= 2 ? _remoteHits[s.session] : null;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
@@ -365,23 +440,58 @@ class _QuickSwitcherDialogState extends State<QuickSwitcherDialog> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        s.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: Orbita.sans,
-                          fontSize: 13,
-                          fontWeight: selected || isCur ? FontWeight.w700 : FontWeight.w500,
-                          color: pal.text,
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              s.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: Orbita.sans,
+                                fontSize: 13,
+                                fontWeight: selected || isCur ? FontWeight.w700 : FontWeight.w500,
+                                color: pal.text,
+                              ),
+                            ),
+                          ),
+                          if (hit != null && hit.count > 1) ...<Widget>[
+                            const SizedBox(width: 6),
+                            Text(
+                              '×${hit.count}',
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: pal.brand,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (hit != null && hit.snippet.isNotEmpty)
+                        Text.rich(
+                          buildHighlightedSnippet(
+                            snippet: hit.snippet,
+                            query: _ctrl.text.trim(),
+                            baseStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: pal.dim),
+                            highlightStyle: TextStyle(
+                              fontFamily: Orbita.sans,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: pal.isLight ? pal.text : pal.brand,
+                            ),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      else
+                        Text(
+                          '${feedVerb(s)}${s.agentModel.isNotEmpty ? ' · ${s.agentModel}' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
                         ),
-                      ),
-                      Text(
-                        '${feedVerb(s)}${s.agentModel.isNotEmpty ? ' · ${s.agentModel}' : ''}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.faint),
-                      ),
                     ],
                   ),
                 ),

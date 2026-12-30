@@ -718,7 +718,67 @@ class _SidebarTabBar extends StatelessWidget {
 // TAB 1: SESIONES (M1 Exact Parity)
 // ============================================================================
 
-class _SesionesPane extends StatelessWidget {
+/// Accent- and case-insensitive folding so `cotizacion` matches `cotización`.
+String foldSessionSearch(String input) {
+  final StringBuffer sb = StringBuffer();
+  for (final int rune in input.toLowerCase().runes) {
+    sb.writeCharCode(switch (rune) {
+      0xE1 || 0xE0 || 0xE2 || 0xE4 || 0xE3 => 0x61, // a
+      0xE9 || 0xE8 || 0xEA || 0xEB => 0x65, // e
+      0xED || 0xEC || 0xEE || 0xEF => 0x69, // i
+      0xF3 || 0xF2 || 0xF4 || 0xF6 || 0xF5 => 0x6F, // o
+      0xFA || 0xF9 || 0xFB || 0xFC => 0x75, // u
+      0xF1 => 0x6E, // n
+      0xE7 => 0x63, // c
+      _ => rune,
+    });
+  }
+  return sb.toString();
+}
+
+/// Renders [snippet] with accent-insensitive highlighted matches for [query].
+TextSpan buildHighlightedSnippet({
+  required String snippet,
+  required String query,
+  required TextStyle baseStyle,
+  required TextStyle highlightStyle,
+}) {
+  final List<String> terms = foldSessionSearch(query)
+      .split(RegExp(r'\s+'))
+      .where((String t) => t.isNotEmpty)
+      .toList();
+  if (terms.isEmpty || snippet.isEmpty) {
+    return TextSpan(text: snippet, style: baseStyle);
+  }
+  final String folded = foldSessionSearch(snippet);
+  final List<bool> mark = List<bool>.filled(snippet.length, false);
+  for (final String t in terms) {
+    int start = 0;
+    while (start < folded.length) {
+      final int idx = folded.indexOf(t, start);
+      if (idx == -1) break;
+      final int end = (idx + t.length).clamp(0, snippet.length);
+      for (int i = idx; i < end; i++) {
+        mark[i] = true;
+      }
+      start = idx + t.length;
+    }
+  }
+  final List<InlineSpan> spans = <InlineSpan>[];
+  int i = 0;
+  while (i < snippet.length) {
+    final bool hl = mark[i];
+    int j = i + 1;
+    while (j < snippet.length && mark[j] == hl) {
+      j++;
+    }
+    spans.add(TextSpan(text: snippet.substring(i, j), style: hl ? highlightStyle : baseStyle));
+    i = j;
+  }
+  return TextSpan(children: spans, style: baseStyle);
+}
+
+class _SesionesPane extends StatefulWidget {
   const _SesionesPane({
     required this.feed,
     required this.chip,
@@ -744,19 +804,99 @@ class _SesionesPane extends StatelessWidget {
         FeedChip.work => 'Activas',
       };
 
+  @override
+  State<_SesionesPane> createState() => _SesionesPaneState();
+}
+
+class _SesionesPaneState extends State<_SesionesPane> {
+  Timer? _debounce;
+  int _searchGen = 0;
+  bool _searching = false;
+  String _lastRemoteQuery = '';
+  Map<String, ChatSearchHit> _remoteHits = const <String, ChatSearchHit>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleSearchIfNeeded(widget.query);
+  }
+
+  @override
+  void didUpdateWidget(_SesionesPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.query != widget.query) {
+      _scheduleSearchIfNeeded(widget.query);
+    }
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleSearchIfNeeded(String rawQuery) {
+    _debounce?.cancel();
+    final String q = rawQuery.trim();
+    if (q.length < 2) {
+      _searchGen++;
+      if (_searching || _remoteHits.isNotEmpty || _lastRemoteQuery.isNotEmpty) {
+        setState(() {
+          _searching = false;
+          _lastRemoteQuery = '';
+          _remoteHits = const <String, ChatSearchHit>{};
+        });
+      }
+      return;
+    }
+    if (q == _lastRemoteQuery && !_searching) return;
+    if (sl.maybe<Connection>()?.api == null) return;
+    final int gen = ++_searchGen;
+    if (!_searching) setState(() => _searching = true);
+    _debounce = Timer(const Duration(milliseconds: 220), () => unawaited(_runRemoteSearch(q, gen)));
+  }
+
+  Future<void> _runRemoteSearch(String q, int gen) async {
+    final ComandosApi? raw = sl.maybe<Connection>()?.api;
+    if (raw == null) {
+      if (mounted && gen == _searchGen) setState(() => _searching = false);
+      return;
+    }
+    try {
+      final List<ChatSearchHit> hits = await DesktopApi(raw).searchChats(q);
+      if (!mounted || gen != _searchGen) return;
+      setState(() {
+        _searching = false;
+        _lastRemoteQuery = q;
+        _remoteHits = <String, ChatSearchHit>{for (final ChatSearchHit h in hits) h.session: h};
+      });
+    } catch (_) {
+      if (mounted && gen == _searchGen) setState(() => _searching = false);
+    }
+  }
+
   bool _matchesQuery(SessionSummary s) {
-    if (query.isEmpty) return true;
-    return s.label.toLowerCase().contains(query) ||
-        s.session.toLowerCase().contains(query) ||
-        s.agent.toLowerCase().contains(query) ||
-        s.model.toLowerCase().contains(query) ||
-        s.reply.toLowerCase().contains(query) ||
-        s.prompt.toLowerCase().contains(query);
+    final String q = widget.query.trim();
+    if (q.isEmpty) return true;
+    if (_remoteHits.containsKey(s.session)) return true;
+    final List<String> terms = foldSessionSearch(q).split(RegExp(r'\s+')).where((String t) => t.isNotEmpty).toList();
+    if (terms.isEmpty) return true;
+    final String hay = foldSessionSearch(
+      '${s.label} ${s.session} ${s.agent} ${s.model} ${s.reply} ${s.prompt} ${s.ask?.question ?? ''}',
+    );
+    return terms.every(hay.contains);
   }
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
+    final SessionsController feed = widget.feed;
+    final FeedChip chip = widget.chip;
+    final ValueChanged<FeedChip> onChip = widget.onChip;
+    final TextEditingController searchController = widget.searchController;
+    final String query = widget.query;
+    final String? activeSession = widget.activeSession;
+    final void Function(SessionSummary entry) onSelect = widget.onSelect;
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[feed, DesktopPaletteController.instance.projectTint]),
       builder: (BuildContext context, Widget? _) {
@@ -841,7 +981,7 @@ class _SesionesPane extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
                               Text(
-                                _chipLabel(c),
+                                _SesionesPane._chipLabel(c),
                                 style: TextStyle(
                                   fontFamily: Orbita.sans,
                                   fontSize: 11,
@@ -878,9 +1018,18 @@ class _SesionesPane extends StatelessWidget {
                   controller: searchController,
                   style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.text),
                   decoration: InputDecoration(
-                    hintText: 'Filtrar sesiones…',
+                    hintText: 'Filtrar sesiones o texto…',
                     hintStyle: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.faint),
-                    prefixIcon: Icon(Icons.search_rounded, size: 14, color: pal.faint),
+                    prefixIcon: _searching
+                        ? Padding(
+                            padding: const EdgeInsets.all(7),
+                            child: SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(strokeWidth: 1.6, color: pal.brand),
+                            ),
+                          )
+                        : Icon(Icons.search_rounded, size: 14, color: pal.faint),
                     prefixIconConstraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                     suffixIcon: query.isEmpty
                         ? null
@@ -940,6 +1089,8 @@ class _SesionesPane extends StatelessWidget {
                           entry: e,
                           now: data.now,
                           active: e.session == activeSession,
+                          searchHit: query.trim().length >= 2 ? _remoteHits[e.session] : null,
+                          searchQuery: query,
                           onTap: () => onSelect(e),
                         ),
                       );
@@ -971,6 +1122,8 @@ class _SesionesPane extends StatelessWidget {
                             entry: e,
                             now: data.now,
                             active: e.session == activeSession,
+                            searchHit: query.trim().length >= 2 ? _remoteHits[e.session] : null,
+                            searchQuery: query,
                             onTap: () => onSelect(e),
                           ),
                         );
@@ -1019,12 +1172,16 @@ class _DesktopSessionRow extends StatefulWidget {
     required this.now,
     required this.active,
     required this.onTap,
+    this.searchHit,
+    this.searchQuery = '',
   });
 
   final SessionSummary entry;
   final double now;
   final bool active;
   final VoidCallback onTap;
+  final ChatSearchHit? searchHit;
+  final String searchQuery;
 
   @override
   State<_DesktopSessionRow> createState() => _DesktopSessionRowState();
@@ -1216,8 +1373,64 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                               style: TextStyle(fontFamily: Orbita.mono, fontSize: 11, height: 1.35, color: pal.faint),
                             ),
                         ],
-                        // Line 3: up to 3 lines ask.question or reply, with 2px left border + 9px left pad
-                        if (quote.isNotEmpty) ...<Widget>[
+                        // Line 3: full-text search snippet when matched, else ask/reply quote.
+                        if (widget.searchHit != null && widget.searchHit!.snippet.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 4),
+                          Container(
+                            key: ValueKey<String>('desktop-row-hit-${e.session}'),
+                            padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
+                            decoration: BoxDecoration(
+                              color: pal.brand.withValues(alpha: pal.isLight ? 0.08 : 0.11),
+                              borderRadius: const BorderRadius.only(
+                                topRight: Radius.circular(5),
+                                bottomRight: Radius.circular(5),
+                              ),
+                              border: Border(
+                                left: BorderSide(color: pal.brand, width: 2),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text.rich(
+                                    buildHighlightedSnippet(
+                                      snippet: widget.searchHit!.snippet,
+                                      query: widget.searchQuery,
+                                      baseStyle: TextStyle(
+                                        fontFamily: Orbita.sans,
+                                        fontSize: 11,
+                                        height: 1.35,
+                                        color: pal.dim,
+                                      ),
+                                      highlightStyle: TextStyle(
+                                        fontFamily: Orbita.sans,
+                                        fontSize: 11,
+                                        height: 1.35,
+                                        fontWeight: FontWeight.w700,
+                                        color: pal.isLight ? pal.text : pal.brand,
+                                      ),
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (widget.searchHit!.count > 1) ...<Widget>[
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '×${widget.searchHit!.count}',
+                                    style: TextStyle(
+                                      fontFamily: Orbita.mono,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: pal.brand,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ] else if (quote.isNotEmpty) ...<Widget>[
                           const SizedBox(height: 4),
                           Container(
                             padding: const EdgeInsets.fromLTRB(8, 1, 0, 1),
