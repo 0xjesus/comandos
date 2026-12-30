@@ -69,7 +69,7 @@ impl Source {
                 }
                 continue;
             };
-            token.push_str(&format!(":{}:{}:{}", meta.ino(), meta.len(), meta.mtime_nsec()));
+            token.push_str(&format!(":{}:{}:{}:{}", meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec()));
             if let Ok(at) = meta.modified() {
                 newest = Some(newest.map_or(at, |n| n.max(at)));
             }

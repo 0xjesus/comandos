@@ -292,10 +292,13 @@ class Outbox extends ChangeNotifier {
     if (baseline != null) {
       final String norm = normalizeForMatch(text);
       baseline += _items
-          .where((OutboxItem i) =>
-              i.session == session &&
-              i.state != OutboxState.failed &&
-              normalizeForMatch(i.text) == norm)
+          .where((OutboxItem i) {
+            if (i.session != session || i.state == OutboxState.failed) return false;
+            final String? ip = i.pane;
+            final bool otherPane =
+                pane != null && pane.isNotEmpty && ip != null && ip.isNotEmpty && ip != pane;
+            return !otherPane && normalizeForMatch(i.text) == norm;
+          })
           .length;
     }
     final OutboxItem item = OutboxItem(
@@ -484,11 +487,11 @@ class Outbox extends ChangeNotifier {
       if (i.state == OutboxState.delivered && base == null) {
         // Server already confirmed delivery and no pre-send baseline existed
         // (e.g. sent from terminal mode or before first transcript load).
-        seen = userTexts.any((String t) => transcriptTextMatches(t, i.text));
+        seen = userTexts.any((String t) => transcriptTextMatchesOrMerged(t, i.text));
       } else if (base != null) {
         // Always honour baseline even when reconcileDelivered is true, so a
         // repeated short prompt ("sí", "dale") is never erased by an older copy.
-        final int count = userTexts.where((String t) => transcriptTextMatches(t, i.text)).length;
+        final int count = userTexts.where((String t) => transcriptTextMatchesOrMerged(t, i.text)).length;
         seen = count > base;
       } else {
         // Uncertain without a baseline: stay visible for the person to decide.

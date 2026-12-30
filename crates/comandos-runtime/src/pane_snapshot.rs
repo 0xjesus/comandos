@@ -604,6 +604,23 @@ impl PaneInspector {
         Ok(out)
     }
 
+    /// `(is_stopped, is_foreground)` desde `/proc/<pid>/stat`.
+    /// Un agente suspendido con Ctrl+Z (`T`/`t`) o zombi (`Z`) cede ante un
+    /// hermano activo en primer plano (`pgrp == tpgid`), evitando quedar pegado
+    /// a una conversación vieja congelada (p. ej. tras suspender y reabrir `agy`).
+    fn process_activity(&self, pid: i64) -> (bool, bool) {
+        let Some(fields) = stat_fields(&self.proc, &pid.to_string()) else {
+            return (false, false);
+        };
+        let stopped = fields
+            .first()
+            .is_some_and(|s| matches!(s.as_str(), "T" | "t" | "Z"));
+        let pgrp = fields.get(2).and_then(|s| s.parse::<i64>().ok());
+        let tpgid = fields.get(5).and_then(|s| s.parse::<i64>().ok());
+        let foreground = pgrp.is_some() && tpgid.is_some_and(|t| t > 0 && Some(t) == pgrp);
+        (stopped, foreground)
+    }
+
     /// `PaneInspector.__call__(pane)`.
     pub fn inspect(&self, pane: &PaneRef<'_>) -> Result<Obs, Unsure> {
         if SHELLS.contains(&pane.command) {
@@ -616,8 +633,9 @@ impl PaneInspector {
         let mut seen = HashSet::new();
         // Un `claude` sin registro de sesión (p. ej. uno suspendido con Ctrl+Z
         // bajo el shell) cede ante un hermano que sí lo tiene: ése es el que
-        // se ve en el pane.
+        // se ve en el pane. Lo mismo para cualquier agente suspendido (`T`/`t`/`Z`).
         let mut unregistered = None;
+        let mut stopped_fallback: Option<Obs> = None;
         while let Some(pid) = queue.pop_front() {
             if !seen.insert(pid) {
                 continue;
@@ -629,6 +647,7 @@ impl PaneInspector {
             let Some(first) = args.first() else {
                 continue;
             };
+            let (is_stopped, _) = self.process_activity(pid);
             // El CLI real antes que sus subprocesos o subagentes.
             let mut exe = pathlib_name(first);
             // Oh My Pi corre como `bun …/omp` (o `node …/omp`): el CLI es el script.
@@ -643,23 +662,53 @@ impl PaneInspector {
             }
             if exe == "claude" {
                 if self.claude.contains_key(&pid) {
-                    return Ok(self.known(&self.claude, pid, "claude"));
+                    let obs = self.known(&self.claude, pid, "claude");
+                    if is_stopped {
+                        stopped_fallback.get_or_insert(obs);
+                        continue;
+                    }
+                    return Ok(obs);
                 }
-                unregistered.get_or_insert(pid);
+                if !is_stopped || unregistered.is_none() {
+                    unregistered = Some(pid);
+                }
                 continue;
             }
             if GROK_EXES.contains(&exe) {
-                return Ok(self.known(&self.grok, pid, "grok"));
+                let obs = self.known(&self.grok, pid, "grok");
+                if is_stopped {
+                    stopped_fallback.get_or_insert(obs);
+                    continue;
+                }
+                return Ok(obs);
             }
             if exe == "opencode" || exe == "agy" || exe == "omp" || exe == "muse" {
-                return self.inspect_native(pid, exe, &args, &dir);
+                let obs = self.inspect_native(pid, exe, &args, &dir)?;
+                if is_stopped {
+                    stopped_fallback.get_or_insert(obs);
+                    continue;
+                }
+                return Ok(obs);
             }
             if exe == "codex" {
-                return self.inspect_codex(pid, &args, &dir);
+                let obs = self.inspect_codex(pid, &args, &dir)?;
+                if is_stopped {
+                    stopped_fallback.get_or_insert(obs);
+                    continue;
+                }
+                return Ok(obs);
             }
             if let Some(kids) = self.children.get(&pid) {
-                queue.extend(kids);
+                let mut ordered = kids.clone();
+                ordered.sort_by_key(|&k| {
+                    let (stopped, fg) = self.process_activity(k);
+                    (stopped, !fg)
+                });
+                queue.extend(ordered);
             }
+        }
+        if let Some(obs) = stopped_fallback {
+            return Ok(obs);
         }
         if let Some(pid) = unregistered {
             return Ok(self.known(&self.claude, pid, "claude"));
@@ -1067,6 +1116,55 @@ mod tests {
             got.get("transcriptPath").and_then(Value::as_str),
             Some(expected_path.as_str())
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stopped_agy_yields_to_foreground_sibling() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "comandos-agy-fg-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = root.join("home");
+        let proc = root.join("proc");
+        let base = home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(base.join("presence")).unwrap();
+        fs::create_dir_all(base.join("conversations")).unwrap();
+
+        // Shell (pid 100, tpgid 300) with two agy children:
+        // - pid 200: stopped with Ctrl+Z (state=T, pgrp=200 != tpgid=300), old presence lock
+        // - pid 300: live foreground (state=S, pgrp=300 == tpgid=300), new live db
+        for (pid, cmd, stat) in [
+            ("100", "zsh\0", "100 (zsh) S 1 100 100 34825 300 0 0 0 0 0 0 0 0 0 0 0 0 0 1000 0"),
+            ("200", "agy\0", "200 (agy) T 100 200 100 34825 300 0 0 0 0 0 0 0 0 0 0 0 0 0 1100 0"),
+            ("300", "agy\0", "300 (agy) S 100 300 100 34825 300 0 0 0 0 0 0 0 0 0 0 0 0 0 2200 0"),
+        ] {
+            let pdir = proc.join(pid);
+            fs::create_dir_all(pdir.join("fd")).unwrap();
+            fs::write(pdir.join("stat"), stat).unwrap();
+            fs::write(pdir.join("cmdline"), cmd).unwrap();
+            fs::write(pdir.join("environ"), "").unwrap();
+        }
+        symlink(base.join("presence/old-stale-1111.lock"), proc.join("200/fd/3")).unwrap();
+        symlink(base.join("conversations/live-new-2222.db"), proc.join("300/fd/3")).unwrap();
+
+        let inspector = PaneInspector::new(&home, &proc).unwrap();
+        let got = inspector
+            .inspect(&PaneRef {
+                id: "%76",
+                pid: 100,
+                command: "agy",
+            })
+            .unwrap();
+        assert_eq!(got.get("processPid").and_then(Value::as_i64), Some(300));
+        assert_eq!(got.get("resume_id").and_then(Value::as_str), Some("live-new-2222"));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -205,7 +205,7 @@ void main() {
     expect(body['submit'], isTrue);
     expect((body['clientMessageId']! as String).length, 36);
     expect(sl.get<Outbox>().items.single.state, OutboxState.delivered);
-    expect(find.text('Entregado ✓'), findsOneWidget);
+    expect(find.textContaining('Recibido ·'), findsOneWidget);
     final TextField field = tester.widget(composer);
     expect(field.controller!.text, isEmpty);
 

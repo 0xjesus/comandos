@@ -185,13 +185,36 @@ class ChatHistory {
     }
     final LiveUpdate u = adoptLive(_live, incoming);
     bool changed = u.changed;
+    final Set<String> liveIds = <String>{for (final ChatMessage m in u.live) m.id};
     if (!u.overlap) {
       changed = changed || _older.isNotEmpty;
       _older = const <ChatMessage>[];
       _detached = false;
-    } else if (u.left.isNotEmpty && !_detached) {
-      _older = <ChatMessage>[..._older, ...u.left];
-      changed = true;
+    } else {
+      // Drop any older entry whose id re-entered the live window so `_older`
+      // and `_live` never carry duplicate ids (duplicate `m:<id>` keys corrupt
+      // CustomScrollView slot mapping).
+      final List<ChatMessage> keptOlder = _older.any((ChatMessage m) => liveIds.contains(m.id))
+          ? <ChatMessage>[
+              for (final ChatMessage m in _older)
+                if (!liveIds.contains(m.id)) m,
+            ]
+          : _older;
+      if (keptOlder.length != _older.length) {
+        _older = keptOlder;
+        changed = true;
+      }
+      if (u.left.isNotEmpty && !_detached) {
+        final Set<String> seen = <String>{for (final ChatMessage m in _older) m.id, ...liveIds};
+        final List<ChatMessage> add = <ChatMessage>[
+          for (final ChatMessage m in u.left)
+            if (seen.add(m.id)) m,
+        ];
+        if (add.isNotEmpty) {
+          _older = <ChatMessage>[..._older, ...add];
+          changed = true;
+        }
+      }
     }
     // Detached: what leaves the window falls in the part that was let go.
     _live = u.live;

@@ -37,6 +37,18 @@ bool transcriptTextMatches(String shown, String sent) {
   return false;
 }
 
+/// True when [shown] equals [sent] OR contains [sent] as a merged multi-line
+/// follow-up (when an agent buffers two rapid user messages into one turn).
+bool transcriptTextMatchesOrMerged(String shown, String sent) {
+  if (transcriptTextMatches(shown, sent)) return true;
+  final String normSent = normalizeForMatch(sent);
+  if (normSent.length < 4 || !shown.contains('\n')) return false;
+  for (final String part in shown.split(RegExp(r'\n+'))) {
+    if (normalizeForMatch(part) == normSent) return true;
+  }
+  return false;
+}
+
 /// Counts user messages in [messages] that match [text].
 int countMatchingUserMessages(Iterable<ChatMessage> messages, String text) {
   int n = 0;

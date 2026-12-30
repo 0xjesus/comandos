@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/outbox/outbox_item.dart';
 import '../../ui/palettes.dart';
+import '../../ui/stepped_ticker.dart';
 import '../../ui/style_prefs.dart';
 import '../../ui/theme.dart';
 import '../../ui/web_kit.dart';
@@ -29,6 +30,7 @@ class OutboxBubble extends StatefulWidget {
     required this.onArrived,
     this.palette,
     this.commandName,
+    this.agentWorking = false,
   });
 
   final OutboxItem item;
@@ -39,6 +41,10 @@ class OutboxBubble extends StatefulWidget {
 
   /// Desktop theme; null keeps the fixed Noche colours of the mobile chat.
   final DesktopPalette? palette;
+
+  /// True when the pane's agent is actively executing a turn, so a delivered
+  /// follow-up shows that it is queued for the agent's next step.
+  final bool agentWorking;
 
   /// Waiting behind an earlier message of the same session.
   final bool blocked;
@@ -73,17 +79,57 @@ class _OutboxBubbleState extends State<OutboxBubble> {
     final DesktopPalette? pal = widget.palette;
     final Color cFaint = pal?.faint ?? Orbita.faint;
     final Color cDim = pal?.dim ?? Orbita.dim;
+    final Color cBrand = pal?.brand ?? Orbita.brand;
     final Color cWaiting = pal?.waiting ?? Orbita.waiting;
     final Color cDone = pal?.done ?? Orbita.done;
     final Color cErr = pal?.err ?? Orbita.err;
-    final (Color color, String status) = switch (item.state) {
-      OutboxState.queued when widget.blocked => (cFaint, 'En cola: espera al anterior'),
-      OutboxState.queued || OutboxState.sending when promptOpen => (cWaiting, kWaitingForPrompt),
-      OutboxState.queued => (cDim, item.lastError ?? 'En cola'),
-      OutboxState.sending => (cDim, 'Enviando…'),
-      OutboxState.delivered => (cDone, widget.commandName == null ? 'Entregado ✓' : 'Comando enviado ✓'),
-      OutboxState.failed => (cErr, outboxFailureMessage(item.failCode)),
-      OutboxState.uncertain => (cWaiting, outboxFailureMessage(FailCode.uncertain)),
+    final bool still = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) || !TickerMode.of(context);
+    final (Color color, String status, Widget indicator) = switch (item.state) {
+      OutboxState.queued when widget.blocked => (
+          cFaint,
+          'En cola · espera al anterior',
+          Icon(Icons.schedule_rounded, size: 12.5, color: cFaint),
+        ),
+      OutboxState.queued || OutboxState.sending when promptOpen => (
+          cWaiting,
+          kWaitingForPrompt,
+          Icon(Icons.pan_tool_alt_rounded, size: 12.5, color: cWaiting),
+        ),
+      OutboxState.queued => (
+          cBrand,
+          item.lastError ?? (item.attempts > 0 ? 'Reintentando envío…' : 'Preparando envío…'),
+          _spinner(cBrand, still),
+        ),
+      OutboxState.sending => (
+          cBrand,
+          'Enviando…',
+          _spinner(cBrand, still),
+        ),
+      OutboxState.delivered when widget.commandName != null => (
+          cDone,
+          'Comando enviado',
+          Icon(Icons.check_circle_outline_rounded, size: 13, color: cDone),
+        ),
+      OutboxState.delivered when widget.agentWorking => (
+          cBrand,
+          'Recibido · en cola del agente',
+          _pulseDot(cBrand, still),
+        ),
+      OutboxState.delivered => (
+          cDone,
+          'Recibido · esperando respuesta…',
+          _pulseDot(cDone, still),
+        ),
+      OutboxState.failed => (
+          cErr,
+          outboxFailureMessage(item.failCode),
+          Icon(Icons.error_outline_rounded, size: 13, color: cErr),
+        ),
+      OutboxState.uncertain => (
+          cWaiting,
+          outboxFailureMessage(FailCode.uncertain),
+          Icon(Icons.help_outline_rounded, size: 13, color: cWaiting),
+        ),
     };
     final bool needsHuman = item.needsHuman;
     // Waiting, not just queued for the next instant: it already tried once
@@ -92,10 +138,22 @@ class _OutboxBubbleState extends State<OutboxBubble> {
     // Only a message still on its way is faded; a delivered one is a sent
     // message like any other (the agent may not show it until its turn ends).
     final bool faded = item.isPending;
-    final Widget statusLine = Text(
-      status,
-      textAlign: reading ? TextAlign.start : TextAlign.end,
-      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: color),
+    final Widget statusLine = Semantics(
+      liveRegion: item.isPending || item.state == OutboxState.delivered,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          indicator,
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              status,
+              textAlign: reading ? TextAlign.start : TextAlign.end,
+              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: color),
+            ),
+          ),
+        ],
+      ),
     );
     final Widget? actions = needsHuman || stuck
         ? Wrap(
@@ -207,6 +265,38 @@ class _OutboxBubbleState extends State<OutboxBubble> {
             ),
           ),
         );
+      },
+    );
+  }
+
+  Widget _spinner(Color color, bool still) {
+    if (still) {
+      return Container(
+        width: 7,
+        height: 7,
+        decoration: BoxDecoration(color: color.withValues(alpha: 0.75), shape: BoxShape.circle),
+      );
+    }
+    return SizedBox(
+      width: 11,
+      height: 11,
+      child: CircularProgressIndicator(strokeWidth: 1.7, color: color),
+    );
+  }
+
+  Widget _pulseDot(Color color, bool still) {
+    Widget dot(double alpha) => Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color.withValues(alpha: alpha), shape: BoxShape.circle),
+        );
+    if (still) return dot(0.85);
+    return ListenableBuilder(
+      listenable: SteppedPulseClock.instance,
+      builder: (BuildContext _, Widget? _) {
+        final double t = SteppedPulseClock.instance.typingPhase;
+        final double wave = t < 0.5 ? t * 2 : (1.0 - t) * 2;
+        return dot(0.35 + 0.65 * wave);
       },
     );
   }

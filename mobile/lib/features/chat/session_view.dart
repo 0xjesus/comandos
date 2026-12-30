@@ -2965,6 +2965,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           item: item,
           blocked: blocked,
           palette: w.desktopPalette,
+          agentWorking: working,
           onRetry: () => _outbox.retry(item.id, pane: _pane),
           onEdit: () => _editOutbox(item),
           onDiscard: () => unawaited(_discardOutbox(item)),
@@ -2976,7 +2977,14 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     }
     // The open question and a pending approval are not here: they are fixed
     // over the composer ([_askDock]), on screen wherever the reader is.
-    if (working) add(TypingBubble(desktop: isDesktop), key: const ValueKey<String>('cv-typing'));
+    final bool hasUnsettledOutbox = mine.any((OutboxItem i) => i.isPending || i.needsHuman);
+    final bool showThinking = working || (_chat.awaitingFirstReply && !hasUnsettledOutbox);
+    if (showThinking) {
+      add(
+        TypingBubble(desktop: isDesktop, label: working ? 'Trabajando…' : 'Pensando…'),
+        key: const ValueKey<String>('cv-typing'),
+      );
+    }
     // Nothing but the note: centred in the feed (`.cv-empty{margin:auto}`).
     if (empty != null && rows == 0 && tail.length == 1 && !topRow) {
       _shape = null;
@@ -3709,6 +3717,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                       onEmptySend: () => unawaited(_sendEnter()),
                       onVoiceAway: w.queue == null ? null : w.onNext,
                       onSent: () {
+                        final List<OutboxItem> cur = _outbox.itemsFor(session);
+                        final bool isSlash = cur.isNotEmpty && Outbox.isSlashCommandText(cur.last.text);
+                        if (!isSlash) _chat.notePromptSent();
                         setState(() {
                           _stick = true;
                           _promptEpoch++;

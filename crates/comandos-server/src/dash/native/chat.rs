@@ -307,6 +307,7 @@ pub(super) fn normalize_epoch_ms(n: i64) -> Option<i64> {
 
 fn record_ts(record: &Value) -> Option<i64> {
     parse_ts_value(&record["timestamp"])
+        .or_else(|| parse_ts_value(&record["attachment"]["timestamp"]))
         .or_else(|| parse_ts_value(&record["ts"]))
         .or_else(|| parse_ts_value(&record["created_at"]))
         .or_else(|| parse_ts_value(&record["payload"]["event"]["timestamp"]))
@@ -546,8 +547,51 @@ pub(super) fn file_key(path: &str) -> Option<String> {
 
 /// What one transcript record says, a line per part (`part` is its index in the record).
 fn record_lines(record: &Value, emit: &mut dyn FnMut(u32, &'static str, String)) {
+    // What the person ran with a slash and what it printed: said as such, where
+    // the rest of Claude Code's `<tags>` stay out ([`noise`]).
+    fn say(emit: &mut dyn FnMut(u32, &'static str, String), role: &'static str, part: u32, text: &str) {
+        if role == "u"
+            && let Some(command) = slash_command(text)
+        {
+            emit(part, ROLE_CMD, command);
+        } else if role == "u"
+            && let Some(printed) = command_output(text)
+        {
+            emit(part, ROLE_CMDOUT, printed);
+        } else if !noise(text) {
+            emit(part, role, clip(text));
+        }
+    }
     // Compaction summaries are context for the model, not something the person said.
     if record["isSidechain"] == true || record["isMeta"] == true || record["isCompactSummary"] == true {
+        return;
+    }
+    // Claude Code writes human messages sent while the agent is mid-turn as
+    // `type: "attachment"` (`attachment.type == "queued_command"`, `humanTurn: true`
+    // or `origin.kind == "human"`), never as `type: "user"`. Surface those human
+    // prompts in exact transcript order while still ignoring task-notifications
+    // and subagent peer hand-backs.
+    if record["type"] == "attachment" {
+        let att = &record["attachment"];
+        if att["type"] == "queued_command"
+            && (att["humanTurn"] == true || att["origin"]["kind"] == "human")
+        {
+            match &att["prompt"] {
+                Value::String(text) => say(emit, "u", 0, text),
+                Value::Array(parts) => {
+                    let joined: String = parts
+                        .iter()
+                        .filter_map(|p| (p["type"] == "text").then(|| p["text"].as_str()).flatten())
+                        .filter(|s| !noise(s))
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    if !noise(&joined) {
+                        say(emit, "u", 0, &joined);
+                    }
+                }
+                _ => {}
+            }
+        }
         return;
     }
     if record["type"] == "response_item" {
@@ -559,14 +603,16 @@ fn record_lines(record: &Value, emit: &mut dyn FnMut(u32, &'static str, String))
                     Some("assistant") => "a",
                     _ => return,
                 };
-                let text: String = p["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|c| c["text"].as_str())
-                    .filter(|s| !noise(s))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let text: String = match &p["content"] {
+                    Value::String(s) => s.clone(),
+                    Value::Array(arr) => arr
+                        .iter()
+                        .filter_map(|c| c["text"].as_str())
+                        .filter(|s| !noise(s))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
                 if !noise(&text) {
                     emit(0, role, clip(&text));
                 }
@@ -612,23 +658,35 @@ fn record_lines(record: &Value, emit: &mut dyn FnMut(u32, &'static str, String))
         Some("assistant") => "a",
         _ => return,
     };
-    // What the person ran with a slash and what it printed: said as such, where
-    // the rest of Claude Code's `<tags>` stay out ([`noise`]).
-    fn say(emit: &mut dyn FnMut(u32, &'static str, String), role: &'static str, part: u32, text: &str) {
-        if role == "u"
-            && let Some(command) = slash_command(text)
-        {
-            emit(part, ROLE_CMD, command);
-        } else if role == "u"
-            && let Some(printed) = command_output(text)
-        {
-            emit(part, ROLE_CMDOUT, printed);
-        } else if !noise(text) {
-            emit(part, role, clip(text));
-        }
-    }
     match &record["message"]["content"] {
         Value::String(text) => say(emit, role, 0, text),
+        Value::Array(parts) if role == "u" => {
+            // Join multi-block human prompts into one `u` message (matching what
+            // the user actually sent and keeping Outbox deduplication intact),
+            // while still emitting slash commands / outputs on their own parts.
+            let mut first_part: Option<u32> = None;
+            let mut plain: Vec<&str> = Vec::new();
+            for (i, part) in parts.iter().enumerate() {
+                if part["type"].as_str() != Some("text") {
+                    continue;
+                }
+                let Some(text) = part["text"].as_str() else { continue };
+                if let Some(command) = slash_command(text) {
+                    emit(i as u32, ROLE_CMD, command);
+                } else if let Some(printed) = command_output(text) {
+                    emit(i as u32, ROLE_CMDOUT, printed);
+                } else if !noise(text) {
+                    first_part.get_or_insert(i as u32);
+                    plain.push(text.trim());
+                }
+            }
+            if let Some(p0) = first_part {
+                let joined = plain.join("\n\n");
+                if !noise(&joined) {
+                    emit(p0, "u", clip(&joined));
+                }
+            }
+        }
         Value::Array(parts) => {
             for (i, part) in parts.iter().enumerate() {
                 match part["type"].as_str() {
@@ -1049,11 +1107,14 @@ fn next_transcript(path: &str) -> Option<String> {
     file.seek(SeekFrom::Start(len.saturating_sub(8192))).ok()?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail).ok()?;
-    let last = String::from_utf8_lossy(&tail);
-    let last: Value = serde_json::from_str(last.lines().rev().find(|l| !l.trim().is_empty())?).ok()?;
-    if last["type"] != "continued-in" {
-        return None;
-    }
+    let tail_str = String::from_utf8_lossy(&tail);
+    let last = tail_str
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(8)
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["type"] == "continued-in")?;
     let sid = last["sessionId"].as_str()?;
     let into = last["continuedInSessionId"].as_str().unwrap_or("");
     let project = std::path::Path::new(path).parent()?;
@@ -1207,12 +1268,16 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
             }
         }
         if found.is_none()
+            && fresh.is_none()
             && let Some((pane, pid, command, path, agent)) = stale_cached
             && Source::from_key(&path).stamp().is_some()
         {
+            // Keep reading the old file briefly across transient re-inspection
+            // blips, but retry re-resolution after 3s (never lock for another 20s).
+            let short_at = now.checked_sub(PATH_TTL - Duration::from_secs(3)).unwrap_or(now);
             paths().lock().unwrap_or_else(|e| e.into_inner()).insert(
                 pane.clone(),
-                (now, pid, command, path.clone(), agent.clone()),
+                (short_at, pid, command, path.clone(), agent.clone()),
             );
             found = Some((pane, path, agent));
         }
@@ -2544,6 +2609,31 @@ mod tests {
         assert_eq!(rsvg.headers.get(http::header::CONTENT_SECURITY_POLICY).unwrap(), "sandbox");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_human_attachment_is_included_in_order_and_task_notifications_ignored() {
+        let rows = [
+            r#"{"type":"user","timestamp":"2026-12-30T19:22:40Z","message":{"content":"haz los cambios"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-30T19:22:42Z","message":{"content":[{"type":"text","text":"Voy a editarlo."}]}}"#,
+            r#"{"type":"attachment","timestamp":"2026-12-30T19:22:45Z","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","commandMode":"task-notification","origin":{"kind":"task-notification"}}}"#,
+            r#"{"type":"attachment","timestamp":"2026-12-30T19:22:48Z","attachment":{"type":"queued_command","prompt":"<agent-message>subagent report</agent-message>","commandMode":"prompt","origin":{"kind":"peer"}}}"#,
+            r#"{"type":"attachment","timestamp":"2026-12-30T19:22:50Z","attachment":{"type":"queued_command","prompt":"sin limite de lugares GOO","commandMode":"prompt","origin":{"kind":"human"},"humanTurn":true}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-30T19:22:58Z","message":{"content":[{"type":"text","text":"Entendido: sin límite de lugares."}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-30T19:23:05Z","message":{"content":[{"type":"text","text":"Primera parte"},{"type":"text","text":"Segunda parte"}]}}"#,
+        ]
+        .join("\n");
+        let parsed = parse(&rows);
+        assert_eq!(
+            parsed,
+            vec![
+                ("u", "haz los cambios".into()),
+                ("a", "Voy a editarlo.".into()),
+                ("u", "sin limite de lugares GOO".into()),
+                ("a", "Entendido: sin límite de lugares.".into()),
+                ("u", "Primera parte\n\nSegunda parte".into()),
+            ]
+        );
     }
 
     #[test]

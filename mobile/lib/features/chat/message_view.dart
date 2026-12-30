@@ -1943,15 +1943,19 @@ class _ToolLinesState extends State<_ToolLines> {
 /// `.cv-typing`: the agent is on it (three bouncing dots in a card; inline on desktop).
 /// Uses [SteppedPulseClock] and color alpha (zero `Opacity` saveLayers) + `liveRegion`.
 class TypingBubble extends StatelessWidget {
-  const TypingBubble({super.key, this.desktop = false});
+  const TypingBubble({super.key, this.desktop = false, this.label});
 
   final bool desktop;
+
+  /// Optional concise phase label (e.g. «Pensando…» vs «Trabajando…»).
+  final String? label;
 
   @override
   Widget build(BuildContext context) {
     final bool still = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) || !TickerMode.of(context);
     final DesktopPalette? dpal = desktop ? DesktopPalette.of(context) : null;
     final Color dotColor = dpal?.brand ?? Orbita.dim;
+    final String text = label ?? 'Trabajando…';
     final Widget dots = still
         ? _dots(0.0, dotColor)
         : ListenableBuilder(
@@ -1963,14 +1967,14 @@ class TypingBubble extends StatelessWidget {
         alignment: Alignment.centerLeft,
         child: Semantics(
           liveRegion: true,
-          label: 'El agente está trabajando',
+          label: 'El agente está $text',
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               dots,
               const SizedBox(width: 10),
               Text(
-                'Trabajando…',
+                text,
                 style: TextStyle(
                   fontFamily: Orbita.sans,
                   fontSize: 13.5,
@@ -1986,9 +1990,9 @@ class TypingBubble extends StatelessWidget {
       alignment: Alignment.centerLeft,
       child: Semantics(
         liveRegion: true,
-        label: 'El agente está trabajando',
+        label: 'El agente está $text',
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
             color: Orbita.panel,
             border: Border.all(color: Orbita.line),
@@ -1999,7 +2003,17 @@ class TypingBubble extends StatelessWidget {
               bottomLeft: Radius.circular(4),
             ),
           ),
-          child: dots,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              dots,
+              const SizedBox(width: 9),
+              Text(
+                text,
+                style: const TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: Orbita.dim),
+              ),
+            ],
+          ),
         ),
       ),
     );

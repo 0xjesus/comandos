@@ -151,6 +151,45 @@ class ChatController extends ChangeNotifier {
     return live.isNotEmpty && live.last.role != ChatRole.assistant;
   }
 
+  int _expectReplyUntilMs = 0;
+  String? _expectReplyAfterAssistantId;
+  Timer? _expectReplyTimer;
+
+  /// True briefly right after the user sends a prompt so the UI shows an
+  /// immediate, smooth loading/thinking transition before the first transcript
+  /// or `/session-feed` update arrives.
+  bool get awaitingFirstReply =>
+      _expectReplyUntilMs > DateTime.now().millisecondsSinceEpoch && _ask == null && _hubApproval == null;
+
+  /// Marks that the user just submitted a non-slash prompt from the composer.
+  void notePromptSent({Duration window = const Duration(seconds: 15)}) {
+    String? lastAssistantId;
+    for (int i = live.length - 1; i >= 0; i--) {
+      if (live[i].role == ChatRole.assistant) {
+        lastAssistantId = live[i].id;
+        break;
+      }
+    }
+    _expectReplyAfterAssistantId = lastAssistantId;
+    _expectReplyUntilMs = DateTime.now().millisecondsSinceEpoch + window.inMilliseconds;
+    _expectReplyTimer?.cancel();
+    _expectReplyTimer = Timer(window, () {
+      if (_disposed) return;
+      _expectReplyUntilMs = 0;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void _clearExpectReplyIfAnswered() {
+    if (_expectReplyUntilMs == 0) return;
+    if (live.isNotEmpty && live.last.role == ChatRole.assistant && live.last.id != _expectReplyAfterAssistantId) {
+      _expectReplyUntilMs = 0;
+      _expectReplyTimer?.cancel();
+      _expectReplyTimer = null;
+    }
+  }
+
   /// How many user messages equal [text] in the server's current window.
   /// Passed to the outbox at enqueue time.
   int? baselineFor(String text) => _loaded ? countMatchingUserMessages(live, text) : null;
@@ -169,9 +208,11 @@ class ChatController extends ChangeNotifier {
   void poke() => _poller.poke();
 
   /// Called when switching back from tmux/terminal view into rendered chat:
-  /// forces a full transcript fetch (never `unchanged`) and reconciles any
-  /// delivered outbox items sent while in terminal mode.
+  /// bumps `_gen` so any stale in-flight poll started before switching back is
+  /// discarded, forces a full transcript fetch (never `unchanged`), and
+  /// reconciles any delivered outbox items sent while in terminal mode.
   void refreshFromTerminal() {
+    _gen++;
     _token = '';
     _reconcileDelivered = true;
     if (_visible && !_gone) _poller.poke();
@@ -194,6 +235,9 @@ class ChatController extends ChangeNotifier {
     _ask = null;
     _askMissing = 0;
     _hubApproval = null;
+    _expectReplyTimer?.cancel();
+    _expectReplyTimer = null;
+    _expectReplyUntilMs = 0;
     _agent = null;
     _age = null;
     _error = null;
@@ -299,6 +343,7 @@ class ChatController extends ChangeNotifier {
           keepOldest: readingOlder,
         );
         if (changed) {
+          _clearExpectReplyIfAnswered();
           listVersion.value++;
           notify = true;
         }
@@ -527,6 +572,8 @@ class ChatController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _expectReplyTimer?.cancel();
+    _expectReplyTimer = null;
     _poller.stop();
     listVersion.dispose();
     feedRev.dispose();
