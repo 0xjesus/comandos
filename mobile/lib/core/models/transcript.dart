@@ -19,11 +19,11 @@ enum ChatRole {
   }
 }
 
-/// One transcript entry. Only `r`, `t` and `id` are used; the server's HTML
-/// (`h`) is ignored on purpose.
+/// One transcript entry. Only `r`, `t`, `id` and optional `ts` (UTC epoch ms)
+/// are used; the server's HTML (`h`) is ignored on purpose.
 class ChatMessage {
-  ChatMessage(this.role, this.text, {this.id = '', this.cmdName, this.cmdArgs = '', this.kind = ''})
-      : hash = Object.hash(role, text, cmdName, kind);
+  ChatMessage(this.role, this.text, {this.id = '', this.cmdName, this.cmdArgs = '', this.kind = '', this.tsMs})
+      : hash = Object.hash(role, text, cmdName, kind, tsMs);
 
   final ChatRole role;
 
@@ -36,6 +36,9 @@ class ChatMessage {
 
   /// `k`: «cmdout» for what a slash command printed; empty otherwise.
   final String kind;
+
+  /// UTC epoch milliseconds when this message was recorded, if the backend sent `ts`.
+  final int? tsMs;
 
   bool get isCommandOutput => kind == 'cmdout';
 
@@ -53,7 +56,7 @@ class ChatMessage {
   Object? renderCache;
 
   bool sameAs(ChatMessage o) =>
-      hash == o.hash && role == o.role && text == o.text && cmdName == o.cmdName && kind == o.kind;
+      hash == o.hash && role == o.role && text == o.text && cmdName == o.cmdName && kind == o.kind && tsMs == o.tsMs;
 
   static ChatMessage? tryParse(Map<String, Object?> m) {
     final ChatRole? role = ChatRole.parse(readString(m, 'r'));
@@ -61,6 +64,8 @@ class ChatMessage {
     final Map<String, Object?>? cmd = asMap(m['cmd']);
     final String name = cmd == null ? '' : readString(cmd, 'n');
     final bool command = role == ChatRole.user && name.length > 1 && name.startsWith('/');
+    final Object? rawTs = m['ts'];
+    final int? tsMs = rawTs is num && rawTs.toInt() > 0 ? rawTs.toInt() : null;
     return ChatMessage(
       role,
       readString(m, 't'),
@@ -68,6 +73,7 @@ class ChatMessage {
       cmdName: command ? name : null,
       cmdArgs: command ? readString(cmd!, 'a') : '',
       kind: readString(m, 'k'),
+      tsMs: tsMs,
     );
   }
 }

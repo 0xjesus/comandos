@@ -4,7 +4,7 @@
 //! base; Antigravity keeps one SQLite base per conversation with protobuf steps.
 #[cfg(test)]
 use super::chat::{MAX_MESSAGES, group};
-use super::chat::{Backward, Line, Page, clip, collect, cursor, noise, source_key, tool_line};
+use super::chat::{Backward, Line, Page, clip, collect, cursor, noise, normalize_epoch_ms, source_key, tool_line};
 use comandos_store::usage_import::{Pb, pb_fields};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Map, Value};
@@ -319,7 +319,7 @@ impl Backward for OpenCodeBack<'_> {
                 .rev()
                 .filter_map(|(id, time, message, part)| {
                     let (role, text) = opencode_line(message, part)?;
-                    Some(Line { role, text, at: format!("{time}.{id}"), kind: "" })
+                    Some(Line { role, text, at: format!("{time}.{id}"), kind: "", ts: normalize_epoch_ms(*time) })
                 })
                 .collect(),
         )
@@ -377,7 +377,7 @@ fn opencode_line(message: &str, part: &str) -> Option<(&'static str, String)> {
 pub fn opencode_turns<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'static str, String)> {
     turns(
         rows.filter_map(|(message, part)| opencode_line(message, part))
-            .map(|(role, text)| Line { role, text, at: String::new(), kind: "" })
+            .map(|(role, text)| Line { role, text, at: String::new(), kind: "", ts: None })
             .collect(),
     )
 }
@@ -406,7 +406,18 @@ impl Backward for AgyBack {
         if self.done || self.read >= AGY_MAX_ROWS || self.bytes >= AGY_MAX_BYTES {
             return None;
         }
-        let rows: Option<Vec<(i64, i64, Option<Vec<u8>>)>> = (|| {
+        let rows: Option<Vec<(i64, i64, Option<Vec<u8>>, Option<Vec<u8>>)>> = (|| {
+            if let Ok(mut stmt) = self.conn.prepare(
+                "select idx, step_type, step_payload, metadata from steps \
+                 where step_type in (14, 15) and idx < ?1 order by idx desc limit ?2",
+            ) {
+                let rows = stmt
+                    .query_map(params![self.next, AGY_BATCH as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .ok()?
+                    .flatten()
+                    .collect();
+                return Some(rows);
+            }
             let mut stmt = self
                 .conn
                 .prepare(
@@ -415,7 +426,7 @@ impl Backward for AgyBack {
                 )
                 .ok()?;
             let rows = stmt
-                .query_map(params![self.next, AGY_BATCH as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .query_map(params![self.next, AGY_BATCH as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, None)))
                 .ok()?
                 .flatten()
                 .collect();
@@ -432,12 +443,13 @@ impl Backward for AgyBack {
             self.next = *idx;
         }
         let mut lines = Vec::new();
-        for (idx, kind, payload) in rows.iter().rev() {
+        for (idx, kind, payload, meta) in rows.iter().rev() {
             let Some(payload) = payload else { continue };
             self.bytes += payload.len();
+            let ts = meta.as_deref().and_then(agy_metadata_ts);
             agy_lines(*kind, payload, &mut |part, role, text| {
                 if self.stop.is_none_or(|stop| (*idx, part) < stop) {
-                    lines.push(Line { role, text, at: format!("{idx}.{part}"), kind: "" });
+                    lines.push(Line { role, text, at: format!("{idx}.{part}"), kind: "", ts });
                 }
             });
         }
@@ -565,6 +577,28 @@ fn utf8(bytes: Option<&[u8]>) -> &str {
     bytes.and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
 }
 
+/// Decodes Antigravity step `metadata` protobuf creation timestamp (`field 1` ->
+/// `Timestamp { seconds: field 1, nanos: field 2 }`) into UTC epoch milliseconds.
+fn agy_metadata_ts(meta: &[u8]) -> Option<i64> {
+    let ts_msg = field(meta, 1)?;
+    let mut secs: Option<u64> = None;
+    let mut nanos: u64 = 0;
+    for (f, v) in pb_fields(ts_msg)? {
+        if let Pb::Varint(n) = v {
+            match f {
+                1 => secs = Some(n),
+                2 => nanos = n,
+                _ => {}
+            }
+        }
+    }
+    let s = i64::try_from(secs?).ok()?;
+    if s < 1_500_000_000 {
+        return None;
+    }
+    Some(s.saturating_mul(1000).saturating_add((nanos / 1_000_000) as i64))
+}
+
 /// What one step says. Step 14 is what the person wrote (`19.2`); step 15 is
 /// the model's turn: its answer (`20.1`) and the tools it calls (`20.7`: name
 /// `2`, arguments `3`). Thinking (`20.3`) stays out.
@@ -598,7 +632,7 @@ fn agy_lines(kind: i64, payload: &[u8], emit: &mut dyn FnMut(u32, &'static str, 
 pub fn agy_turns<'a>(steps: impl Iterator<Item = (i64, &'a [u8])>) -> Vec<(&'static str, String)> {
     let mut lines = Vec::new();
     for (kind, payload) in steps {
-        agy_lines(kind, payload, &mut |_, role, text| lines.push(Line { role, text, at: String::new(), kind: "" }));
+        agy_lines(kind, payload, &mut |_, role, text| lines.push(Line { role, text, at: String::new(), kind: "", ts: None }));
     }
     turns(lines)
 }
@@ -875,6 +909,18 @@ mod tests {
 
         drop(conn);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn antigravity_metadata_extracts_epoch_ms_timestamp() {
+        let mut ts_pb = Vec::new();
+        varint((1 << 3) | 0, &mut ts_pb);
+        varint(1_798_610_728, &mut ts_pb);
+        varint((2 << 3) | 0, &mut ts_pb);
+        varint(182_667_130, &mut ts_pb);
+        let meta = pb_bytes(1, &ts_pb);
+        assert_eq!(agy_metadata_ts(&meta), Some(1_798_610_728_182));
+        assert_eq!(agy_metadata_ts(&[]), None);
     }
 }
 

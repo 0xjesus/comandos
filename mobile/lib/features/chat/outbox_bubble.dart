@@ -132,10 +132,16 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                       ],
           )
         : null;
+    final Widget timeTag = MessageTimeTag(
+      tsMs: item.createdAtMs,
+      fontSize: 11,
+      color: cFaint.withValues(alpha: 0.85),
+    );
     if (reading) {
       return MeSurface(
         desktop: pal != null,
         palette: pal,
+        timestamp: timeTag,
         edge: needsHuman ? color : null,
         faded: faded,
         footer: actions == null
@@ -188,7 +194,12 @@ class _OutboxBubbleState extends State<OutboxBubble> {
                       onBrand: false,
                     ),
                     const SizedBox(height: 5),
-                    statusLine,
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      children: <Widget>[statusLine, timeTag],
+                    ),
                     if (actions != null) ...<Widget>[const SizedBox(height: 6), actions],
                   ],
                 ),

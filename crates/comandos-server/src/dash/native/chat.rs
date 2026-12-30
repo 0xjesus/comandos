@@ -242,6 +242,8 @@ pub(super) struct Line {
     /// `""`, or what sets it apart from the others of its role: [`CMD`] (a slash
     /// command the person ran) or [`CMDOUT`] (what the command printed).
     pub kind: &'static str,
+    /// UTC epoch milliseconds when the source recorded this line, if known.
+    pub ts: Option<i64>,
 }
 
 /// A slash command the person ran (`/model opus`): a `u` line whose text is the
@@ -256,12 +258,54 @@ const ROLE_CMDOUT: &str = "t/";
 const MAX_CMDOUT: usize = 2000;
 
 /// The line of a role as [`record_lines`] names it.
-fn line_of(role: &'static str, text: String, at: String) -> Line {
+fn line_of(role: &'static str, text: String, at: String, ts: Option<i64>) -> Line {
     match role {
-        ROLE_CMD => Line { role: "u", text, at, kind: CMD },
-        ROLE_CMDOUT => Line { role: "t", text, at, kind: CMDOUT },
-        role => Line { role, text, at, kind: "" },
+        ROLE_CMD => Line { role: "u", text, at, kind: CMD, ts },
+        ROLE_CMDOUT => Line { role: "t", text, at, kind: CMDOUT, ts },
+        role => Line { role, text, at, kind: "", ts },
     }
+}
+
+/// Parses an ISO-8601 string or Unix epoch (seconds/milliseconds) into UTC epoch ms.
+pub(super) fn parse_ts_value(v: &Value) -> Option<i64> {
+    match v {
+        Value::String(s) => {
+            let s = s.trim();
+            if s.is_empty() {
+                return None;
+            }
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+                return Some(dt.timestamp_millis());
+            }
+            if let Ok(n) = s.parse::<i64>() {
+                return normalize_epoch_ms(n);
+            }
+            None
+        }
+        Value::Number(n) => {
+            let raw = n.as_i64().or_else(|| n.as_f64().map(|f| f as i64))?;
+            normalize_epoch_ms(raw)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn normalize_epoch_ms(n: i64) -> Option<i64> {
+    if n >= 1_000_000_000_000 {
+        Some(n)
+    } else if n >= 1_000_000_000 {
+        Some(n.saturating_mul(1000))
+    } else {
+        None
+    }
+}
+
+fn record_ts(record: &Value) -> Option<i64> {
+    parse_ts_value(&record["timestamp"])
+        .or_else(|| parse_ts_value(&record["ts"]))
+        .or_else(|| parse_ts_value(&record["created_at"]))
+        .or_else(|| parse_ts_value(&record["payload"]["event"]["timestamp"]))
+        .or_else(|| parse_ts_value(&record["payload"]["timestamp"]))
 }
 
 fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -338,16 +382,21 @@ pub struct Message {
     pub id: String,
     /// [`Line::kind`] of its first line.
     pub kind: &'static str,
+    /// UTC epoch milliseconds when the message was recorded, if known.
+    pub ts: Option<i64>,
 }
 
 impl Message {
-    /// The message on the wire: `{r, t, id}`, `h` with [`html`], and what its kind
-    /// adds: `cmd: {n, a}` (the command and its arguments) or `k: "cmdout"`.
+    /// The message on the wire: `{r, t, id}`, `h` with [`html`], optional `ts`
+    /// (UTC epoch ms), and what its kind adds: `cmd: {n, a}` or `k: "cmdout"`.
     pub fn to_json(&self, html: bool) -> Value {
         let mut row = match html {
             true => json!({"r": self.role, "h": bubble(self.role, &self.text), "t": self.text, "id": self.id}),
             false => json!({"r": self.role, "t": self.text, "id": self.id}),
         };
+        if let Some(ts) = self.ts.filter(|&v| v > 0) {
+            row["ts"] = json!(ts);
+        }
         match self.kind {
             CMD => {
                 let (name, args) = self.text.split_once(' ').unwrap_or((self.text.as_str(), ""));
@@ -396,9 +445,12 @@ pub(super) fn group(key: &str, lines: impl Iterator<Item = Line>) -> Vec<Message
         {
             last.text.push('\n');
             last.text.push_str(&line.text);
+            if last.ts.is_none() {
+                last.ts = line.ts;
+            }
             continue;
         }
-        out.push(Message { role: line.role, text: line.text, id: format!("{key}:{}", line.at), kind: line.kind });
+        out.push(Message { role: line.role, text: line.text, id: format!("{key}:{}", line.at), kind: line.kind, ts: line.ts });
     }
     out
 }
@@ -608,9 +660,10 @@ fn file_lines(records: &[u8], base: u64, stop: Option<(u64, u32)>) -> Vec<Line> 
         let Ok(record) = serde_json::from_slice::<Value>(row) else {
             continue;
         };
+        let ts = record_ts(&record);
         record_lines(&record, &mut |part, role, text| {
             if stop.is_none_or(|stop| (at, part) < stop) {
-                out.push(line_of(role, text, format!("{at}.{part}")));
+                out.push(line_of(role, text, format!("{at}.{part}"), ts));
             }
         });
     }
@@ -1966,7 +2019,7 @@ mod tests {
     impl Backward for Fake {
         fn older(&mut self) -> Option<Vec<Line>> {
             let chunk = self.chunks.pop()?;
-            Some(chunk.into_iter().map(|(role, at)| Line { role, text: format!("{role}{at}"), at: format!("{at}.0"), kind: "" }).collect())
+            Some(chunk.into_iter().map(|(role, at)| Line { role, text: format!("{role}{at}"), at: format!("{at}.0"), kind: "", ts: None }).collect())
         }
         fn at_start(&self) -> bool {
             self.start && self.chunks.is_empty()
@@ -1987,7 +2040,7 @@ mod tests {
         // The same lines with the start of the conversation read: the group is whole.
         let mut whole = Fake { chunks: vec![vec![("t", 10), ("t", 11), ("a", 12), ("t", 13)]], start: true };
         let page = collect("k", 80, &mut whole);
-        assert_eq!(page.messages[0], Message { role: "t", text: "t10\nt11".into(), id: "k:10.0".into(), kind: "" });
+        assert_eq!(page.messages[0], Message { role: "t", text: "t10\nt11".into(), id: "k:10.0".into(), kind: "", ts: None });
         assert!(!page.more);
         // Enough messages read: nothing older is asked for, and the cut is on a whole message.
         let mut enough = Fake { chunks: vec![vec![("u", 1)], vec![("t", 2), ("a", 3), ("t", 4), ("t", 5), ("u", 6)]], start: true };
@@ -2173,6 +2226,21 @@ mod tests {
                 ("a", "Listo.".into()),
             ]
         );
+    }
+
+    #[test]
+    fn jsonl_timestamps_propagate_to_message_json() {
+        let rows = [
+            r#"{"type":"user","timestamp":"2026-12-30T05:49:17.879Z","message":{"content":"hola"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-30T05:49:25.000Z","message":{"content":[{"type":"text","text":"listo"}]}}"#,
+        ]
+        .join("\n");
+        let msgs = group("k", super::file_lines(rows.as_bytes(), 0, None).into_iter());
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].ts, Some(1798609757879));
+        assert_eq!(msgs[1].ts, Some(1798609765000));
+        assert_eq!(msgs[0].to_json(false)["ts"], serde_json::json!(1798609757879i64));
+        assert_eq!(msgs[1].to_json(true)["ts"], serde_json::json!(1798609765000i64));
     }
 
     /// Read-only timing on a real transcript, nothing of its text printed:

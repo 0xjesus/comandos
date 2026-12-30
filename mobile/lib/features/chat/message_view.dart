@@ -267,11 +267,135 @@ class _CopyActState extends State<CopyAct> {
 /// is how a markdown quote looks; a prompt must not read as one.) The
 /// delivered message and the one still in the outbox share it, so a message
 /// keeps its place and shape when it arrives.
+/// Human-readable relative date/time in Spanish (`ahora`, `hace 3 min`,
+/// `hace 2 h`, `hoy · 14:20`, `ayer · 21:05`, `29 dic · 14:20`).
+String formatMessageTime(int tsMs, {DateTime? now}) {
+  final DateTime dt = DateTime.fromMillisecondsSinceEpoch(tsMs).toLocal();
+  final DateTime ref = (now ?? DateTime.now()).toLocal();
+  final Duration diff = ref.difference(dt);
+  String hhmm(DateTime d) =>
+      '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  const List<String> months = <String>[
+    'ene', 'feb', 'mar', 'abr', 'may', 'jun',
+    'jul', 'ago', 'sep', 'oct', 'nov', 'dic',
+  ];
+
+  final DateTime today = DateTime(ref.year, ref.month, ref.day);
+  final DateTime msgDay = DateTime(dt.year, dt.month, dt.day);
+  final int dayDiff = today.difference(msgDay).inDays;
+
+  if (!diff.isNegative) {
+    if (diff.inSeconds < 45) return 'ahora';
+    if (diff.inMinutes < 60) return 'hace ${diff.inMinutes} min';
+    if (dayDiff == 0 && diff.inHours < 6) return 'hace ${diff.inHours} h';
+  }
+  if (dayDiff == 0) return 'hoy · ${hhmm(dt)}';
+  if (dayDiff == 1) return 'ayer · ${hhmm(dt)}';
+  if (dt.year == ref.year) return '${dt.day} ${months[dt.month - 1]} · ${hhmm(dt)}';
+  return '${dt.day} ${months[dt.month - 1]} ${dt.year} · ${hhmm(dt)}';
+}
+
+/// Full local date & time shown on hover tooltip / accessibility label.
+String formatExactMessageTime(int tsMs) {
+  final DateTime dt = DateTime.fromMillisecondsSinceEpoch(tsMs).toLocal();
+  const List<String> days = <String>['lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom'];
+  const List<String> months = <String>[
+    'ene', 'feb', 'mar', 'abr', 'may', 'jun',
+    'jul', 'ago', 'sep', 'oct', 'nov', 'dic',
+  ];
+  final String hh = dt.hour.toString().padLeft(2, '0');
+  final String mm = dt.minute.toString().padLeft(2, '0');
+  final String ss = dt.second.toString().padLeft(2, '0');
+  return '${days[dt.weekday - 1]} ${dt.day} ${months[dt.month - 1]} ${dt.year} · $hh:$mm:$ss';
+}
+
+/// Single shared lazy 30s clock notifier for relative timestamps.
+/// Starts only while at least one [MessageTimeTag] is mounted and cancels its
+/// timer immediately when the last listener unsubscribes (zero leaks in tests).
+class _MessageClock extends ChangeNotifier {
+  Timer? _timer;
+  int _listeners = 0;
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    _listeners++;
+    _timer ??= Timer.periodic(const Duration(seconds: 30), (_) => notifyListeners());
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    _listeners = (_listeners - 1).clamp(0, 1 << 30);
+    if (_listeners == 0) {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+}
+
+final _MessageClock _messageClock = _MessageClock();
+
+/// Whisper-quiet human-readable message timestamp (`hace 3 min`, `ayer · 21:05`)
+/// with exact local date/time on hover tooltip. Excluded from text selection so
+/// copying messages never captures timestamps.
+class MessageTimeTag extends StatelessWidget {
+  const MessageTimeTag({
+    super.key,
+    required this.tsMs,
+    this.color,
+    this.mono = false,
+    this.fontSize = 11,
+  });
+
+  final int tsMs;
+  final Color? color;
+  final bool mono;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? pal = Theme.of(context).extension<DesktopPalette>();
+    final Color ink = color ?? (pal?.faint ?? Orbita.faint);
+    return SelectionContainer.disabled(
+      child: ListenableBuilder(
+        listenable: _messageClock,
+        builder: (BuildContext _, Widget? _) {
+          final String label = formatMessageTime(tsMs);
+          final String exact = formatExactMessageTime(tsMs);
+          return Tooltip(
+            message: exact,
+            waitDuration: const Duration(milliseconds: 350),
+            child: Semantics(
+              label: exact,
+              excludeSemantics: true,
+              child: Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontFamily: mono ? Orbita.mono : Orbita.sans,
+                  fontSize: fontSize,
+                  height: 1.2,
+                  fontWeight: FontWeight.w500,
+                  color: ink,
+                  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 class MeSurface extends StatelessWidget {
   const MeSurface({
     super.key,
     required this.child,
     this.footer,
+    this.timestamp,
     this.desktop = false,
     this.palette,
     this.edge,
@@ -282,6 +406,9 @@ class MeSurface extends StatelessWidget {
 
   /// Under the surface: the copy pills, or the state of a message on its way.
   final Widget? footer;
+
+  /// Discreet human-readable timestamp tucked opposite «TÚ» (0 px height cost).
+  final Widget? timestamp;
   final bool desktop;
 
   /// Desktop theme; null keeps the fixed Noche colours of the mobile chat.
@@ -337,16 +464,24 @@ class MeSurface extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           SelectionContainer.disabled(
-            child: Text(
-              'TÚ',
-              style: TextStyle(
-                fontFamily: Orbita.mono,
-                fontSize: 10,
-                height: 1.3,
-                fontWeight: FontWeight.w700,
-                letterSpacing: .6,
-                color: faded ? (pal?.dim ?? Orbita.dim) : labelInk(pal),
-              ),
+            child: Row(
+              children: <Widget>[
+                Text(
+                  'TÚ',
+                  style: TextStyle(
+                    fontFamily: Orbita.mono,
+                    fontSize: 10,
+                    height: 1.3,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: .6,
+                    color: faded ? (pal?.dim ?? Orbita.dim) : labelInk(pal),
+                  ),
+                ),
+                if (timestamp != null) ...<Widget>[
+                  const Spacer(),
+                  timestamp!,
+                ],
+              ],
             ),
           ),
           const SizedBox(height: 3),
@@ -515,11 +650,21 @@ class _MeBubble extends StatelessWidget {
           );
         }
         final List<MdBlock> blocks = _render(message).blocks;
+        final Widget? timeTag = message.tsMs != null
+            ? MessageTimeTag(
+                key: ValueKey<String>('msg-ts-${message.id}'),
+                tsMs: message.tsMs!,
+                mono: style == ChatMarkdownStyle.terminal,
+                fontSize: style == ChatMarkdownStyle.denso ? 10.5 : 11,
+                color: (dpal?.faint ?? Orbita.faint).withValues(alpha: 0.85),
+              )
+            : null;
 
         if (style == ChatMarkdownStyle.lectura) {
           return MeSurface(
             desktop: desktop,
             palette: dpal,
+            timestamp: timeTag,
             footer: Wrap(
               spacing: 6,
               children: <Widget>[
@@ -580,6 +725,13 @@ class _MeBubble extends StatelessWidget {
                         color: dpal?.faint ?? Orbita.faint,
                       ),
                     ),
+                    if (timeTag != null) ...<Widget>[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text('·', style: TextStyle(color: (dpal?.faint ?? Orbita.faint).withValues(alpha: 0.65), fontSize: 11)),
+                      ),
+                      timeTag,
+                    ],
                     const Spacer(),
                     if (desktop) quietActs,
                   ],
@@ -608,9 +760,11 @@ class _MeBubble extends StatelessWidget {
             ],
           );
           final Widget termActions = Wrap(
-            spacing: 2,
+            spacing: 4,
             runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
+              if (timeTag != null) ...<Widget>[timeTag, const SizedBox(width: 4)],
               if (desktop) ...<Widget>[
                 _DesktopActPill(text: () => plainOf(message), label: 'Copiar', ghost: true),
                 _DesktopActPill(text: () => message.text, label: 'MD', copiedLabel: 'MD copiado', ghost: true),
@@ -628,7 +782,7 @@ class _MeBubble extends StatelessWidget {
               border: Border.all(color: line.withValues(alpha: 0.6)),
             ),
             child: desktop
-                ? _HoverRevealRow(child: promptRow, trailing: termActions, restOpacity: 0.35)
+                ? _HoverRevealRow(child: promptRow, trailing: termActions, restOpacity: 0.65)
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -668,11 +822,18 @@ class _MeBubble extends StatelessWidget {
               borderRadius: BorderRadius.circular(7),
             ),
             child: desktop
-                ? _HoverRevealRow(child: body, trailing: copy, restOpacity: 0.0)
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      Expanded(child: _HoverRevealRow(child: body, trailing: copy, restOpacity: 0.0)),
+                      if (timeTag != null) ...<Widget>[const SizedBox(width: 8), timeTag],
+                    ],
+                  )
                 : Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: <Widget>[
                       Expanded(child: body),
+                      if (timeTag != null) ...<Widget>[const SizedBox(width: 6), timeTag],
                       const SizedBox(width: 6),
                       copy,
                     ],
@@ -690,19 +851,30 @@ class _MeBubble extends StatelessWidget {
               alignment: Alignment.centerRight,
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: maxBubbleW),
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(15, 10, 15, 10),
-                  decoration: BoxDecoration(
-                    color: brand.withValues(alpha: dpal?.isLight == true ? 0.13 : 0.22),
-                    border: Border.all(color: brand.withValues(alpha: dpal?.isLight == true ? 0.22 : 0.30)),
-                    borderRadius: const BorderRadius.only(
-                      topLeft: Radius.circular(18),
-                      topRight: Radius.circular(18),
-                      bottomLeft: Radius.circular(18),
-                      bottomRight: Radius.circular(5),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(15, 10, 15, 10),
+                      decoration: BoxDecoration(
+                        color: brand.withValues(alpha: dpal?.isLight == true ? 0.13 : 0.22),
+                        border: Border.all(color: brand.withValues(alpha: dpal?.isLight == true ? 0.22 : 0.30)),
+                        borderRadius: const BorderRadius.only(
+                          topLeft: Radius.circular(18),
+                          topRight: Radius.circular(18),
+                          bottomLeft: Radius.circular(18),
+                          bottomRight: Radius.circular(5),
+                        ),
+                      ),
+                      child: tarBody,
                     ),
-                  ),
-                  child: tarBody,
+                    if (timeTag != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3, right: 4),
+                        child: timeTag,
+                      ),
+                  ],
                 ),
               ),
             );
@@ -927,6 +1099,25 @@ class _AiCardState extends State<_AiCard> {
 
         final bool tarjetasHasArtifacts = codeBlocks.isNotEmpty || tableBlocks.isNotEmpty;
         final bool densoCanCollapse = style == ChatMarkdownStyle.denso && !editing && plainOf(message).length > 360;
+        final Widget? aiTimeTag = message.tsMs != null
+            ? MessageTimeTag(
+                key: ValueKey<String>('msg-ts-${message.id}'),
+                tsMs: message.tsMs!,
+                mono: style == ChatMarkdownStyle.terminal,
+                fontSize: style == ChatMarkdownStyle.denso ? 10.5 : 11,
+                color: faint.withValues(alpha: 0.85),
+              )
+            : null;
+        final Widget actionsBar = aiTimeTag == null
+            ? actions
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(child: actions),
+                  const SizedBox(width: 8),
+                  aiTimeTag,
+                ],
+              );
         final Widget content = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
@@ -952,45 +1143,53 @@ class _AiCardState extends State<_AiCard> {
                 ),
               body,
               SizedBox(height: desktop ? 8 : 7),
-              actions,
+              actionsBar,
             ] else if (style == ChatMarkdownStyle.denso) ...<Widget>[
               body,
               if (!desktop || editing) ...<Widget>[
                 const SizedBox(height: 4),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: <Widget>[
-                    if (densoCanCollapse)
-                      InkWell(
-                        key: const ValueKey<String>('denso-collapse-toggle'),
-                        onTap: () => setState(() => _densoCollapsed = !_densoCollapsed),
-                        borderRadius: BorderRadius.circular(5),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                          child: Text(
-                            _densoCollapsed ? 'Expandir' : 'Colapsar',
-                            style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w500, color: faint),
-                          ),
-                        ),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          if (densoCanCollapse)
+                            InkWell(
+                              key: const ValueKey<String>('denso-collapse-toggle'),
+                              onTap: () => setState(() => _densoCollapsed = !_densoCollapsed),
+                              borderRadius: BorderRadius.circular(5),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                child: Text(
+                                  _densoCollapsed ? 'Expandir' : 'Colapsar',
+                                  style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w500, color: faint),
+                                ),
+                              ),
+                            ),
+                          actions,
+                        ],
                       ),
-                    actions,
+                    ),
+                    if (aiTimeTag != null) ...<Widget>[const SizedBox(width: 8), aiTimeTag],
                   ],
                 ),
               ],
             ] else if (style == ChatMarkdownStyle.terminal) ...<Widget>[
               body,
               SizedBox(height: desktop ? 6 : 6),
-              actions,
+              actionsBar,
             ] else if (style == ChatMarkdownStyle.documento) ...<Widget>[
               body,
               SizedBox(height: desktop ? 8 : 6),
-              actions,
+              actionsBar,
             ] else ...<Widget>[
               body,
               SizedBox(height: desktop ? 10 : 6),
-              actions,
+              actionsBar,
             ],
             if (edited != null && !editing)
               Padding(
@@ -1069,6 +1268,7 @@ class _AiCardState extends State<_AiCard> {
           return _HoverOverlayActions(
             overlayBg: bgOverlay,
             actions: densoDesktopActs,
+            restingBadge: aiTimeTag,
             child: base,
           );
         }
@@ -1172,10 +1372,16 @@ class _HoverRevealRowState extends State<_HoverRevealRow> {
 /// Hover-revealed floating action bar for desktop Denso AI answers:
 /// takes 0 px of vertical height at rest so the conversation reads cleanly.
 class _HoverOverlayActions extends StatefulWidget {
-  const _HoverOverlayActions({required this.child, required this.actions, required this.overlayBg});
+  const _HoverOverlayActions({
+    required this.child,
+    required this.actions,
+    required this.overlayBg,
+    this.restingBadge,
+  });
   final Widget child;
   final Widget actions;
   final Color overlayBg;
+  final Widget? restingBadge;
 
   @override
   State<_HoverOverlayActions> createState() => _HoverOverlayActionsState();
@@ -1192,19 +1398,35 @@ class _HoverOverlayActionsState extends State<_HoverOverlayActions> {
       child: Stack(
         children: <Widget>[
           widget.child,
+          if (widget.restingBadge != null)
+            Positioned(
+              right: 2,
+              bottom: 6,
+              child: IgnorePointer(
+                ignoring: _hover,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 120),
+                  opacity: _hover ? 0.0 : 0.85,
+                  child: widget.restingBadge!,
+                ),
+              ),
+            ),
           Positioned(
             right: 0,
             bottom: 4,
-            child: AnimatedOpacity(
-              duration: const Duration(milliseconds: 120),
-              opacity: _hover ? 1.0 : 0.0,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: widget.overlayBg.withValues(alpha: 0.92),
-                  borderRadius: BorderRadius.circular(7),
+            child: IgnorePointer(
+              ignoring: !_hover,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 120),
+                opacity: _hover ? 1.0 : 0.0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: widget.overlayBg.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: widget.actions,
                 ),
-                child: widget.actions,
               ),
             ),
           ),
@@ -1567,8 +1789,26 @@ class _ToolLinesState extends State<_ToolLines> {
                                   ),
                                 ),
                               ),
+                              if (widget.message.tsMs != null) ...<Widget>[
+                                const SizedBox(width: 8),
+                                MessageTimeTag(
+                                  tsMs: widget.message.tsMs!,
+                                  mono: true,
+                                  fontSize: 10.5,
+                                  color: faintCol.withValues(alpha: 0.8),
+                                ),
+                              ],
                             ] else ...<Widget>[
                               const Spacer(),
+                              if (widget.message.tsMs != null) ...<Widget>[
+                                MessageTimeTag(
+                                  tsMs: widget.message.tsMs!,
+                                  mono: true,
+                                  fontSize: 10.5,
+                                  color: faintCol.withValues(alpha: 0.8),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                               if (runCmd != null && firstCmd != null) ...<Widget>[
                                 Tooltip(
                                   message: 'Cargar comando en la caja de texto',
