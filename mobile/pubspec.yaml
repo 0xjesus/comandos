@@ -3,7 +3,9 @@ description: "ComandOS for Android: sessions, chat and a never-lose-a-message ou
 publish_to: 'none'
 
 # versionName+versionCode for Android.
-version: 2.4.63+81
+# Keep versionCode >= 10000 + build number (Dec 28 b2109 shipped versionCode 6109,
+# so anything <= 6109 triggers INSTALL_FAILED_VERSION_DOWNGRADE / "paquete no válido").
+version: 2.4.63+12121
 
 environment:
   sdk: ^3.10.3
