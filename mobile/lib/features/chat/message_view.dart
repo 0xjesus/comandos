@@ -524,12 +524,23 @@ class _MeBubble extends StatelessWidget {
       builder: (BuildContext context, Widget? _) {
         final ChatMarkdownStyle style = ChatStyleScope.of(context);
         final void Function(String)? runCmd = MarkdownLinkScope.runCommandOf(context);
+        final Widget? timeTag = message.tsMs != null
+            ? MessageTimeTag(
+                key: ValueKey<String>('msg-ts-${message.id}'),
+                tsMs: message.tsMs!,
+                mono: style == ChatMarkdownStyle.terminal,
+                fontSize: style == ChatMarkdownStyle.denso ? 10.5 : 11,
+                color: (dpal?.faint ?? Orbita.faint).withValues(alpha: 0.85),
+              )
+            : null;
         // A slash command the person sent: its name as a pill, then what
         // followed it. Never markdown («/model *x*» is literal).
         if (message.cmdName case final String command) {
           final Widget cmdActions = Wrap(
             spacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
+              if (timeTag != null && style != ChatMarkdownStyle.lectura) timeTag,
               if (desktop)
                 _DesktopActPill(text: () => message.text, label: 'Copiar')
               else
@@ -549,6 +560,7 @@ class _MeBubble extends StatelessWidget {
             return MeSurface(
               desktop: desktop,
               palette: dpal,
+              timestamp: timeTag,
               footer: desktop
                   ? _DesktopActPill(text: () => message.text, label: 'Copiar')
                   : CopyAct(text: () => message.text, label: 'Copiar'),
@@ -650,15 +662,6 @@ class _MeBubble extends StatelessWidget {
           );
         }
         final List<MdBlock> blocks = _render(message).blocks;
-        final Widget? timeTag = message.tsMs != null
-            ? MessageTimeTag(
-                key: ValueKey<String>('msg-ts-${message.id}'),
-                tsMs: message.tsMs!,
-                mono: style == ChatMarkdownStyle.terminal,
-                fontSize: style == ChatMarkdownStyle.denso ? 10.5 : 11,
-                color: (dpal?.faint ?? Orbita.faint).withValues(alpha: 0.85),
-              )
-            : null;
 
         if (style == ChatMarkdownStyle.lectura) {
           return MeSurface(
