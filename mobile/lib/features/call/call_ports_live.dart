@@ -57,12 +57,17 @@ class LiveCallPlatformPort implements CallPlatformPort {
 class LiveCallMicPort implements CallMicPort {
   AudioRecorder? _recorder;
 
-  static const RecordConfig _streamConfig = RecordConfig(
+  static const RecordConfig streamConfig = RecordConfig(
     encoder: AudioEncoder.pcm16bits,
     sampleRate: 16000,
     numChannels: 1,
     noiseSuppress: true,
     autoGain: false,
+    // VoiceCallService / Core-Telecom is the sole owner of AudioFocus during a
+    // call. Without `AudioInterruptionMode.none`, record_android requests
+    // USAGE_MEDIA focus and permanently pauses the mic on the very first earcon
+    // or TTS utterance.
+    audioInterruption: AudioInterruptionMode.none,
     androidConfig: AndroidRecordConfig(
       manageBluetooth: false,
       audioSource: AndroidAudioSource.voiceCommunication,
@@ -83,7 +88,7 @@ class LiveCallMicPort implements CallMicPort {
   Future<Stream<Uint8List>> startPcmStream() async {
     await stopPcmStream();
     final AudioRecorder r = _recorder = AudioRecorder();
-    return r.startStream(_streamConfig);
+    return r.startStream(streamConfig);
   }
 
   @override
@@ -306,5 +311,6 @@ Future<CallEngine> createLiveCallEngine({
     voice: () => voice.settings.value.carVoice,
     speed: () => voice.settings.value.speed,
     language: () => voice.settings.value.language == SttLanguage.en ? 'en' : 'es',
+    micWatchdogTimeout: const Duration(seconds: 5),
   );
 }

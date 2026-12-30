@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
 import '../../core/models/ask_prompt.dart';
 import '../voice/edge_voice.dart';
 import '../voice/reply_feed.dart';
-import '../voice/reply_watcher.dart';
 import '../voice/speech_owner.dart';
 import '../voice/text_prep.dart';
 import 'call_commands.dart';
@@ -119,6 +117,7 @@ class CallEngine extends ChangeNotifier {
     required this.speed,
     String Function()? language,
     DateTime Function()? now,
+    this.micWatchdogTimeout,
   })  : _language = language ?? _defaultLanguage,
         _now = now ?? DateTime.now;
 
@@ -135,6 +134,11 @@ class CallEngine extends ChangeNotifier {
   final double Function() speed;
   final String Function() _language;
   final DateTime Function() _now;
+
+  /// Optional watchdog duration for live hardware mics: if zero PCM bytes
+  /// arrive for this long while listening & ungated, [CallEngine] restarts the
+  /// mic stream automatically (up to 2 times) instead of hanging deaf forever.
+  final Duration? micWatchdogTimeout;
 
   CallState _state = CallState.idle;
   String _route = 'none';
@@ -161,6 +165,14 @@ class CallEngine extends ChangeNotifier {
   int _speechStartCount = 0;
   final Map<int, _ResolvedChunk> _resolvedStt = <int, _ResolvedChunk>{};
   int _inFlightStt = 0;
+  bool _pendingSendOnDrain = false;
+  bool _committingInFlight = false;
+  int _speakGen = 0;
+  bool _disposed = false;
+  DateTime? _lastLevelNotifyAt;
+  DateTime? _lastPcmAt;
+  int _micRecoveryAttempts = 0;
+  bool _micRecovering = false;
 
   // Idempotent commit state.
   String? _pendingClientMsgId;
@@ -170,6 +182,7 @@ class CallEngine extends ChangeNotifier {
   Timer? _thinkingPulseTimer;
   Timer? _routeFallbackTimer;
   Timer? _fallbackPollTimer;
+  Timer? _micWatchdogTimer;
 
   // Queue of pending finished AI replies while user is speaking.
   String? _queuedReplyRaw;
@@ -279,39 +292,30 @@ class CallEngine extends ChangeNotifier {
     if (_micSub == null) {
       final PcmChunker chunker = _chunker = PcmChunker(
         onChunk: _onAudioChunk,
-        onSpeechStart: (_) => _speechStartCount++,
+        onSpeechStart: (_) {
+          _speechStartCount++;
+          _pendingSendOnDrain = false;
+        },
         onLevel: (double m) {
-          if ((m - _micLevel).abs() > 0.03 || (m == 0 && _micLevel != 0)) {
+          final DateTime now = _now();
+          final bool zeroTransition = m == 0 && _micLevel != 0;
+          final bool due = _lastLevelNotifyAt == null || now.difference(_lastLevelNotifyAt!).inMilliseconds >= 100;
+          if (zeroTransition || (due && (m - _micLevel).abs() > 0.03)) {
             _micLevel = m;
-            notifyListeners();
+            _lastLevelNotifyAt = now;
+            _safeNotify();
           }
         },
       );
-      try {
-        final Stream<Uint8List> pcm = await mic.startPcmStream();
-        _micSub = pcm.listen(
-          (Uint8List bytes) {
-            if (_pcmPackets == 0 && bytes.isNotEmpty) {
-              _pcmPackets = 1;
-              _telemetry ??= 'Micrófono activo';
-              notifyListeners();
-            } else {
-              _pcmPackets++;
-            }
-            chunker.addPcmBytes(bytes);
-          },
-          onError: (_) {
-            _errorBanner = 'Se interrumpió el micrófono.';
-            notifyListeners();
-          },
-        );
-      } catch (_) {
+      if (!await _openMicStream(chunker)) {
         _errorBanner = 'No pude abrir el micrófono.';
         await _cleanup(endedDetail: 'Error de micrófono');
         return;
       }
+      _startMicWatchdog();
     } else {
       _chunker?.openGateAfterTail(tailMs: _echoTailMs);
+      _lastPcmAt = _now();
     }
 
     _setState(CallState.listening, detail: _listeningDetail());
@@ -322,6 +326,76 @@ class CallEngine extends ChangeNotifier {
       _queuedReplyRaw = null;
       unawaited(_speakReply(pending, full: false));
     }
+  }
+
+  Future<bool> _openMicStream(PcmChunker chunker) async {
+    try {
+      await _micSub?.cancel();
+      _micSub = null;
+      final Stream<Uint8List> pcm = await mic.startPcmStream().timeout(const Duration(seconds: 4));
+      _lastPcmAt = _now();
+      _micSub = pcm.listen(
+        (Uint8List bytes) {
+          if (bytes.isNotEmpty) {
+            _lastPcmAt = _now();
+            _micRecoveryAttempts = 0;
+            if (_pcmPackets == 0) {
+              _pcmPackets = 1;
+              _telemetry ??= 'Micrófono activo';
+              _safeNotify();
+            } else {
+              _pcmPackets++;
+            }
+          }
+          chunker.addPcmBytes(bytes);
+        },
+        onError: (_) {
+          _errorBanner = 'Se interrumpió el micrófono.';
+          _safeNotify();
+        },
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _startMicWatchdog() {
+    final Duration? limit = micWatchdogTimeout;
+    if (limit == null) return;
+    _micWatchdogTimer?.cancel();
+    _micWatchdogTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_state == CallState.ended || _micRecovering) return;
+      if (_state != CallState.listening && _state != CallState.askPending) return;
+      final PcmChunker? chunker = _chunker;
+      if (chunker == null || chunker.isGated) {
+        _lastPcmAt = _now();
+        return;
+      }
+      final DateTime? last = _lastPcmAt;
+      if (last == null) return;
+      if (_now().difference(last) < limit) return;
+      if (_micRecoveryAttempts >= 2) {
+        if (_errorBanner == null) {
+          _errorBanner = 'El micrófono dejó de responder. Toca Colgar y vuelve a abrir Modo Auto.';
+          _safeNotify();
+        }
+        return;
+      }
+      _micRecovering = true;
+      _micRecoveryAttempts++;
+      _telemetry = 'Reconectando micrófono…';
+      _safeNotify();
+      unawaited(() async {
+        try {
+          await mic.stopPcmStream().timeout(const Duration(seconds: 2), onTimeout: () {});
+          if (_state == CallState.ended) return;
+          await _openMicStream(chunker);
+        } finally {
+          _micRecovering = false;
+        }
+      }());
+    });
   }
 
   int get _echoTailMs => _route == 'speaker' ? 200 : 350;
@@ -345,7 +419,7 @@ class CallEngine extends ChangeNotifier {
           _btLostTimer?.cancel();
           unawaited(_enterListening(_route));
         } else {
-          notifyListeners();
+          _safeNotify();
         }
       case 'held':
         unawaited(_enterHeld(ev.reason ?? 'focus', route: ev.route));
@@ -354,6 +428,9 @@ class CallEngine extends ChangeNotifier {
           _btLostTimer?.cancel();
           unawaited(_enterListening(ev.route ?? _route));
         }
+      case 'mic_fgs_denied':
+        _errorBanner = 'Abre ComandOS en el teléfono para activar el micrófono.';
+        _safeNotify();
       case 'action':
         switch (ev.action) {
           case 'hangup':
@@ -368,6 +445,7 @@ class CallEngine extends ChangeNotifier {
 
   Future<void> _enterHeld(String reason, {String? route}) async {
     if (_state == CallState.ended) return;
+    _speakGen++;
     if (route != null) _route = route;
     _chunker?.closeGate();
     await audio.interrupt();
@@ -395,7 +473,7 @@ class CallEngine extends ChangeNotifier {
     _inFlightStt++;
     // Soft tick at cut confirms pause was registered (so "enviar" will be isolated).
     unawaited(audio.playEarcon(CallEarcon.cut));
-    notifyListeners();
+    _safeNotify();
 
     unawaited(_transcribeChunk(seq, chunk, speechCountAtCut));
   }
@@ -427,7 +505,7 @@ class CallEngine extends ChangeNotifier {
       speechCountAtCut: speechCountAtCut,
     );
     _drainOrderedStt();
-    notifyListeners();
+    _safeNotify();
   }
 
   void _drainOrderedStt() {
@@ -436,6 +514,29 @@ class CallEngine extends ChangeNotifier {
       _nextApplySeq++;
       _applyResolvedChunk(item);
     }
+    if (_pendingSendOnDrain &&
+        _inFlightStt == 0 &&
+        _resolvedStt.isEmpty &&
+        _state == CallState.listening &&
+        _activeAsk == null) {
+      _pendingSendOnDrain = false;
+      if (hasDraft) {
+        unawaited(sendDraftNow());
+      } else {
+        unawaited(audio.playEarcon(CallEarcon.error));
+      }
+      return;
+    }
+    _maybeSpeakQueuedReply();
+  }
+
+  void _maybeSpeakQueuedReply() {
+    if (_queuedReplyRaw == null) return;
+    if (_state != CallState.listening || _activeAsk != null) return;
+    if (_inFlightStt > 0 || (_chunker?.inSpeech ?? false) || hasDraft) return;
+    final String pending = _queuedReplyRaw!;
+    _queuedReplyRaw = null;
+    unawaited(_speakReply(pending, full: false));
   }
 
   void _applyResolvedChunk(_ResolvedChunk item) {
@@ -479,15 +580,26 @@ class CallEngine extends ChangeNotifier {
           _appendDraft(cmd.text);
         }
       case CallCommandKind.send:
-        if (_state == CallState.listening && hasDraft && _inFlightStt == 0 && _activeAsk == null) {
-          unawaited(sendDraftNow());
-        } else if (!hasDraft) {
-          unawaited(audio.playEarcon(CallEarcon.error));
+        if (_state == CallState.listening && _activeAsk == null) {
+          if (_inFlightStt == 0) {
+            if (hasDraft) {
+              unawaited(sendDraftNow());
+            } else {
+              unawaited(audio.playEarcon(CallEarcon.error));
+            }
+          } else {
+            // Earlier chunk still transcribing: commit automatically once drained.
+            _pendingSendOnDrain = true;
+          }
         }
       case CallCommandKind.sendWithSuffixText:
         if (_state == CallState.listening && _activeAsk == null) {
           _appendDraft(cmd.text);
-          if (_inFlightStt == 0) unawaited(sendDraftNow());
+          if (_inFlightStt == 0) {
+            unawaited(sendDraftNow());
+          } else {
+            _pendingSendOnDrain = true;
+          }
         }
       case CallCommandKind.popLast:
         popLastDraftChunk();
@@ -524,7 +636,7 @@ class CallEngine extends ChangeNotifier {
     _draftChunks.add(clean);
     _statusDetail = _listeningDetail();
     unawaited(platform.updateNotice(title: 'ComandOS · $sessionTitle', subtitle: _statusDetail));
-    notifyListeners();
+    _safeNotify();
   }
 
   void forceCutSpeech() {
@@ -536,22 +648,25 @@ class CallEngine extends ChangeNotifier {
     _draftChunks.removeLast();
     _statusDetail = _listeningDetail();
     unawaited(audio.playEarcon(CallEarcon.cut));
-    notifyListeners();
+    _safeNotify();
   }
 
   void clearDraft() {
     if (_draftChunks.isEmpty) return;
     _draftChunks.clear();
+    _pendingSendOnDrain = false;
     _pendingClientMsgId = null;
     _pendingCommitText = null;
     _retryCommitTimer?.cancel();
     _statusDetail = _listeningDetail();
     unawaited(audio.playEarcon(CallEarcon.cut));
-    notifyListeners();
+    _safeNotify();
+    _maybeSpeakQueuedReply();
   }
 
   /// Deterministic send (triggered by isolated `"enviar"` OR the big Send button).
   Future<void> sendDraftNow() async {
+    if (_committingInFlight) return;
     if (_state != CallState.listening && _state != CallState.committing) return;
     if (_activeAsk != null) {
       unawaited(audio.playEarcon(CallEarcon.error));
@@ -561,16 +676,23 @@ class CallEngine extends ChangeNotifier {
     if (text.isEmpty) return;
 
     // Mint clientMessageId ONCE per draft so retries never duplicate delivery.
+    _committingInFlight = true;
+    _pendingSendOnDrain = false;
     _pendingCommitText ??= text;
     _pendingClientMsgId ??= 'call_${_now().millisecondsSinceEpoch}_${math.Random().nextInt(99999)}';
 
     _setState(CallState.committing, detail: 'Enviando…');
-    final SendOutcome out = await server.sendMessage(
-      clientMessageId: _pendingClientMsgId!,
-      session: session,
-      pane: pane,
-      text: text,
-    );
+    SendOutcome out;
+    try {
+      out = await server.sendMessage(
+        clientMessageId: _pendingClientMsgId!,
+        session: session,
+        pane: pane,
+        text: text,
+      );
+    } finally {
+      _committingInFlight = false;
+    }
     if (_state == CallState.ended) return;
 
     switch (out) {
@@ -679,13 +801,13 @@ class CallEngine extends ChangeNotifier {
 
     if (_state == CallState.held || _state == CallState.connecting) {
       _queuedReplyRaw = rawReply;
-      notifyListeners();
+      _safeNotify();
       return;
     }
     if (_chunker?.inSpeech ?? false) {
       // Wait for user to finish speaking before reading the AI's reply.
       _queuedReplyRaw = rawReply;
-      notifyListeners();
+      _safeNotify();
       return;
     }
     unawaited(_speakReply(rawReply, full: false));
@@ -708,7 +830,7 @@ class CallEngine extends ChangeNotifier {
     await _speakPhrase(announce, returnToState: CallState.askPending);
     if (_state == CallState.askPending && _activeAsk?.sig == ask.sig) {
       _askPromptSpoken = true;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
@@ -742,7 +864,7 @@ class CallEngine extends ChangeNotifier {
           speakableText(_activeAsk!.question.isNotEmpty ? _activeAsk!.question : _activeAsk!.detail.join(' '));
       await _speakPhrase('Permiso: $summary. Di aprobar o rechazar.', returnToState: CallState.askPending);
       _askPromptSpoken = true;
-      notifyListeners();
+      _safeNotify();
       return;
     }
     // Always prefer the latest visible assistant message from the transcript
@@ -776,8 +898,10 @@ class CallEngine extends ChangeNotifier {
 
   Future<void> interruptSpeech() async {
     if (_state != CallState.speaking) return;
+    _speakGen++;
     await audio.interrupt();
     _chunker?.openGateAfterTail(tailMs: _echoTailMs);
+    _lastPcmAt = _now();
     _setState(_activeAsk != null ? CallState.askPending : CallState.listening, detail: _listeningDetail());
     unawaited(audio.playEarcon(CallEarcon.micReady));
   }
@@ -797,16 +921,33 @@ class CallEngine extends ChangeNotifier {
 
   Future<void> _speakChunksInternal(List<String> chunks, {required CallState returnToState}) async {
     if (_state == CallState.ended || _state == CallState.held) return;
+    final int mySpeakGen = ++_speakGen;
+    if (_state == CallState.speaking) {
+      await audio.interrupt();
+      if (_state == CallState.ended || _state == CallState.held || mySpeakGen != _speakGen) return;
+    }
     _chunker?.closeGate();
     _setState(CallState.speaking, detail: 'Hablando…');
-    final bool completed = await audio.speakChunks(
-      chunks,
-      voice: voice(),
-      rate: edgeRate(speed()),
-    );
-    if (_state == CallState.ended || _state == CallState.held) return;
-    _chunker?.openGateAfterTail(tailMs: _echoTailMs);
-    _setState(returnToState, detail: returnToState == CallState.askPending ? 'Di aprobar o rechazar' : _listeningDetail());
+    bool completed = false;
+    try {
+      completed = await audio.speakChunks(
+        chunks,
+        voice: voice(),
+        rate: edgeRate(speed()),
+      );
+    } catch (_) {
+      completed = false;
+    } finally {
+      if (mySpeakGen == _speakGen && _state != CallState.ended && _state != CallState.held) {
+        _chunker?.openGateAfterTail(tailMs: _echoTailMs);
+        _lastPcmAt = _now();
+        _setState(
+          returnToState,
+          detail: returnToState == CallState.askPending ? 'Di aprobar o rechazar' : _listeningDetail(),
+        );
+      }
+    }
+    if (mySpeakGen != _speakGen || _state == CallState.ended || _state == CallState.held) return;
     if (completed) {
       unawaited(audio.playEarcon(CallEarcon.micReady));
     }
@@ -821,7 +962,7 @@ class CallEngine extends ChangeNotifier {
     _speakerPreferred = !_speakerPreferred;
     final String nextRoute = await platform.setSpeaker(_speakerPreferred);
     if (nextRoute.isNotEmpty && nextRoute != 'none') _route = nextRoute;
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> hangUp() => _cleanup(endedDetail: 'Llamada finalizada');
@@ -830,25 +971,46 @@ class CallEngine extends ChangeNotifier {
     if (_state == CallState.ended) return;
     _state = CallState.ended;
     _statusDetail = endedDetail;
+    _speakGen++;
+    _pendingSendOnDrain = false;
     _retryCommitTimer?.cancel();
     _btLostTimer?.cancel();
     _thinkingPulseTimer?.cancel();
     _routeFallbackTimer?.cancel();
     _fallbackPollTimer?.cancel();
+    _micWatchdogTimer?.cancel();
     _chunker?.closeGate();
-    await _micSub?.cancel();
+    try {
+      await _micSub?.cancel().timeout(const Duration(seconds: 2));
+    } catch (_) {}
     _micSub = null;
-    await mic.stopPcmStream();
-    await audio.interrupt();
-    await audio.dispose();
-    await _platformSub?.cancel();
+    try {
+      await mic.stopPcmStream().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    try {
+      await audio.interrupt().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    try {
+      await audio.dispose().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    try {
+      await _platformSub?.cancel().timeout(const Duration(seconds: 2));
+    } catch (_) {}
     _platformSub = null;
-    await _replySub?.cancel();
+    try {
+      await _replySub?.cancel().timeout(const Duration(seconds: 2));
+    } catch (_) {}
     _replySub = null;
     server.releaseFeed();
-    await platform.stopService();
+    try {
+      await platform.stopService().timeout(const Duration(seconds: 2));
+    } catch (_) {}
     SpeechOwner.instance.release(_ownerKey);
-    notifyListeners();
+    _safeNotify();
+  }
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
   }
 
   void _setState(CallState next, {required String detail}) {
@@ -857,7 +1019,7 @@ class CallEngine extends ChangeNotifier {
     if (next != CallState.ended && next != CallState.idle) {
       unawaited(platform.updateNotice(title: 'ComandOS · $sessionTitle', subtitle: detail));
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   static String _digest(String text) =>
@@ -865,6 +1027,7 @@ class CallEngine extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(_cleanup(endedDetail: 'Llamada finalizada'));
     super.dispose();
   }

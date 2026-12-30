@@ -2,18 +2,23 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:audio_session/audio_session.dart';
 import 'package:comandos_mobile/core/models/ask_prompt.dart';
 import 'package:comandos_mobile/features/call/call_commands.dart';
 import 'package:comandos_mobile/features/call/call_earcons.dart';
 import 'package:comandos_mobile/features/call/call_engine.dart';
+import 'package:comandos_mobile/features/call/call_ports_live.dart';
 import 'package:comandos_mobile/features/call/call_screen.dart';
 import 'package:comandos_mobile/features/call/chunked_tts.dart';
 import 'package:comandos_mobile/features/call/pcm_chunker.dart';
 import 'package:comandos_mobile/features/call/speakable.dart';
+import 'package:comandos_mobile/features/voice/audio_out.dart';
+import 'package:comandos_mobile/features/voice/recorder.dart';
 import 'package:comandos_mobile/features/voice/reply_feed.dart';
 import 'package:comandos_mobile/features/voice/speech_owner.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:record/record.dart';
 
 Uint8List _pcmFrame({required int ms, required double amp, int rate = 16000}) {
   final int n = (rate * ms) ~/ 1000;
@@ -57,12 +62,14 @@ class _FakePlatform implements CallPlatformPort {
 class _FakeMic implements CallMicPort {
   final StreamController<Uint8List> pcm = StreamController<Uint8List>.broadcast();
   bool streaming = false;
+  int startCount = 0;
 
   @override
   Future<bool> hasPermission() async => true;
 
   @override
   Future<Stream<Uint8List>> startPcmStream() async {
+    startCount++;
     streaming = true;
     return pcm.stream;
   }
@@ -78,6 +85,7 @@ class _FakeAudio implements CallAudioOut {
   final List<CallEarcon> earcons = <CallEarcon>[];
   int interrupts = 0;
   Completer<bool>? blockNextSpeak;
+  bool throwOnNextSpeak = false;
 
   @override
   Future<void> dispose() async {}
@@ -104,6 +112,10 @@ class _FakeAudio implements CallAudioOut {
   }) async {
     spoken.add(List<String>.of(chunks));
     onChunkStart?.call(0);
+    if (throwOnNextSpeak) {
+      throwOnNextSpeak = false;
+      throw StateError('simulated audio failure');
+    }
     if (blockNextSpeak != null) {
       final Completer<bool> c = blockNextSpeak!;
       blockNextSpeak = null;
@@ -118,6 +130,7 @@ class _FakeServer implements CallServerPort {
   final List<Completer<SttReply>> sttQueue = <Completer<SttReply>>[];
   final List<SttReply> autoStt = <SttReply>[];
   final List<({String id, String text})> sent = <({String id, String text})>[];
+  Completer<SendOutcome>? blockNextSend;
   SendOutcome nextSendOutcome = SendOutcome.delivered;
   AskPrompt? openAsk;
   String? latestReply;
@@ -149,6 +162,11 @@ class _FakeServer implements CallServerPort {
     required String text,
   }) async {
     sent.add((id: clientMessageId, text: text));
+    if (blockNextSend != null) {
+      final Completer<SendOutcome> c = blockNextSend!;
+      blockNextSend = null;
+      return c.future;
+    }
     return nextSendOutcome;
   }
 
@@ -608,6 +626,187 @@ Revisa la versión 0.10.6 → todo quedó ✓.
       await tester.tap(find.byKey(const ValueKey<String>('call-hangup-btn')));
       await tester.pump(const Duration(milliseconds: 700));
       expect(eng.state, CallState.ended);
+    });
+
+    test('audio routing invariants: Leer uses USAGE_MEDIA while Modo Auto uses USAGE_VOICE_COMMUNICATION & AudioInterruptionMode.none', () {
+      // «Leer» must route to car A2DP stereo / phone loudspeaker (USAGE_MEDIA).
+      expect(kMediaAudioAttributes.usage, AndroidAudioUsage.media);
+      // Modo Auto must route as a real phone call (USAGE_VOICE_COMMUNICATION).
+      expect(PingPongCallAudioOut.callAudioAttributes.usage, AndroidAudioUsage.voiceCommunication);
+      // Neither LiveCallMicPort nor PackageRecorder may request conflicting
+      // USAGE_MEDIA AudioFocus or auto-pause permanently on earcons/TTS.
+      expect(LiveCallMicPort.streamConfig.audioInterruption, AudioInterruptionMode.none);
+      expect(LiveCallMicPort.streamConfig.androidConfig.manageBluetooth, isFalse);
+      expect(LiveCallMicPort.streamConfig.androidConfig.audioSource, AndroidAudioSource.voiceCommunication);
+      expect(PackageRecorder.config.audioInterruption, AudioInterruptionMode.none);
+      expect(PackageRecorder.config.androidConfig.manageBluetooth, isFalse);
+    });
+
+    test('speakChunks exception never freezes CallEngine in CallState.speaking', () async {
+      final _FakePlatform plat = _FakePlatform();
+      final _FakeMic mic = _FakeMic();
+      final _FakeServer srv = _FakeServer()..latestReply = 'Respuesta de prueba.';
+      final _FakeAudio aud = _FakeAudio()..throwOnNextSpeak = true;
+      final CallEngine eng = CallEngine(
+        session: 's1',
+        sessionTitle: 'Prueba',
+        platform: plat,
+        mic: mic,
+        server: srv,
+        audio: aud,
+        voice: () => 'kokoro:ef_dora',
+        speed: () => 1.0,
+      );
+
+      await eng.start();
+      plat.ctrl.add(const CallPlatformEvent(type: 'route_ready', route: 'bluetooth'));
+      await Future<void>.delayed(Duration.zero);
+
+      await eng.repeatLastReply();
+      expect(eng.state, CallState.listening);
+
+      await eng.hangUp();
+    });
+
+    test('re-entrant sendDraftNow sends only once and pending enviar drains after in-flight STT', () async {
+      final _FakePlatform plat = _FakePlatform();
+      final _FakeMic mic = _FakeMic();
+      final _FakeServer srv = _FakeServer();
+      final _FakeAudio aud = _FakeAudio();
+      final CallEngine eng = CallEngine(
+        session: 's1',
+        sessionTitle: 'Prueba',
+        platform: plat,
+        mic: mic,
+        server: srv,
+        audio: aud,
+        voice: () => 'kokoro:ef_dora',
+        speed: () => 1.0,
+      );
+
+      await eng.start();
+      plat.ctrl.add(const CallPlatformEvent(type: 'route_ready', route: 'bluetooth'));
+      await Future<void>.delayed(Duration.zero);
+
+      // Emit chunk 0 (content) and chunk 1 ("enviar").
+      await pumpMicChunk(mic);
+      await pumpMicChunk(mic);
+      expect(srv.sttQueue, hasLength(2));
+
+      // Out-of-order HTTP: short "enviar" (chunk 1) returns BEFORE long chunk 0.
+      // Must wait for chunk 0 so draft is complete, then auto-commit once.
+      srv.sttQueue[1].complete(const SttReply(text: 'enviar'));
+      await Future<void>.delayed(Duration.zero);
+      expect(srv.sent, isEmpty);
+
+      // Now chunk 0 resolves -> ordered drain appends draft & commits automatically!
+      final Completer<SendOutcome> holdSend = Completer<SendOutcome>();
+      srv.blockNextSend = holdSend;
+      srv.sttQueue[0].complete(const SttReply(text: 'Revisa los tests'));
+      await Future<void>.delayed(Duration.zero);
+      expect(eng.state, CallState.committing);
+      expect(srv.sent, hasLength(1));
+      expect(srv.sent.single.text, 'Revisa los tests');
+
+      // A concurrent second sendDraftNow() must be ignored (no duplicate send).
+      unawaited(eng.sendDraftNow());
+      await Future<void>.delayed(Duration.zero);
+      expect(srv.sent, hasLength(1));
+
+      holdSend.complete(SendOutcome.delivered);
+      await Future<void>.delayed(Duration.zero);
+      expect(eng.state, CallState.listening);
+      expect(eng.hasDraft, isFalse);
+
+      await eng.hangUp();
+    });
+
+    test('mic watchdog automatically restarts stalled mic stream and mic_fgs_denied surfaces error', () async {
+      final _FakePlatform plat = _FakePlatform();
+      final _FakeMic mic = _FakeMic();
+      final _FakeServer srv = _FakeServer();
+      final _FakeAudio aud = _FakeAudio();
+      DateTime fakeNow = DateTime(2026, 12, 29, 18, 0, 0);
+      final CallEngine eng = CallEngine(
+        session: 's1',
+        sessionTitle: 'Prueba',
+        platform: plat,
+        mic: mic,
+        server: srv,
+        audio: aud,
+        voice: () => 'kokoro:ef_dora',
+        speed: () => 1.0,
+        now: () => fakeNow,
+        micWatchdogTimeout: const Duration(milliseconds: 100),
+      );
+
+      await eng.start();
+      plat.ctrl.add(const CallPlatformEvent(type: 'route_ready', route: 'bluetooth'));
+      await Future<void>.delayed(Duration.zero);
+      expect(mic.startCount, 1);
+
+      // Advance fake clock past watchdog timeout and wait 1 real watchdog tick (2s).
+      fakeNow = fakeNow.add(const Duration(seconds: 6));
+      await Future<void>.delayed(const Duration(milliseconds: 2200));
+      expect(mic.startCount, greaterThanOrEqualTo(2));
+
+      // Platform mic_fgs_denied sets user-visible error banner.
+      plat.ctrl.add(const CallPlatformEvent(type: 'mic_fgs_denied'));
+      await Future<void>.delayed(Duration.zero);
+      expect(eng.errorBanner, contains('micrófono'));
+
+      await eng.hangUp();
+    });
+
+    test('queued AI reply during speech plays automatically once draft is cleared', () async {
+      final _FakePlatform plat = _FakePlatform();
+      final _FakeMic mic = _FakeMic();
+      final _FakeServer srv = _FakeServer()..replyHeadSeq = 10;
+      final _FakeAudio aud = _FakeAudio();
+      final DateTime now = DateTime(2026, 12, 29, 18, 0, 0);
+      final CallEngine eng = CallEngine(
+        session: 's1',
+        sessionTitle: 'Prueba',
+        platform: plat,
+        mic: mic,
+        server: srv,
+        audio: aud,
+        voice: () => 'kokoro:ef_dora',
+        speed: () => 1.0,
+        now: () => now,
+      );
+
+      await eng.start();
+      plat.ctrl.add(const CallPlatformEvent(type: 'route_ready', route: 'bluetooth'));
+      await Future<void>.delayed(Duration.zero);
+
+      // Start speaking (mid-utterance: not cut yet) so inSpeech == true.
+      mic.pcm.add(_pcmFrame(ms: 400, amp: 0.002));
+      mic.pcm.add(_pcmFrame(ms: 400, amp: 0.25));
+      await Future<void>.delayed(Duration.zero);
+
+      // AI reply finishes while user is mid-sentence -> queued, not interrupting.
+      srv.replies.add(ReplyEvent(
+        seq: 11,
+        session: 's1',
+        pane: null,
+        kind: ReplyKind.done,
+        turn: 't1',
+        text: 'Listo, deploy terminado.',
+        atMs: now.add(const Duration(seconds: 2)).millisecondsSinceEpoch,
+      ));
+      await Future<void>.delayed(Duration.zero);
+      expect(aud.spoken, isEmpty);
+
+      // User finishes speaking with empty STT (e.g. cough) -> queued reply drains & speaks!
+      srv.autoStt.add(const SttReply(text: ''));
+      mic.pcm.add(_pcmFrame(ms: 1300, amp: 0.002));
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(aud.spoken, hasLength(1));
+      expect(aud.spoken.single.join(' '), contains('deploy terminado'));
+
+      await eng.hangUp();
     });
   });
 }

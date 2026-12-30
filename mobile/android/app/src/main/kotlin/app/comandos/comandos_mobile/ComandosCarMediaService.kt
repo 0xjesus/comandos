@@ -3,6 +3,9 @@ package app.comandos.comandos_mobile
 import android.content.ContentResolver
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat
@@ -10,7 +13,6 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.media.MediaBrowserServiceCompat
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Rich Android Auto dashboard experience via [MediaBrowserServiceCompat] +
@@ -77,20 +79,68 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
     )
 
     private lateinit var mediaSession: MediaSessionCompat
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionMap = ConcurrentHashMap<String, SessionEntry>()
     private val queueMap = ConcurrentHashMap<Long, SessionEntry>()
     @Volatile
     private var cachedSessions: List<SessionEntry> = emptyList()
     private var lastState: Map<String, Any?> = NativeBridge.lastCarCallState
-    private val artVersion = AtomicLong(1L)
+    private var lastPublishedSig: String? = null
+    private var lastPublishMs: Long = 0L
+    private var pendingPublishRunnable: Runnable? = null
+
+    private fun stateSignature(st: Map<String, Any?>): String = listOf(
+        st["active"],
+        st["sessionTitle"],
+        st["state"],
+        st["route"],
+        st["detail"],
+        st["draft"],
+        st["preview"],
+        st["askText"],
+        st["error"],
+    ).joinToString("|") { it?.toString().orEmpty() }
+
+    private fun isUrgentStateChange(prev: Map<String, Any?>, next: Map<String, Any?>): Boolean =
+        prev["active"] != next["active"] ||
+            prev["state"] != next["state"] ||
+            prev["sessionTitle"] != next["sessionTitle"] ||
+            prev["askText"] != next["askText"] ||
+            prev["error"] != next["error"]
 
     private val callListener: (Map<String, Any?>) -> Unit = { st ->
-        lastState = st
-        publishState(st)
-        notifyChildrenChanged(TAB_CONTROLS)
+        val prev = lastState
+        val sig = stateSignature(st)
+        if (sig != lastPublishedSig) {
+            lastState = st
+            val now = SystemClock.elapsedRealtime()
+            val urgent = isUrgentStateChange(prev, st)
+            val elapsed = now - lastPublishMs
+            pendingPublishRunnable?.let(mainHandler::removeCallbacks)
+            pendingPublishRunnable = null
+            if (urgent || elapsed >= 350L) {
+                lastPublishedSig = sig
+                lastPublishMs = now
+                publishState(st)
+                notifyChildrenChanged(TAB_CONTROLS)
+            } else {
+                val delay = (350L - elapsed).coerceAtLeast(50L)
+                val r = Runnable {
+                    pendingPublishRunnable = null
+                    val cur = lastState
+                    lastPublishedSig = stateSignature(cur)
+                    lastPublishMs = SystemClock.elapsedRealtime()
+                    publishState(cur)
+                    notifyChildrenChanged(TAB_CONTROLS)
+                }
+                pendingPublishRunnable = r
+                mainHandler.postDelayed(r, delay)
+            }
+        }
     }
 
     private val themeListener: () -> Unit = {
+        lastPublishedSig = null
         publishState(lastState)
         if (cachedSessions.isNotEmpty()) updateQueue(cachedSessions)
         notifyChildrenChanged(TAB_SESSIONS)
@@ -116,6 +166,8 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
 
     override fun onDestroy() {
         active = false
+        pendingPublishRunnable?.let(mainHandler::removeCallbacks)
+        pendingPublishRunnable = null
         NativeBridge.removeCarCallStateListener(callListener)
         NativeBridge.removeCarThemeListener(themeListener)
         mediaSession.isActive = false
@@ -551,18 +603,26 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
         }
 
         override fun onPause() {
+            // When VoiceCallService holds an active Telecom/HFP call, Android Auto
+            // automatically sends media onPause/onStop while switching audio to HFP.
+            // Ignore system media pause during an active call unless explicitly
+            // triggered via custom actions or Controles; only interrupt if speaking.
             val st = lastState
             if (st["active"] != true) return
             val callState = st["state"] as? String ?: ""
-            when (callState) {
-                "speaking" -> dispatch("interrupt")
-                "askPending" -> dispatch("reject")
-                else -> dispatch("repeat")
+            if (callState == "speaking") {
+                dispatch("interrupt")
             }
         }
 
         override fun onStop() {
-            dispatch("hangup")
+            // Never auto-hangup an active Telecom phone call from a system
+            // MediaSession stop (Android Auto fires onStop when HFP takes over
+            // from media). Explicit hangup uses ACTION_HANGUP, Controles tab,
+            // or the car's native Telecom steering-wheel Hang-Up button.
+            if (!VoiceCallService.running) {
+                dispatch("hangup")
+            }
         }
 
         override fun onSkipToNext() {
@@ -617,7 +677,7 @@ class ComandosCarMediaService : MediaBrowserServiceCompat() {
             detail = detail,
             body = bodyText,
             route = route,
-            version = artVersion.incrementAndGet(),
+            version = 1L,
         ).toString()
 
         val metadata = MediaMetadataCompat.Builder()

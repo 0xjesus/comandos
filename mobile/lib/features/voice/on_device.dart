@@ -115,7 +115,9 @@ class FlutterTtsSpeech implements DeviceSpeech {
       await _tts.setSpeechRate((0.5 * speed).clamp(0.3, 1.0));
       final Completer<bool> c = _done = Completer<bool>();
       _guard = Timer(Duration(seconds: 15 + t.length ~/ 8), () => _end(false));
-      final Object? r = await _tts.speak(t, focus: true);
+      // ensureMediaAudioSession() already configured USAGE_MEDIA + transient
+      // ducking focus; pass focus: false so flutter_tts does not fight it.
+      final Object? r = await _tts.speak(t, focus: false);
       if (r != 1 && identical(_done, c)) _end(false);
       return await c.future;
     } catch (_) {

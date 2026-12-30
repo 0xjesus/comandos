@@ -1384,7 +1384,11 @@ class _InlineAudioPlayerState extends State<_InlineAudioPlayer> {
         _error = null;
       });
       await ensureMediaAudioSession();
-      final AudioPlayer p = AudioPlayer(androidApplyAudioAttributes: true);
+      final AudioPlayer p = AudioPlayer(
+        handleInterruptions: true,
+        androidApplyAudioAttributes: false,
+        handleAudioSessionActivation: false,
+      );
       await p.setAndroidAudioAttributes(kMediaAudioAttributes);
       _player = p;
       _stateSub = p.playerStateStream.listen((PlayerState s) {

@@ -17,5 +17,9 @@ class MainActivity : FlutterActivity() {
     // No side effects here: the embedding also calls it while saving state.
     // A Modo auto call (VoiceCallService) keeps the engine too: the call lives in
     // Dart and must survive the activity with the screen off.
-    override fun shouldDestroyEngineWithHost(): Boolean = !WatchService.isRunning && !VoiceCallService.running && !DictationService.running
+    override fun shouldDestroyEngineWithHost(): Boolean =
+        !WatchService.isRunning &&
+            !VoiceCallService.running &&
+            !DictationService.running &&
+            !ComandosCarMediaService.active
 }

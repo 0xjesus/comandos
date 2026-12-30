@@ -23,8 +23,13 @@ class CarAutoBridge {
   bool _startedFromCar = false;
   bool _registered = false;
   DateTime? _lastPrefsSync;
+  String? _lastPushedSig;
 
   CallEngine? get activeEngine => _engine;
+
+  /// Cleanly hangs up any active Modo Auto call (used when the user taps
+  /// «Leer» in chat so Telecom/HFP releases before media playback).
+  Future<void> hangUpActive() => _tearDownCurrent();
 
   void register() {
     if (_registered) return;
@@ -265,6 +270,10 @@ class CarAutoBridge {
 
   void _pushState(CallEngine eng) {
     final bool active = eng.state != CallState.ended && eng.state != CallState.idle;
+    final String sig =
+        '$active|${eng.state.name}|${eng.session}|${eng.sessionTitle}|${eng.pane ?? ''}|${eng.statusDetail}|${eng.route}|${eng.draftText}|${eng.lastSpokenPreview ?? ''}|${eng.activeAsk?.question ?? ''}|${eng.errorBanner ?? ''}';
+    if (sig == _lastPushedSig) return;
+    _lastPushedSig = sig;
     unawaited(NativeChannel.instance.pushCarCallState(<String, Object?>{
       'active': active,
       'ended': eng.state == CallState.ended,
@@ -281,9 +290,11 @@ class CarAutoBridge {
     }));
   }
 
-  Future<void> _pushInactive({required bool ended}) =>
-      NativeChannel.instance.pushCarCallState(<String, Object?>{
-        'active': false,
-        'ended': ended,
-      });
+  Future<void> _pushInactive({required bool ended}) {
+    _lastPushedSig = 'inactive|$ended';
+    return NativeChannel.instance.pushCarCallState(<String, Object?>{
+      'active': false,
+      'ended': ended,
+    });
+  }
 }

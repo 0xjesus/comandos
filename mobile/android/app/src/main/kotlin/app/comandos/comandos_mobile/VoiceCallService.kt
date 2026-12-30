@@ -13,9 +13,6 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaMetadata
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -24,7 +21,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.telecom.DisconnectCause
 import android.util.Log
-import android.view.KeyEvent
 import androidx.core.telecom.CallAttributesCompat
 import androidx.core.telecom.CallControlScope
 import androidx.core.telecom.CallEndpointCompat
@@ -32,10 +28,15 @@ import androidx.core.telecom.CallsManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Per-session phone-call foreground service (Modo Auto v2).
@@ -47,6 +48,10 @@ import kotlinx.coroutines.launch
  *
  * Falls back gracefully to direct [AudioManager.MODE_IN_COMMUNICATION] +
  * `setCommunicationDevice` if Telecom refuses the call on an edge OEM.
+ *
+ * Deliberately does NOT own a second MediaSession (`ComandosCarMediaService`
+ * owns the sole Android Auto MediaSessionCompat) so Bluetooth AVRCP / HFP never
+ * fights over playback state or auto-hangs up calls.
  */
 class VoiceCallService : Service() {
     companion object {
@@ -60,6 +65,10 @@ class VoiceCallService : Service() {
         const val ACTION_HANG_UP = "app.comandos.CALL_HANG_UP"
         const val ACTION_SEND = "app.comandos.CALL_SEND"
         const val ACTION_INTERRUPT = "app.comandos.CALL_INTERRUPT"
+        private const val ACTION_STOP_CALL = "app.comandos.CALL_STOP_INTERNAL"
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val pendingStopCallbacks = CopyOnWriteArrayList<() -> Unit>()
 
         @Volatile
         var running: Boolean = false
@@ -80,8 +89,55 @@ class VoiceCallService : Service() {
             false
         }
 
-        fun stop(context: Context) {
-            context.stopService(Intent(context, VoiceCallService::class.java))
+        /**
+         * Cleanly disconnects Telecom (so the car HFP link releases immediately
+         * and subsequent «Leer» playback returns to A2DP/speaker) before stopping
+         * the service. Always invokes [onStopped] once within <= 1 s.
+         */
+        fun stop(context: Context, onStopped: (() -> Unit)? = null) {
+            val fired = AtomicBoolean(false)
+            fun finishOnce() {
+                if (fired.compareAndSet(false, true)) {
+                    onStopped?.invoke()
+                }
+            }
+            val inst = instance
+            if (inst == null && !running) {
+                try {
+                    context.stopService(Intent(context, VoiceCallService::class.java))
+                } catch (_: Exception) {
+                }
+                finishOnce()
+                return
+            }
+            if (onStopped != null) {
+                val cb: () -> Unit = { finishOnce() }
+                pendingStopCallbacks.add(cb)
+                mainHandler.postDelayed({
+                    pendingStopCallbacks.remove(cb)
+                    finishOnce()
+                }, 950L)
+            }
+            if (inst != null) {
+                mainHandler.post { inst.beginCleanStop() }
+            } else {
+                try {
+                    context.stopService(Intent(context, VoiceCallService::class.java))
+                } catch (_: Exception) {
+                }
+                finishOnce()
+            }
+        }
+
+        private fun flushStopCallbacks() {
+            val copy = pendingStopCallbacks.toList()
+            pendingStopCallbacks.clear()
+            for (cb in copy) {
+                try {
+                    cb()
+                } catch (_: Exception) {
+                }
+            }
         }
 
         fun updateNotice(title: String, subtitle: String) {
@@ -98,10 +154,9 @@ class VoiceCallService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private lateinit var audioManager: AudioManager
+    private var audioManager: AudioManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var focusRequest: AudioFocusRequest? = null
-    private var mediaSession: MediaSession? = null
     private var noticeTitle: String = "ComandOS"
     private var noticeSubtitle: String = "Conectando audio…"
 
@@ -111,21 +166,26 @@ class VoiceCallService : Service() {
     private var telecomEndSignal: CompletableDeferred<Unit>? = null
     private var availableEndpoints: List<CallEndpointCompat> = emptyList()
     private var usingTelecom: Boolean = false
+    @Volatile
+    private var stopping: Boolean = false
 
     @Volatile
     private var activeRoute: String = "none"
     private var preferSpeaker: Boolean = true
+    private var userPinnedSpeaker: Boolean = false
     private var wasBluetooth: Boolean = false
+    private var btLostEmitted: Boolean = false
     private var routeReadyDispatched: Boolean = false
     private var routeTimeoutRunnable: Runnable? = null
     private var settleRunnable: Runnable? = null
+    private var btLostDebounceRunnable: Runnable? = null
 
     private var commDeviceListener: AudioManager.OnCommunicationDeviceChangedListener? = null
     private var modeChangedListener: AudioManager.OnModeChangedListener? = null
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-            if (!running || usingTelecom) return
+            if (!running || stopping || usingTelecom) return
             val hasNewBt = addedDevices.any { isBluetoothComm(it) }
             val hasNewWired = addedDevices.any { isWiredComm(it) }
             if (hasNewBt || hasNewWired) {
@@ -134,30 +194,34 @@ class VoiceCallService : Service() {
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            if (!running || usingTelecom) return
+            if (!running || stopping || usingTelecom) return
             val lostBt = removedDevices.any { isBluetoothComm(it) }
             if (lostBt && wasBluetooth) {
                 wasBluetooth = false
                 preferSpeaker = false
                 main.post {
                     routeAudioFallback(reconnecting = true, fallbackEarpiece = true)
-                    NativeBridge.callEvent(mapOf("type" to "held", "reason" to "bt_lost", "route" to activeRoute))
+                    scheduleBtLostHold(activeRoute)
                 }
             }
         }
     }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (!running || stopping) return@OnAudioFocusChangeListener
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 NativeBridge.callEvent(mapOf("type" to "held", "reason" to "focus"))
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Navigation prompts (Maps/Waze) duck briefly: never hold or kill the call.
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 main.post {
+                    if (!running || stopping) return@post
                     if (!usingTelecom) {
-                        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                        audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
                         routeAudioFallback(reconnecting = true)
                     }
                     NativeBridge.callEvent(mapOf("type" to "resumed", "route" to activeRoute))
@@ -170,6 +234,10 @@ class VoiceCallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_STOP_CALL -> {
+                beginCleanStop()
+                return START_NOT_STICKY
+            }
             ACTION_HANG_UP -> {
                 NativeBridge.callEvent(mapOf("type" to "action", "action" to "hangup"))
                 return START_NOT_STICKY
@@ -188,20 +256,32 @@ class VoiceCallService : Service() {
         intent?.getStringExtra(EXTRA_SUBTITLE)?.takeIf { it.isNotBlank() }?.let { noticeSubtitle = it }
 
         val n = buildNotification()
+        var micFgsDenied = false
         try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                try {
-                    startForeground(
-                        ID,
-                        n,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                    )
-                } catch (se: SecurityException) {
-                    Log.w(TAG, "MICROPHONE FGS refused; falling back to MEDIA_PLAYBACK", se)
-                    startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            when {
+                Build.VERSION.SDK_INT >= 34 -> {
+                    try {
+                        startForeground(
+                            ID,
+                            n,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                        )
+                    } catch (se: SecurityException) {
+                        Log.w(TAG, "MICROPHONE FGS refused on API 34+; falling back to PHONE_CALL only", se)
+                        micFgsDenied = true
+                        startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
+                    }
                 }
-            } else {
-                startForeground(ID, n)
+                Build.VERSION.SDK_INT >= 30 -> {
+                    try {
+                        startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                    } catch (se: SecurityException) {
+                        Log.w(TAG, "MICROPHONE FGS refused on API 30-33", se)
+                        micFgsDenied = true
+                        startForeground(ID, n)
+                    }
+                }
+                else -> startForeground(ID, n)
             }
         } catch (e: Exception) {
             Log.e(TAG, "startForeground failed", e)
@@ -209,30 +289,85 @@ class VoiceCallService : Service() {
             return START_NOT_STICKY
         }
 
+        if (micFgsDenied) {
+            NativeBridge.callEvent(mapOf("type" to "mic_fgs_denied"))
+        }
+
         if (!running) {
             running = true
+            stopping = false
             instance = this
+            userPinnedSpeaker = false
+            wasBluetooth = false
+            btLostEmitted = false
+            routeReadyDispatched = false
+            activeRoute = "none"
             audioManager = getSystemService(AudioManager::class.java)
             acquireWakeLock()
-            setupMediaSession()
             startTelecomOrFallback()
-        } else {
+        } else if (!stopping) {
+            // Re-entrant callStart (e.g. rapid session switch from Android Auto):
+            // refresh notification and re-emit route_ready so Dart never stalls 5 s.
             postUpdateNotice(noticeTitle, noticeSubtitle)
+            if (routeReadyDispatched && activeRoute != "none") {
+                NativeBridge.callEvent(mapOf("type" to "route_ready", "route" to activeRoute))
+            } else {
+                scheduleRouteTimeout()
+            }
         }
         return START_NOT_STICKY
     }
 
+    private fun beginCleanStop() {
+        if (stopping) return
+        stopping = true
+        main.removeCallbacksAndMessages(null)
+        routeTimeoutRunnable = null
+        settleRunnable = null
+        btLostDebounceRunnable = null
+
+        val signal = telecomEndSignal
+        val scope = telecomScope
+        telecomEndSignal = null
+        telecomScope = null
+
+        if (usingTelecom && (signal != null || scope != null)) {
+            serviceScope.launch {
+                try {
+                    signal?.complete(Unit)
+                    if (scope != null) {
+                        withTimeoutOrNull(700L) {
+                            withContext(NonCancellable) {
+                                try {
+                                    scope.disconnect(DisconnectCause(DisconnectCause.LOCAL))
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "telecom disconnect failed", e)
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    stopSelf()
+                }
+            }
+        } else {
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
         running = false
+        stopping = false
         instance = null
         main.removeCallbacksAndMessages(null)
         telecomEndSignal?.complete(Unit)
         telecomEndSignal = null
         telecomScope = null
         serviceScope.cancel()
-        teardownMediaSession()
-        teardownFallbackAudio()
+        teardownAllAudio()
         releaseWakeLock()
+        flushStopCallbacks()
+        EngineHolder.releaseIfIdle()
         super.onDestroy()
     }
 
@@ -256,7 +391,7 @@ class VoiceCallService : Service() {
                 telecomEndSignal = endSignal
                 usingTelecom = true
 
-                // Safety fallback timer if Telecom endpoint callback delays > 4 s.
+                // Safety fallback timer if Telecom endpoint callback delays > 3.5 s.
                 scheduleRouteTimeout()
 
                 cm.addCall(
@@ -265,6 +400,9 @@ class VoiceCallService : Service() {
                     onDisconnect = { _ ->
                         NativeBridge.callEvent(mapOf("type" to "action", "action" to "hangup"))
                         endSignal.complete(Unit)
+                        main.postDelayed({
+                            if (running && !stopping) beginCleanStop()
+                        }, 250L)
                     },
                     onSetActive = {
                         NativeBridge.callEvent(mapOf("type" to "resumed", "route" to activeRoute))
@@ -274,67 +412,115 @@ class VoiceCallService : Service() {
                     },
                 ) {
                     telecomScope = this
-                    val epJob = launch {
-                        availableEndpoints.collectLatest { eps ->
-                            this@VoiceCallService.availableEndpoints = eps
-                            val bt = eps.firstOrNull { it.type == CallEndpointCompat.TYPE_BLUETOOTH }
-                            val wired = eps.firstOrNull { it.type == CallEndpointCompat.TYPE_WIRED_HEADSET }
-                            val spk = eps.firstOrNull { it.type == CallEndpointCompat.TYPE_SPEAKER }
-                            val target = when {
-                                bt != null -> bt
-                                wired != null -> wired
-                                preferSpeaker && spk != null -> spk
-                                else -> null
-                            }
-                            if (target != null && !routeReadyDispatched) {
-                                try {
-                                    requestEndpointChange(target)
-                                } catch (e: Exception) {
-                                    Log.w(TAG, "requestEndpointChange failed", e)
-                                }
-                            }
-                        }
-                    }
-
-                    val curJob = launch {
-                        currentCallEndpoint.collectLatest { ep ->
-                            val name = endpointRouteName(ep.type)
-                            val prevBt = wasBluetooth
-                            activeRoute = name
-                            wasBluetooth = ep.type == CallEndpointCompat.TYPE_BLUETOOTH
-                            if (prevBt && !wasBluetooth && running) {
-                                // Bluetooth disconnected mid-call: pause cleanly.
-                                NativeBridge.callEvent(mapOf("type" to "held", "reason" to "bt_lost", "route" to name))
-                            } else {
-                                scheduleRouteReady(name)
-                            }
-                        }
-                    }
 
                     launch {
+                        // Activate the Telecom call BEFORE observing/switching endpoints so
+                        // requestEndpointChange is never raced against dialing setup.
                         try {
                             setActive()
                         } catch (e: Exception) {
                             Log.w(TAG, "setActive failed", e)
                         }
-                        // Keep Telecom call alive until service stops or car hangs up.
+
+                        // On API 31-33 Core-Telecom's legacy backend may not always flip
+                        // AudioManager into MODE_IN_COMMUNICATION automatically on all OEMs.
+                        if (Build.VERSION.SDK_INT in 31..33) {
+                            try {
+                                val am = audioManager
+                                if (am != null && am.mode == AudioManager.MODE_NORMAL) {
+                                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+
+                        val epJob = launch {
+                            availableEndpoints.collectLatest { eps ->
+                                this@VoiceCallService.availableEndpoints = eps
+                                if (stopping) return@collectLatest
+                                val bt = eps.firstOrNull { it.type == CallEndpointCompat.TYPE_BLUETOOTH }
+                                val wired = eps.firstOrNull { it.type == CallEndpointCompat.TYPE_WIRED_HEADSET }
+                                val spk = eps.firstOrNull { it.type == CallEndpointCompat.TYPE_SPEAKER }
+                                val target = when {
+                                    // Always auto-promote to car/headset Bluetooth when it appears
+                                    // (even after initial 350 ms earpiece/speaker ready) unless user pinned speaker.
+                                    bt != null && !userPinnedSpeaker && activeRoute != "bluetooth" -> bt
+                                    bt == null && wired != null && !userPinnedSpeaker && activeRoute != "wired" -> wired
+                                    !routeReadyDispatched && preferSpeaker && spk != null -> spk
+                                    else -> null
+                                }
+                                if (target != null) {
+                                    try {
+                                        requestEndpointChange(target)
+                                    } catch (e: Exception) {
+                                        Log.w(TAG, "requestEndpointChange failed", e)
+                                    }
+                                }
+                            }
+                        }
+
+                        val curJob = launch {
+                            currentCallEndpoint.collectLatest { ep ->
+                                if (stopping) return@collectLatest
+                                val name = endpointRouteName(ep.type)
+                                val prevBt = wasBluetooth
+                                activeRoute = name
+                                wasBluetooth = ep.type == CallEndpointCompat.TYPE_BLUETOOTH
+
+                                if (wasBluetooth) {
+                                    cancelBtLostHold()
+                                    if (btLostEmitted) {
+                                        btLostEmitted = false
+                                        NativeBridge.callEvent(mapOf("type" to "resumed", "route" to name))
+                                    } else {
+                                        scheduleRouteReady(name)
+                                    }
+                                } else if (prevBt && !userPinnedSpeaker && running) {
+                                    // Debounce 1.5 s so transient HFP renegotiation blips never freeze the call.
+                                    scheduleBtLostHold(name)
+                                } else {
+                                    scheduleRouteReady(name)
+                                }
+                            }
+                        }
+
+                        // Keep Telecom call alive until clean stop or remote hang-up.
                         endSignal.await()
                         epJob.cancel()
                         curJob.cancel()
-                        try {
-                            disconnect(DisconnectCause(DisconnectCause.LOCAL))
-                        } catch (_: Exception) {
+                        withContext(NonCancellable) {
+                            try {
+                                disconnect(DisconnectCause(DisconnectCause.LOCAL))
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Core-Telecom unavailable, falling back to AudioManager", e)
                 usingTelecom = false
-                if (running) {
+                if (running && !stopping) {
                     setupFallbackAudio()
                 }
             }
         }
+    }
+
+    private fun scheduleBtLostHold(route: String) {
+        btLostDebounceRunnable?.let(main::removeCallbacks)
+        val r = Runnable {
+            btLostDebounceRunnable = null
+            if (!running || stopping || wasBluetooth || userPinnedSpeaker) return@Runnable
+            btLostEmitted = true
+            NativeBridge.callEvent(mapOf("type" to "held", "reason" to "bt_lost", "route" to route))
+        }
+        btLostDebounceRunnable = r
+        main.postDelayed(r, 1500L)
+    }
+
+    private fun cancelBtLostHold() {
+        btLostDebounceRunnable?.let(main::removeCallbacks)
+        btLostDebounceRunnable = null
     }
 
     private fun endpointRouteName(type: Int): String = when (type) {
@@ -366,92 +552,125 @@ class VoiceCallService : Service() {
     }
 
     private fun setupFallbackAudio() {
+        val am = audioManager ?: return
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(attrs)
             .setAcceptsDelayedFocusGain(true)
             .setOnAudioFocusChangeListener(focusListener, main)
             .build()
         focusRequest = req
-        audioManager.requestAudioFocus(req)
+        am.requestAudioFocus(req)
 
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        audioManager.registerAudioDeviceCallback(deviceCallback, main)
+        am.mode = AudioManager.MODE_IN_COMMUNICATION
+        am.registerAudioDeviceCallback(deviceCallback, main)
 
         if (Build.VERSION.SDK_INT >= 31) {
             val modeListener = AudioManager.OnModeChangedListener { mode ->
+                if (!running || stopping) return@OnModeChangedListener
                 if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) {
                     NativeBridge.callEvent(mapOf("type" to "held", "reason" to "phone_call"))
                 }
             }
             modeChangedListener = modeListener
-            audioManager.addOnModeChangedListener(mainExecutor, modeListener)
+            am.addOnModeChangedListener(mainExecutor, modeListener)
 
             val devListener = AudioManager.OnCommunicationDeviceChangedListener { device ->
+                if (!running || stopping) return@OnCommunicationDeviceChangedListener
                 val name = routeName(device)
                 activeRoute = name
-                wasBluetooth = device != null && isBluetoothComm(device)
+                val isBt = device != null && isBluetoothComm(device)
+                wasBluetooth = isBt
+                if (isBt) {
+                    cancelBtLostHold()
+                    if (btLostEmitted) {
+                        btLostEmitted = false
+                        NativeBridge.callEvent(mapOf("type" to "resumed", "route" to name))
+                        return@OnCommunicationDeviceChangedListener
+                    }
+                }
                 scheduleRouteReady(name)
             }
             commDeviceListener = devListener
-            audioManager.addOnCommunicationDeviceChangedListener(mainExecutor, devListener)
+            am.addOnCommunicationDeviceChangedListener(mainExecutor, devListener)
         }
 
         routeAudioFallback(reconnecting = false)
     }
 
-    private fun teardownFallbackAudio() {
-        try {
-            audioManager.unregisterAudioDeviceCallback(deviceCallback)
-        } catch (_: Exception) {
-        }
-        if (Build.VERSION.SDK_INT >= 31) {
-            commDeviceListener?.let {
+    /**
+     * Always clears communication routing and restores MODE_NORMAL on service
+     * teardown — even when Core-Telecom was active — so subsequent «Leer» media
+     * playback is guaranteed to output to car A2DP stereo or phone loudspeaker.
+     */
+    private fun teardownAllAudio() {
+        val am = audioManager
+        if (am != null) {
+            try {
+                am.unregisterAudioDeviceCallback(deviceCallback)
+            } catch (_: Exception) {
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                commDeviceListener?.let {
+                    try {
+                        am.removeOnCommunicationDeviceChangedListener(it)
+                    } catch (_: Exception) {
+                    }
+                }
+                modeChangedListener?.let {
+                    try {
+                        am.removeOnModeChangedListener(it)
+                    } catch (_: Exception) {
+                    }
+                }
                 try {
-                    audioManager.removeOnCommunicationDeviceChangedListener(it)
+                    am.clearCommunicationDevice()
                 } catch (_: Exception) {
                 }
             }
-            modeChangedListener?.let {
-                try {
-                    audioManager.removeOnModeChangedListener(it)
-                } catch (_: Exception) {
+            @Suppress("DEPRECATION")
+            try {
+                if (am.isBluetoothScoOn) {
+                    am.stopBluetoothSco()
+                    am.isBluetoothScoOn = false
                 }
+                if (am.isSpeakerphoneOn) {
+                    am.isSpeakerphoneOn = false
+                }
+            } catch (_: Exception) {
             }
-            if (!usingTelecom) {
+            try {
+                val curMode = am.mode
+                if (curMode == AudioManager.MODE_IN_COMMUNICATION ||
+                    (Build.VERSION.SDK_INT >= 33 && curMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
+                ) {
+                    am.mode = AudioManager.MODE_NORMAL
+                }
+            } catch (_: Exception) {
+            }
+            focusRequest?.let {
                 try {
-                    audioManager.clearCommunicationDevice()
+                    am.abandonAudioFocusRequest(it)
                 } catch (_: Exception) {
                 }
             }
         }
         commDeviceListener = null
         modeChangedListener = null
-        if (!usingTelecom) {
-            try {
-                audioManager.mode = AudioManager.MODE_NORMAL
-            } catch (_: Exception) {
-            }
-        }
-        focusRequest?.let {
-            try {
-                audioManager.abandonAudioFocusRequest(it)
-            } catch (_: Exception) {
-            }
-        }
         focusRequest = null
     }
 
     private fun routeAudioFallback(reconnecting: Boolean, fallbackEarpiece: Boolean = false) {
+        val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= 31) {
-            val devs = audioManager.availableCommunicationDevices
+            val devs = am.availableCommunicationDevices
             val target = pickDevice(devs, preferSpeaker && !fallbackEarpiece)
             if (target != null) {
                 val ok = try {
-                    audioManager.setCommunicationDevice(target)
+                    am.setCommunicationDevice(target)
                 } catch (e: Exception) {
                     Log.w(TAG, "setCommunicationDevice failed", e)
                     false
@@ -470,9 +689,31 @@ class VoiceCallService : Service() {
                 scheduleRouteTimeout()
             }
         } else {
+            val hasBt = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            }
             @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = preferSpeaker && !fallbackEarpiece
-            activeRoute = if (preferSpeaker && !fallbackEarpiece) "speaker" else "earpiece"
+            if (hasBt && !userPinnedSpeaker && !fallbackEarpiece) {
+                try {
+                    am.startBluetoothSco()
+                    am.isBluetoothScoOn = true
+                    am.isSpeakerphoneOn = false
+                } catch (_: Exception) {
+                }
+                wasBluetooth = true
+                activeRoute = "bluetooth"
+            } else {
+                try {
+                    if (am.isBluetoothScoOn) {
+                        am.stopBluetoothSco()
+                        am.isBluetoothScoOn = false
+                    }
+                    am.isSpeakerphoneOn = preferSpeaker && !fallbackEarpiece
+                } catch (_: Exception) {
+                }
+                wasBluetooth = false
+                activeRoute = if (preferSpeaker && !fallbackEarpiece) "speaker" else "earpiece"
+            }
             scheduleRouteReady(activeRoute)
         }
     }
@@ -480,7 +721,7 @@ class VoiceCallService : Service() {
     private fun scheduleRouteTimeout() {
         routeTimeoutRunnable?.let(main::removeCallbacks)
         val timeout = Runnable {
-            if (!routeReadyDispatched && running) {
+            if (!routeReadyDispatched && running && !stopping) {
                 activeRoute = if (activeRoute != "none") activeRoute else "speaker"
                 dispatchRouteReady(activeRoute)
             }
@@ -492,7 +733,7 @@ class VoiceCallService : Service() {
     private fun scheduleRouteReady(route: String) {
         settleRunnable?.let(main::removeCallbacks)
         val r = Runnable {
-            if (!running) return@Runnable
+            if (!running || stopping) return@Runnable
             if (!routeReadyDispatched) {
                 dispatchRouteReady(route)
             } else {
@@ -512,6 +753,7 @@ class VoiceCallService : Service() {
 
     private fun applySpeakerPreference(wantSpeaker: Boolean): String {
         preferSpeaker = wantSpeaker
+        userPinnedSpeaker = wantSpeaker
         if (usingTelecom && telecomScope != null) {
             val eps = availableEndpoints
             val target = when {
@@ -532,8 +774,9 @@ class VoiceCallService : Service() {
                 return activeRoute
             }
         }
-        if (Build.VERSION.SDK_INT >= 31 && running) {
-            val devs = audioManager.availableCommunicationDevices
+        val am = audioManager
+        if (Build.VERSION.SDK_INT >= 31 && running && am != null) {
+            val devs = am.availableCommunicationDevices
             val bt = devs.firstOrNull { isBluetoothComm(it) }
             val wired = devs.firstOrNull { isWiredComm(it) }
             val target = when {
@@ -544,7 +787,7 @@ class VoiceCallService : Service() {
             }
             if (target != null) {
                 try {
-                    audioManager.setCommunicationDevice(target)
+                    am.setCommunicationDevice(target)
                 } catch (_: Exception) {
                 }
                 activeRoute = routeName(target)
@@ -556,9 +799,11 @@ class VoiceCallService : Service() {
     }
 
     private fun pickDevice(devices: List<AudioDeviceInfo>, wantSpeaker: Boolean): AudioDeviceInfo? {
-        devices.firstOrNull { isBleHeadset(it) }?.let { return it }
-        devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.let { return it }
-        devices.firstOrNull { isWiredComm(it) }?.let { return it }
+        if (!userPinnedSpeaker) {
+            devices.firstOrNull { isBleHeadset(it) }?.let { return it }
+            devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.let { return it }
+            devices.firstOrNull { isWiredComm(it) }?.let { return it }
+        }
         return if (wantSpeaker) {
             devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
@@ -586,68 +831,9 @@ class VoiceCallService : Service() {
         else -> "other"
     }
 
-    private fun setupMediaSession() {
-        mediaSession = MediaSession(this, "ComandOS").apply {
-            setCallback(object : MediaSession.Callback() {
-                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
-                    val ev: KeyEvent = (
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
-                        }
-                        ) ?: return super.onMediaButtonEvent(mediaButtonIntent)
-                    if (ev.action != KeyEvent.ACTION_UP) return true
-                    when (ev.keyCode) {
-                        KeyEvent.KEYCODE_ENDCALL, KeyEvent.KEYCODE_MEDIA_STOP ->
-                            NativeBridge.callEvent(mapOf("type" to "action", "action" to "hangup"))
-                        KeyEvent.KEYCODE_HEADSETHOOK,
-                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                        KeyEvent.KEYCODE_MEDIA_PLAY,
-                        KeyEvent.KEYCODE_MEDIA_PAUSE ->
-                            NativeBridge.callEvent(mapOf("type" to "action", "action" to "interrupt"))
-                        else -> return super.onMediaButtonEvent(mediaButtonIntent)
-                    }
-                    return true
-                }
-
-                override fun onPlay() = NativeBridge.callEvent(mapOf("type" to "action", "action" to "interrupt"))
-                override fun onPause() = NativeBridge.callEvent(mapOf("type" to "action", "action" to "interrupt"))
-                override fun onStop() = NativeBridge.callEvent(mapOf("type" to "action", "action" to "hangup"))
-            })
-            setPlaybackState(
-                PlaybackState.Builder()
-                    .setActions(
-                        PlaybackState.ACTION_PLAY_PAUSE or
-                            PlaybackState.ACTION_PLAY or
-                            PlaybackState.ACTION_PAUSE or
-                            PlaybackState.ACTION_STOP,
-                    )
-                    .setState(PlaybackState.STATE_PLAYING, 0, 1f)
-                    .build(),
-            )
-            setMetadata(
-                MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, noticeTitle)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, "ComandOS")
-                    .build(),
-            )
-            isActive = true
-        }
-    }
-
-    private fun teardownMediaSession() {
-        mediaSession?.run {
-            isActive = false
-            release()
-        }
-        mediaSession = null
-    }
-
     private fun postUpdateNotice(title: String, subtitle: String) {
         main.post {
-            if (!running) return@post
+            if (!running || stopping) return@post
             noticeTitle = title
             noticeSubtitle = subtitle
             val nm = getSystemService(NotificationManager::class.java)

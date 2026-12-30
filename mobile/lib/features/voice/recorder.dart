@@ -38,6 +38,7 @@ class PackageRecorder implements Recorder {
     numChannels: 1,
     noiseSuppress: true,
     autoGain: false,
+    audioInterruption: AudioInterruptionMode.none,
     androidConfig: AndroidRecordConfig(
       manageBluetooth: false,
     ),

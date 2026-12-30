@@ -202,7 +202,7 @@ class CarArtProvider : ContentProvider() {
                 )
                 else -> renderActionIcon(t, "sessions")
             }
-            val tmp = File(dir, "$key.tmp")
+            val tmp = File(dir, "$key.${Thread.currentThread().id}.tmp")
             FileOutputStream(tmp).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
             }

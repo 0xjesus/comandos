@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_navigator.dart';
 import '../../core/locator.dart';
+import '../call/car_auto_bridge.dart';
 import 'on_device.dart';
 import 'dictation.dart';
 import 'openai_client.dart';
@@ -110,6 +111,13 @@ Future<void> readAloud(String text, {required ReadMode mode}) async {
   final int readGen = ++_readGen;
   readAloudActive.value = text;
   try {
+    // If Modo Auto is currently holding a Telecom phone call, hang it up
+    // cleanly first so Android releases HFP/SCO and «Leer» plays on car
+    // Bluetooth A2DP stereo or the phone's loudspeaker.
+    if (CarAutoBridge.instance.activeEngine != null) {
+      await CarAutoBridge.instance.hangUpActive();
+      if (readGen != _readGen) return;
+    }
     final VoiceServices v = VoiceServices.instance;
     await v.ready();
     if (readGen != _readGen) return;

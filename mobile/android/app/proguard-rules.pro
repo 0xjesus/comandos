@@ -6,6 +6,10 @@
 # which this app does not use.
 -dontwarn com.google.android.play.core.**
 
+# Keep Jetpack Core-Telecom (self-managed VoIP calls for Modo Auto over Bluetooth HFP).
+-keep class androidx.core.telecom.** { *; }
+-keep interface androidx.core.telecom.** { *; }
+
 # Drop verbose/debug logging calls from library code.
 -assumenosideeffects class android.util.Log {
     public static int v(...);

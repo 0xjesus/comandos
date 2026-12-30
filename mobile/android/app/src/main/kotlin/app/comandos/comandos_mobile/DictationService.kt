@@ -20,7 +20,7 @@ import android.os.IBinder
  */
 class DictationService : Service() {
     companion object {
-        private const val ID = 7003
+        private const val ID = 7002
         private const val CHANNEL = "dictation"
 
         @Volatile
@@ -59,6 +59,7 @@ class DictationService : Service() {
 
     override fun onDestroy() {
         running = false
+        EngineHolder.releaseIfIdle()
         super.onDestroy()
     }
 

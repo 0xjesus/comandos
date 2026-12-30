@@ -81,6 +81,7 @@ class NativeBridge :
         }
 
         private fun updateCarCallState(state: Map<String, Any?>) {
+            if (state == lastCarCallState) return
             lastCarCallState = state
             Handler(Looper.getMainLooper()).post {
                 for (l in carCallListeners) {
@@ -275,7 +276,8 @@ class NativeBridge :
     private var binding: ActivityPluginBinding? = null
     private var pendingTap: Map<String, String>? = null
     private var scanResult: MethodChannel.Result? = null
-    private var permResult: MethodChannel.Result? = null
+    private var notifPermResult: MethodChannel.Result? = null
+    private var btPermResult: MethodChannel.Result? = null
 
     override fun onAttachedToEngine(b: FlutterPlugin.FlutterPluginBinding) {
         context = b.applicationContext
@@ -308,8 +310,10 @@ class NativeBridge :
         EngineHolder.activityAttached = false
         scanResult?.success(mapOf("error" to "cancelled"))
         scanResult = null
-        permResult?.success(false)
-        permResult = null
+        notifPermResult?.success(false)
+        notifPermResult = null
+        btPermResult?.success(false)
+        btPermResult = null
     }
 
     override fun onReattachedToActivityForConfigChanges(b: ActivityPluginBinding) = onAttachedToActivity(b)
@@ -352,11 +356,22 @@ class NativeBridge :
         permissions: Array<out String>,
         grantResults: IntArray,
     ): Boolean {
-        if (requestCode != REQ_NOTIF && requestCode != REQ_BLUETOOTH) return false
-        val r = permResult ?: return true
-        permResult = null
-        r.success(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
-        return true
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        return when (requestCode) {
+            REQ_NOTIF -> {
+                val r = notifPermResult ?: return true
+                notifPermResult = null
+                r.success(granted)
+                true
+            }
+            REQ_BLUETOOTH -> {
+                val r = btPermResult ?: return true
+                btPermResult = null
+                r.success(granted)
+                true
+            }
+            else -> false
+        }
     }
 
     // ---- Calls from Dart ---------------------------------------------------
@@ -378,9 +393,9 @@ class NativeBridge :
                 when {
                     notificationsAllowed() -> result.success(true)
                     Build.VERSION.SDK_INT < 33 || activity == null -> result.success(false)
-                    permResult != null -> result.error("busy", "permission request in progress", null)
+                    notifPermResult != null -> result.error("busy", "permission request in progress", null)
                     else -> {
-                        permResult = result
+                        notifPermResult = result
                         activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
                     }
                 }
@@ -402,8 +417,14 @@ class NativeBridge :
                 result.success(VoiceCallService.start(context, title, subtitle))
             }
             "callStop" -> {
-                VoiceCallService.stop(context)
-                result.success(null)
+                VoiceCallService.stop(context) {
+                    Handler(Looper.getMainLooper()).post {
+                        try {
+                            result.success(null)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
             }
             "callUpdateNotice" -> {
                 val title = call.argument<String>("title") ?: "ComandOS · En llamada"
@@ -448,9 +469,9 @@ class NativeBridge :
                     context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED ->
                         result.success(true)
                     activity == null -> result.success(false)
-                    permResult != null -> result.success(false)
+                    btPermResult != null -> result.success(false)
                     else -> {
-                        permResult = result
+                        btPermResult = result
                         activity.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQ_BLUETOOTH)
                     }
                 }
@@ -562,9 +583,15 @@ class NativeBridge :
                                     am.stopBluetoothSco()
                                     am.isBluetoothScoOn = false
                                 }
+                                if (am.isSpeakerphoneOn) {
+                                    am.isSpeakerphoneOn = false
+                                }
                             } catch (_: Exception) {
                             }
-                            if (am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION) {
+                            val curMode = am.mode
+                            if (curMode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+                                (android.os.Build.VERSION.SDK_INT >= 33 && curMode == android.media.AudioManager.MODE_COMMUNICATION_REDIRECT)
+                            ) {
                                 am.mode = android.media.AudioManager.MODE_NORMAL
                             }
                         }

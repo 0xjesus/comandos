@@ -25,13 +25,14 @@ const AudioSessionConfiguration _mediaSession = AudioSessionConfiguration(
   avAudioSessionMode: AVAudioSessionMode.spokenAudio,
   androidAudioAttributes: kMediaAudioAttributes,
   androidAudioFocusGainType: AndroidAudioFocusGainType.gainTransientMayDuck,
-  androidWillPauseWhenDucked: true,
+  // Never pause/abort message read-aloud when Maps/Waze ducks audio briefly.
+  androidWillPauseWhenDucked: false,
 );
 
 /// Reconfigures the global [AudioSession] to media playback (`USAGE_MEDIA`)
 /// before reading messages or playing inline audio. Never skipped via a stale
-/// flag because Modo auto / [PingPongCallAudioOut] switches the shared
-/// [AudioSession] to `voiceCommunication` during calls.
+/// flag, and also calls Android's `prepareMediaPlayback()` so leftover
+/// `MODE_IN_COMMUNICATION` / Bluetooth SCO from a prior call is always cleared.
 Future<void> ensureMediaAudioSession() async {
   try {
     await NativeChannel.instance.prepareMediaPlayback();
@@ -39,6 +40,7 @@ Future<void> ensureMediaAudioSession() async {
   try {
     final AudioSession session = await AudioSession.instance;
     await session.configure(_mediaSession);
+    await session.setActive(true);
   } catch (_) {}
 }
 
@@ -59,10 +61,72 @@ Future<void> releaseAudioFocus() async {
   } catch (_) {}
 }
 
+/// Runs [player.play] to completion with a player-state watcher and a bounded
+/// watchdog so `just_audio` can never deadlock forever if ExoPlayer errors out
+/// or OS audio focus stalls.
+Future<bool> playAudioToEnd(
+  AudioPlayer player, {
+  required bool Function() isCancelled,
+  Duration? expectedDuration,
+  Duration minTimeout = const Duration(seconds: 20),
+}) async {
+  if (isCancelled()) return false;
+  final Duration budget = expectedDuration != null
+      ? Duration(milliseconds: max(minTimeout.inMilliseconds, expectedDuration.inMilliseconds + 15000))
+      : const Duration(seconds: 60);
+
+  final Completer<bool> done = Completer<bool>();
+  void finish(bool completed) {
+    if (!done.isCompleted) done.complete(completed);
+  }
+
+  final StreamSubscription<PlayerState> stateSub = player.playerStateStream.listen(
+    (PlayerState s) {
+      if (isCancelled()) {
+        finish(false);
+      } else if (s.processingState == ProcessingState.completed) {
+        finish(true);
+      } else if (s.processingState == ProcessingState.idle) {
+        finish(false);
+      }
+    },
+    onError: (Object _) => finish(false),
+  );
+  final StreamSubscription<PlaybackEvent> eventSub = player.playbackEventStream.listen(
+    (_) {},
+    onError: (Object _) => finish(false),
+  );
+  final Timer watchdog = Timer(budget, () {
+    unawaited(player.stop().catchError((Object _) {}));
+    finish(false);
+  });
+
+  // Trigger playback; do not rely solely on `play()`'s internal completer.
+  unawaited(player.play().then(
+    (_) => finish(player.processingState == ProcessingState.completed && !isCancelled()),
+    onError: (Object _) => finish(false),
+  ));
+
+  try {
+    return await done.future;
+  } finally {
+    watchdog.cancel();
+    await stateSub.cancel();
+    await eventSub.cancel();
+    try {
+      await player.pause();
+    } catch (_) {}
+  }
+}
+
 /// just_audio player for message read-aloud («Leer»), created on first play and
 /// freed by [dispose] (the speech service disposes it after 30 s idle). Uses
 /// `USAGE_MEDIA` + transient ducking so messages play through the phone speaker
 /// or connected car Bluetooth stereo, never the voice-call earpiece.
+///
+/// Explicitly disables `androidApplyAudioAttributes` and
+/// `handleAudioSessionActivation` so neither a stale `AudioSession` event nor a
+/// denied focus call can ever poison attributes or deadlock `play()`.
 class JustAudioOut implements AudioOut {
   AudioPlayer? _player;
   bool _stopped = false;
@@ -71,16 +135,23 @@ class JustAudioOut implements AudioOut {
   Future<bool> play(String path, double speed) async {
     _stopped = false;
     await ensureMediaAudioSession();
-    final AudioPlayer p = _player ??= AudioPlayer(androidApplyAudioAttributes: true);
+    final AudioPlayer p = _player ??= AudioPlayer(
+      handleInterruptions: true,
+      androidApplyAudioAttributes: false,
+      handleAudioSessionActivation: false,
+    );
     try {
       await p.setAndroidAudioAttributes(kMediaAudioAttributes);
-      await p.setFilePath(path);
+      final Duration? dur = await p.setFilePath(path);
       if (_stopped) return false;
       await p.setSpeed(speed);
-      await p.play(); // completes at the end, or when stopped/paused
-      final bool ended = p.processingState == ProcessingState.completed;
-      await p.pause(); // play() leaves `playing` true after completion
-      return ended;
+      final Duration? scaledDur =
+          (dur != null && speed > 0) ? Duration(milliseconds: (dur.inMilliseconds / speed).round()) : dur;
+      return await playAudioToEnd(
+        p,
+        isCancelled: () => _stopped,
+        expectedDuration: scaledDur,
+      );
     } catch (_) {
       if (_stopped) return false;
       rethrow;
