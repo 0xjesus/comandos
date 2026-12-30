@@ -84,9 +84,25 @@ class Outbox extends ChangeNotifier {
   /// How long a delivered bubble stays if the transcript never shows it while idle.
   static const Duration deliveredLinger = Duration(minutes: 2);
 
+  /// Delivered CLI/slash meta-commands (`/exit`, `/clear`, `/compact`, etc.)
+  /// are rarely written back to the agent's JSONL transcript; expire them
+  /// shortly after delivery so they never become zombie bubbles jumping below
+  /// newer user messages.
+  static const Duration deliveredCommandLinger = Duration(seconds: 6);
+
   /// Safety cap while the AI agent is actively working on an earlier turn
   /// (queued follow-ups are only flushed to the transcript once the turn ends).
   static const Duration deliveredWorkingCap = Duration(minutes: 30);
+
+  static final RegExp _slashCommandRe = RegExp(r'^/[a-zA-Z0-9_:-]+(?:\s|$)');
+
+  /// True when [text] is a CLI/agent slash command (e.g. `/exit`, `/clear`).
+  static bool isSlashCommandText(String text) => _slashCommandRe.hasMatch(text.trimLeft());
+
+  Duration _deliveredCapFor(OutboxItem i) {
+    if (isSlashCommandText(i.text)) return deliveredCommandLinger;
+    return _isWorkingFor(i) ? deliveredWorkingCap : deliveredLinger;
+  }
 
   /// Automatic transcript checks for an uncertain item, and their spacing.
   static const int uncertainChecks = 8;
@@ -422,6 +438,7 @@ class Outbox extends ChangeNotifier {
       _items = <OutboxItem>[
         for (final OutboxItem i in _items)
           if (i.state == OutboxState.delivered &&
+              !isSlashCommandText(i.text) &&
               i.session == session &&
               (pane == null || pane.isEmpty || i.pane == null || i.pane!.isEmpty || i.pane == pane))
             () {
@@ -452,6 +469,7 @@ class Outbox extends ChangeNotifier {
     bool changed = false;
     final Set<String> remove = <String>{};
     final List<OutboxItem> updated = <OutboxItem>[];
+    int newestConfirmedCreatedAtMs = -1;
     for (final OutboxItem i in _items) {
       final String? ip = i.pane;
       final bool otherPane = pane != null && pane.isNotEmpty && ip != null && ip.isNotEmpty && ip != pane;
@@ -478,10 +496,31 @@ class Outbox extends ChangeNotifier {
       }
       if (seen) {
         remove.add(i.id);
+        if (i.createdAtMs > newestConfirmedCreatedAtMs) {
+          newestConfirmedCreatedAtMs = i.createdAtMs;
+        }
         changed = true;
       } else {
         updated.add(i);
       }
+    }
+    // If a newer message already landed in the transcript for this pane,
+    // immediately retire any older delivered slash command (`/exit`, `/clear`)
+    // so it can never teleport underneath the newer prompt in the feed.
+    if (newestConfirmedCreatedAtMs >= 0) {
+      updated.removeWhere((OutboxItem i) {
+        final String? ip = i.pane;
+        final bool otherPane = pane != null && pane.isNotEmpty && ip != null && ip.isNotEmpty && ip != pane;
+        if (i.session == session &&
+            !otherPane &&
+            i.state == OutboxState.delivered &&
+            isSlashCommandText(i.text) &&
+            i.createdAtMs < newestConfirmedCreatedAtMs) {
+          changed = true;
+          return true;
+        }
+        return false;
+      });
     }
     if (!changed) return;
     _items = updated;
@@ -515,7 +554,7 @@ class Outbox extends ChangeNotifier {
     final List<String> expired = <String>[];
     for (final OutboxItem i in _items) {
       if (i.state == OutboxState.delivered) {
-        final Duration cap = _isWorkingFor(i) ? deliveredWorkingCap : deliveredLinger;
+        final Duration cap = _deliveredCapFor(i);
         if (now - (i.deliveredAtMs ?? now) >= cap.inMilliseconds) expired.add(i.id);
         continue; // delivered items never block the queue
       }
@@ -573,7 +612,7 @@ class Outbox extends ChangeNotifier {
           i.transcriptBaseline != null) {
         due = i.nextAttemptAtMs;
       } else if (i.state == OutboxState.delivered) {
-        final Duration cap = _isWorkingFor(i) ? deliveredWorkingCap : deliveredLinger;
+        final Duration cap = _deliveredCapFor(i);
         due = (i.deliveredAtMs ?? now) + cap.inMilliseconds;
       }
       if (due != null && due > now && (earliest == null || due < earliest)) earliest = due;

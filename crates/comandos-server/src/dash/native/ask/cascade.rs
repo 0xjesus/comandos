@@ -280,11 +280,18 @@ impl Pending {
             Pending::Questions(questions) => {
                 let text = squash(deep.unwrap_or(visible));
                 marks(visible).keys
-                    && questions
+                    && (questions
                         .iter()
                         .flat_map(|q| &q.options)
                         .map(|(label, _)| squash(label))
-                        .any(|label| label.chars().count() >= 3 && text.contains(&label))
+                        .any(|label| {
+                            let prefix: String = label.chars().take(24).collect();
+                            prefix.chars().count() >= 3 && text.contains(prefix.trim_end())
+                        })
+                        || questions.iter().any(|q| {
+                            let prefix: String = squash(&q.text).chars().take(24).collect();
+                            prefix.chars().count() >= 8 && text.contains(prefix.trim_end())
+                        }))
             }
             Pending::Plan(_) => {
                 visible.lines().any(hint_line) && visible.lines().any(|l| option_line(l).is_some_and(|(cursor, _, _)| cursor))
@@ -313,13 +320,44 @@ impl Pending {
         }
     }
 
+    /// Detects which question of a multi-question `Pending` is currently active
+    /// on screen (e.g. AGY's `Question 2/3:` header or matching question text).
+    fn active_question_index(questions: &[Question], visible: &str) -> Option<usize> {
+        if questions.len() <= 1 {
+            return Some(0);
+        }
+        // Check explicit `Question K/N:` marker (AGY CLI).
+        for line in visible.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Question ")
+                && let Some((left, right)) = rest.split_once('/')
+                && let Ok(k) = left.trim().parse::<usize>()
+                && let Some(total_str) = right.split(|c: char| !c.is_ascii_digit()).next()
+                && let Ok(total) = total_str.parse::<usize>()
+                && total == questions.len()
+                && k >= 1
+                && k <= questions.len()
+            {
+                return Some(k - 1);
+            }
+        }
+        // Fallback: match the active question text directly.
+        let flat = squash(visible);
+        questions.iter().position(|q| {
+            let prefix: String = squash(&q.text).chars().take(28).collect();
+            prefix.chars().count() >= 10 && flat.contains(prefix.trim_end())
+        })
+    }
+
     /// The card of a question the screen reader could not read, and how many of its
     /// rows a digit answers (0: it is only shown).
-    fn card(&self) -> (Value, Vec<String>) {
+    fn card(&self, visible: &str) -> (Value, Vec<String>) {
         match self {
             Pending::Questions(questions) => {
-                let first = &questions[0];
-                let mut rows: Vec<Row> = first
+                let detected_idx = Self::active_question_index(questions, visible);
+                let active_idx = detected_idx.unwrap_or(0);
+                let active = &questions[active_idx];
+                let mut rows: Vec<Row> = active
                     .options
                     .iter()
                     .enumerate()
@@ -328,19 +366,33 @@ impl Pending {
                         label: label.clone(),
                         desc: Some(description.clone()).filter(|d| !d.is_empty()).into_iter().collect(),
                         cursor: false,
-                        checked: first.multi.then_some(false),
+                        checked: active.multi.then_some(false),
                         kind: Kind::Option,
                     })
                     .collect();
                 rows.push(Row { key: (rows.len() + 1).to_string(), label: "Other".into(), desc: Vec::new(), cursor: false, checked: None, kind: Kind::Free });
                 let several = questions.len() > 1;
-                let answerable = !several && !first.multi;
-                let labels: Vec<String> = if answerable { first.options.iter().take(9).map(|(label, _)| label.clone()).collect() } else { Vec::new() };
+                // When the active question in a multi-question menu is clearly
+                // identified on screen (e.g. AGY `Question 1/2:`), its single-select
+                // options are directly clickable via digit selection!
+                let answerable = !active.multi && (!several || detected_idx.is_some());
+                let labels: Vec<String> = if answerable { active.options.iter().take(9).map(|(label, _)| label.clone()).collect() } else { Vec::new() };
                 let menu = Menu {
-                    question: first.text.clone(),
+                    question: active.text.clone(),
                     detail: Vec::new(),
-                    tabs: if several || !first.header.is_empty() {
-                        questions.iter().map(|q| (q.header.clone(), false)).filter(|(h, _)| !h.is_empty()).collect()
+                    tabs: if several || !active.header.is_empty() {
+                        questions
+                            .iter()
+                            .enumerate()
+                            .map(|(i, q)| {
+                                let label = if q.header.is_empty() {
+                                    format!("{}/{}", i + 1, questions.len())
+                                } else {
+                                    q.header.clone()
+                                };
+                                (label, i < active_idx)
+                            })
+                            .collect()
                     } else {
                         Vec::new()
                     },
@@ -440,13 +492,23 @@ pub(super) fn outcome(reading: &Reading, agent: &str, pending: Option<&Pending>)
         Outcome { card: Some(card), miss, last: Some(Last { sig, at: Instant::now(), menu, labels }) }
     };
     if let Some(menu) = &reading.menu {
+        // When the screen reader only matched an empty `opened` panel (e.g. AGY's
+        // scrolled `ask_question` with `↓ 2 more`), prefer a structured `pending`
+        // question from the transcript so the user gets real clickable options
+        // instead of the raw 19-key fallback calculator!
+        if menu.opened && menu.rows.is_empty()
+            && let Some(pending) = pending.filter(|p| p.on_screen(&reading.visible, reading.deep.as_deref()))
+        {
+            let (card, labels) = pending.card(&reading.visible);
+            return finish(card, "transcript", false, false, labels);
+        }
         let mut card = to_json(menu);
         card["answerable"] = Value::Bool(true);
         card["questionFull"] = Value::String(pending.and_then(|p| p.full_for(menu)).unwrap_or_default());
         return finish(card, reading.level.name(), false, true, Vec::new());
     }
     if let Some(pending) = pending.filter(|p| p.on_screen(&reading.visible, reading.deep.as_deref())) {
-        let (card, labels) = pending.card();
+        let (card, labels) = pending.card(&reading.visible);
         return finish(card, "transcript", true, false, labels);
     }
     // The pane waits and nobody read it: the looser reader of the session feed says
@@ -866,5 +928,78 @@ mod tests {
             state.admit_miss(&format!("%{}", n + 10), n + 10);
         }
         assert!(state.inner().missed.len() <= MEMORY && state.inner().hashes.len() <= MISS_HASHES);
+    }
+
+    #[test]
+    fn agy_scrolled_ask_question_overrides_empty_opened_panel() {
+        let pending = Pending::Questions(vec![
+            super::Question {
+                text: "¿Qué tono y enfoque principal quieres para la charla técnica del Meetup #21?".into(),
+                header: String::new(),
+                multi: false,
+                options: vec![
+                    ("(Recommended) Builder pragmático y directo: casos reales en producción".into(), String::new()),
+                    ("Arquitectónico y profundo: tradeoffs de sistemas multi-agente".into(), String::new()),
+                    ("Demo en vivo primero, teoría al final".into(), String::new()),
+                ],
+            },
+            super::Question {
+                text: "¿Cuánto tiempo durará tu intervención?".into(),
+                header: String::new(),
+                multi: false,
+                options: vec![
+                    ("(Recommended) 25 minutos + 10 de Q&A".into(), String::new()),
+                    ("45 minutos estilo workshop".into(), String::new()),
+                ],
+            },
+        ]);
+
+        // AGY scrolled menu: only option 1 fits, options 2-3 hidden behind "↓ 2 more".
+        let q1_screen = concat!(
+            "  Ask User\n",
+            "  Question 1/2: ¿Qué tono y enfoque principal quieres para la charla\n",
+            "  técnica del Meetup #21?\n",
+            "\n",
+            "  > 1. (Recommended) Builder pragmático y directo: casos reales en\n",
+            "       producción\n",
+            "    ↓ 2 more\n",
+            "\n",
+            "  ↑/↓ Navigate · Enter Select · Esc Cancel\n",
+        );
+        let found1 = outcome(&reading(q1_screen, None), "agy", Some(&pending));
+        let card1 = found1.card.expect("structured AGY Q1 card");
+        assert_eq!(card1["source"], "transcript");
+        assert_eq!(card1["answerable"], true);
+        assert_eq!(card1["question"], "¿Qué tono y enfoque principal quieres para la charla técnica del Meetup #21?");
+        assert_eq!(card1["options"].as_array().unwrap().len(), 4);
+        assert_eq!(card1["options"][1]["label"], "Arquitectónico y profundo: tradeoffs de sistemas multi-agente");
+        assert_eq!(card1["options"][3]["kind"], "free");
+        let tabs1 = card1["tabs"].as_array().unwrap();
+        assert_eq!(tabs1.len(), 2);
+        assert_eq!(tabs1[0]["label"], "1/2");
+        assert_eq!(tabs1[0]["done"], false);
+        assert_eq!(tabs1[1]["label"], "2/2");
+        assert_eq!(tabs1[1]["done"], false);
+        assert_eq!(found1.last.unwrap().labels.len(), 3);
+
+        // Moving to Question 2/2 switches active tab and marks Q1 done.
+        let q2_screen = concat!(
+            "  Ask User\n",
+            "  Question 2/2: ¿Cuánto tiempo durará tu intervención?\n",
+            "\n",
+            "  > 1. (Recommended) 25 minutos + 10 de Q&A\n",
+            "    ↓ 1 more\n",
+            "\n",
+            "  ↑/↓ Navigate · Enter Select · Esc Cancel\n",
+        );
+        let found2 = outcome(&reading(q2_screen, None), "agy", Some(&pending));
+        let card2 = found2.card.expect("structured AGY Q2 card");
+        assert_eq!(card2["source"], "transcript");
+        assert_eq!(card2["answerable"], true);
+        assert_eq!(card2["question"], "¿Cuánto tiempo durará tu intervención?");
+        assert_eq!(card2["options"].as_array().unwrap().len(), 3);
+        let tabs2 = card2["tabs"].as_array().unwrap();
+        assert_eq!(tabs2[0]["done"], true);
+        assert_eq!(tabs2[1]["done"], false);
     }
 }

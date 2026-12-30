@@ -148,46 +148,55 @@ class _OutboxBubbleState extends State<OutboxBubble> {
         child: _text(MeSurface.textStyle(pal, faded: faded), onBrand: false),
       );
     }
-    // In Tarjetas, match the calm left-accented prompt band of delivered `_MeBubble`
-    // (no jarring right-aligned WhatsApp bubble jump on delivery).
+    // In Tarjetas, match the right-aligned calm bubble of delivered `_MeBubble`.
     final Color brand = pal?.brand ?? Orbita.brand;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(10),
-      child: Opacity(
-        opacity: faded ? 0.72 : 1.0,
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
-          decoration: BoxDecoration(
-            color: brand.withValues(alpha: pal?.isLight == true ? 0.08 : 0.11),
-            border: Border(
-              left: BorderSide(color: needsHuman ? color : brand, width: 2.5),
+    return LayoutBuilder(
+      builder: (BuildContext _, BoxConstraints box) {
+        final double maxBubbleW = box.maxWidth.isFinite ? box.maxWidth * 0.78 : 560;
+        return Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxBubbleW),
+            child: Opacity(
+              opacity: faded ? 0.72 : 1.0,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(15, 10, 15, 10),
+                decoration: BoxDecoration(
+                  color: brand.withValues(alpha: pal?.isLight == true ? 0.13 : 0.22),
+                  border: Border.all(
+                    color: needsHuman ? color : brand.withValues(alpha: pal?.isLight == true ? 0.22 : 0.30),
+                    width: needsHuman ? 1.5 : 1.0,
+                  ),
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(18),
+                    topRight: Radius.circular(18),
+                    bottomLeft: Radius.circular(18),
+                    bottomRight: Radius.circular(5),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    _text(
+                      TextStyle(
+                        fontFamily: Orbita.sans,
+                        fontSize: 14.5,
+                        height: 1.5,
+                        color: pal?.text ?? Orbita.text,
+                      ),
+                      onBrand: false,
+                    ),
+                    const SizedBox(height: 5),
+                    statusLine,
+                    if (actions != null) ...<Widget>[const SizedBox(height: 6), actions],
+                  ],
+                ),
+              ),
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                'TÚ',
-                style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.6, color: brand),
-              ),
-              const SizedBox(height: 4),
-              _text(
-                TextStyle(
-                  fontFamily: Orbita.sans,
-                  fontSize: 14,
-                  height: 1.48,
-                  color: pal?.text ?? Orbita.text,
-                ),
-                onBrand: false,
-              ),
-              const SizedBox(height: 4),
-              statusLine,
-              if (actions != null) ...<Widget>[const SizedBox(height: 6), actions],
-            ],
-          ),
-        ),
-      ),
+        );
+      },
     );
   }
 

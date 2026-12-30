@@ -119,6 +119,45 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('ContextGuardBanner remembers «Plegar arriba» across remounts (Chat <-> Terminal switch)',
+      (WidgetTester tester) async {
+    ContextGuardBanner.resetFoldedForTest();
+    addTearDown(ContextGuardBanner.resetFoldedForTest);
+    const PaneGuardInfo info = PaneGuardInfo(
+      session: 'term-r80231',
+      pane: '%48',
+      project: 'Django Girls',
+      tokens: 335000,
+      threshold: 220000,
+      sleepActive: false,
+      urgent: true,
+      critical: true,
+      eventKey: 'danger|term-r80231|%48',
+      costMultiplier: 3.4,
+    );
+    await tester.pumpWidget(MaterialApp(
+      theme: DesktopPalette.noche.toThemeData(),
+      home: const Scaffold(
+        body: ContextGuardBanner(key: ValueKey<String>('chat-guard'), info: info, child: SizedBox.expand()),
+      ),
+    ));
+    expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsOneWidget);
+    await tester.tap(find.text('Plegar arriba'));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsNothing);
+
+    // Remount as a fresh terminal guard banner for the same pane/eventKey: must stay folded.
+    await tester.pumpWidget(MaterialApp(
+      theme: DesktopPalette.noche.toThemeData(),
+      home: const Scaffold(
+        body: ContextGuardBanner(key: ValueKey<String>('term-guard'), info: info, child: SizedBox.expand()),
+      ),
+    ));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('desktop-guard-veil')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('desktop-guard-bar')), findsOneWidget);
+  });
+
   testWidgets('The folded Guard bar asks twice before sending /exit', (WidgetTester tester) async {
     const PaneGuardInfo info = PaneGuardInfo(
       session: 'local',

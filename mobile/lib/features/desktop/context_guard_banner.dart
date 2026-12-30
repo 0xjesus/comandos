@@ -70,6 +70,21 @@ class ContextGuardBanner extends StatefulWidget {
   /// open it by hand.
   final bool holdFolded;
 
+  /// Remembers `session|pane|eventKey` pairs that the user explicitly folded
+  /// via «Plegar arriba» or the chevron so switching between Chat and Terminal
+  /// does not pop the danger veil back in their face.
+  static final Set<String> _foldedByUser = <String>{};
+
+  @visibleForTesting
+  static void resetFoldedForTest() => _foldedByUser.clear();
+
+  static String? _foldKeyFor(PaneGuardInfo? info, String session, String pane) {
+    if (info == null) return null;
+    final String s = info.session.isNotEmpty ? info.session : session;
+    final String p = info.pane.isNotEmpty ? info.pane : pane;
+    return '$s|$p|${info.eventKey}';
+  }
+
   @override
   State<ContextGuardBanner> createState() => _ContextGuardBannerState();
 }
@@ -106,10 +121,34 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
     return p != null && p.isNotEmpty ? p : (widget.pane ?? '');
   }
 
+  String? get _foldKey => ContextGuardBanner._foldKeyFor(widget.info, _session, _pane);
+
+  bool _shouldAutoExpand(PaneGuardInfo? info) {
+    if (widget.holdFolded || !(info?.urgent ?? false)) return false;
+    final String? k = ContextGuardBanner._foldKeyFor(info, _session, _pane);
+    return k == null || !ContextGuardBanner._foldedByUser.contains(k);
+  }
+
+  void _setExpandedByUser(bool next) {
+    final String? k = _foldKey;
+    if (k != null) {
+      if (next) {
+        ContextGuardBanner._foldedByUser.remove(k);
+      } else {
+        ContextGuardBanner._foldedByUser.add(k);
+      }
+    }
+    setState(() {
+      _expanded = next;
+      _openedByHand = next;
+    });
+    if (next) _dropFocus();
+  }
+
   @override
   void initState() {
     super.initState();
-    _expanded = !widget.holdFolded && (widget.info?.urgent ?? false);
+    _expanded = _shouldAutoExpand(widget.info);
     if (_expanded) _dropFocus();
     _bind();
   }
@@ -168,7 +207,7 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
     if (old.info?.session != widget.info?.session ||
         old.info?.pane != widget.info?.pane ||
         old.info?.eventKey != widget.info?.eventKey) {
-      _expanded = !widget.holdFolded && (widget.info?.urgent ?? false);
+      _expanded = _shouldAutoExpand(widget.info);
       if (_expanded) _dropFocus();
       _openedByHand = false;
       _disarm();
@@ -417,13 +456,7 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
                         type: MaterialType.transparency,
                         child: InkWell(
                           key: const ValueKey<String>('desktop-guard-expand-btn'),
-                          onTap: () {
-                            setState(() {
-                              _expanded = !_expanded;
-                              _openedByHand = _expanded;
-                            });
-                            if (_expanded) _dropFocus();
-                          },
+                          onTap: () => _setExpandedByUser(!_expanded),
                           borderRadius: BorderRadius.circular(5),
                           hoverColor: accent.withValues(alpha: 0.18),
                           focusColor: accent.withValues(alpha: 0.26),
@@ -525,7 +558,7 @@ class _ContextGuardBannerState extends State<ContextGuardBanner> {
                 ),
                 const SizedBox(height: 8),
                 TextButton(
-                  onPressed: () => setState(() => _expanded = false),
+                  onPressed: () => _setExpandedByUser(false),
                   child: Text('Plegar arriba', style: TextStyle(color: pal.dim)),
                 ),
               ],

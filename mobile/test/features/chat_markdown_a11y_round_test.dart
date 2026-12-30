@@ -475,6 +475,11 @@ Fórmula inline \(\frac{a+b}{c}\) y bloque:
         ),
       );
       await tester.pump();
+      final Finder foldBtn = find.byKey(const ValueKey<String>('code-fold-toggle'));
+      if (foldBtn.evaluate().isNotEmpty) {
+        await tester.tap(foldBtn);
+        await tester.pump();
+      }
       expect(find.textContaining('setActive(true);', findRichText: true), findsOneWidget,
           reason: '${st.id} must render full final code line');
     }

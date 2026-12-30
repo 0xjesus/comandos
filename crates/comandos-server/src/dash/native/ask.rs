@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 mod cascade;
-pub use cascade::{AskState, Pending, card_of_screen, detect, pending_in, pending_of_file, waits_unread};
+pub use cascade::{AskState, Pending, Question, card_of_screen, detect, pending_in, pending_of_file, waits_unread};
 
 pub const ROUTES: &[Entry] = &[Entry {
     verb: Verb::Post,
@@ -1184,11 +1184,14 @@ const DIGIT_PAUSE: Duration = Duration::from_millis(250);
 /// Enter is not sent blind: the screen is read again after the digit. A menu that
 /// answers on the digit alone has closed by then, and what shows next (the agent's
 /// prompt, or a permission that Enter would accept) must not get that Enter.
-async fn drive_digit(tmux: &super::tmux::Tmux, pane: &str, row: usize, label: &str) -> Result<bool, &'static str> {
+async fn drive_digit(tmux: &super::tmux::Tmux, pane: &str, row: usize, labels: &[String]) -> Result<bool, &'static str> {
     let now = read(tmux, pane).await.ok_or("No pude leer el pane")?;
-    // The card may be seconds old: another dialog can have opened since. The
-    // option the person chose must still be written on the screen.
-    if now.menu.is_some() || !marks(&now.visible).keys || !shows(&now.visible, label) {
+    // Allow either no parsed menu or an empty `opened` panel (which transcript
+    // pending overrode). Verify that at least one option of this card is visible
+    // (long options in a short pane may scroll later choices behind `↓ N more`).
+    let has_rows = now.menu.as_ref().is_some_and(|m| !m.rows.is_empty());
+    let any_visible = labels.iter().any(|l| shows(&now.visible, l));
+    if has_rows || !marks(&now.visible).keys || !any_visible {
         return Err("Ya no hay una pregunta abierta; no respondí");
     }
     let digit = (row + 1).to_string();
@@ -1200,13 +1203,13 @@ async fn drive_digit(tmux: &super::tmux::Tmux, pane: &str, row: usize, label: &s
     let Some(after) = read(tmux, pane).await else {
         return Ok(false);
     };
-    if after.menu.is_some() {
+    if after.menu.as_ref().is_some_and(|m| !m.rows.is_empty()) {
         // Another question took its place (one this reader can read): answered.
         return Ok(true);
     }
-    if !marks(&after.visible).keys || !shows(&after.visible, label) {
-        // The digit alone answered it (or what waits now is something else: no
-        // Enter for it).
+    let still_same = marks(&after.visible).keys && labels.iter().any(|l| shows(&after.visible, l));
+    if !still_same {
+        // The digit alone answered it or advanced to the next question.
         return Ok(true);
     }
     if !tmux.run(&["send-keys", "-t", pane, "Enter"]).await.is_ok_and(|o| o.ok) {
@@ -1216,7 +1219,11 @@ async fn drive_digit(tmux: &super::tmux::Tmux, pane: &str, row: usize, label: &s
         let mut gone = false;
         for _ in 0..SETTLE_TRIES {
             tokio::time::sleep(SETTLE_EVERY).await;
-            let closed = read(tmux, pane).await.is_some_and(|r| r.menu.is_none() && !marks(&r.visible).keys);
+            let closed = read(tmux, pane).await.is_some_and(|r| {
+                let no_menu = r.menu.as_ref().is_none_or(|m| m.rows.is_empty());
+                let changed = !labels.iter().any(|l| shows(&r.visible, l));
+                (no_menu && !marks(&r.visible).keys) || changed
+            });
             if closed && gone {
                 return true;
             }
@@ -1293,10 +1300,10 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
                     if text.is_some() || fill {
                         return Err("Esa respuesta se escribe en la terminal");
                     }
-                    let Some(label) = labels.get(row) else {
+                    if row >= labels.len() {
                         return Err("Esa opción se responde en la terminal");
-                    };
-                    return drive_digit(tmux, pane, row, label).await;
+                    }
+                    return drive_digit(tmux, pane, row, &labels).await;
                 }
                 return Err(match seen {
                     Some(_) => "La pregunta cambió; no respondí",

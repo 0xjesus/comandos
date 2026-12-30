@@ -103,20 +103,18 @@ fn pending_cache() -> &'static PendingCache {
     CACHE.get_or_init(Default::default)
 }
 
-/// [`super::ask::pending_of_file`] of the transcript at [`path`] while its token is
-/// [`token`]. Blocks on the first read of a token.
-fn pending_at(path: &str, token: &str) -> Option<Arc<super::ask::Pending>> {
+fn pending_at_with(key: &str, token: &str, load: impl FnOnce() -> Option<super::ask::Pending>) -> Option<Arc<super::ask::Pending>> {
     if let Ok(cache) = pending_cache().lock()
-        && let Some((at, found)) = cache.0.get(path)
+        && let Some((at, found)) = cache.0.get(key)
         && at == token
     {
         return found.clone();
     }
-    let found = super::ask::pending_of_file(path).map(Arc::new);
+    let found = load().map(Arc::new);
     if let Ok(mut cache) = pending_cache().lock() {
         let (map, order) = &mut *cache;
-        if map.insert(path.to_owned(), (token.to_owned(), found.clone())).is_none() {
-            order.push_back(path.to_owned());
+        if map.insert(key.to_owned(), (token.to_owned(), found.clone())).is_none() {
+            order.push_back(key.to_owned());
             // The oldest goes, one at a time: the rest keep answering from memory.
             while order.len() > PENDING_CACHE_CAP {
                 if let Some(old) = order.pop_front() {
@@ -126,6 +124,16 @@ fn pending_at(path: &str, token: &str) -> Option<Arc<super::ask::Pending>> {
         }
     }
     found
+}
+
+/// [`super::ask::pending_of_file`] of the transcript at [`path`] while its token is
+/// [`token`]. Blocks on the first read of a token.
+fn pending_at(path: &str, token: &str) -> Option<Arc<super::ask::Pending>> {
+    pending_at_with(path, token, || super::ask::pending_of_file(path))
+}
+
+fn agy_pending_at(db: &str, token: &str) -> Option<Arc<super::ask::Pending>> {
+    pending_at_with(db, token, || chat_sources::agy_pending(db))
 }
 fn error(status: StatusCode, message: &str) -> Answer {
     reply(status, &json!({"error":message}))
@@ -1193,6 +1201,7 @@ pub async fn answer(native: &Arc<Native>, request: &Request) -> Answer {
         // the card when its menu cannot be read off the screen (`ask::detect`).
         let pending = match &source {
             Source::File(path) if agent == "claude" => pending_at(path, &token),
+            Source::Agy(db) if agent == "agy" => agy_pending_at(db, &token),
             _ => None,
         };
         if token == since {

@@ -1812,8 +1812,8 @@ class MarkdownView extends StatelessWidget {
 }
 
 const List<double> _headingSize = <double>[21, 18.5, 16, 15, 14.2, 13.4];
-const List<double> _docHeadingSize = <double>[23, 19, 16.5, 15.5, 14.5, 13.5];
-const List<double> _termHeadingSize = <double>[16.5, 15, 14, 13.5, 13, 12.5];
+const List<double> _docHeadingSize = <double>[25, 20.5, 17.5, 16, 15, 14];
+const List<double> _termHeadingSize = <double>[16.5, 15, 14.2, 13.8, 13.5, 13];
 
 double _numberWidth(int chars, double scaledFontSize) =>
     (chars * scaledFontSize * .64 + 14).clamp(26, 84);
@@ -1897,9 +1897,9 @@ Widget _block(
         fontFamily: isTerminal ? Orbita.mono : Orbita.sans,
         fontSize: sz,
         fontWeight: FontWeight.w700,
-        height: 1.3,
-        letterSpacing: isTerminal ? 0.1 : -0.2,
-        color: isTerminal ? (heading <= 2 ? brand : base.color) : (heading == 6 ? dim : base.color),
+        height: 1.32,
+        letterSpacing: isTerminal ? -0.1 : -0.25,
+        color: heading == 6 ? dim : base.color,
       );
       final Widget title = isTerminal
           ? Row(
@@ -1908,7 +1908,7 @@ Widget _block(
               children: <Widget>[
                 Text(
                   '${'#' * heading} ',
-                  style: hs.copyWith(color: dim, fontWeight: FontWeight.w600),
+                  style: hs.copyWith(color: dim.withValues(alpha: 0.55), fontWeight: FontWeight.w500),
                 ),
                 Expanded(child: _RichMdText(text, style: hs, ink: ink)),
               ],
@@ -1917,9 +1917,9 @@ Widget _block(
       return Semantics(
         header: true,
         child: Container(
-          padding: EdgeInsets.only(top: isDenso ? 4 : 6, bottom: (isDoc && heading == 2) ? 6 : 0),
+          padding: EdgeInsets.only(top: isDenso ? 4 : 6, bottom: (isDoc && heading == 2) ? 5 : 0),
           decoration: (isDoc && heading == 2)
-              ? BoxDecoration(border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.7))))
+              ? BoxDecoration(border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.45))))
               : null,
           child: title,
         ),
@@ -1933,8 +1933,8 @@ Widget _block(
       final bool isLectura = style == ChatMarkdownStyle.lectura;
       final bool lineNums =
           style == ChatMarkdownStyle.tarjetas || style == ChatMarkdownStyle.denso || style == ChatMarkdownStyle.terminal;
-      // In Denso, collapse multi-line code blocks (>2 lines) to a 1-line summary
-      // bar (`dart · 42 lín. · Ver código`) so dense logs stay scannable.
+      // In Denso, collapse multi-line code blocks (>=2 lines) to a 1-line summary
+      // chip (`</> dart · 4 lín. · Ver código`) so multiple turns fit at a glance.
       final int? foldAt = isLectura ? null : (style == ChatMarkdownStyle.denso ? 0 : 22);
       if (b.lang == 'mermaid') {
         if (isLectura) {
@@ -1957,6 +1957,12 @@ Widget _block(
         showLineNumbers: lineNums,
         foldLines: foldAt,
         compactHeader: style == ChatMarkdownStyle.denso,
+        flatSurface: style == ChatMarkdownStyle.tarjetas || style == ChatMarkdownStyle.documento,
+        softBorder: !isLectura,
+        framelessHeader: style == ChatMarkdownStyle.documento,
+        cliStyle: style == ChatMarkdownStyle.terminal,
+        chipWhenFolded: style == ChatMarkdownStyle.denso,
+        radius: style == ChatMarkdownStyle.terminal ? 4 : (isLectura ? 10 : 8),
       );
     case MdTable():
       return _TableView(
@@ -1968,6 +1974,12 @@ Widget _block(
         compact: style == ChatMarkdownStyle.denso,
         mono: style == ChatMarkdownStyle.terminal,
         foldRows: style == ChatMarkdownStyle.lectura ? null : (style == ChatMarkdownStyle.denso ? 5 : 12),
+        flatSurface: style == ChatMarkdownStyle.tarjetas,
+        softBorder: style != ChatMarkdownStyle.lectura,
+        bookStyle: style == ChatMarkdownStyle.documento,
+        cliStyle: style == ChatMarkdownStyle.terminal,
+        chipCollapsed: style == ChatMarkdownStyle.denso,
+        radius: style == ChatMarkdownStyle.terminal ? 4 : (style == ChatMarkdownStyle.lectura ? 10 : 8),
       );
     case MdMath(:final String tex):
       return _MathBlockView(mathBlock: b, tex: tex, showCopy: !me);
@@ -2935,6 +2947,12 @@ class CodeBlockView extends StatefulWidget {
     this.showLineNumbers = false,
     this.foldLines,
     this.compactHeader = false,
+    this.flatSurface = false,
+    this.softBorder = false,
+    this.framelessHeader = false,
+    this.cliStyle = false,
+    this.chipWhenFolded = false,
+    this.radius = 10,
   });
   final String code;
   final String lang;
@@ -2942,6 +2960,12 @@ class CodeBlockView extends StatefulWidget {
   final bool showLineNumbers;
   final int? foldLines;
   final bool compactHeader;
+  final bool flatSurface;
+  final bool softBorder;
+  final bool framelessHeader;
+  final bool cliStyle;
+  final bool chipWhenFolded;
+  final double radius;
 
   @override
   State<CodeBlockView> createState() => _CodeBlockViewState();
@@ -3015,7 +3039,9 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final bool isDiff = _isDiffBlock(widget.lang, widget.code);
     final bool isShell = _isShellLang(widget.lang);
     final bool canFold = widget.foldLines != null &&
-        (widget.foldLines == 0 ? totalLines > 2 : totalLines > widget.foldLines!);
+        (widget.foldLines == 0
+            ? (widget.chipWhenFolded ? totalLines >= 2 : totalLines > 2)
+            : totalLines > widget.foldLines!);
     final bool folded = canFold && !_expanded;
     final bool hideBody = folded && widget.foldLines == 0;
     final int visibleLines = folded ? widget.foldLines! : totalLines;
@@ -3055,22 +3081,108 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                 softWrap: _wrap,
               );
 
+    // Denso 1-line collapsed chip: replaces heavy code box with a sleek single
+    // expandable strip (with 1-click Copy/MD right on the chip!).
+    if (widget.chipWhenFolded && hideBody) {
+      return Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: headBg.withValues(alpha: isLight ? 0.65 : 0.45),
+          border: Border.all(color: line.withValues(alpha: 0.45)),
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 3, 6, 3),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: <Widget>[
+              Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(5),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey<String>('code-fold-toggle'),
+                  onTap: () => setState(() => _expanded = true),
+                  hoverColor: textCol.withValues(alpha: 0.06),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.code_rounded, size: 14, color: brand),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '$label · $totalLines lín.',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: textCol,
+                              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text('Ver', style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: dim)),
+                        Icon(Icons.chevron_right_rounded, size: 14, color: dim),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              SelectionContainer.disabled(
+                child: BlockCopyActions(
+                  kind: 'code',
+                  plainText: () => isShell ? _cleanShellForCopy(widget.code) : widget.code,
+                  markdownText: () => mdSource,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final Color borderCol = widget.framelessHeader
+        ? line.withValues(alpha: 0.28)
+        : widget.flatSurface
+            ? line.withValues(alpha: 0.35)
+            : (widget.softBorder ? line.withValues(alpha: 0.65) : line);
+    final Color headerCol = widget.framelessHeader
+        ? Colors.transparent
+        : (widget.flatSurface ? headBg.withValues(alpha: isLight ? 0.55 : 0.45) : headBg);
+
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: codeBg,
-        border: Border.all(color: line),
-        borderRadius: BorderRadius.circular(10),
+        color: widget.framelessHeader ? codeBg.withValues(alpha: isLight ? 0.72 : 0.75) : codeBg,
+        border: widget.cliStyle
+            ? Border(
+                left: BorderSide(color: brand.withValues(alpha: 0.55), width: 2),
+                top: BorderSide(color: borderCol),
+                right: BorderSide(color: borderCol),
+                bottom: BorderSide(color: borderCol),
+              )
+            : Border.all(color: borderCol),
+        borderRadius: widget.cliStyle ? null : BorderRadius.circular(widget.radius),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
+            padding: widget.framelessHeader
+                ? const EdgeInsets.fromLTRB(12, 6, 8, 2)
+                : const EdgeInsets.fromLTRB(12, 5, 6, 5),
             decoration: BoxDecoration(
-              color: headBg,
-              border: Border(bottom: BorderSide(color: line)),
+              color: headerCol,
+              border: widget.framelessHeader ? null : Border(bottom: BorderSide(color: borderCol)),
             ),
             child: Wrap(
               alignment: WrapAlignment.spaceBetween,
@@ -3756,6 +3868,12 @@ class _TableView extends StatefulWidget {
     this.compact = false,
     this.mono = false,
     this.foldRows,
+    this.flatSurface = false,
+    this.softBorder = false,
+    this.bookStyle = false,
+    this.cliStyle = false,
+    this.chipCollapsed = false,
+    this.radius = 10,
   });
   final MdTable table;
   final TextStyle base;
@@ -3765,6 +3883,12 @@ class _TableView extends StatefulWidget {
   final bool compact;
   final bool mono;
   final int? foldRows;
+  final bool flatSurface;
+  final bool softBorder;
+  final bool bookStyle;
+  final bool cliStyle;
+  final bool chipCollapsed;
+  final double radius;
 
   @override
   State<_TableView> createState() => _TableViewState();
@@ -3772,6 +3896,7 @@ class _TableView extends StatefulWidget {
 
 class _TableViewState extends State<_TableView> {
   bool _expanded = false;
+  bool _chipOpen = false;
   late List<int> _maxChars;
 
   @override
@@ -3927,23 +4052,117 @@ class _TableViewState extends State<_TableView> {
       );
     }
 
+    // Denso 1-line collapsed table chip: keeps the timeline ultra-scannable
+    // while keeping 1-click Copy/MD and inline expansion right on the chip.
+    if (widget.chipCollapsed && !_chipOpen) {
+      final int cols = widget.table.header.length;
+      return Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: headBarBg.withValues(alpha: isLight ? 0.65 : 0.45),
+          border: Border.all(color: line.withValues(alpha: 0.45)),
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 3, 6, 3),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: <Widget>[
+              Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(5),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey<String>('table-chip-toggle'),
+                  onTap: () => setState(() => _chipOpen = true),
+                  hoverColor: textCol.withValues(alpha: 0.06),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.table_chart_outlined, size: 14, color: pal?.brand ?? Orbita.brand),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '$rowLabel × $cols cols',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: Orbita.mono,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: textCol,
+                              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text('Ver', style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, color: dim)),
+                        Icon(Icons.chevron_right_rounded, size: 14, color: dim),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.showCopy)
+                SelectionContainer.disabled(
+                  child: BlockCopyActions(
+                    kind: 'table',
+                    plainText: () => widget.table.plainText,
+                    markdownText: () => widget.table.markdownSource,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final Color borderCol = widget.bookStyle
+        ? line.withValues(alpha: 0.45)
+        : widget.flatSurface
+            ? line.withValues(alpha: 0.35)
+            : (widget.softBorder ? line.withValues(alpha: 0.65) : line);
+    final Color barBg = (widget.bookStyle || widget.cliStyle)
+        ? Colors.transparent
+        : (widget.flatSurface ? headBarBg.withValues(alpha: isLight ? 0.55 : 0.45) : headBarBg);
+
     return Container(
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: tableBg,
-        border: Border.all(color: line),
-        borderRadius: BorderRadius.circular(10),
-      ),
+      decoration: widget.bookStyle
+          ? BoxDecoration(
+              color: Colors.transparent,
+              border: Border(
+                top: BorderSide(color: borderCol),
+                bottom: BorderSide(color: borderCol),
+              ),
+            )
+          : BoxDecoration(
+              color: widget.cliStyle ? Colors.transparent : tableBg,
+              border: widget.cliStyle
+                  ? Border(
+                      top: BorderSide(color: borderCol),
+                      bottom: BorderSide(color: borderCol),
+                    )
+                  : Border.all(color: borderCol),
+              borderRadius: widget.cliStyle ? BorderRadius.zero : BorderRadius.circular(widget.radius),
+            ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           if (widget.showCopy)
             Container(
-              padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
+              padding: (widget.bookStyle || widget.cliStyle)
+                  ? const EdgeInsets.fromLTRB(4, 4, 2, 4)
+                  : const EdgeInsets.fromLTRB(12, 5, 6, 5),
               decoration: BoxDecoration(
-                color: headBarBg,
-                border: Border(bottom: BorderSide(color: line)),
+                color: barBg,
+                border: Border(bottom: BorderSide(color: borderCol.withValues(alpha: widget.bookStyle ? 0.5 : 1.0))),
               ),
               child: Wrap(
                 alignment: WrapAlignment.spaceBetween,
@@ -4010,13 +4229,21 @@ class _TableViewState extends State<_TableView> {
               showScrollbar: true,
               child: Table(
                 columnWidths: _columnWidths(box.maxWidth, scaledSize),
-                border: TableBorder(
-                  horizontalInside: BorderSide(color: line.withValues(alpha: isLight ? 0.55 : 1.0)),
-                  verticalInside: BorderSide(color: line.withValues(alpha: isLight ? 0.55 : 1.0)),
-                ),
+                border: (widget.bookStyle || widget.cliStyle)
+                    ? TableBorder(
+                        horizontalInside: BorderSide(color: line.withValues(alpha: isLight ? 0.38 : 0.42)),
+                      )
+                    : TableBorder(
+                        horizontalInside: BorderSide(color: line.withValues(alpha: isLight ? 0.55 : 1.0)),
+                        verticalInside: BorderSide(color: line.withValues(alpha: isLight ? 0.55 : 1.0)),
+                      ),
                 children: <TableRow>[
                   TableRow(
-                    decoration: BoxDecoration(color: theadBg),
+                    decoration: (widget.bookStyle || widget.cliStyle)
+                        ? BoxDecoration(
+                            border: Border(bottom: BorderSide(color: line.withValues(alpha: 0.85))),
+                          )
+                        : BoxDecoration(color: theadBg),
                     children: <Widget>[
                       for (int c = 0; c < widget.table.header.length; c++) cell(widget.table.header[c], c, headStyle),
                     ],

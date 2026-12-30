@@ -597,6 +597,34 @@ void main() {
       expect(h.outbox.itemsFor('A'), isEmpty);
     });
 
+    test('delivered slash command (/exit) expires after 6s even while working and never jumps under newer prompts',
+        () async {
+      final Harness h = Harness();
+      await h.start();
+      h.outbox.setSessionWorking('A', true, pane: '%48');
+      await h.outbox.enqueue(session: 'A', pane: '%48', text: '/exit', transcriptBaseline: 0);
+      await h.outbox.pump();
+      expect(h.outbox.itemsFor('A'), hasLength(1));
+
+      // Finishing work must NOT extend /exit's linger timer.
+      h.advance(const Duration(seconds: 4));
+      h.outbox.setSessionWorking('A', false, pane: '%48');
+      h.advance(const Duration(seconds: 3));
+      await h.outbox.pump();
+      expect(h.outbox.itemsFor('A'), isEmpty);
+
+      // Even before 6s elapse, if a newer user message lands in the transcript,
+      // the older /exit retires immediately so it never appears below the newer message.
+      await h.outbox.enqueue(session: 'A', pane: '%48', text: '/exit', transcriptBaseline: 0);
+      await h.outbox.pump();
+      h.advance(const Duration(seconds: 1));
+      await h.outbox.enqueue(session: 'A', pane: '%48', text: 'como vas?', transcriptBaseline: 0);
+      await h.outbox.pump();
+      expect(h.outbox.itemsFor('A'), hasLength(2));
+      h.outbox.observeTranscript('A', <String>['como vas?'], pane: '%48', working: true);
+      expect(h.outbox.itemsFor('A'), isEmpty);
+    });
+
     test('never sent to a different host', () async {
       final Harness h = Harness();
       await h.start();

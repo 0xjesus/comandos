@@ -328,15 +328,21 @@ class AskKeyRow extends StatelessWidget {
   /// «Ver en Terminal», after the last key in the same rows.
   final Widget? trailing;
 
-  static const List<(String label, String key, String tip)> keys = <(String, String, String)>[
+  static const List<(String label, String key, String tip)> navKeys = <(String, String, String)>[
     ('↑', 'Up', 'Flecha arriba'),
     ('↓', 'Down', 'Flecha abajo'),
     ('←', 'Left', 'Flecha izquierda'),
     ('→', 'Right', 'Flecha derecha'),
-    ('Tab', 'Tab', 'Tab'),
-    ('Espacio', 'Space', 'Espacio (marcar)'),
+  ];
+
+  static const List<(String label, String key, String tip)> actionKeys = <(String, String, String)>[
     ('Enter', 'Enter', 'Enter (confirmar)'),
     ('Esc', 'Escape', 'Esc (cancelar)'),
+    ('Tab', 'Tab', 'Tab'),
+    ('Espacio', 'Space', 'Espacio (marcar)'),
+  ];
+
+  static const List<(String label, String key, String tip)> quickKeys = <(String, String, String)>[
     ('1', '1', 'Tecla 1'),
     ('2', '2', 'Tecla 2'),
     ('3', '3', 'Tecla 3'),
@@ -350,36 +356,152 @@ class AskKeyRow extends StatelessWidget {
     ('n', 'n', 'Tecla n (no)'),
   ];
 
+  static const List<(String label, String key, String tip)> keys = <(String, String, String)>[
+    ...navKeys,
+    ('Tab', 'Tab', 'Tab'),
+    ('Espacio', 'Space', 'Espacio (marcar)'),
+    ('Enter', 'Enter', 'Enter (confirmar)'),
+    ('Esc', 'Escape', 'Esc (cancelar)'),
+    ...quickKeys,
+  ];
+
+  static IconData? _navIcon(String key) => switch (key) {
+        'Up' => Icons.arrow_upward_rounded,
+        'Down' => Icons.arrow_downward_rounded,
+        'Left' => Icons.arrow_back_rounded,
+        'Right' => Icons.arrow_forward_rounded,
+        _ => null,
+      };
+
   @override
   Widget build(BuildContext context) {
     final void Function(String key)? press = onKey;
-    return Wrap(
+    final DesktopPalette? p = _pal(context);
+    final bool isDesk = p != null;
+    final Color line = p?.line ?? Orbita.line;
+    final Color groupBg = p?.isLight == true
+        ? p!.panel2.withValues(alpha: 0.55)
+        : (p?.bg ?? Orbita.bg).withValues(alpha: 0.55);
+
+    if (!isDesk) {
+      return Wrap(
+        key: const ValueKey<String>('ask-key-row'),
+        spacing: 6,
+        runSpacing: 6,
+        children: <Widget>[
+          for (final (String label, String key, String tip) k in keys)
+            _KeyChip(
+              key: ValueKey<String>('ask-key-${k.$2}'),
+              label: k.$1,
+              icon: _navIcon(k.$2),
+              tooltip: k.$3,
+              primary: k.$2 == 'Enter',
+              onTap: press == null ? null : () => press(k.$2),
+            ),
+          ?trailing,
+        ],
+      );
+    }
+
+    // Desktop: two sleek, semantically grouped strips instead of 19 clunky squares:
+    // Strip 1: joined arrow cluster + primary Enter + Esc/Tab/Espacio (+ Ver en Terminal).
+    // Strip 2: quiet compact 1–9 · y · n micro-shortcuts neatly on one single line.
+    return Column(
       key: const ValueKey<String>('ask-key-row'),
-      spacing: 6,
-      runSpacing: 6,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        for (final (String label, String key, String tip) k in keys)
-          _KeyChip(
-            key: ValueKey<String>('ask-key-${k.$2}'),
-            label: k.$1,
-            tooltip: k.$3,
-            onTap: press == null ? null : () => press(k.$2),
-          ),
-        ?trailing,
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: groupBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: line),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  for (final (String label, String key, String tip) k in navKeys)
+                    _KeyChip(
+                      key: ValueKey<String>('ask-key-${k.$2}'),
+                      label: k.$1,
+                      icon: _navIcon(k.$2),
+                      tooltip: k.$3,
+                      compact: true,
+                      borderless: true,
+                      onTap: press == null ? null : () => press(k.$2),
+                    ),
+                ],
+              ),
+            ),
+            for (final (String label, String key, String tip) k in actionKeys)
+              _KeyChip(
+                key: ValueKey<String>('ask-key-${k.$2}'),
+                label: k.$1,
+                tooltip: k.$3,
+                compact: true,
+                primary: k.$2 == 'Enter',
+                onTap: press == null ? null : () => press(k.$2),
+              ),
+            ?trailing,
+          ],
+        ),
+        const SizedBox(height: 5),
+        Wrap(
+          spacing: 3,
+          runSpacing: 3,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            for (final (int idx, (String label, String key, String tip) k) in quickKeys.indexed) ...<Widget>[
+              if (idx == 9)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: Container(width: 1, height: 14, color: line),
+                ),
+              _KeyChip(
+                key: ValueKey<String>('ask-key-${k.$2}'),
+                label: k.$1,
+                tooltip: k.$3,
+                micro: true,
+                onTap: press == null ? null : () => press(k.$2),
+              ),
+            ],
+          ],
+        ),
       ],
     );
   }
 }
 
 /// One key of [AskKeyRow] (and «Ver en Terminal», ‹ ›): a flat chip, 36 high
-/// (26 when [dense], inside a 40 px touch area on a phone), as wide as its
-/// label. Hover, pressed and keyboard focus each show.
+/// (26 when [dense], 28 when [compact], 24 when [micro]).
 class _KeyChip extends StatefulWidget {
-  const _KeyChip({super.key, required this.label, required this.tooltip, required this.onTap, this.dense = false});
+  const _KeyChip({
+    super.key,
+    required this.label,
+    required this.tooltip,
+    required this.onTap,
+    this.icon,
+    this.dense = false,
+    this.compact = false,
+    this.micro = false,
+    this.primary = false,
+    this.borderless = false,
+  });
   final String label;
   final String tooltip;
   final VoidCallback? onTap;
+  final IconData? icon;
   final bool dense;
+  final bool compact;
+  final bool micro;
+  final bool primary;
+  final bool borderless;
 
   @override
   State<_KeyChip> createState() => _KeyChipState();
@@ -398,24 +520,34 @@ class _KeyChipState extends State<_KeyChip> {
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
     final Color brand = p?.brand ?? Orbita.brand;
+    final Color line = p?.line ?? Orbita.line;
     final Color line2 = p?.line2 ?? Orbita.line2;
     final Color bg = p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg);
     final Color panel2 = p?.panel2 ?? Orbita.panel2;
     final Color textCol = p?.text ?? Orbita.text;
+    final Color dim = p?.dim ?? Orbita.dim;
     final bool enabled = widget.onTap != null;
     final bool dense = widget.dense;
-    final double height = dense ? 26 : 36;
+    final double height = widget.micro ? 24 : (dense ? 26 : (widget.compact ? 28 : 36));
     // A phone's finger needs 40 px; the chip keeps its size inside it.
     final double touch = dense && p == null ? 40 : height;
-    final BorderRadius radius = BorderRadius.circular(dense ? 999 : 9);
+    final BorderRadius radius = BorderRadius.circular(dense ? 999 : (widget.micro ? 6 : 7));
     final Color fill = !enabled
-        ? bg
+        ? (widget.borderless ? Colors.transparent : bg)
         : _down
-            ? webMix(brand, .22, bg)
-            : _hover
-                ? panel2
-                : bg;
-    final Color edge = enabled && (_down || _hover || _focused) ? brand : line2;
+            ? webMix(brand, .24, bg)
+            : widget.primary
+                ? brand.withValues(alpha: p?.isLight == true ? 0.16 : 0.24)
+                : _hover
+                    ? panel2
+                    : (widget.borderless || widget.micro ? Colors.transparent : bg);
+    final Color edge = !enabled
+        ? (widget.borderless ? Colors.transparent : line)
+        : (_down || _hover || _focused || widget.primary)
+            ? brand.withValues(alpha: widget.primary ? 0.72 : 1.0)
+            : (widget.borderless ? Colors.transparent : (widget.micro ? line.withValues(alpha: 0.65) : line2));
+    final Color ink = widget.micro && !_hover && !_focused ? dim : textCol;
+    final double hPad = widget.micro ? 7 : (dense ? 8 : (widget.compact ? 9 : 12));
     return SelectionContainer.disabled(
       child: Tooltip(
         message: widget.tooltip,
@@ -441,19 +573,34 @@ class _KeyChipState extends State<_KeyChip> {
                   child: Container(
                     height: height,
                     constraints: BoxConstraints(minWidth: height),
-                    padding: EdgeInsets.symmetric(horizontal: dense ? 8 : 12),
+                    padding: EdgeInsets.symmetric(horizontal: hPad),
                     decoration: BoxDecoration(
                       color: fill,
                       borderRadius: radius,
-                      border: Border.all(color: edge, width: _focused && enabled ? 1.5 : 1),
+                      border: widget.borderless && !_hover && !_focused && !_down
+                          ? null
+                          : Border.all(color: edge, width: _focused && enabled ? 1.5 : 1),
                     ),
                     child: Center(
                       widthFactor: 1,
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        style: TextStyle(
-                            fontFamily: Orbita.mono, fontSize: 12.5, height: 1, fontWeight: FontWeight.w600, color: textCol),
+                      child: widget.icon != null
+                          ? Icon(
+                              widget.icon,
+                              size: widget.compact ? 14 : 16,
+                              color: ink,
+                              semanticLabel: widget.tooltip,
+                            )
+                          : Text(
+                              widget.label,
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontFamily: Orbita.mono,
+                                fontFamilyFallback: const <String>[Orbita.sans],
+                                fontSize: widget.micro ? 11.5 : 12,
+                                height: 1,
+                          fontWeight: widget.primary ? FontWeight.w700 : FontWeight.w600,
+                          color: ink,
+                        ),
                       ),
                     ),
                   ),
@@ -1120,8 +1267,8 @@ class _RingPainter extends BoxPainter {
   }
 }
 
-/// A panel as the terminal shows it: monospace, its columns kept (it scrolls
-/// sideways on a narrow phone).
+/// A panel as the terminal shows it: monospace with subtle semantic styling
+/// (active `>` / `❯` cursor line highlighted in brand tint, footer hints dimmed).
 class _Panel extends StatelessWidget {
   const _Panel({super.key, required this.lines, this.end = false});
   final List<String> lines;
@@ -1129,9 +1276,34 @@ class _Panel extends StatelessWidget {
   /// It opens at its last lines (the screen: the prompt is at the bottom).
   final bool end;
 
+  static bool _isCursorLine(String l) {
+    final String t = l.trimLeft();
+    return t.startsWith('> ') || t.startsWith('❯ ') || t.startsWith('› ') || t.startsWith('▶ ');
+  }
+
+  static bool _isFooterHint(String l) {
+    final String t = l.trim().toLowerCase();
+    return t.startsWith('↓ ') ||
+        t.startsWith('↑ ') ||
+        t.contains('↑/↓') ||
+        t.contains('esc to cancel') ||
+        t.contains('enter to select') ||
+        t.contains('alt+[');
+  }
+
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
+    final Color textCol = p?.text ?? Orbita.text;
+    final Color faintCol = p?.faint ?? Orbita.faint;
+    final Color brandCol = p?.brand ?? Orbita.brand;
+    final TextStyle base = TextStyle(
+      fontFamily: Orbita.mono,
+      fontFamilyFallback: const <String>[Orbita.sans],
+      fontSize: 12.5,
+      height: 1.48,
+      color: textCol,
+    );
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
@@ -1145,10 +1317,27 @@ class _Panel extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          child: Text(
-            lines.join('\n'),
+          child: Text.rich(
+            TextSpan(
+              style: base,
+              children: <InlineSpan>[
+                for (int i = 0; i < lines.length; i++) ...<InlineSpan>[
+                  if (i > 0) const TextSpan(text: '\n'),
+                  TextSpan(
+                    text: lines[i],
+                    style: _isCursorLine(lines[i])
+                        ? base.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: p?.isLight == true ? textCol : brandCol,
+                          )
+                        : _isFooterHint(lines[i])
+                            ? base.copyWith(color: faintCol, fontSize: 11.5)
+                            : base,
+                  ),
+                ],
+              ],
+            ),
             softWrap: false,
-            style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: p?.text ?? Orbita.text),
           ),
         ),
       ),

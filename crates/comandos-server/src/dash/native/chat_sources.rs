@@ -453,6 +453,79 @@ impl Backward for AgyBack {
     }
 }
 
+/// Latest unanswered `ask_question` tool call in an Antigravity SQLite DB.
+/// Returns `None` once the user replies (step 14) or the model advances to a
+/// turn without `ask_question`.
+pub fn agy_pending(db: &str) -> Option<super::ask::Pending> {
+    let conn = open(db).ok()?;
+    let mut stmt = conn
+        .prepare(
+            "select step_type, step_payload from steps \
+             where step_type in (14, 15) order by idx desc limit 1",
+        )
+        .ok()?;
+    let (kind, payload): (i64, Option<Vec<u8>>) =
+        stmt.query_row([], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+    if kind != 15 {
+        return None;
+    }
+    let payload = payload?;
+    let turn = field(&payload, 20)?;
+    for call in fields(turn, 7).into_iter().rev() {
+        let name = utf8(field(call, 2));
+        if name != "ask_question" {
+            continue;
+        }
+        let raw_args = utf8(field(call, 3));
+        let Ok(args) = serde_json::from_str::<Value>(raw_args) else {
+            continue;
+        };
+        let q_val = match &args["questions"] {
+            Value::Array(_) => args["questions"].clone(),
+            Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        let Some(arr) = q_val.as_array() else { continue };
+        let multi_q = arr.len() > 1;
+        let questions: Vec<super::ask::Question> = arr
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let text = q["question"].as_str().unwrap_or("").trim().to_owned();
+                let multi = q["is_multi_select"] == true || q["multiSelect"] == true;
+                let options: Vec<(String, String)> = q["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| match o {
+                        Value::String(s) => {
+                            let s = s.trim();
+                            (!s.is_empty()).then(|| (s.to_owned(), String::new()))
+                        }
+                        Value::Object(m) => {
+                            let label = m.get("label").and_then(Value::as_str).unwrap_or("").trim();
+                            let desc = m.get("description").and_then(Value::as_str).unwrap_or("").trim();
+                            (!label.is_empty()).then(|| (label.to_owned(), desc.to_owned()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                super::ask::Question {
+                    text,
+                    header: if multi_q { format!("Pregunta {}", i + 1) } else { String::new() },
+                    multi,
+                    options,
+                }
+            })
+            .filter(|q| !q.options.is_empty())
+            .collect();
+        if !questions.is_empty() {
+            return Some(super::ask::Pending::Questions(questions));
+        }
+    }
+    None
+}
+
 /// The latest `limit` messages of an Antigravity conversation, or the page
 /// before the cursor `before`. `None`: the cursor is not of this conversation.
 pub fn agy_page(db: &str, before: Option<&str>, limit: usize) -> Option<Page> {
@@ -751,6 +824,57 @@ mod tests {
         ] {
             assert_eq!(Source::from_key(&s.key()), s);
         }
+    }
+
+    #[test]
+    fn antigravity_pending_reads_open_ask_question_and_closes_on_user_turn() {
+        let dir = scratch("agy-pending");
+        let db = dir.join("conv.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("create table steps (idx integer primary key, step_type integer not null, step_payload blob not null)", []).unwrap();
+
+        let prompt = pb_bytes(19, &pb_bytes(2, b"ayudame con la charla"));
+        conn.execute("insert into steps values (0, 14, ?1)", [prompt.as_slice()]).unwrap();
+
+        // Model turn with ask_question (array questions) followed by pending tool execution step 132.
+        let args = br#"{"questions":[{"question":"Tono principal?","options":["(Recommended) Directo","Profundo"],"is_multi_select":false},{"question":"Formato?","options":["Demo","Slides"],"is_multi_select":true}]}"#;
+        let mut call = pb_bytes(2, b"ask_question");
+        call.extend(pb_bytes(3, args));
+        let mut turn = pb_bytes(1, b"Te hago dos preguntas.");
+        turn.extend(pb_bytes(7, &call));
+        let answer = pb_bytes(20, &turn);
+        conn.execute("insert into steps values (1, 15, ?1)", [answer.as_slice()]).unwrap();
+        conn.execute("insert into steps values (2, 132, ?1)", [b"pending".as_slice()]).unwrap();
+
+        let db_str = db.to_str().unwrap();
+        let pending = agy_pending(db_str).expect("open ask_question");
+        let super::super::ask::Pending::Questions(qs) = pending else { panic!("expected questions") };
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].text, "Tono principal?");
+        assert!(!qs[0].multi);
+        assert_eq!(qs[0].options.len(), 2);
+        assert_eq!(qs[0].options[0].0, "(Recommended) Directo");
+        assert!(qs[1].multi);
+
+        // Stringified `questions` payload is also accepted.
+        let str_args = br#"{"questions":"[{\"question\":\"Sola?\",\"options\":[\"Si\",\"No\"]}]"}"#;
+        let mut call2 = pb_bytes(2, b"ask_question");
+        call2.extend(pb_bytes(3, str_args));
+        let turn2 = pb_bytes(20, &pb_bytes(7, &call2));
+        conn.execute("insert into steps values (3, 15, ?1)", [turn2.as_slice()]).unwrap();
+        let super::super::ask::Pending::Questions(qs2) = agy_pending(db_str).expect("stringified ask_question") else {
+            panic!("expected questions")
+        };
+        assert_eq!(qs2.len(), 1);
+        assert_eq!(qs2[0].text, "Sola?");
+
+        // Subsequent user turn (step_type = 14) closes the pending question.
+        let reply = pb_bytes(19, &pb_bytes(2, b"Si"));
+        conn.execute("insert into steps values (4, 14, ?1)", [reply.as_slice()]).unwrap();
+        assert!(agy_pending(db_str).is_none());
+
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

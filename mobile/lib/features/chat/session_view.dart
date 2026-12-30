@@ -2212,12 +2212,27 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             alerts: w.contextAlerts,
             warnings: w.contextWarnings,
           );
-    final Color surfaceBg = isDesktop ? desktopChatSurface(pal) : Orbita.bg;
+    final Color baseSurfaceBg = isDesktop ? desktopChatSurface(pal) : Orbita.bg;
+    Color surfaceBgFor(ChatMarkdownStyle activeStyle) => switch (activeStyle) {
+          // Terminal: slightly deeper obsidian console canvas in dark, crisp paper in light.
+          ChatMarkdownStyle.terminal when isDesktop => pal.isLight
+              ? Color.lerp(baseSurfaceBg, pal.panel2, 0.35)!
+              : Color.lerp(Colors.black, baseSurfaceBg, 0.70)!,
+          // Documento: subtle recessed desk backdrop behind the continuous paper page.
+          ChatMarkdownStyle.documento when isDesktop => pal.isLight
+              ? Color.lerp(baseSurfaceBg, pal.panel2, 0.55)!
+              : Color.lerp(Colors.black, baseSurfaceBg, 0.80)!,
+          _ => baseSurfaceBg,
+        };
     return Focus(
       skipTraversal: true,
       onKeyEvent: _handleSessionShortcut,
-      child: ColoredBox(
-        color: surfaceBg,
+      child: ListenableBuilder(
+        listenable: Listenable.merge(<Listenable>[StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
+        builder: (BuildContext _, Widget? child) => ColoredBox(
+          color: surfaceBgFor(_activeChatStyle),
+          child: child,
+        ),
         child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -2582,8 +2597,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         entries.add((i, lvl, title));
       }
     }
-    if (entries.isEmpty) return null;
-    final Color bg = pal?.panel ?? Orbita.panel;
+    if (entries.length < 2) return null;
     final Color line = pal?.line ?? Orbita.line;
     final Color dim = pal?.dim ?? Orbita.dim;
     final Color textCol = pal?.text ?? Orbita.text;
@@ -2604,16 +2618,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
     return Container(
       key: const ValueKey<String>('documento-toc-bar'),
-      decoration: BoxDecoration(
-        color: bg.withValues(alpha: 0.9),
-        border: Border(bottom: BorderSide(color: line)),
-      ),
+      color: Colors.transparent,
       child: LayoutBuilder(
         builder: (BuildContext _, BoxConstraints barBox) {
           final bool isDesk = pal != null;
           final double side = _feedSidePadding(barBox.maxWidth, isDesktop: isDesk, style: ChatMarkdownStyle.documento);
           final Widget row = Padding(
-            padding: EdgeInsets.symmetric(horizontal: side, vertical: 3),
+            padding: EdgeInsets.fromLTRB(side, 6, side, 2),
             child: Wrap(
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -2646,29 +2657,24 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                         ),
                       ),
                   ],
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: brand.withValues(alpha: pal?.isLight == true ? 0.10 : 0.15),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: brand.withValues(alpha: 0.45)),
-                    ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        Icon(Icons.toc_rounded, size: 13.5, color: brand),
+                        Icon(Icons.toc_rounded, size: 13.5, color: dim),
                         const SizedBox(width: 5),
                         Text(
                           'Índice (${entries.length})',
                           style: TextStyle(
                             fontFamily: Orbita.sans,
                             fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: textCol,
+                            fontWeight: FontWeight.w500,
+                            color: dim,
                             fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
                           ),
                         ),
-                        const SizedBox(width: 3),
+                        const SizedBox(width: 2),
                         Icon(Icons.expand_more_rounded, size: 13.5, color: dim),
                       ],
                     ),
@@ -2676,22 +2682,20 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                 ),
                 Material(
                   color: Colors.transparent,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    side: BorderSide(color: line),
-                  ),
+                  borderRadius: BorderRadius.circular(6),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     key: const ValueKey<String>('documento-copy-thread'),
                     onTap: () => unawaited(copyThreadMd()),
+                    hoverColor: textCol.withValues(alpha: 0.06),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
                           Icon(Icons.description_outlined, size: 12.5, color: dim),
-                          const SizedBox(width: 5),
-                          Text('Copiar hilo MD', style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, fontWeight: FontWeight.w600, color: dim)),
+                          const SizedBox(width: 4),
+                          Text('Copiar MD', style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w500, color: dim)),
                         ],
                       ),
                     ),
@@ -2726,8 +2730,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         firstErrIdx = i;
       }
     }
-    final Color bg = pal?.bar ?? Orbita.bar;
-    final Color line = pal?.line ?? Orbita.line;
+    if (cmdCount == 0 && errCount == 0 && _opsFilter == _TerminalOpsFilter.all) return null;
     final Color textCol = pal?.text ?? Orbita.text;
     final Color dim = pal?.dim ?? Orbita.dim;
     final Color brand = pal?.brand ?? Orbita.brand;
@@ -2735,17 +2738,16 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
     Widget chip(String label, _TerminalOpsFilter f, {Color? accent, Key? key}) {
       final bool active = _opsFilter == f;
-      final Color col = accent ?? brand;
       return Material(
-        color: active ? col.withValues(alpha: pal?.isLight == true ? 0.14 : 0.22) : Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(6),
-          side: BorderSide(color: active ? col.withValues(alpha: 0.7) : line),
-        ),
+        color: active
+            ? (pal?.isLight == true ? (accent ?? brand).withValues(alpha: 0.12) : textCol.withValues(alpha: 0.10))
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(7),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: key,
           onTap: () => setState(() => _opsFilter = f),
+          hoverColor: textCol.withValues(alpha: 0.06),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 24),
             child: Padding(
@@ -2756,9 +2758,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                 child: Text(
                   label,
                   style: TextStyle(
-                    fontFamily: Orbita.mono,
-                    fontSize: 10.5,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    fontFamily: Orbita.sans,
+                    fontSize: 11.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                     color: active ? textCol : (accent != null && errCount > 0 ? accent : dim),
                     fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
                   ),
@@ -2772,16 +2774,13 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
 
     return Container(
       key: const ValueKey<String>('terminal-ops-bar'),
-      decoration: BoxDecoration(
-        color: bg,
-        border: Border(bottom: BorderSide(color: line)),
-      ),
+      color: Colors.transparent,
       child: LayoutBuilder(
         builder: (BuildContext _, BoxConstraints barBox) {
           final bool isDesk = pal != null;
           final double side = _feedSidePadding(barBox.maxWidth, isDesktop: isDesk, style: ChatMarkdownStyle.terminal);
           final Widget row = Padding(
-            padding: EdgeInsets.symmetric(horizontal: side, vertical: 3),
+            padding: EdgeInsets.fromLTRB(side, 6, side, 2),
             child: Wrap(
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -2789,30 +2788,28 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
               runSpacing: 4,
               children: <Widget>[
                 Wrap(
-                  spacing: 5,
+                  spacing: 4,
                   runSpacing: 4,
                   children: <Widget>[
                     chip('Todo (${msgs.length})', _TerminalOpsFilter.all, key: const ValueKey<String>('ops-filter-all')),
                     chip('Comandos ($cmdCount)', _TerminalOpsFilter.commands, key: const ValueKey<String>('ops-filter-cmds')),
-                    chip('Errores ($errCount)', _TerminalOpsFilter.errors, accent: errCol, key: const ValueKey<String>('ops-filter-errs')),
+                    if (errCount > 0 || _opsFilter == _TerminalOpsFilter.errors)
+                      chip('Errores ($errCount)', _TerminalOpsFilter.errors, accent: errCol, key: const ValueKey<String>('ops-filter-errs')),
                   ],
                 ),
                 if (firstErrIdx >= 0)
                   Material(
-                    color: errCol.withValues(alpha: 0.14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(6),
-                      side: BorderSide(color: errCol.withValues(alpha: 0.5)),
-                    ),
+                    color: errCol.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(7),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
                       key: const ValueKey<String>('ops-jump-err'),
                       onTap: () => _jumpToMessageIndex(firstErrIdx),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         child: Text(
                           'Último error ↓',
-                          style: TextStyle(fontFamily: Orbita.mono, fontSize: 10.5, fontWeight: FontWeight.w700, color: pal?.isLight == true ? textCol : errCol),
+                          style: TextStyle(fontFamily: Orbita.sans, fontSize: 11.5, fontWeight: FontWeight.w600, color: pal?.isLight == true ? textCol : errCol),
                         ),
                       ),
                     ),
@@ -3102,14 +3099,38 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
             lowerSliver,
           ],
         );
+        // Documento on wide desktop: wrap the feed in a continuous elevated
+        // editorial paper sheet (Craft / Notion Page feel) centered on the desk.
+        final bool docPaper = isDesktop && chatStyle == ChatMarkdownStyle.documento && viewBox.maxWidth >= 860;
+        final Widget decoratedFeed = docPaper
+            ? Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: contentMaxW + 56,
+                      decoration: BoxDecoration(
+                        color: w.desktopPalette!.isLight
+                            ? Colors.white
+                            : Color.lerp(desktopChatSurface(w.desktopPalette!), w.desktopPalette!.panel, 0.45),
+                        border: Border.symmetric(
+                          vertical: BorderSide(color: w.desktopPalette!.line.withValues(alpha: 0.45)),
+                        ),
+                      ),
+                    ),
+                  ),
+                  feedView,
+                ],
+              )
+            : feedView;
         return isDesktop
             ? Scrollbar(
                 controller: _scroll,
                 thickness: 6,
                 radius: const Radius.circular(999),
-                child: feedView,
+                child: decoratedFeed,
               )
-            : feedView;
+            : decoratedFeed;
       },
     );
   }
@@ -3208,15 +3229,25 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   /// Optional `#queue` directly above `#box` (`radius: 20`, `bg: panel`, `border: line2`)
   /// + centered hint caption below.
   Widget _desktopDock(DesktopPalette pal) {
-    return ColoredBox(
-      color: desktopChatSurface(pal),
-      child: LayoutBuilder(
-        builder: (BuildContext _, BoxConstraints dockBox) {
-          return ListenableBuilder(
-            listenable: Listenable.merge(<Listenable>[StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
-            builder: (BuildContext _, Widget? _) {
-              final ChatMarkdownStyle st = _activeChatStyle;
-              final bool isLectura = st == ChatMarkdownStyle.lectura;
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
+      builder: (BuildContext _, Widget? _) {
+        final ChatMarkdownStyle st = _activeChatStyle;
+        final bool isLectura = st == ChatMarkdownStyle.lectura;
+        final Color baseSurf = desktopChatSurface(pal);
+        final Color dockBg = switch (st) {
+          ChatMarkdownStyle.terminal => pal.isLight
+              ? Color.lerp(baseSurf, pal.panel2, 0.35)!
+              : Color.lerp(Colors.black, baseSurf, 0.70)!,
+          ChatMarkdownStyle.documento => pal.isLight
+              ? Color.lerp(baseSurf, pal.panel2, 0.55)!
+              : Color.lerp(Colors.black, baseSurf, 0.80)!,
+          _ => baseSurf,
+        };
+        return ColoredBox(
+          color: dockBg,
+          child: LayoutBuilder(
+            builder: (BuildContext _, BoxConstraints dockBox) {
               final double side = _feedSidePadding(dockBox.maxWidth, isDesktop: true, style: st);
               final double dockMaxW = _dockMaxWidth(st, side);
               return Center(
@@ -3292,10 +3323,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                       key: const ValueKey<String>('desktop-chat-box'),
                       padding: isLectura
                           ? const EdgeInsets.fromLTRB(16, 10, 10, 10)
-                          : const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                          : const EdgeInsets.fromLTRB(16, 9, 10, 9),
                       decoration: BoxDecoration(
                         color: pal.panel,
-                        borderRadius: BorderRadius.circular(isLectura ? 20 : 16),
+                        borderRadius: BorderRadius.circular(
+                          isLectura ? 20 : (st == ChatMarkdownStyle.terminal ? 6 : 18),
+                        ),
                         border: Border.all(color: pal.line2),
                       ),
                       child: Column(
@@ -3538,9 +3571,9 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                 ),
               );
             },
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
