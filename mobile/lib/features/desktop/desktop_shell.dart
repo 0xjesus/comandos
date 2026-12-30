@@ -553,13 +553,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     _openSession(s);
   }
 
-  void _startAiHere() {
+  void _startAiHere({String? paneOverride}) {
     final String? s = _shell.active;
     if (s == null || s.isEmpty) {
       unawaited(_newSession());
       return;
     }
-    final String? p = savedPanes[s] ?? _shell.pane ?? _feed.entry(s)?.pane;
+    final String? p = paneOverride ?? savedPanes[s] ?? _shell.pane ?? _feed.entry(s)?.pane;
     if (widget.onStartAiHere != null) {
       widget.onStartAiHere!(s, p);
       return;
@@ -695,11 +695,11 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     }
   }
 
-  Future<void> _splitActivePane({required bool horizontal}) async {
+  Future<void> _splitActivePane({required bool horizontal, String? paneOverride}) async {
     final DesktopApi? api = _api;
     final String? s = _shell.active;
     if (api == null || s == null || s.isEmpty) return;
-    final String? p = savedPanes[s] ?? _shell.pane ?? _feed.entry(s)?.pane;
+    final String? p = paneOverride ?? savedPanes[s] ?? _shell.pane ?? _feed.entry(s)?.pane;
     // One split at a time: a second click while tmux answers would split twice.
     if (_splitInFlight) return;
     _splitInFlight = true;
@@ -2247,9 +2247,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 row: row,
                 guardHealth: p.guardHealth,
                 showChatStyle: true,
-                onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
-                onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
-                onStartAiHere: _startAiHere,
+                onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true, paneOverride: p.pane)),
+                onSplitVertical: () => unawaited(_splitActivePane(horizontal: false, paneOverride: p.pane)),
+                onStartAiHere: () => _startAiHere(paneOverride: p.pane),
                 onOpenExtensions: _openExtensions,
                 onActionDone: () {
                   _feed.poke();

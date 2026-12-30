@@ -254,7 +254,17 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
     if (api == null || _busy != null) return;
     setState(() => _busy = 'switch:$alias');
     try {
-      await api.switchAccount(session: widget.session, pane: widget.row.pane, alias: alias, interrupt: true);
+      final Map<String, Object?> init = await api.switchAccount(
+        session: widget.session,
+        pane: widget.row.pane,
+        alias: alias,
+        interrupt: true,
+      );
+      await api.waitForOperation(
+        session: widget.session,
+        pane: widget.row.pane,
+        initialResponse: init,
+      );
       _setFeedback('Cuenta cambiada a «$alias».');
       widget.onActionDone?.call();
       await _loadAccounts();

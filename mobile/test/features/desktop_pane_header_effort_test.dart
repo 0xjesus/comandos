@@ -58,4 +58,62 @@ void main() {
       '',
     );
   });
+
+  test('resolveCanonicalModelId maps shortened /feed display names back to canonical /providers IDs', () {
+    const List<String> claudeModels = <String>[
+      'claude-fable-5-2',
+      'claude-fable-5-1',
+      'claude-opus-5-6',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-haiku-5-5',
+    ];
+    expect(resolveCanonicalModelId('opus-5.6', claudeModels, agent: 'claude'), 'claude-opus-5-6');
+    expect(resolveCanonicalModelId('fable-5.2', claudeModels, agent: 'claude'), 'claude-fable-5-2');
+    expect(resolveCanonicalModelId('sonnet-5.5', claudeModels, agent: 'claude'), 'claude-sonnet-5-5');
+    expect(resolveCanonicalModelId('claude-opus-5-6', claudeModels, agent: 'claude'), 'claude-opus-5-6');
+
+    const List<String> agyModels = <String>[
+      'gemini-4-neon-high',
+      'gemini-4-neon-xhigh',
+      'gemini-4-neon-medium',
+    ];
+    expect(
+      resolveCanonicalModelId('gemini-4-neon', agyModels, agent: 'agy', effort: 'xhigh'),
+      'gemini-4-neon-xhigh',
+    );
+  });
+
+  test('DesktopApi.parseModelStatus detects failed vs confirmed vs running operations', () {
+    final ModelStatusInfo failed = DesktopApi.parseModelStatus(<String, Object?>{
+      'operationId': 'op-1',
+      'state': 'failed',
+      'ok': false,
+      'error': 'model_unavailable',
+    });
+    expect(failed.isTerminal, isTrue);
+    expect(failed.isFailed, isTrue);
+    expect(failed.busy, isFalse);
+    expect(failed.errorMessage, 'model_unavailable');
+
+    final ModelStatusInfo confirmed = DesktopApi.parseModelStatus(<String, Object?>{
+      'operationId': 'op-2',
+      'state': 'confirmed',
+      'ok': true,
+      'model': 'claude-opus-5-6',
+      'effort': 'high',
+    });
+    expect(confirmed.isTerminal, isTrue);
+    expect(confirmed.isFailed, isFalse);
+    expect(confirmed.busy, isFalse);
+
+    final ModelStatusInfo pending = DesktopApi.parseModelStatus(<String, Object?>{
+      'operationId': 'op-3',
+      'pending': true,
+      'state': 'running',
+    });
+    expect(pending.isTerminal, isFalse);
+    expect(pending.isFailed, isFalse);
+    expect(pending.busy, isTrue);
+  });
 }

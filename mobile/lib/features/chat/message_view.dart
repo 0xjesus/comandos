@@ -547,9 +547,9 @@ class _MeBubble extends StatelessWidget {
                 CopyAct(text: () => message.text, label: 'Copiar', me: false),
               if (runCmd != null && style != ChatMarkdownStyle.lectura)
                 desktop
-                    ? _DesktopPlainBtn(label: 'Re-ejecutar', onTap: () => runCmd(message.text))
+                    ? _DesktopPlainBtn(label: 'Al input', onTap: () => runCmd(message.text))
                     : CvAct(
-                        label: 'Re-ejecutar',
+                        label: 'Al input',
                         materialIcon: Icons.replay_rounded,
                         me: false,
                         onTap: () => runCmd(message.text),

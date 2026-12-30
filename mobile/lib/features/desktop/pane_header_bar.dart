@@ -107,6 +107,56 @@ class MotorIconBadge extends StatelessWidget {
 /// - Right: chat style pill (`Aa Lectura ▾`, chat mode only) + Unified 2B Chip
 ///   (`[🛡 145k | ✨ · 1/1 MCP · 77 sk]`, `radius: 999px`) + the split pair
 ///   (one segmented control: right | down) + split close `×` (only if `panes > 1`).
+/// Maps a shortened display model name from `/feed` (e.g. `opus-5.6`, `fable-5.2`,
+/// `sonnet-5.5`, or AGY `gemini-4-neon`) back to its canonical `/providers` ID
+/// (`claude-opus-5-6`, `claude-fable-5-2`, `gemini-4-neon-high`) so the picker
+/// highlights the active model AND `POST /model/switch` never fails with
+/// `model_unavailable`.
+String resolveCanonicalModelId(
+  String displayed,
+  List<String> candidates, {
+  String agent = '',
+  String effort = '',
+}) {
+  final String raw = displayed.trim();
+  if (raw.isEmpty || candidates.isEmpty) return raw;
+  // 1. Exact or case-insensitive match.
+  for (final String c in candidates) {
+    if (c == raw) return c;
+  }
+  final String lower = raw.toLowerCase();
+  for (final String c in candidates) {
+    if (c.toLowerCase() == lower) return c;
+  }
+  // 2. AGY: displayed model may have its `-<effort>` suffix stripped (`gemini-4-neon` + `xhigh`).
+  final String eff = effort.trim().toLowerCase();
+  if (agent == 'agy' && eff.isNotEmpty) {
+    final String withEff = '$lower-$eff';
+    for (final String c in candidates) {
+      if (c.toLowerCase() == withEff) return c;
+    }
+  }
+  // 3. Normalized dash/dot & `claude-` prefix match (`opus-5.6` -> `claude-opus-5-6`).
+  String norm(String s) => s
+      .toLowerCase()
+      .replaceAll(RegExp(r'\[[^\]]*\]'), '')
+      .replaceAll('.', '-')
+      .replaceAll(RegExp(r'^claude-'), '')
+      .trim();
+  final String want = norm(raw);
+  if (want.isNotEmpty) {
+    for (final String c in candidates) {
+      if (norm(c) == want) return c;
+    }
+    // 4. Prefix/suffix match if date tag or variant is present.
+    for (final String c in candidates) {
+      final String nc = norm(c);
+      if (nc.startsWith('$want-') || want.startsWith('$nc-')) return c;
+    }
+  }
+  return raw;
+}
+
 /// Resolves the initial reasoning effort for [_ModelPickerDialog] so it never
 /// disagrees with the live AppBar badge.
 ///
@@ -330,6 +380,12 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
       });
     }
     final List<String> unique = candidates.toSet().toList();
+    final String canonicalCurrentModel = resolveCanonicalModelId(
+      widget.row.model,
+      unique,
+      agent: widget.row.agent,
+      effort: currentEffort,
+    );
     if (!mounted) return;
     if (!TickerMode.of(context) || widget.session != askedSession || widget.row.pane != askedPane) return;
 
@@ -337,24 +393,49 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
       context: context,
       builder: (BuildContext ctx) => _ModelPickerDialog(
         models: unique,
-        currentModel: widget.row.model,
+        currentModel: canonicalCurrentModel,
         currentEffort: currentEffort,
       ),
     );
     if (picked == null || !mounted) return;
     setState(() => _switchingModel = true);
     try {
-      await api.switchModel(
-        session: widget.session,
-        pane: widget.row.pane,
-        model: picked.model,
-        effort: picked.effort.isEmpty ? null : picked.effort,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('Modelo cambiado a ${picked.model}')));
-      widget.onActionDone?.call();
+      final bool sameModel = picked.model == canonicalCurrentModel;
+      final bool effortChanged = picked.effort.trim().toLowerCase() != currentEffort.trim().toLowerCase();
+      // Claude Code supports live in-place `/effort <level>` without killing/restarting the session.
+      if (widget.row.agent == 'claude' && sameModel && effortChanged && picked.effort.isNotEmpty) {
+        await api.sendText(
+          session: widget.session,
+          pane: widget.row.pane,
+          text: '/effort ${picked.effort}',
+          enter: true,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text('Comando enviado: /effort ${picked.effort}')));
+        widget.onActionDone?.call();
+      } else {
+        final Map<String, Object?> init = await api.switchModel(
+          session: widget.session,
+          pane: widget.row.pane,
+          model: picked.model,
+          effort: picked.effort.isEmpty ? null : picked.effort,
+        );
+        final ModelStatusInfo done = await api.waitForOperation(
+          session: widget.session,
+          pane: widget.row.pane,
+          initialResponse: init,
+        );
+        if (!mounted) return;
+        final String label = done.effort.isNotEmpty
+            ? '${done.model.isNotEmpty ? done.model : picked.model} · ${done.effort}'
+            : (done.model.isNotEmpty ? done.model : picked.model);
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text('Modelo cambiado a $label')));
+        widget.onActionDone?.call();
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)

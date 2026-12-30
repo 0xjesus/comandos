@@ -168,6 +168,10 @@ class ModelStatusInfo {
     this.model = '',
     this.effort = '',
     this.error = '',
+    this.detail = '',
+    this.state = '',
+    this.operationId = '',
+    this.ok,
     this.raw = const <String, Object?>{},
   });
 
@@ -175,7 +179,32 @@ class ModelStatusInfo {
   final String model;
   final String effort;
   final String error;
+  final String detail;
+  final String state;
+  final String operationId;
+  final bool? ok;
   final Map<String, Object?> raw;
+
+  bool get isTerminal => const <String>{
+        'confirmed',
+        'failed',
+        'rolled_back',
+        'recovery_required',
+        'cancelled',
+      }.contains(state);
+
+  bool get isFailed =>
+      state == 'failed' ||
+      state == 'rolled_back' ||
+      state == 'recovery_required' ||
+      state == 'cancelled' ||
+      ok == false;
+
+  String get errorMessage {
+    if (error.isNotEmpty) return error;
+    if (detail.isNotEmpty) return detail;
+    return state.isNotEmpty ? 'Operación terminada en estado «$state»' : 'No se pudo aplicar el cambio';
+  }
 }
 
 /// Complete, typed Desktop API wrapper over [ComandosApi] covering ALL endpoints
@@ -661,22 +690,104 @@ class DesktopApi {
     required String session,
     String? pane,
     String? operationKey,
+    String? operationId,
   }) async {
     final String opKey = operationKey ?? (pane != null && pane.isNotEmpty ? '$session|$pane' : session);
     final ApiResponse r = await _api.request(
       'GET',
       '/model/status',
-      query: <String, String>{'operationKey': opKey},
+      query: <String, String>{
+        'operationKey': opKey,
+        if (operationId != null && operationId.isNotEmpty) 'operationId': operationId,
+      },
     );
-    final Map<String, Object?> m = r.map;
+    return parseModelStatus(r.map);
+  }
+
+  static ModelStatusInfo parseModelStatus(Map<String, Object?> m) {
     final Map<String, Object?> op = asMap(m['operation']) ?? m;
+    final String state = readString(op, 'state');
+    final bool? okVal = op['ok'] is bool ? op['ok']! as bool : null;
+    final bool terminal = const <String>{
+      'confirmed',
+      'failed',
+      'rolled_back',
+      'recovery_required',
+      'cancelled',
+    }.contains(state);
+    final bool active = !terminal &&
+        (op['busy'] == true ||
+            op['switching'] == true ||
+            op['pending'] == true ||
+            op['active'] == true ||
+            state == 'queued' ||
+            state == 'claimed' ||
+            state == 'running' ||
+            state == 'applying' ||
+            state == 'verifying' ||
+            state == 'recovering');
     return ModelStatusInfo(
-      busy: op['busy'] == true || op['switching'] == true || op['pending'] == true || op['active'] == true,
+      busy: active,
       model: readString(op, 'model'),
       effort: readString(op, 'effort'),
       error: readString(op, 'error'),
+      detail: readString(op, 'detail'),
+      state: state,
+      operationId: readString(op, 'operationId'),
+      ok: okVal,
       raw: m,
     );
+  }
+
+  /// Waits for an async session-configuration operation (`POST /model/switch`,
+  /// `POST /account/switch`, `POST /pane-extensions/apply`) to reach a terminal
+  /// state via `GET /model/status`, throwing [ServerException] if it fails.
+  Future<ModelStatusInfo> waitForOperation({
+    required String session,
+    String? pane,
+    Map<String, Object?>? initialResponse,
+    String? operationId,
+    String? operationKey,
+    Duration timeout = const Duration(seconds: 25),
+    Duration pollInterval = const Duration(milliseconds: 350),
+  }) async {
+    final Map<String, Object?> init = initialResponse ?? const <String, Object?>{};
+    final ModelStatusInfo first = parseModelStatus(init);
+    final String opId = operationId?.isNotEmpty == true ? operationId! : first.operationId;
+    final String opKey = operationKey?.isNotEmpty == true
+        ? operationKey!
+        : (readString(init, 'operationKey').isNotEmpty
+            ? readString(init, 'operationKey')
+            : (pane != null && pane.isNotEmpty ? '$session|$pane' : session));
+
+    if (init.isNotEmpty && !first.busy && (first.isTerminal || first.isFailed || init['pending'] == false)) {
+      if (first.isFailed) {
+        throw ServerException(status: 422, message: first.errorMessage);
+      }
+      return first;
+    }
+
+    final DateTime deadline = DateTime.now().add(timeout);
+    ModelStatusInfo latest = first;
+    while (DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(pollInterval);
+      latest = await getModelStatus(
+        session: session,
+        pane: pane,
+        operationKey: opKey,
+        operationId: opId.isEmpty ? null : opId,
+      );
+      if (opId.isNotEmpty && latest.operationId.isNotEmpty && latest.operationId != opId) {
+        continue;
+      }
+      if (latest.isFailed) {
+        throw ServerException(status: 422, message: latest.errorMessage);
+      }
+      if (latest.state == 'confirmed' || latest.state == 'awaiting_confirmation' || (!latest.busy && latest.ok == true)) {
+        return latest;
+      }
+    }
+    return latest;
   }
 
   // --------------------------------------------------------------------------

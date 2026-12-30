@@ -553,13 +553,18 @@ class _ExtensionsShelfDialogState extends State<ExtensionsShelfDialog> {
           final Object? freshConv = saved['conversationId'] ?? _data['conversationId'];
           _adoptRevision(saved);
           final String reqId = 'req-${DateTime.now().microsecondsSinceEpoch}';
-          await api.applyPaneExtensions(<String, Object?>{
+          final Map<String, Object?> init = await api.applyPaneExtensions(<String, Object?>{
             ..._baseTargetPayload(),
             'expectedRevision': ?freshRev,
             'expectedConversationId': ?freshConv,
             'requestId': reqId,
             'interrupt': interrupt,
           });
+          await api.waitForOperation(
+            session: widget.session,
+            pane: widget.pane,
+            initialResponse: init,
+          );
           return 'Extensiones aplicadas al pane.';
         },
       );
