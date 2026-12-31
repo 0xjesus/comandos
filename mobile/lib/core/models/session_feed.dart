@@ -97,6 +97,7 @@ class PaneSummary {
     required this.pane,
     required this.state,
     required this.ts,
+    this.label = '',
     this.agent = '',
     this.model = '',
     this.effort = '',
@@ -110,6 +111,7 @@ class PaneSummary {
   final String pane;
   final SessionState state;
   final double ts;
+  final String label;
   final String agent;
   final String model;
   final String effort;
@@ -131,6 +133,7 @@ class PaneSummary {
       pane: pane,
       state: SessionState.parse(readString(m, 'state')),
       ts: readDouble(m, 'ts'),
+      label: readString(m, 'label'),
       agent: readString(m, 'agent'),
       model: readString(m, 'model'),
       effort: readString(m, 'effort'),

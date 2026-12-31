@@ -678,5 +678,37 @@ async fn rename_tab_overwrites_existing_label_and_surfaces_in_tabs() {
         .expect("g1 in /tabs");
     assert_eq!(g1["label"], json!("Mi Pestaña Nueva"));
 
+    // Per-split-pane rename persists to `app-pane-labels.json` without
+    // overwriting the session tab label in `app-tabs.json`.
+    let pane_res = support::request_body(
+        fr.port,
+        "POST",
+        "/tab-rename",
+        "",
+        r#"{"session":"g1","pane":"%42","label":"Backend Auth"}"#,
+    )
+    .await;
+    assert_eq!(pane_res.status, 200, "{}", pane_res.text());
+    let pane_body = json_of(&pane_res.text());
+    assert_eq!(pane_body["ok"], json!(true));
+    assert_eq!(pane_body["pane"], json!("%42"));
+    assert_eq!(pane_body["label"], json!("Backend Auth"));
+
+    let pane_labels = json_of(&read_normalized(&home, "app-pane-labels.json").unwrap());
+    assert_eq!(pane_labels["g1|%42"], json!("Backend Auth"));
+
+    // Clearing a pane label removes its entry cleanly.
+    let clear_res = support::request_body(
+        fr.port,
+        "POST",
+        "/tab-rename",
+        "",
+        r#"{"session":"g1","pane":"%42","label":""}"#,
+    )
+    .await;
+    assert_eq!(clear_res.status, 200, "{}", clear_res.text());
+    let pane_labels_after = json_of(&read_normalized(&home, "app-pane-labels.json").unwrap());
+    assert!(pane_labels_after.get("g1|%42").is_none());
+
     fr.stop().await;
 }

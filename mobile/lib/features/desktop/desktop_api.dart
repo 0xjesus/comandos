@@ -1094,8 +1094,21 @@ class DesktopApi {
         .map;
   }
 
-  Future<Map<String, Object?>> renameTab({required String session, required String label}) async =>
-      (await _api.requestOk('POST', '/tab-rename', body: <String, Object?>{'session': session, 'label': label})).map;
+  Future<Map<String, Object?>> renameTab({
+    required String session,
+    required String label,
+    String? pane,
+  }) async =>
+      (await _api.requestOk(
+        'POST',
+        '/tab-rename',
+        body: <String, Object?>{
+          'session': session,
+          'label': label,
+          if (pane != null && pane.isNotEmpty) 'pane': pane,
+        },
+      ))
+          .map;
 
   /// Full-text search across all live sessions' transcripts (`POST /chat/search`).
   Future<List<ChatSearchHit>> searchChats(String query, {int limit = 40}) async {

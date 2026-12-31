@@ -42,6 +42,8 @@ use std::{
 pub const TAB_KINDS: [&str; 5] = ["project", "scratch", "shell", "ssh", "ssh-tab"];
 
 pub const TABS_FILE: &str = "app-tabs.json";
+/// Per-split-pane custom labels (`{"<session>|<pane>": "Backend Auth"}`, `0600`).
+pub const PANE_LABELS_FILE: &str = "app-pane-labels.json";
 pub const TABS_META_FILE: &str = "app-tabs-meta.json";
 pub const TAB_HISTORY_FILE: &str = "app-tabs-history.json";
 pub const TAB_OPEN_FILE: &str = "app-tab-open.json";
@@ -427,6 +429,72 @@ pub async fn tab_metadata_for_session(native: &Native, sess: &str) -> Result<Val
     let opts = native.options().clone();
     let sess = sess.to_owned();
     blocking(move || derived_metadata(&opts, &sess, None)).await
+}
+
+/// Reads custom per-split-pane labels (`"<session>|<pane>" -> label`).
+pub fn read_pane_labels(hooks: &Path) -> std::collections::HashMap<String, String> {
+    let path = hooks.join(PANE_LABELS_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+        return std::collections::HashMap::new();
+    };
+    map.into_iter()
+        .filter_map(|(k, v)| {
+            let s = v.as_str()?.trim();
+            (!s.is_empty()).then(|| (k, s.to_owned()))
+        })
+        .collect()
+}
+
+/// Persists (or clears when `label` is empty) a custom display name for a
+/// specific split pane (`<session>|<pane>`) in `app-pane-labels.json` (`0600`).
+pub async fn write_pane_label(
+    native: &Native,
+    sess: &str,
+    pane: &str,
+    label: &str,
+) -> Result<(), RegistryError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let hooks = native.options().hooks.clone();
+    let key = format!("{sess}|{pane}");
+    let label = label.trim().to_owned();
+    blocking(move || {
+        let path = hooks.join(PANE_LABELS_FILE);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| RegistryError::Fault(Fault::Error(HandlerError::Failure)))?;
+        }
+        let mut map = read_pane_labels(&hooks);
+        if label.is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(key, label);
+        }
+        let obj: serde_json::Map<String, Value> = map
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        let raw = serde_json::to_vec_pretty(&Value::Object(obj))
+            .map_err(|_| RegistryError::Fault(Fault::Error(HandlerError::Failure)))?;
+        let tmp = hooks.join(format!(".{PANE_LABELS_FILE}.{}.tmp", std::process::id()));
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|_| RegistryError::Fault(Fault::Error(HandlerError::Failure)))?;
+        f.write_all(&raw)
+            .and_then(|()| f.sync_all())
+            .map_err(|_| RegistryError::Fault(Fault::Error(HandlerError::Failure)))?;
+        drop(f);
+        std::fs::rename(&tmp, &path)
+            .map_err(|_| RegistryError::Fault(Fault::Error(HandlerError::Failure)))?;
+        Ok(())
+    })
+    .await
 }
 
 /// `write_app_tab(sess, label)` (5239): `tabs[sess] = label or sess`.

@@ -854,6 +854,58 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     }
   }
 
+  Future<void> _renamePane(String session, String pane, {String currentLabel = ''}) async {
+    final DesktopApi? api = _api;
+    if (api == null || session.isEmpty || pane.isEmpty) return;
+    final DesktopPalette pal = DesktopPalette.of(context);
+    final TextEditingController ctrl = TextEditingController(text: currentLabel);
+    ctrl.selection = TextSelection(baseOffset: 0, extentOffset: currentLabel.length);
+    final String? next = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: pal.panel2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: pal.line2),
+        ),
+        title: Text(
+          'Renombrar panel',
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 14.5, fontWeight: FontWeight.w700, color: pal.text),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          onSubmitted: (String v) => Navigator.of(ctx).pop(v.trim()),
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 13, color: pal.text),
+          decoration: const InputDecoration(
+            hintText: 'Nombre del panel (vacío = predeterminado)',
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancelar', style: TextStyle(color: pal.dim)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            style: FilledButton.styleFrom(backgroundColor: pal.brand, foregroundColor: pal.onBrand),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    Future<void>.delayed(const Duration(milliseconds: 300), ctrl.dispose);
+    if (next == null || next == currentLabel || !mounted) return;
+    try {
+      await api.renameTab(session: session, pane: pane, label: next);
+      _feed.poke();
+      _tabs.poke();
+      _toast(next.isEmpty ? 'Nombre de panel restablecido' : 'Panel renombrado a «$next»');
+    } catch (e) {
+      _toast('No se pudo renombrar el panel: $e');
+    }
+  }
+
   Future<void> _closeTab(TabEntry tab) async {
     final DesktopPalette pal = DesktopPalette.of(context);
     final bool? yes = await showDialog<bool>(
@@ -1603,8 +1655,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                             'muse' => 'Muse',
                             _ => p.agent.isEmpty ? 'Terminal' : p.agent,
                           };
+                          final String baseName = p.label.isNotEmpty ? p.label : '${i + 1} · $agentDisplay';
                           final String label =
-                              '${i + 1} · $agentDisplay${p.accountLabel.isNotEmpty ? ' · ${p.accountLabel}' : ''}';
+                              '$baseName${p.accountLabel.isNotEmpty ? ' · ${p.accountLabel}' : ''}';
                           final PaneGuardInfo? paneGuard = PaneGuardInfo.resolve(
                             session: session,
                             pane: p.pane,
@@ -1616,12 +1669,49 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                           final Color? guardTone = paneGuard == null
                               ? null
                               : ((paneGuard.urgent || paneGuard.sleepActive) ? pal.err : pal.waiting);
+                          Future<void> showSubTabMenu(Offset globalPos) async {
+                            final RenderBox? overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+                            final Size size = overlay?.size ?? const Size(1280, 800);
+                            final String? picked = await showMenu<String>(
+                              context: context,
+                              color: pal.panel2,
+                              position: RelativeRect.fromLTRB(
+                                globalPos.dx,
+                                globalPos.dy,
+                                size.width - globalPos.dx,
+                                size.height - globalPos.dy,
+                              ),
+                              items: <PopupMenuEntry<String>>[
+                                PopupMenuItem<String>(
+                                  value: 'rename',
+                                  height: 34,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Icon(Icons.edit_outlined, size: 14, color: pal.dim),
+                                      const SizedBox(width: 8),
+                                      Text('Renombrar panel', style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.text)),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            );
+                            if (!mounted || picked != 'rename') return;
+                            unawaited(_renamePane(session, p.pane, currentLabel: p.label));
+                          }
                           return Semantics(
                             button: true,
                             selected: on,
-                            child: InkWell(
-                              key: ValueKey<String>('desktop-subtab-${p.pane}'),
-                              onTap: () => _openSession(session, pane: p.pane),
+                            child: Tooltip(
+                              message: '$label · doble clic o clic derecho para renombrar panel',
+                              waitDuration: const Duration(milliseconds: 500),
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onSecondaryTapDown: (TapDownDetails d) => unawaited(showSubTabMenu(d.globalPosition)),
+                                child: InkWell(
+                                  key: ValueKey<String>('desktop-subtab-${p.pane}'),
+                                  onTap: () => _openSession(session, pane: p.pane),
+                                  onDoubleTap: () => unawaited(_renamePane(session, p.pane, currentLabel: p.label)),
                               borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                               hoverColor: pal.text.withValues(alpha: 0.08),
                               focusColor: pal.brand.withValues(alpha: 0.18),
@@ -1731,6 +1821,8 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                                   ),
                                 ),
                               ),
+                            ),
+                            ),
                             ),
                           );
                         }),
@@ -2175,13 +2267,18 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       ),
     );
 
+    final String headerTitle = (panes.length > 1 &&
+            activePaneSummary != null &&
+            activePaneSummary.label.isNotEmpty)
+        ? activePaneSummary.label
+        : title;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _buildPaneSubTabs(pal, session, panes, activePane, chat: true),
         PaneHeaderBar(
           session: session,
-          sessionTitle: title,
+          sessionTitle: headerTitle,
           row: activePaneRow,
           guardHealth: activeGuard,
           // The reading style is picked here; it had a 31 px bar over the feed.
@@ -2192,7 +2289,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
           onStartAiHere: _startAiHere,
           onOpenExtensions: _openExtensions,
-          onRenameTab: () => unawaited(_renameTab(session)),
+          onRenameTab: panes.length > 1
+              ? () => unawaited(_renamePane(
+                    session,
+                    activePaneRow.pane,
+                    currentLabel: activePaneSummary?.label ?? '',
+                  ))
+              : () => unawaited(_renameTab(session)),
           onActionDone: () {
             _feed.poke();
             _tabs.poke();
@@ -2254,7 +2357,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
             children: <Widget>[
               PaneHeaderBar(
                 session: session,
-                sessionTitle: title,
+                sessionTitle: p.label.isNotEmpty ? p.label : title,
                 row: row,
                 guardHealth: p.guardHealth,
                 showChatStyle: true,
@@ -2262,7 +2365,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 onSplitVertical: () => unawaited(_splitActivePane(horizontal: false, paneOverride: p.pane)),
                 onStartAiHere: () => _startAiHere(paneOverride: p.pane),
                 onOpenExtensions: _openExtensions,
-                onRenameTab: () => unawaited(_renameTab(session)),
+                onRenameTab: () => unawaited(_renamePane(session, p.pane, currentLabel: p.label)),
                 onActionDone: () {
                   _feed.poke();
                   _tabs.poke();

@@ -106,6 +106,8 @@ pub struct Draft {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneDraft {
     pub pane: String,
+    /// Custom per-split-pane display name saved via `POST /tab-rename` (`app-pane-labels.json`).
+    pub label: String,
     pub state: State,
     pub ts: f64,
     pub agent: String,
@@ -310,6 +312,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                 .iter()
                 .map(|(item, state, _, ts)| PaneDraft {
                     pane: text(item, "pane").to_owned(),
+                    label: String::new(),
                     state: *state,
                     ts: *ts,
                     agent: text(item, "agent").to_owned(),
@@ -333,6 +336,7 @@ pub fn assemble(items: &[Value], screens: &HashMap<String, Screen>) -> Vec<Draft
                     if !pane_list.iter().any(|p| p.pane == pid) {
                         pane_list.push(PaneDraft {
                             pane: pid.to_owned(),
+                            label: String::new(),
                             state: State::Idle,
                             ts: sh.get("ts").and_then(Value::as_f64).unwrap_or(0.0),
                             agent: String::new(),
@@ -424,6 +428,7 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
             let since = work_since(&mut work, d.session.clone(), d.state == State::Work, d.ts, now);
             let panes: Vec<Value> = d.pane_list.iter().map(|p| json!({
                 "pane": p.pane,
+                "label": p.label,
                 "state": p.state.name(),
                 "ts": p.ts,
                 "workSince": work_since(&mut work, format!("{}|{}", d.session, p.pane), p.state == State::Work, p.ts, now),
@@ -570,10 +575,14 @@ async fn drafts(native: &Native) -> Result<Arc<Vec<Draft>>, Fault> {
     let registry = native.registry.clone();
     let drafts = tokio::task::spawn_blocking(move || {
         let labels = account_labels(&opts, &registry);
+        let pane_labels = super::tabs::tab_registry::read_pane_labels(&opts.hooks);
         for draft in &mut drafts {
             draft.account_label = label_for(&labels, &draft.agent, &draft.account);
             for pane in &mut draft.pane_list {
                 pane.account_label = label_for(&labels, &pane.agent, &pane.account);
+                if let Some(custom) = pane_labels.get(&format!("{}|{}", draft.session, pane.pane)) {
+                    pane.label = custom.clone();
+                }
             }
         }
         let mut prompts = lock(&prompts);

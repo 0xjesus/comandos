@@ -139,8 +139,8 @@ async fn run(native: &Native, route: TabsRoute, data: &Map<String, Value>) -> An
             text_or(data.get("cwd"), "")?,
         )),
         TabsRoute::Rename => Some((
-            text_or(data.get("label"), sess)?,
-            String::new(),
+            text_or(data.get("label"), "")?,
+            text_or(data.get("pane"), "")?,
             String::new(),
             String::new(),
         )),
@@ -158,7 +158,7 @@ async fn run(native: &Native, route: TabsRoute, data: &Map<String, Value>) -> An
         TabsRoute::Register => {
             register(native, sess, &label, &kind, &host, &cwd, launched_by.as_deref()).await
         }
-        TabsRoute::Rename => rename_tab(native, sess, &label).await,
+        TabsRoute::Rename => rename_tab(native, sess, &kind, &label).await,
         TabsRoute::Metadata => {
             match tab_registry::write_tab_metadata_with_launcher(
                 native,
@@ -269,9 +269,11 @@ async fn register(
     reply(StatusCode::OK, &json!({"ok": true}))
 }
 
-/// POST `/tab-rename`: updates an existing (or live) tab's display label in
-/// `app-tabs.json` and immediately invalidates `/state` and `/session-feed`.
-async fn rename_tab(native: &Native, sess: &str, raw_label: &str) -> Answer {
+/// POST `/tab-rename`: updates an existing tab's display label in `app-tabs.json`
+/// (or, when `pane` like `%12` is supplied, updates that specific split pane's
+/// custom label in `app-pane-labels.json` and tmux pane title) and immediately
+/// invalidates `/state` and `/session-feed`.
+async fn rename_tab(native: &Native, sess: &str, pane: &str, raw_label: &str) -> Answer {
     let target = format!("={sess}");
     let out = native
         .options()
@@ -285,7 +287,36 @@ async fn rename_tab(native: &Native, sess: &str, raw_label: &str) -> Answer {
             &json!({"error": format!("'{sess}' no existe")}),
         );
     }
+    let pane = pane.trim();
     let trimmed = raw_label.trim();
+    if !pane.is_empty() {
+        let valid_pane = pane
+            .strip_prefix('%')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        if !valid_pane {
+            return reply(
+                StatusCode::BAD_REQUEST,
+                &json!({"error": "Id de panel invalido"}),
+            );
+        }
+        let label = py::take_chars(trimmed, 80);
+        tab_registry::write_pane_label(native, sess, pane, &label)
+            .await
+            .map_err(|e| e.into_fault(TabsRoute::Rename.path()))?;
+        if !label.is_empty() {
+            let _ = native
+                .options()
+                .tmux
+                .run(&["select-pane", "-t", pane, "-T", &label])
+                .await;
+        }
+        native.states.cache.invalidate();
+        native.feed.invalidate();
+        return reply(
+            StatusCode::OK,
+            &json!({"ok": true, "session": sess, "pane": pane, "label": label}),
+        );
+    }
     let label = py::take_chars(if trimmed.is_empty() { sess } else { trimmed }, 80);
     tab_registry::write_app_tab(native, sess, &label)
         .await
