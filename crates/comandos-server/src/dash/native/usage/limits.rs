@@ -741,16 +741,30 @@ async fn fetch_json(
             .map(|r| r.as_bytes().iter().map(|&b| char::from(b)).collect())
             .or_else(|| status.canonical_reason().map(str::to_owned))
             .unwrap_or_default();
+        if status == reqwest::StatusCode::FORBIDDEN && url == lim::CLAUDE_OAUTH_USAGE_URL {
+            let err_body = read_capped_body(response).await.unwrap_or_default();
+            let err_text = String::from_utf8_lossy(&err_body);
+            if err_text.contains("oauth_scope_insufficient") || err_text.contains("user:profile") {
+                if let Ok(payload) = probe_claude_unified_ratelimits(&client, &token).await {
+                    return Ok(payload);
+                }
+            }
+        }
         return Err(format!("HTTP Error {}: {reason}", status.as_u16()));
     }
-    // Cuerpo acotado: la respuesta real mide unos cientos de bytes.
+    let body = read_capped_body(response).await?;
+    // Un cuerpo que no es UTF-8 o JSON da un texto propio (D4, diferencia aceptada).
+    let text = std::str::from_utf8(&body).map_err(|_| "respuesta no UTF-8".to_owned())?;
+    workspace_loads(text).map_err(|e| format!("respuesta no JSON: {e}"))
+}
+
+async fn read_capped_body(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
     if response
         .content_length()
         .is_some_and(|n| n > OAUTH_BODY_CAP as u64)
     {
         return Err(OAUTH_BODY_TOO_LARGE.to_owned());
     }
-    let mut response = response;
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| python_error(&e))? {
         if body.len() + chunk.len() > OAUTH_BODY_CAP {
@@ -758,9 +772,88 @@ async fn fetch_json(
         }
         body.extend_from_slice(&chunk);
     }
-    // Un cuerpo que no es UTF-8 o JSON da un texto propio (D4, diferencia aceptada).
-    let text = std::str::from_utf8(&body).map_err(|_| "respuesta no UTF-8".to_owned())?;
-    workspace_loads(text).map_err(|e| format!("respuesta no JSON: {e}"))
+    Ok(body)
+}
+
+/// Long-lived `claude setup-token` credentials only carry the `user:inference`
+/// scope, so `GET /api/oauth/usage` returns HTTP 403 `oauth_scope_insufficient`.
+/// A 1-token Haiku probe to `POST /v1/messages` works with `user:inference` and
+/// returns the exact `anthropic-ratelimit-unified-{5h,7d}-{utilization,reset}`
+/// response headers (both on HTTP 200 and HTTP 429).
+async fn probe_claude_unified_ratelimits(
+    client: &reqwest::Client,
+    token: &str,
+) -> Result<Value, String> {
+    use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
+    const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
+    const PROBE_BODY: &str =
+        r#"{"model":"claude-haiku-4-5-20251001","max_tokens":1,"messages":[{"role":"user","content":"."}]}"#;
+    let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| "Invalid header value for Authorization".to_owned())?;
+    auth.set_sensitive(true);
+    let response = client
+        .post(MESSAGES_URL)
+        .header(AUTHORIZATION, auth)
+        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header(CONTENT_TYPE, "application/json")
+        .header(USER_AGENT, "claude-cli/2.1.76 (external, cli)")
+        .body(PROBE_BODY)
+        .send()
+        .await
+        .map_err(|e| python_error(&e))?;
+    let status = response.status();
+    if !status.is_success() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(format!("HTTP Error {}", status.as_u16()));
+    }
+    unified_ratelimit_payload_from_headers(response.headers())
+        .ok_or_else(|| "sin cabeceras anthropic-ratelimit-unified".to_owned())
+}
+
+fn unified_ratelimit_payload_from_headers(headers: &reqwest::header::HeaderMap) -> Option<Value> {
+    let parse_window = |util_key: &str, reset_key: &str| -> Option<Value> {
+        let raw_util = headers.get(util_key)?.to_str().ok()?.trim();
+        let ratio = raw_util.parse::<f64>().ok()?;
+        if !ratio.is_finite() {
+            return None;
+        }
+        let pct = (ratio * 100.0).clamp(0.0, 100.0);
+        let resets_at = headers
+            .get(reset_key)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .and_then(|sec| chrono::DateTime::from_timestamp(sec, 0))
+            .map(|dt| Value::String(dt.to_rfc3339()))
+            .unwrap_or(Value::Null);
+        let mut block = Map::new();
+        block.insert(
+            "utilization".into(),
+            serde_json::Number::from_f64(pct)
+                .map(Value::Number)
+                .unwrap_or_else(|| Value::from(0.0)),
+        );
+        block.insert("resets_at".into(), resets_at);
+        Some(Value::Object(block))
+    };
+    let five = parse_window(
+        "anthropic-ratelimit-unified-5h-utilization",
+        "anthropic-ratelimit-unified-5h-reset",
+    );
+    let seven = parse_window(
+        "anthropic-ratelimit-unified-7d-utilization",
+        "anthropic-ratelimit-unified-7d-reset",
+    );
+    if five.is_none() && seven.is_none() {
+        return None;
+    }
+    let mut out = Map::new();
+    if let Some(v) = five {
+        out.insert("five_hour".into(), v);
+    }
+    if let Some(v) = seven {
+        out.insert("seven_day".into(), v);
+    }
+    Some(Value::Object(out))
 }
 
 /// `strerror(code)` sin el sufijo ` (os error N)` de Rust.
@@ -831,6 +924,38 @@ fn python_error(e: &reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_ratelimit_headers_produce_5h_and_7d_oauth_rows() {
+        use reqwest::header::{HeaderMap, HeaderValue};
+        let mut h = HeaderMap::new();
+        h.insert(
+            "anthropic-ratelimit-unified-5h-utilization",
+            HeaderValue::from_static("0.245"),
+        );
+        h.insert(
+            "anthropic-ratelimit-unified-5h-reset",
+            HeaderValue::from_static("1798711800"),
+        );
+        h.insert(
+            "anthropic-ratelimit-unified-7d-utilization",
+            HeaderValue::from_static("0.08"),
+        );
+        h.insert(
+            "anthropic-ratelimit-unified-7d-reset",
+            HeaderValue::from_static("1799053200"),
+        );
+        let payload = unified_ratelimit_payload_from_headers(&h).expect("payload");
+        let rows = lim::parse_claude_oauth_limits(&payload, 1_798_700_000, &chrono_tz::UTC)
+            .expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["window"], "5h");
+        assert_eq!(rows[0]["percent"], 24.5);
+        assert_eq!(rows[0]["resets_at"], 1_798_711_800);
+        assert_eq!(rows[1]["window"], "7d");
+        assert_eq!(rows[1]["percent"], 8.0);
+        assert_eq!(rows[1]["resets_at"], 1_799_053_200);
+    }
 
     #[test]
     fn main_logged_into_a_named_account_is_that_account() {
