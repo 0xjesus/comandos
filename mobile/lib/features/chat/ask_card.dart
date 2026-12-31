@@ -39,6 +39,8 @@ class AskCard extends StatelessWidget {
     this.armedKey,
     this.armedHint = 'Enter para elegir',
     this.maxHeight = double.infinity,
+    this.expanded = false,
+    this.onToggleExpand,
   });
 
   final AskPrompt ask;
@@ -73,8 +75,14 @@ class AskCard extends StatelessWidget {
   /// with leave of it, and scrolls by itself: it is the part that gives way.
   final double maxHeight;
 
+  /// Whether the enclosing dock is currently expanded to give options more room.
+  final bool expanded;
+
+  /// Toggles expanded/compact dock height when more vertical room is available.
+  final VoidCallback? onToggleExpand;
+
   /// A long question (several at once, a whole plan) scrolls past this.
-  static const double _questionMaxHeight = 112;
+  static const double _questionMaxHeight = 144;
 
   /// Bilingual ES+EN permission verb matcher.
   static final RegExp _permissionWords = RegExp(
@@ -134,8 +142,17 @@ class AskCard extends StatelessWidget {
           : null;
       return Semantics(
         liveRegion: risk == _DecisionRisk.destructive,
-        child: _Frame(budget: maxHeight, risk: risk, children: <Widget>[
-          _Title(title, risk: risk),
+        child: _Frame(budget: maxHeight, expanded: expanded, risk: risk, children: <Widget>[
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              _Title(title, risk: risk),
+              if (onToggleExpand != null) _expandChip(),
+            ],
+          ),
           if (ask.tabs.length > 1 || (ask.tabs.isNotEmpty && ask.activeTab == ask.tabs.length)) _tabs(),
           if (whole) ...<Widget>[
             if (ask.question.isNotEmpty) Text(ask.question, style: questionStyle),
@@ -201,7 +218,7 @@ class AskCard extends StatelessWidget {
 
     return Semantics(
       liveRegion: risk == _DecisionRisk.destructive,
-      child: _Frame(budget: maxHeight, risk: risk, children: <Widget>[
+      child: _Frame(budget: maxHeight, expanded: expanded, risk: risk, children: <Widget>[
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -209,13 +226,22 @@ class AskCard extends StatelessWidget {
           runSpacing: 6,
           children: <Widget>[
             _Title(title, risk: risk),
-            if (onKey != null)
-              _KeyChip(
-                key: const ValueKey<String>('ask-cancel-esc'),
-                label: 'Cancelar (Esc)',
-                tooltip: 'Cancelar o cerrar este aviso (Esc)',
-                dense: true,
-                onTap: busy ? null : () => onKey!('Escape'),
+            if (onToggleExpand != null || onKey != null)
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  if (onToggleExpand != null) _expandChip(),
+                  if (onKey != null)
+                    _KeyChip(
+                      key: const ValueKey<String>('ask-cancel-esc'),
+                      label: 'Cancelar (Esc)',
+                      tooltip: 'Cancelar o cerrar este aviso (Esc)',
+                      dense: true,
+                      onTap: busy ? null : () => onKey!('Escape'),
+                    ),
+                ],
               ),
           ],
         ),
@@ -245,7 +271,7 @@ class AskCard extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
-              if (i > 0) const SizedBox(height: 8),
+              if (i > 0) SizedBox(height: ask.options.length >= 4 ? 6 : 8),
               if (o.kind == AskKind.free && ask.freeInTerminal)
                 _FreeInTerminal(key: ValueKey<String>('ask-opt-${o.row}'), onOpenTerminal: onOpenTerminal)
               else if (o.kind == AskKind.free)
@@ -278,6 +304,14 @@ class AskCard extends StatelessWidget {
       ]),
     );
   }
+
+  Widget _expandChip() => _KeyChip(
+        key: const ValueKey<String>('ask-dock-expand'),
+        label: expanded ? 'Compactar' : 'Más espacio',
+        tooltip: expanded ? 'Volver al tamaño normal del cuadro' : 'Ampliar el cuadro para ver todas las opciones',
+        dense: true,
+        onTap: onToggleExpand,
+      );
 
   static bool _looksLikeDiffPreview(String body) {
     final List<String> lines = body.split('\n').where((String l) => l.isNotEmpty).toList();
@@ -578,8 +612,8 @@ class _KeyChipState extends State<_KeyChip> {
     final bool enabled = widget.onTap != null;
     final bool dense = widget.dense;
     final double height = widget.micro ? 24 : (dense ? 26 : (widget.compact ? 28 : 36));
-    // A phone's finger needs 40 px; the chip keeps its size inside it.
-    final double touch = dense && p == null ? 40 : height;
+    // A phone's finger needs at least 44 dp; the chip keeps its visual pill inside it.
+    final double touch = dense && p == null ? 44 : height;
     final BorderRadius radius = BorderRadius.circular(dense ? 999 : (widget.micro ? 6 : 7));
     final Color fill = !enabled
         ? (widget.borderless ? Colors.transparent : bg)
@@ -620,9 +654,8 @@ class _KeyChipState extends State<_KeyChip> {
                   widthFactor: 1,
                   heightFactor: 1,
                   child: Container(
-                    height: height,
-                    constraints: BoxConstraints(minWidth: height),
-                    padding: EdgeInsets.symmetric(horizontal: hPad),
+                    constraints: BoxConstraints(minWidth: height, minHeight: height),
+                    padding: EdgeInsets.symmetric(horizontal: hPad, vertical: widget.micro ? 3 : 4),
                     decoration: BoxDecoration(
                       color: fill,
                       borderRadius: radius,
@@ -632,6 +665,7 @@ class _KeyChipState extends State<_KeyChip> {
                     ),
                     child: Center(
                       widthFactor: 1,
+                      heightFactor: 1,
                       child: widget.icon != null
                           ? Icon(
                               widget.icon,
@@ -642,12 +676,13 @@ class _KeyChipState extends State<_KeyChip> {
                           : Text(
                               widget.label,
                               maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontFamily: Orbita.mono,
                                 fontFamilyFallback: const <String>[Orbita.sans],
                                 fontSize: widget.micro ? 11.5 : 12,
-                                height: 1,
-                          fontWeight: widget.primary ? FontWeight.w700 : FontWeight.w600,
+                                height: 1.1,
+                                fontWeight: widget.primary ? FontWeight.w700 : FontWeight.w600,
                           color: ink,
                         ),
                       ),
@@ -768,12 +803,16 @@ class HubApprovalCard extends StatefulWidget {
     required this.onDecide,
     this.busy = false,
     this.maxHeight = double.infinity,
+    this.expanded = false,
+    this.onToggleExpand,
   });
 
   final HubApproval approval;
   final void Function(bool approve) onDecide;
   final bool busy;
   final double maxHeight;
+  final bool expanded;
+  final VoidCallback? onToggleExpand;
 
   @override
   State<HubApprovalCard> createState() => _HubApprovalCardState();
@@ -873,7 +912,7 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
 
     return Semantics(
       liveRegion: true,
-      child: _Frame(budget: widget.maxHeight, risk: risk, children: <Widget>[
+      child: _Frame(budget: widget.maxHeight, expanded: widget.expanded, risk: risk, children: <Widget>[
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -881,6 +920,16 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
           runSpacing: 6,
           children: <Widget>[
             _Title(heading, risk: risk),
+            if (widget.onToggleExpand != null)
+              _KeyChip(
+                key: const ValueKey<String>('hub-dock-expand'),
+                label: widget.expanded ? 'Compactar' : 'Más espacio',
+                tooltip: widget.expanded
+                    ? 'Volver al tamaño normal del cuadro'
+                    : 'Ampliar el cuadro para ver todo el contenido',
+                dense: true,
+                onTap: widget.onToggleExpand,
+              ),
             if (externalOrDestructive && approval.actionLabel == 'Enviar ahora')
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1065,9 +1114,15 @@ IconData _riskIcon(_DecisionRisk risk) => switch (risk) {
 /// `.cv-ask`: 16×18 padding, radius 16, risk-aware accent mixed into border and
 /// surface (`question`: subtle blue, `write`: amber, `destructive`: red 2 px).
 class _Frame extends StatelessWidget {
-  const _Frame({required this.children, this.budget = double.infinity, this.risk = _DecisionRisk.write});
+  const _Frame({
+    required this.children,
+    this.budget = double.infinity,
+    this.expanded = false,
+    this.risk = _DecisionRisk.write,
+  });
   final List<Widget> children;
   final double budget;
+  final bool expanded;
   final _DecisionRisk risk;
 
   @override
@@ -1084,13 +1139,13 @@ class _Frame extends StatelessWidget {
       _DecisionRisk.question => 1.0,
     };
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
       decoration: BoxDecoration(
         color: webMix(accent, tint, panel),
         border: Border.all(color: webMix(accent, risk == _DecisionRisk.destructive ? .75 : .55, line), width: borderW),
         borderRadius: BorderRadius.circular(16),
       ),
-      child: _CardColumn(budget: budget - 36, children: children),
+      child: _CardColumn(budget: budget - 28, expanded: expanded, children: children),
     );
   }
 }
@@ -1122,29 +1177,43 @@ class _CardParentData extends ContainerBoxParentData<RenderBox> {
 /// scrolls), at most 240 and 42 % of the budget. So a long command never
 /// pushes the rows to answer with out of a short dock.
 class _CardColumn extends MultiChildRenderObjectWidget {
-  const _CardColumn({required this.budget, required super.children});
+  const _CardColumn({required this.budget, this.expanded = false, required super.children});
   final double budget;
+  final bool expanded;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderCardColumn(budget);
+  RenderObject createRenderObject(BuildContext context) => _RenderCardColumn(budget, expanded: expanded);
 
   @override
-  void updateRenderObject(BuildContext context, _RenderCardColumn renderObject) => renderObject.budget = budget;
+  void updateRenderObject(BuildContext context, _RenderCardColumn renderObject) {
+    renderObject
+      ..budget = budget
+      ..expanded = expanded;
+  }
 }
 
 class _RenderCardColumn extends RenderBox
     with ContainerRenderObjectMixin<RenderBox, _CardParentData>, RenderBoxContainerDefaultsMixin<RenderBox, _CardParentData> {
-  _RenderCardColumn(this._budget);
+  _RenderCardColumn(this._budget, {bool expanded = false}) : _expanded = expanded;
 
-  static const double _gap = 12;
+  static const double _gap = 10;
   static const double _yieldMin = 48;
   static const double _yieldMax = 240;
+  static const double _yieldMaxExpanded = 420;
   static const double _yieldShare = .42;
+  static const double _yieldShareExpanded = .58;
 
   double _budget;
   set budget(double v) {
     if (v == _budget) return;
     _budget = v;
+    markNeedsLayout();
+  }
+
+  bool _expanded;
+  set expanded(bool v) {
+    if (v == _expanded) return;
+    _expanded = v;
     markNeedsLayout();
   }
 
@@ -1156,8 +1225,10 @@ class _RenderCardColumn extends RenderBox
   /// The most the yielding part may take beside [fixed] (the others' sum,
   /// gaps included).
   double _yieldRoom(double fixed) {
-    final double cap = math.max(_yieldMin, _budget * _yieldShare);
-    return math.min((_budget - fixed).clamp(_yieldMin, _yieldMax), cap);
+    final double maxCap = _expanded ? _yieldMaxExpanded : _yieldMax;
+    final double share = _expanded ? _yieldShareExpanded : _yieldShare;
+    final double cap = math.max(_yieldMin, _budget * share);
+    return math.min((_budget - fixed).clamp(_yieldMin, maxCap), cap);
   }
 
   /// The children's heights in order, by [layoutChild]; the yielding one last.
@@ -1598,8 +1669,8 @@ class _OptionState extends State<_Option> {
             : line2;
     final Color face = submit ? brand : (lit ? panel2 : bg);
     Widget box = Container(
-      constraints: const BoxConstraints(minHeight: 46),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      constraints: BoxConstraints(minHeight: p != null ? 40 : 46),
+      padding: EdgeInsets.symmetric(horizontal: p != null ? 13 : 14, vertical: p != null ? 7 : 9),
       decoration: BoxDecoration(
         color: face,
         borderRadius: BorderRadius.circular(12),

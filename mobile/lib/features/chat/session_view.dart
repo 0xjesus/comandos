@@ -2653,36 +2653,44 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     ];
   }
 
-  /// The most the dock may take of [available] (the chat's height). A share
-  /// of it: 45 %, more where the chat is short (a 600 px window, where 45 %
-  /// would hide the rows) and on a phone with the keyboard down, where the
-  /// card is most of what matters. Never under 96 while there is room, and
-  /// never so much that the conversation (and [reserve]: the guard's bar on
-  /// a phone) is left without its strip.
+  /// The most the dock may take of [available] (the chat's height). Generous
+  /// flex room so multi-option AI prompts display all choices without cramped
+  /// internal scrolling; short cards still shrink tightly to their content
+  /// (`MainAxisSize.min`). Never under 96 while there is room, and always
+  /// keeps a visible strip of conversation (plus [reserve]) above it.
   static double askDockHeight(double available, {required bool desktop, required bool keyboard, double reserve = 0}) {
-    if (!available.isFinite) return 360;
-    final double share = desktop ? (available < 560 ? .58 : .45) : (keyboard ? .45 : .60);
+    if (!available.isFinite) return 480;
+    final double share = desktop ? (available < 620 ? .72 : .65) : (keyboard ? .50 : .74);
     final double most = available - 56 - reserve;
     return math.max(0, math.min(math.max(96, available * share), most));
   }
 
+  /// Upper ceiling when the user expands or drags the approval dock taller.
+  static double askDockExpandedHeight(double available, {double reserve = 0}) {
+    if (!available.isFinite) return 680;
+    final double most = available - 56 - reserve;
+    return math.max(0, math.min(available * .86, most));
+  }
+
   /// What waits for the person, fixed over the composer ([AskDock]),
-  /// scrolling inside when it is taller than [askDockHeight].
+  /// scrolling inside only when taller than [askDockHeight] (or expanded).
   Widget _askDock(double available, {required double keyboard, required bool isDesktop, double reserve = 0}) {
     final double maxHeight =
         askDockHeight(available, desktop: isDesktop, keyboard: keyboard > 0, reserve: reserve);
+    final double expandedMaxHeight = askDockExpandedHeight(available, reserve: reserve);
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[_chat, StylePrefs.instance.chatStyle, StylePrefs.instance.paneChatOverrides]),
       builder: (BuildContext context, Widget? _) {
         final List<PaneRow> others = _otherAskingPanes;
         final PaneRow? other = others.isEmpty ? null : others.first;
         final ChatMarkdownStyle st = _activeChatStyle;
-        final double dockMaxW = st == ChatMarkdownStyle.lectura ? 794.0 : math.min(st.wideMaxWidth + 64.0, 1180.0);
+        final double dockMaxW = st == ChatMarkdownStyle.lectura ? 860.0 : math.min(st.wideMaxWidth + 96.0, 1260.0);
         return AskDock(
           ask: _chat.ask,
           hubApproval: _chat.hubApproval,
           busy: _answering,
           maxHeight: maxHeight,
+          expandedMaxHeight: expandedMaxHeight,
           maxWidth: dockMaxW,
           onActed: _refocusBox,
           desktop: isDesktop,

@@ -26,6 +26,7 @@ class AskDock extends StatefulWidget {
     required this.hubApproval,
     required this.busy,
     required this.maxHeight,
+    this.expandedMaxHeight,
     required this.onAnswer,
     required this.onDecideHub,
     this.onFill,
@@ -47,8 +48,12 @@ class AskDock extends StatefulWidget {
   final HubApproval? hubApproval;
   final bool busy;
 
-  /// The most it may take of the chat's height.
+  /// The most it may take of the chat's height by default.
   final double maxHeight;
+
+  /// Optional upper height ceiling when the user expands or drags the dock
+  /// taller to inspect many AI options without scrolling.
+  final double? expandedMaxHeight;
   final void Function(AskPrompt ask, AskOption option, String? text) onAnswer;
   final void Function(HubApproval approval, bool approve) onDecideHub;
   final Future<void> Function(AskPrompt ask, AskOption option, String text)? onFill;
@@ -118,13 +123,141 @@ class _AskDockState extends State<AskDock> {
   String? _hubOpenedFor;
   bool _focusInside = false;
 
+  /// User toggled expanded mode (up to [AskDock.expandedMaxHeight]).
+  bool _expanded = false;
+
+  /// User dragged the top resize handle to an explicit height cap.
+  double? _dragHeight;
+
+  /// True when the dock content overflows vertically at its current height.
+  bool _overflows = false;
+
+  /// True when there is still hidden content below the current scroll offset.
+  bool _canScrollDown = false;
+
+  double get _ceilingHeight {
+    final double base = widget.maxHeight < 0 ? 0 : widget.maxHeight;
+    final double? ext = widget.expandedMaxHeight;
+    if (ext == null || !ext.isFinite) return base;
+    return math.max(base, ext);
+  }
+
+  bool get _canResize => !_folded && _ceilingHeight > widget.maxHeight + 24;
+
+  bool get _showDesktopHandle => widget.desktop && _canResize && (widget.ask != null || widget.hubApproval != null);
+
+  static bool _likelyTallAsk(AskPrompt? ask) {
+    if (ask == null) return false;
+    return ask.options.length >= 4 || ask.detail.length >= 4 || ask.panel.length >= 6 || ask.questionFull.length > 260;
+  }
+
+  static bool _likelyTallHub(HubApproval? hub) {
+    if (hub == null) return false;
+    return hub.preview.length > 180 || hub.preview.split('\n').length >= 5;
+  }
+
+  bool get _showExpandToggle =>
+      _canResize && (_isExpanded || _overflows || _likelyTallAsk(widget.ask) || _likelyTallHub(widget.hubApproval));
+
+  double get _effectiveMaxHeight {
+    final double base = widget.maxHeight < 0 ? 0 : widget.maxHeight;
+    final double ceiling = _ceilingHeight;
+    if (_dragHeight != null) {
+      final double minH = math.min(140.0, ceiling);
+      return _dragHeight!.clamp(minH, ceiling);
+    }
+    return _expanded ? ceiling : base;
+  }
+
+  bool get _isExpanded =>
+      _expanded || (_dragHeight != null && _dragHeight! > widget.maxHeight + 16);
+
+  void _toggleExpand() {
+    setState(() {
+      if (_isExpanded) {
+        _expanded = false;
+        _dragHeight = null;
+      } else {
+        _expanded = true;
+        _dragHeight = null;
+      }
+    });
+    _scheduleScrollCheck();
+  }
+
+  void _onDragResize(DragUpdateDetails details) {
+    final double ceiling = _ceilingHeight;
+    final double minH = math.min(140.0, ceiling);
+    final double current = _dragHeight ?? _effectiveMaxHeight;
+    setState(() {
+      _dragHeight = (current - details.delta.dy).clamp(minH, ceiling);
+      _expanded = _dragHeight! >= ceiling - 8;
+    });
+    _scheduleScrollCheck();
+  }
+
+  void _resetResize() {
+    if (_dragHeight == null && !_expanded) return;
+    setState(() {
+      _dragHeight = null;
+      _expanded = false;
+    });
+    _scheduleScrollCheck();
+  }
+
+  void _scheduleScrollCheck() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _updateScrollFlags(_scroll.position);
+    });
+  }
+
+  void _updateScrollFlags(ScrollMetrics metrics) {
+    final bool over = metrics.maxScrollExtent > 6;
+    final bool moreBelow = (metrics.maxScrollExtent - metrics.pixels) > 10;
+    if (over != _overflows || moreBelow != _canScrollDown) {
+      setState(() {
+        _overflows = over;
+        _canScrollDown = moreBelow;
+      });
+    }
+  }
+
+  void _scrollDownStep(BuildContext context) {
+    if (!_scroll.hasClients) return;
+    final double target = math.min(_scroll.position.maxScrollExtent, _scroll.position.pixels + 180);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scroll.jumpTo(target);
+    } else {
+      _scroll.animateTo(target, duration: const Duration(milliseconds: 180), curve: Curves.easeOutCubic);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleScrollCheck();
+  }
+
   @override
   void didUpdateWidget(AskDock old) {
     super.didUpdateWidget(old);
+    // Reset user resize/expand once the prompt closes completely so unrelated
+    // future prompts start clean, while preserving expanded state across tabs.
+    if (widget.ask == null && widget.hubApproval == null) {
+      _expanded = false;
+      _dragHeight = null;
+      _overflows = false;
+      _canScrollDown = false;
+    }
     // A new menu starts at its top, and folded again under the keyboard.
     if (old.ask?.signature != widget.ask?.signature) {
       if (_scroll.hasClients) _scroll.jumpTo(0);
       if (_openedFor != null && _openedFor != widget.ask?.signature) _openedFor = null;
+      _scheduleScrollCheck();
+    }
+    if (old.maxHeight != widget.maxHeight || old.expandedMaxHeight != widget.expandedMaxHeight) {
+      _scheduleScrollCheck();
     }
     if (!widget.keyboardOpen) {
       _openedFor = null;
@@ -181,8 +314,10 @@ class _AskDockState extends State<AskDock> {
           approval: hub,
           busy: widget.busy,
           maxHeight: widget.ask == null
-              ? math.max(0, widget.maxHeight - (widget.desktop ? 10 : 14) - (widget.otherPaneLabel != null ? 44 : 0))
+              ? math.max(0, _effectiveMaxHeight - (widget.desktop ? 10 : 14) - (_showDesktopHandle ? 14 : 0) - (widget.otherPaneLabel != null ? 44 : 0))
               : _cardRoom,
+          expanded: _isExpanded,
+          onToggleExpand: _showExpandToggle ? _toggleExpand : null,
           onDecide: (bool approve) => widget.onDecideHub(hub, approve),
         ),
     ];
@@ -196,26 +331,73 @@ class _AskDockState extends State<AskDock> {
         ],
       ],
     );
+    final bool showHandle = _showDesktopHandle;
+    final double effMaxH = _effectiveMaxHeight;
+    final double scrollMaxH = math.max(0, effMaxH - (showHandle ? 14 : 0));
     Widget body = LayoutBuilder(
-      builder: (BuildContext _, BoxConstraints box) {
-        final double side = widget.desktop ? (box.maxWidth < 520 ? 12.0 : 32.0) : 12.0;
+      builder: (BuildContext ctx, BoxConstraints box) {
+        final double side = widget.desktop ? (box.maxWidth < 520 ? 12.0 : 28.0) : 12.0;
         final EdgeInsets pad = widget.desktop
-            ? EdgeInsets.fromLTRB(side, 8, side, 2)
-            : const EdgeInsets.fromLTRB(12, 8, 12, 6);
-        Widget inner = ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: widget.maxHeight < 0 ? 0 : widget.maxHeight),
-          child: Scrollbar(
-            controller: _scroll,
-            child: SingleChildScrollView(
-              key: const ValueKey<String>('ask-dock-scroll'),
-              controller: _scroll,
-              padding: pad,
-              child: column,
-            ),
+            ? EdgeInsets.fromLTRB(side, showHandle ? 2 : 8, side, 2)
+            : EdgeInsets.fromLTRB(12, showHandle ? 2 : 8, 12, 6);
+        Widget scroll = ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: scrollMaxH),
+          child: Stack(
+            children: <Widget>[
+              NotificationListener<ScrollNotification>(
+                onNotification: (ScrollNotification n) {
+                  if (n.depth == 0) _updateScrollFlags(n.metrics);
+                  return false;
+                },
+                child: NotificationListener<ScrollMetricsNotification>(
+                  onNotification: (ScrollMetricsNotification n) {
+                    if (n.depth == 0) _updateScrollFlags(n.metrics);
+                    return false;
+                  },
+                  child: Scrollbar(
+                    controller: _scroll,
+                    child: SingleChildScrollView(
+                      key: const ValueKey<String>('ask-dock-scroll'),
+                      controller: _scroll,
+                      padding: pad,
+                      child: column,
+                    ),
+                  ),
+                ),
+              ),
+              if (_canScrollDown && !_folded)
+                Positioned(
+                  right: side + 12,
+                  bottom: 6,
+                  child: _MoreBelowPill(
+                    key: const ValueKey<String>('ask-dock-more-below'),
+                    palette: p,
+                    onTap: () => _scrollDownStep(ctx),
+                  ),
+                ),
+            ],
           ),
         );
+        Widget inner = !showHandle
+            ? scroll
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _ResizeHandle(
+                    key: const ValueKey<String>('ask-dock-resize-handle'),
+                    palette: p,
+                    onDragUpdate: _onDragResize,
+                    onDoubleTap: _resetResize,
+                  ),
+                  scroll,
+                ],
+              );
         if (widget.desktop) {
-          inner = Center(child: ConstrainedBox(constraints: BoxConstraints(maxWidth: widget.maxWidth), child: inner));
+          inner = Center(
+            heightFactor: 1,
+            child: ConstrainedBox(constraints: BoxConstraints(maxWidth: widget.maxWidth), child: inner),
+          );
         }
         return inner;
       },
@@ -270,7 +452,7 @@ class _AskDockState extends State<AskDock> {
   /// What the card may take of the dock: less the dock's own padding and
   /// what else it holds (an open approval is not counted: the dock scrolls).
   double get _cardRoom {
-    double room = widget.maxHeight - (widget.desktop ? 10 : 14);
+    double room = _effectiveMaxHeight - (widget.desktop ? 10 : 14) - (_showDesktopHandle ? 14 : 0);
     if (widget.otherPaneLabel != null) room -= 44;
     if (widget.hubApproval != null) room -= 52;
     return math.max(0, room);
@@ -300,6 +482,8 @@ class _AskDockState extends State<AskDock> {
           armedKey: armedKey,
           armedHint: widget.desktop ? 'Enter para elegir' : 'Enviar para elegir',
           maxHeight: _cardRoom,
+          expanded: _isExpanded,
+          onToggleExpand: _showExpandToggle ? _toggleExpand : null,
           onAnswer: (AskOption o, String? text) {
             widget.onAnswer(ask, o, text);
             _acted();
@@ -431,6 +615,114 @@ class _OtherPane extends StatelessWidget {
                 Text(
                   'Ver',
                   style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, fontWeight: FontWeight.w700, color: p?.isLight == true ? textCol : brand),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Subtle top drag bar for flexing the approval dock taller/shorter on demand
+/// (desktop pointer only; keyboard/screen-reader users use the header toggle).
+class _ResizeHandle extends StatefulWidget {
+  const _ResizeHandle({
+    super.key,
+    required this.palette,
+    required this.onDragUpdate,
+    required this.onDoubleTap,
+  });
+
+  final DesktopPalette? palette;
+  final GestureDragUpdateCallback onDragUpdate;
+  final VoidCallback onDoubleTap;
+
+  @override
+  State<_ResizeHandle> createState() => _ResizeHandleState();
+}
+
+class _ResizeHandleState extends State<_ResizeHandle> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = widget.palette;
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final Color barCol = _hover
+        ? (p?.brand ?? Orbita.brand)
+        : (p?.line2 ?? Orbita.line2).withValues(alpha: 0.9);
+    return ExcludeSemantics(
+      child: Tooltip(
+        message: 'Arrastra para ajustar altura (doble clic para restablecer)',
+        waitDuration: const Duration(milliseconds: 500),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.resizeRow,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onVerticalDragUpdate: widget.onDragUpdate,
+            onDoubleTap: widget.onDoubleTap,
+            child: SizedBox(
+              height: 14,
+              child: Center(
+                child: AnimatedContainer(
+                  duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 120),
+                  width: _hover ? 52 : 36,
+                  height: 3.5,
+                  decoration: BoxDecoration(
+                    color: barCol,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Floating cue shown only when more options exist below the dock viewport.
+class _MoreBelowPill extends StatelessWidget {
+  const _MoreBelowPill({super.key, required this.palette, required this.onTap});
+
+  final DesktopPalette? palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = palette;
+    final Color brand = p?.brand ?? Orbita.brand;
+    final Color onBrand = p?.onBrand ?? Orbita.onBrand;
+    return Semantics(
+      button: true,
+      label: 'Ver más opciones abajo',
+      child: Material(
+        color: brand,
+        elevation: 2,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(Icons.arrow_downward_rounded, size: 13, color: onBrand),
+                const SizedBox(width: 4),
+                Text(
+                  'Más opciones',
+                  style: TextStyle(
+                    fontFamily: Orbita.sans,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: onBrand,
+                  ),
                 ),
               ],
             ),

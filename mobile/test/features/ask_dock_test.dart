@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:comandos_mobile/core/api/api_client.dart';
 import 'package:comandos_mobile/core/locator.dart';
 import 'package:comandos_mobile/core/models/ask_prompt.dart';
+import 'package:comandos_mobile/core/models/transcript.dart';
 import 'package:comandos_mobile/core/outbox/outbox.dart';
 import 'package:comandos_mobile/features/chat/ask_card.dart';
 import 'package:comandos_mobile/features/chat/ask_dock.dart';
@@ -10,6 +11,7 @@ import 'package:comandos_mobile/features/chat/composer.dart';
 import 'package:comandos_mobile/features/desktop/context_guard_banner.dart';
 import 'package:comandos_mobile/features/notifications/pane_guard.dart';
 import 'package:comandos_mobile/ui/palettes.dart';
+import 'package:flutter/foundation.dart' show FlutterExceptionHandler;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -86,12 +88,200 @@ void main() {
     };
     await h.pumpView(tester, palette: DesktopPalette.noche);
     final Rect card = tester.getRect(find.byKey(dock));
-    expect(card.height, lessThan(800 * .45 + 1), reason: 'at most 45 % of the chat');
+    expect(card.height, lessThan(800 * .66 + 1), reason: 'at most 65 % of the chat by default');
     expect(find.textContaining('línea 59 del plan propuesto'), findsOneWidget, reason: 'no cut at 10 lines');
     // The feed keeps real room above it.
-    expect(tester.getRect(find.byType(CustomScrollView).first).height, greaterThan(200));
+    expect(tester.getRect(find.byType(CustomScrollView).first).height, greaterThan(140));
+    // Tapping «Más espacio» expands the dock up to its upper ceiling and toggles back.
+    final Finder expandBtn = find.byKey(const ValueKey<String>('ask-dock-expand'));
+    expect(expandBtn, findsOneWidget);
+    await tester.tap(expandBtn);
+    await tester.pump();
+    final Rect expanded = tester.getRect(find.byKey(dock));
+    expect(expanded.height, greaterThan(card.height + 40), reason: 'expanded mode gives noticeably more room');
+    expect(find.text('Compactar'), findsOneWidget);
+    await tester.tap(expandBtn);
+    await tester.pump();
+    expect(tester.getRect(find.byKey(dock)).height, closeTo(card.height, 2.0));
     expect(tester.takeException(), isNull);
     await h.leave(tester);
+  });
+
+  testWidgets('multi-option AI prompt shows all 5 options without clipping on desktop', (WidgetTester tester) async {
+    h.ask = <String, Object?>{
+      'question': '¿Qué arquitectura prefieres para la integración?',
+      'sig': 'sig-5-opts',
+      'options': <Object?>[
+        for (int i = 1; i <= 5; i++)
+          <String, Object?>{
+            'key': '$i',
+            'label': 'Opción $i · Estrategia completa',
+            'desc': <Object?>['Descripción breve de la opción $i con contexto técnico'],
+            'on': i == 1,
+          },
+      ],
+    };
+    await h.pumpView(tester, palette: DesktopPalette.noche);
+    final Rect area = tester.getRect(find.byKey(dock));
+    for (int i = 1; i <= 5; i++) {
+      final Finder opt = find.byTooltip('$i. Opción $i · Estrategia completa');
+      final Rect r = tester.getRect(opt);
+      expect(r.top, greaterThanOrEqualTo(area.top - .5), reason: 'option $i starts visible');
+      expect(r.bottom, lessThanOrEqualTo(area.bottom + .5), reason: 'option $i ends visible without scrolling');
+      expect(opt.hitTestable(), findsOneWidget, reason: 'option $i is immediately clickable');
+    }
+    expect(tester.takeException(), isNull);
+    await h.leave(tester);
+  });
+
+  testWidgets('short 2-option card hides redundant Más espacio button; tall card shows Más opciones below cue', (
+    WidgetTester tester,
+  ) async {
+    h.ask = _permission();
+    await h.pumpView(tester, palette: DesktopPalette.noche);
+    expect(find.byKey(const ValueKey<String>('ask-dock-expand')), findsNothing,
+        reason: 'no dead no-op expand button on tiny 2-option card');
+    expect(find.byKey(const ValueKey<String>('ask-dock-more-below')), findsNothing);
+
+    // Switch to a 9-option tall card with long descriptions that overflows default height.
+    h.ask = <String, Object?>{
+      'question': 'Elige la mejor estrategia para los 9 módulos',
+      'sig': 'sig-9-tall',
+      'options': <Object?>[
+        for (int i = 1; i <= 9; i++)
+          <String, Object?>{
+            'key': '$i',
+            'label': 'Opción $i · Plan detallado de migración',
+            'desc': <Object?>['Incluye pruebas de regresión, documentación y despliegue verificado #$i'],
+            'on': i == 1,
+          },
+      ],
+    };
+    await h.poll(tester);
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('ask-dock-expand')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('ask-dock-more-below')), findsOneWidget,
+        reason: 'overflow cue alerts user that more options exist below');
+    // Tapping the cue scrolls further down.
+    await tester.tap(find.byKey(const ValueKey<String>('ask-dock-more-below')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await h.leave(tester);
+  });
+
+  testWidgets('360px phone at 2.0x text scale & reduced motion renders AskDock with zero overflow and no desktop drag bar', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final List<FlutterErrorDetails> errors = <FlutterErrorDetails>[];
+    final FlutterExceptionHandler? prev = FlutterError.onError;
+    FlutterError.onError = (FlutterErrorDetails d) => errors.add(d);
+    addTearDown(() => FlutterError.onError = prev);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(360, 740),
+          textScaler: TextScaler.linear(2.0),
+          disableAnimations: true,
+        ),
+        child: MaterialApp(
+          theme: DesktopPalette.dia.toThemeData(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: AskDock(
+                ask: AskPrompt.tryParse(<String, Object?>{
+                  'question': '¿Confirmas aplicar esta migración de base de datos con respaldo automático?',
+                  'sig': 'sig-a11y-360',
+                  'options': <Object?>[
+                    for (int i = 1; i <= 5; i++)
+                      <String, Object?>{
+                        'key': '$i',
+                        'label': 'Opción $i con etiqueta larga para 200% zoom',
+                        'desc': <Object?>['Descripción extendida para verificar ajuste de texto sin overflow'],
+                        'on': i == 1,
+                      },
+                  ],
+                }),
+                hubApproval: null,
+                busy: false,
+                maxHeight: 420,
+                expandedMaxHeight: 600,
+                desktop: false,
+                onAnswer: (_, _, _) {},
+                onDecideHub: (_, _) {},
+                onKey: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(errors, isEmpty, reason: 'zero RenderFlex overflow or layout errors at 360px + 2.0x text scale');
+    expect(find.byKey(const ValueKey<String>('ask-dock-resize-handle')), findsNothing,
+        reason: 'desktop mouse splitter bar hidden on phone');
+    expect(find.byKey(const ValueKey<String>('ask-dock-expand')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('ask-cancel-esc')), findsOneWidget);
+  });
+
+  testWidgets('desktop drag handle resizes AskDock and double-tap resets; HubApprovalCard has expand parity', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DesktopPalette.noche.toThemeData(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: SizedBox(
+              width: 720,
+              child: AskDock(
+                ask: null,
+                hubApproval: HubApproval.tryParse(<String, Object?>{
+                  'id': 'hub-long-1',
+                  'server': 'gmail',
+                  'tool': 'send_email',
+                  'actionLabel': 'Enviar ahora',
+                  'preview': List<String>.generate(25, (int i) => 'Línea $i del correo pendiente de aprobación').join('\n'),
+                }),
+                busy: false,
+                maxHeight: 280,
+                expandedMaxHeight: 540,
+                desktop: true,
+                onAnswer: (_, _, _) {},
+                onDecideHub: (_, _) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final double initialH = tester.getRect(find.byKey(dock)).height;
+    expect(find.byKey(const ValueKey<String>('hub-dock-expand')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('ask-dock-resize-handle')), findsOneWidget);
+
+    // Drag up 160 px to give the approval card more room.
+    await tester.drag(find.byKey(const ValueKey<String>('ask-dock-resize-handle')), const Offset(0, -160));
+    await tester.pump();
+    final double draggedH = tester.getRect(find.byKey(dock)).height;
+    expect(draggedH, greaterThan(initialH + 80));
+
+    // Double-tap resets back to default height.
+    await tester.tap(find.byKey(const ValueKey<String>('ask-dock-resize-handle')));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.byKey(const ValueKey<String>('ask-dock-resize-handle')));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byKey(dock)).height, closeTo(initialH, 4.0));
   });
 
   testWidgets('a tick in a multiple choice repaints though the menu is the same', (WidgetTester tester) async {
