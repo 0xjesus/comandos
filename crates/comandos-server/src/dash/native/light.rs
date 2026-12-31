@@ -707,14 +707,23 @@ async fn tabs(native: &Native) -> Answer {
     let live = tmux_sessions(tmux).await?;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let labels = tab_labels_domain(home, hooks)?;
     if live.contains("local") {
         seen.insert("local".to_owned());
-        out.push(json!({"session": "local", "label": "⌂ local", "closable": false}));
+        let local_label = labels
+            .iter()
+            .find(|(s, _)| s == "local")
+            .map(|(_, l)| l.as_str())
+            .filter(|l| !l.is_empty())
+            .unwrap_or("⌂ local");
+        out.push(json!({"session": "local", "label": local_label, "closable": false}));
     }
-    let labels = tab_labels_domain(home, hooks)?;
     let favorites = favorites_set(&read_prefs_domain(home, hooks)?)?;
     let tab_meta = super::tabs::tab_registry::read_metadata_domain(native.options(), None).unwrap_or_default();
     for (sess, label) in ordered_tab_keys(&labels, &favorites) {
+        if sess == "local" {
+            continue;
+        }
         if live.contains(sess) && !HIDDEN_SESSIONS.contains(&sess.as_str()) {
             seen.insert(sess.clone());
             let mut row = json!({"session": sess, "label": label});

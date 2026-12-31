@@ -57,7 +57,7 @@ When you run many coding agents at once, the problem is not terminals. It is **k
 - "Leer" reads an answer aloud on desktop, web and phone.
 - "Modo auto" on Android: a hands-free call with an orchestrator session that asks for a "sí" before it sends anything.
 
-The interface is in Spanish only today.
+Bilingual **English / Spanish** UI support (`EN`/`ES`, automatic OS locale detection with a Settings toggle) is wired into the Flutter app; full translation of legacy secondary dialogs is ongoing.
 
 ## How it is built
 
@@ -251,27 +251,27 @@ What crosses the network, and when:
 
 The server controls tmux, edits `~/.ssh/config` and can type into your agents, so treat its access token like a password. It binds to `127.0.0.1` only, checks the Host and Origin headers, and asks remote requests for a 32-byte token kept in `~/.claude/hooks/dash-token`. Remote access is Tailscale Serve inside your tailnet, never Funnel.
 
-The threat model, the defenses and the **known gaps** are in [SECURITY.md](SECURITY.md). Among the gaps listed there: two read-only routes answer a tailnet peer without a token, there is one permanent token with no per-device revocation, and the pairing QR carries it in its URL.
+The threat model, defenses, and remaining limitations are in [SECURITY.md](SECURITY.md). All API GET routes (including `/fs/find`, `/project-icons`, and `/auth/`) are token-gated, responses include CSP/frame/referrer security headers, remote auth failures are rate-limited (`429`), `/remote-on` refuses active Tailscale Funnel, and revocable per-device tokens (`POST`/`DELETE /auth/tokens`) are supported alongside `dash-token`.
 
 ## Platforms
 
 | Platform | Status |
 |---|---|
 | **Linux** (Flutter desktop + native Rust) | Active and tested. Daily use on x86_64 Ubuntu 22.04 with X11. The installer accepts aarch64, which has not been tried |
-| **Android** (Flutter APK) | Active and tested. Built locally, not published in a store |
-| **macOS** | Not supported. There is code (`crates/comandos-app-mac`) with no current maintenance or testing, and its installer test still targets the previous `install.sh`. `install.sh` refuses to run |
-| **Windows** | Not supported. `install.sh` refuses to run. The earlier WSL2 instructions applied to the Python version and were removed |
-| **iOS** | None. `mobile/` has no iOS target |
+| **Android** (Flutter APK) | Active and tested. Supports release upload keystores (`android/key.properties` or `COMANDOS_KEYSTORE_*`), with local debug fallback for personal sideloads |
+| **iOS** (Flutter IPA) | Native Swift bridge (`AppDelegate.swift` with QR scanner, local notifications, `pickFile`, audio playback), `PrivacyInfo.xcprivacy`, `Runner.entitlements`, and desktop-only `flutter_pty` stripping are in place; physical-device TestFlight / App Store verification pending |
+| **macOS** | Not officially supported yet (`crates/comandos-app-mac` and `mobile/macos` exist; unnotarized) |
+| **Windows** | Not supported yet (`mobile/windows` not scaffolded; Rust daemon currently depends on `tmux`/Unix APIs — see [docs/research/2026-12-31-comandos-grants-launch-budget.md](docs/research/2026-12-31-comandos-grants-launch-budget.md)) |
 
 ## Project status and known limitations
 
 ComandOS is one person's daily tool, published as it is.
 
 - The installer has only been tested in a sandbox (see Install). Until it existed, releases were deployed by hand, and it has no rollback command: it keeps the `previous` link.
-- There is no CI and no automated release.
+- CI runs in GitHub Actions (`.github/workflows/ci.yml`); automated signed binary release pipelines are next.
 - Tab snapshots for recovery after a restart are not written by the current app or server; the server only reads old ones.
 - The server marks the critical level at 420,000 tokens, but the clients still label a pane critical from 250,000 and some texts still show older thresholds.
-- The interface is in Spanish only, and there are no screenshots of the current app.
+- Core app chrome supports English and Spanish (`mobile/lib/core/l10n.dart`); some legacy desktop modals are still being translated, and updated screenshots are pending.
 - `/usage/state` still has a `767 ms` cold-cache tail, and multi-day soak re-checks for `tmux` under `GLIBC_TUNABLES` and `cc-app` are still pending (see Benchmarks). Time to first window, key-to-screen latency, FPS and Android battery use have never been measured.
 - Legacy Python remains in the repository as the oracle for parity tests, and several legacy tests still describe the previous installer.
 - [docs/GUARDS.md](docs/GUARDS.md) lists 20 known gaps and [SECURITY.md](SECURITY.md) lists the security ones.

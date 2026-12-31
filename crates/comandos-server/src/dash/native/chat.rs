@@ -1538,6 +1538,44 @@ fn attach_media_headers(
     }
 }
 
+/// Verifies that a canonicalized local path stays within `$HOME` or the system
+/// temporary directory and never exposes sensitive credential locations.
+fn is_allowed_local_path(canon: &Path) -> bool {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|p| std::fs::canonicalize(p).ok());
+    let tmp = std::fs::canonicalize(std::env::temp_dir()).ok();
+
+    let in_home = home.as_ref().is_some_and(|h| canon.starts_with(h));
+    let in_tmp = tmp.as_ref().is_some_and(|t| canon.starts_with(t));
+    if !in_home && !in_tmp {
+        return false;
+    }
+
+    if let Some(ref h) = home {
+        const DENIED_REL: &[&str] = &[
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".kube",
+            ".netrc",
+            ".config/gh",
+            ".config/gcloud",
+            ".claude/hooks/dash-token",
+            ".claude/hooks/dash-tokens.json",
+            ".claude/hooks/cc-notify.conf",
+            ".claude/.credentials.json",
+        ];
+        for rel in DENIED_REL {
+            let denied = h.join(rel);
+            if canon == denied || canon.starts_with(&denied) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// `GET` / `HEAD /chat/media?path=/abs/path/file.ext`: authenticated local image,
 /// audio, video, or PDF preview/streaming for chat with RFC 9110 `Range` (`206`).
 pub async fn media_answer(request: &Request) -> Answer {
@@ -1564,6 +1602,9 @@ pub async fn media_answer(request: &Request) -> Answer {
     let Ok(canon) = std::fs::canonicalize(&path) else {
         return error(StatusCode::NOT_FOUND, "archivo no encontrado");
     };
+    if !is_allowed_local_path(&canon) {
+        return error(StatusCode::FORBIDDEN, "ruta fuera de los directorios permitidos");
+    }
     let Ok(meta) = std::fs::metadata(&canon) else {
         return error(StatusCode::NOT_FOUND, "archivo no encontrado");
     };
@@ -1701,6 +1742,9 @@ pub async fn open_file_answer(request: &Request) -> Answer {
     let Ok(canon) = std::fs::canonicalize(&candidate) else {
         return reply(StatusCode::OK, &json!({"ok": false, "error": "archivo no encontrado"}));
     };
+    if !is_allowed_local_path(&canon) {
+        return error(StatusCode::FORBIDDEN, "ruta fuera de los directorios permitidos");
+    }
     let spawned = Command::new("xdg-open")
         .arg(&canon)
         .stdin(Stdio::null())
@@ -2751,5 +2795,22 @@ mod tests {
             ids.extend(page.messages.into_iter().map(|m| m.id));
         }
         assert_eq!(ids.len(), seen, "no message twice");
+    }
+
+    #[test]
+    fn allowed_local_path_blocks_system_and_credential_paths() {
+        assert!(!super::is_allowed_local_path(Path::new("/etc/passwd")));
+        assert!(!super::is_allowed_local_path(Path::new("/proc/self/environ")));
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+            && let Ok(canon_home) = std::fs::canonicalize(&home)
+        {
+            assert!(!super::is_allowed_local_path(&canon_home.join(".ssh/id_ed25519")));
+            assert!(!super::is_allowed_local_path(&canon_home.join(".claude/hooks/dash-token")));
+            assert!(!super::is_allowed_local_path(&canon_home.join(".claude/hooks/dash-tokens.json")));
+            assert!(super::is_allowed_local_path(&canon_home.join("codebase/demo.png")));
+        }
+        if let Ok(canon_tmp) = std::fs::canonicalize(std::env::temp_dir()) {
+            assert!(super::is_allowed_local_path(&canon_tmp.join("comandos-test.png")));
+        }
     }
 }

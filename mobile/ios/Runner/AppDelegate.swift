@@ -1,6 +1,7 @@
 import AVFoundation
 import Flutter
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 @main
@@ -24,10 +25,12 @@ import UserNotifications
 /// iOS native counterpart to Android's `NativeBridge.kt` (`comandos/native`).
 /// Implements QR scanning (`AVFoundation`), local notifications (`UserNotifications`),
 /// app settings deep-link, and external URL opening without extra third-party pods.
-final class ComandosNativeBridge: NSObject, UNUserNotificationCenterDelegate {
+final class ComandosNativeBridge: NSObject, UNUserNotificationCenterDelegate, UIDocumentPickerDelegate {
   private weak var controller: FlutterViewController?
   private let channel: FlutterMethodChannel
   private var pendingTap: [String: String]?
+  private var pickFileResult: FlutterResult?
+  private static let maxPickBytes: Int64 = 100 * 1024 * 1024
 
   init(controller: FlutterViewController) {
     self.controller = controller
@@ -105,8 +108,21 @@ final class ComandosNativeBridge: NSObject, UNUserNotificationCenterDelegate {
         UIApplication.shared.open(url, options: [:]) { ok in result(ok) }
       }
 
+    case "pickFile":
+      presentDocumentPicker(result: result)
+
+    case "prepareMediaPlayback":
+      do {
+        let audio = AVAudioSession.sharedInstance()
+        try audio.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try audio.setActive(true)
+        result(true)
+      } catch {
+        result(false)
+      }
+
     // Android-only foreground/Auto services: degrade cleanly on iOS.
-    case "watchStart", "watchTakeLost", "dictationStart", "callStart", "requestBluetooth":
+    case "watchStart", "watchRunning", "watchTakeLost", "dictationStart", "callStart", "requestBluetooth":
       result(false)
     case "watchStop", "dictationStop", "callStop", "callUpdateNotice",
          "carCallState", "carTheme", "carReplied":
@@ -227,6 +243,83 @@ final class ComandosNativeBridge: NSObject, UNUserNotificationCenterDelegate {
     }
   }
 
+  // MARK: - Native Document Picker (`pickFile`)
+
+  private func presentDocumentPicker(result: @escaping FlutterResult) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      guard self.pickFileResult == nil else {
+        result(["error": "File picker already open"])
+        return
+      }
+      guard let host = self.topViewController() else {
+        result(["error": "No active window to pick a file"])
+        return
+      }
+      self.pickFileResult = result
+      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.item], asCopy: true)
+      picker.delegate = self
+      picker.allowsMultipleSelection = false
+      host.present(picker, animated: true)
+    }
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    let cb = pickFileResult
+    pickFileResult = nil
+    cb?(nil)
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    let cb = pickFileResult
+    pickFileResult = nil
+    guard let cb, let srcUrl = urls.first else {
+      cb?(nil)
+      return
+    }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let accessing = srcUrl.startAccessingSecurityScopedResource()
+      defer { if accessing { srcUrl.stopAccessingSecurityScopedResource() } }
+      do {
+        let displayName = srcUrl.lastPathComponent.isEmpty ? "file" : srcUrl.lastPathComponent
+        let safeName = String(
+          displayName.map { ($0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0))) ? $0 : "_" }
+        ).trimmingCharacters(in: CharacterSet(charactersIn: ".")).prefix(100)
+        let finalName = safeName.isEmpty ? "file" : String(safeName)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("picked_uploads", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dstUrl = dir.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000))_\(finalName)")
+        if FileManager.default.fileExists(atPath: dstUrl.path) {
+          try FileManager.default.removeItem(at: dstUrl)
+        }
+        try FileManager.default.copyItem(at: srcUrl, to: dstUrl)
+        let attrs = try FileManager.default.attributesOfItem(atPath: dstUrl.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        if size <= 0 {
+          try? FileManager.default.removeItem(at: dstUrl)
+          DispatchQueue.main.async { cb(["error": "Selected file is empty"]) }
+          return
+        }
+        if size > ComandosNativeBridge.maxPickBytes {
+          try? FileManager.default.removeItem(at: dstUrl)
+          DispatchQueue.main.async { cb(["error": "File exceeds 100 MB limit"]) }
+          return
+        }
+        let mime = UTType(filenameExtension: srcUrl.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        DispatchQueue.main.async {
+          cb([
+            "path": dstUrl.path,
+            "name": displayName,
+            "mime": mime,
+            "size": size,
+          ])
+        }
+      } catch {
+        DispatchQueue.main.async { cb(["error": error.localizedDescription]) }
+      }
+    }
+  }
+
   private func topViewController() -> UIViewController? {
     var top: UIViewController? = controller
     while let presented = top?.presentedViewController {
@@ -311,9 +404,10 @@ private final class QrScannerViewController: UIViewController, AVCaptureMetadata
     frameBox.backgroundColor = .clear
     view.addSubview(frameBox)
 
+    let isEs = Locale.preferredLanguages.first?.lowercased().hasPrefix("es") == true
     let titleLabel = UILabel()
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
-    titleLabel.text = "Escanea el QR de ComandOS"
+    titleLabel.text = isEs ? "Escanea el QR de ComandOS" : "Scan the ComandOS QR code"
     titleLabel.textColor = UIColor(red: 234/255, green: 240/255, blue: 251/255, alpha: 1)
     titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
     titleLabel.textAlignment = .center
@@ -321,7 +415,7 @@ private final class QrScannerViewController: UIViewController, AVCaptureMetadata
 
     let closeBtn = UIButton(type: .system)
     closeBtn.translatesAutoresizingMaskIntoConstraints = false
-    closeBtn.setTitle("Cancelar", for: .normal)
+    closeBtn.setTitle(isEs ? "Cancelar" : "Cancel", for: .normal)
     closeBtn.setTitleColor(.white, for: .normal)
     closeBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
     closeBtn.backgroundColor = UIColor(red: 10/255, green: 13/255, blue: 19/255, alpha: 0.82)

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/config/paired_server.dart';
 import '../../core/config/pairing_parser.dart';
 import '../../core/connection.dart';
+import '../../core/l10n.dart';
 import '../../core/locator.dart';
 import '../../ui/theme.dart';
 import '../notifications/notifications_hook.dart';
@@ -83,25 +84,35 @@ class _PairingScreenState extends State<PairingScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Vincular con tu equipo')),
+      appBar: AppBar(
+        title: Text(tr(context, en: 'Pair with your computer', es: 'Vincular con tu equipo')),
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
           children: <Widget>[
-            const Text(
-              'En tu equipo abre ComandOS → «Remoto». Escanea su código QR o pega el '
-              'enlace que muestra. El teléfono necesita Tailscale encendido.',
-              style: TextStyle(color: Orbita.dim, fontSize: 15, height: 1.4),
+            Text(
+              tr(
+                context,
+                en: 'On your computer open ComandOS → Remote. Scan its QR code or paste the '
+                    'link it shows. This device needs Tailscale enabled.',
+                es: 'En tu equipo abre ComandOS → «Remoto». Escanea su código QR o pega el '
+                    'enlace que muestra. El teléfono necesita Tailscale encendido.',
+              ),
+              style: const TextStyle(color: Orbita.dim, fontSize: 15, height: 1.4),
             ),
             const SizedBox(height: 24),
             FilledButton.icon(
               onPressed: _busy ? null : _scan,
               icon: const Icon(Icons.qr_code_scanner),
-              label: const Text('Escanear código QR'),
+              label: Text(tr(context, en: 'Scan QR code', es: 'Escanear código QR')),
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(56)),
             ),
             const SizedBox(height: 28),
-            const Text('O pega el enlace', style: TextStyle(color: Orbita.dim)),
+            Text(
+              tr(context, en: 'Or paste the link', es: 'O pega el enlace'),
+              style: const TextStyle(color: Orbita.dim),
+            ),
             const SizedBox(height: 8),
             TextField(
               controller: _link,
@@ -111,8 +122,12 @@ class _PairingScreenState extends State<PairingScreen> {
               enableSuggestions: false,
               minLines: 1,
               maxLines: 3,
-              decoration: const InputDecoration(
-                hintText: 'https://mi-equipo.mi-red.ts.net/?token=…',
+              decoration: InputDecoration(
+                hintText: tr(
+                  context,
+                  en: 'https://my-host.my-tailnet.ts.net/?token=…',
+                  es: 'https://mi-equipo.mi-red.ts.net/?token=…',
+                ),
               ),
               onSubmitted: (_) => _submit(),
             ),
@@ -122,7 +137,7 @@ class _PairingScreenState extends State<PairingScreen> {
               child: _busy
                   ? const SizedBox(
                       width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Vincular'),
+                  : Text(tr(context, en: 'Pair', es: 'Vincular')),
             ),
             if (_error != null) ...<Widget>[
               const SizedBox(height: 16),

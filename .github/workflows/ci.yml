@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust check & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-3-dev clang cmake ninja-build tmux
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify no unsafe code in workspace crates
+        run: |
+          grep -q 'unsafe_code = "forbid"' Cargo.toml
+
+      - name: Test core, store, runtime, extensions, and server
+        run: |
+          cargo test -p comandos-core -p comandos-store -p comandos-extensions --lib
+          cargo test -p comandos-runtime --lib
+          cargo test -p comandos-server --lib
+
+  flutter:
+    name: Flutter analyze & tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Verify iOS/Android do not register flutter_pty native plugin
+        run: |
+          ! grep -qE '^\s+(ios|android):' packages/flutter_pty/pubspec.yaml
+
+      - name: Analyze Dart code
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run Flutter unit and widget tests
+        run: flutter test
+
+  security-hygiene:
+    name: Security & OSS governance checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify required OSS governance & security files
+        run: |
+          for f in LICENSE SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md CHANGELOG.md \
+                   mobile/ios/Runner/PrivacyInfo.xcprivacy \
+                   mobile/ios/Runner/Runner.entitlements; do
+            test -s "$f" || { echo "Missing required file: $f"; exit 1; }
+          done
+
+      - name: Verify no debug-only hardcoded release signing regression
+        run: |
+          grep -q 'hasReleaseKeystore' mobile/android/app/build.gradle.kts

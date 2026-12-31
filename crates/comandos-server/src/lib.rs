@@ -15,15 +15,16 @@ use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::Value;
 use std::{
+    collections::{HashMap, VecDeque},
     convert::Infallible,
     future::Future,
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     panic::AssertUnwindSafe,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     net::TcpListener,
@@ -136,9 +137,68 @@ pub struct Config {
     pub limits: Limits,
 }
 
+const AUTH_RATE_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_RATE_MAX_FAILURES: usize = 30;
+const AUTH_RATE_MAX_IPS: usize = 256;
+
+/// Sliding-window rate limiter for failed remote authentication attempts (401).
+#[derive(Default)]
+struct AuthRateLimiter {
+    failures: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+}
+
+impl AuthRateLimiter {
+    fn is_limited(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entries) = map.get_mut(&ip) else {
+            return false;
+        };
+        while entries
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= AUTH_RATE_WINDOW)
+        {
+            entries.pop_front();
+        }
+        if entries.is_empty() {
+            map.remove(&ip);
+            return false;
+        }
+        entries.len() >= AUTH_RATE_MAX_FAILURES
+    }
+
+    fn record_failure(&self, ip: IpAddr, now: Instant) {
+        let mut map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        if !map.contains_key(&ip) && map.len() >= AUTH_RATE_MAX_IPS {
+            map.retain(|_, q| {
+                while q
+                    .front()
+                    .is_some_and(|t| now.saturating_duration_since(*t) >= AUTH_RATE_WINDOW)
+                {
+                    q.pop_front();
+                }
+                !q.is_empty()
+            });
+            if map.len() >= AUTH_RATE_MAX_IPS
+                && let Some(evict) = map.keys().next().copied()
+            {
+                map.remove(&evict);
+            }
+        }
+        let entries = map.entry(ip).or_default();
+        while entries
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= AUTH_RATE_WINDOW)
+        {
+            entries.pop_front();
+        }
+        entries.push_back(now);
+    }
+}
+
 struct State {
     config: Config,
     token: dash::token::TokenCache,
+    auth_limiter: AuthRateLimiter,
     body_budget: Arc<Semaphore>,
     websockets: Arc<Semaphore>,
     ws_tasks: std::sync::Mutex<JoinSet<()>>,
@@ -298,6 +358,23 @@ fn response(reply: Reply, close: bool) -> http::Response<OutputBody> {
             ReplyCache::Immutable => "public, max-age=31536000, immutable",
         }),
     );
+    // Default security headers (preserve stricter per-route overrides like SVG sandbox CSP).
+    headers
+        .entry(http::header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| http::HeaderValue::from_static("nosniff"));
+    headers
+        .entry(http::header::X_FRAME_OPTIONS)
+        .or_insert_with(|| http::HeaderValue::from_static("SAMEORIGIN"));
+    headers
+        .entry(http::header::REFERRER_POLICY)
+        .or_insert_with(|| http::HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(http::header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| {
+            http::HeaderValue::from_static(
+                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: data:; connect-src 'self' ws: wss:; frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+            )
+        });
     if close {
         headers.insert(
             http::header::CONNECTION,
@@ -411,11 +488,45 @@ async fn dispatch(
     } else {
         false
     };
-    // El token vigente (un `stat` del archivo; se relee solo si cambió).
-    let expected = state.token.current();
+    // El token vigente (un `stat` del archivo; se relee solo si cambió), más
+    // soporte para tokens por dispositivo revocables (`dash-tokens.json`).
+    let presented = access::presented_token(&borrowed, &target);
+    let expected = state.token.match_or_primary(presented.as_bytes());
+    let now = Instant::now();
+    let has_forwarded = borrowed
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("x-forwarded-for"));
+    if (has_forwarded || !presented.is_empty())
+        && state.auth_limiter.is_limited(peer.ip(), now)
+        && !access::token_matches(presented.as_bytes(), &expected)
+    {
+        let mut resp = reject(
+            429,
+            "Demasiados intentos fallidos de autenticación; espera 60 s",
+            true,
+        );
+        resp.headers_mut()
+            .insert(http::header::RETRY_AFTER, http::HeaderValue::from_static("60"));
+        return resp;
+    }
     let admission = match access::request_admission(&policy_request, &expected, file_exists) {
         Ok(admission) => admission,
         Err(error) => {
+            if error.status == 401 {
+                state.auth_limiter.record_failure(peer.ip(), now);
+                if state.auth_limiter.is_limited(peer.ip(), now) {
+                    let mut resp = reject(
+                        429,
+                        "Demasiados intentos fallidos de autenticación; espera 60 s",
+                        true,
+                    );
+                    resp.headers_mut().insert(
+                        http::header::RETRY_AFTER,
+                        http::HeaderValue::from_static("60"),
+                    );
+                    return resp;
+                }
+            }
             return reject(
                 error.status,
                 error.message,
@@ -675,6 +786,7 @@ pub async fn serve(
         websockets: Arc::new(Semaphore::new(limits.websockets)),
         ws_tasks: std::sync::Mutex::new(JoinSet::new()),
         shutdown: connection_shutdown.clone(),
+        auth_limiter: AuthRateLimiter::default(),
         token,
         config,
     });

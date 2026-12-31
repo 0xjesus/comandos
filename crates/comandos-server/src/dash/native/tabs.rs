@@ -44,6 +44,7 @@ pub mod tab_registry;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabsRoute {
     Register,
+    Rename,
     Metadata,
     MetadataRemove,
     Close,
@@ -55,6 +56,7 @@ impl TabsRoute {
     pub const fn path(self) -> &'static str {
         match self {
             TabsRoute::Register => "/tab-register",
+            TabsRoute::Rename => "/tab-rename",
             TabsRoute::Metadata => "/tab-metadata",
             TabsRoute::MetadataRemove => "/tab-metadata-remove",
             TabsRoute::Close => "/tab-close",
@@ -73,6 +75,7 @@ const fn entry(route: TabsRoute) -> Entry {
 
 pub const ROUTES: &[Entry] = &[
     entry(TabsRoute::Register),
+    entry(TabsRoute::Rename),
     entry(TabsRoute::Metadata),
     entry(TabsRoute::MetadataRemove),
     entry(TabsRoute::Close),
@@ -135,6 +138,12 @@ async fn run(native: &Native, route: TabsRoute, data: &Map<String, Value>) -> An
             text_or(data.get("host"), "")?,
             text_or(data.get("cwd"), "")?,
         )),
+        TabsRoute::Rename => Some((
+            text_or(data.get("label"), sess)?,
+            String::new(),
+            String::new(),
+            String::new(),
+        )),
         TabsRoute::Metadata => Some((
             String::new(),
             text_or(data.get("kind"), "")?,
@@ -149,6 +158,7 @@ async fn run(native: &Native, route: TabsRoute, data: &Map<String, Value>) -> An
         TabsRoute::Register => {
             register(native, sess, &label, &kind, &host, &cwd, launched_by.as_deref()).await
         }
+        TabsRoute::Rename => rename_tab(native, sess, &label).await,
         TabsRoute::Metadata => {
             match tab_registry::write_tab_metadata_with_launcher(
                 native,
@@ -257,6 +267,32 @@ async fn register(
     .await
     .map_err(|e| e.into_fault(TabsRoute::Register.path()))?;
     reply(StatusCode::OK, &json!({"ok": true}))
+}
+
+/// POST `/tab-rename`: updates an existing (or live) tab's display label in
+/// `app-tabs.json` and immediately invalidates `/state` and `/session-feed`.
+async fn rename_tab(native: &Native, sess: &str, raw_label: &str) -> Answer {
+    let target = format!("={sess}");
+    let out = native
+        .options()
+        .tmux
+        .run(&["has-session", "-t", &target])
+        .await
+        .map_err(|e| Fault::Error(e.uncaught()))?;
+    if !out.ok {
+        return reply(
+            StatusCode::NOT_FOUND,
+            &json!({"error": format!("'{sess}' no existe")}),
+        );
+    }
+    let trimmed = raw_label.trim();
+    let label = py::take_chars(if trimmed.is_empty() { sess } else { trimmed }, 80);
+    tab_registry::write_app_tab(native, sess, &label)
+        .await
+        .map_err(|e| e.into_fault(TabsRoute::Rename.path()))?;
+    native.states.cache.invalidate();
+    native.feed.invalidate();
+    reply(StatusCode::OK, &json!({"ok": true, "session": sess, "label": label}))
 }
 
 /// `isinstance(v, int) and not isinstance(v, bool)` sobre el número crudo.

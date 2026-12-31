@@ -1156,17 +1156,25 @@ class ChatStyleScope extends InheritedWidget {
 }
 
 /// Inherited search query for in-chat `Ctrl+F` highlighting without reparsing
-/// the Markdown AST.
+/// the Markdown AST. Carries the active occurrence index and [activeMatchKey]
+/// so `Scrollable.ensureVisible(..., alignment: 0.45)` centers the exact
+/// matched text inside long messages and code blocks.
 class MarkdownSearchScope extends InheritedWidget {
   const MarkdownSearchScope({
     super.key,
     required this.query,
     this.activeMessageId,
+    this.activeOccurrence = 0,
+    this.activeMatchKey,
+    this.generation = 0,
     required super.child,
   });
 
   final String query;
   final String? activeMessageId;
+  final int activeOccurrence;
+  final GlobalKey? activeMatchKey;
+  final int generation;
 
   static MarkdownSearchScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<MarkdownSearchScope>();
@@ -1175,7 +1183,49 @@ class MarkdownSearchScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(MarkdownSearchScope old) =>
-      old.query != query || old.activeMessageId != activeMessageId;
+      old.query != query ||
+      old.activeMessageId != activeMessageId ||
+      old.activeOccurrence != activeOccurrence ||
+      old.activeMatchKey != activeMatchKey ||
+      old.generation != generation;
+}
+
+/// Deterministic per-message occurrence tracker so every text/code widget inside
+/// the active message claims stable occurrence indices even across partial child
+/// rebuilds within the same search generation.
+class SearchMatchTracker {
+  final Map<Object, int> _starts = Map<Object, int>.identity();
+  int _next = 0;
+
+  int claimStart(Object slot, int count) {
+    final int? existing = _starts[slot];
+    if (existing != null) return existing;
+    final int start = _next;
+    _starts[slot] = start;
+    _next += count;
+    return start;
+  }
+}
+
+/// Marks which [messageId] a subtree belongs to, so only the active matching
+/// message attaches [MarkdownSearchScope.activeMatchKey] to its active hit.
+class SearchMessageScope extends InheritedWidget {
+  const SearchMessageScope({
+    super.key,
+    required this.messageId,
+    this.tracker,
+    required super.child,
+  });
+
+  final String messageId;
+  final SearchMatchTracker? tracker;
+
+  static SearchMessageScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<SearchMessageScope>();
+
+  @override
+  bool updateShouldNotify(SearchMessageScope old) =>
+      old.messageId != messageId || !identical(old.tracker, tracker);
 }
 
 /// What a tap on a link of rendered markdown does, for the chat it is in.
@@ -1635,14 +1685,67 @@ WidgetSpan _mathChip(String tex, TextStyle base, MdInk ink) => WidgetSpan(
       ),
     );
 
+/// Counts case-insensitive occurrences of [query] inside [input] spans.
+int _countSearchMatchesInSpans(List<InlineSpan> input, String query) {
+  final String q = query.trim().toLowerCase();
+  if (q.isEmpty) return 0;
+  int total = 0;
+  for (final InlineSpan span in input) {
+    if (span is TextSpan) {
+      final String? t = span.text;
+      if (t != null && t.isNotEmpty) {
+        final String low = t.toLowerCase();
+        int idx = low.indexOf(q);
+        while (idx >= 0) {
+          total++;
+          idx = low.indexOf(q, idx + q.length);
+        }
+      }
+      final List<InlineSpan>? children = span.children;
+      if (children != null) {
+        total += _countSearchMatchesInSpans(children, q);
+      }
+    }
+  }
+  return total;
+}
+
+class _ActiveMatchSlot {
+  _ActiveMatchSlot({
+    required this.cursor,
+    required this.target,
+    required this.key,
+    required this.bg,
+    required this.fg,
+    required this.border,
+  });
+
+  int cursor;
+  final int target;
+  final GlobalKey key;
+  final Color bg;
+  final Color fg;
+  final Color border;
+}
+
 /// Applies case-insensitive search highlighting over already-parsed [InlineSpan]s
 /// without reparsing the Markdown AST or re-allocating gesture recognizers.
-List<InlineSpan> _highlightSearchSpans(List<InlineSpan> input, String query, TextStyle highlight) {
+/// When [active] matches the current occurrence index, renders a high-contrast
+/// inline badge carrying `active.key` so `Scrollable.ensureVisible` centers it.
+List<InlineSpan> _highlightSearchSpans(
+  List<InlineSpan> input,
+  String query,
+  TextStyle highlight, {
+  TextStyle? baseStyle,
+  _ActiveMatchSlot? active,
+}) {
   final String q = query.trim().toLowerCase();
   if (q.isEmpty) return input;
   final List<InlineSpan> out = <InlineSpan>[];
   for (final InlineSpan span in input) {
     if (span is TextSpan) {
+      final TextStyle? effectiveStyle =
+          baseStyle == null ? span.style : (span.style == null ? baseStyle : baseStyle.merge(span.style));
       final String? t = span.text;
       final List<InlineSpan>? children = span.children;
       if (t != null && t.isNotEmpty) {
@@ -1655,7 +1758,7 @@ List<InlineSpan> _highlightSearchSpans(List<InlineSpan> input, String query, Tex
               style: span.style,
               recognizer: span.recognizer,
               mouseCursor: span.mouseCursor,
-              children: _highlightSearchSpans(children, q, highlight),
+              children: _highlightSearchSpans(children, q, highlight, baseStyle: effectiveStyle, active: active),
             ));
           } else {
             out.add(span);
@@ -1668,12 +1771,44 @@ List<InlineSpan> _highlightSearchSpans(List<InlineSpan> input, String query, Tex
           if (idx > at) {
             pieces.add(TextSpan(text: t.substring(at, idx), recognizer: span.recognizer, mouseCursor: span.mouseCursor));
           }
-          pieces.add(TextSpan(
-            text: t.substring(idx, idx + q.length),
-            style: highlight,
-            recognizer: span.recognizer,
-            mouseCursor: span.mouseCursor,
-          ));
+          final String matchedText = t.substring(idx, idx + q.length);
+          final bool isActiveHit = active != null && active.cursor == active.target;
+          if (active != null) active.cursor++;
+          if (isActiveHit) {
+            final TextStyle pillStyle = (effectiveStyle ?? highlight).copyWith(
+              color: active.fg,
+              fontWeight: FontWeight.w700,
+              backgroundColor: Colors.transparent,
+            );
+            pieces.add(WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              child: Container(
+                key: active.key,
+                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
+                decoration: BoxDecoration(
+                  color: active.bg,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: active.border, width: 1),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: active.bg.withValues(alpha: 0.45),
+                      blurRadius: 6,
+                      spreadRadius: 0.5,
+                    ),
+                  ],
+                ),
+                child: Text(matchedText, style: pillStyle),
+              ),
+            ));
+          } else {
+            pieces.add(TextSpan(
+              text: matchedText,
+              style: highlight,
+              recognizer: span.recognizer,
+              mouseCursor: span.mouseCursor,
+            ));
+          }
           at = idx + q.length;
           idx = low.indexOf(q, at);
         }
@@ -1681,7 +1816,7 @@ List<InlineSpan> _highlightSearchSpans(List<InlineSpan> input, String query, Tex
           pieces.add(TextSpan(text: t.substring(at), recognizer: span.recognizer, mouseCursor: span.mouseCursor));
         }
         if (children != null) {
-          pieces.addAll(_highlightSearchSpans(children, q, highlight));
+          pieces.addAll(_highlightSearchSpans(children, q, highlight, baseStyle: effectiveStyle, active: active));
         }
         out.add(TextSpan(style: span.style, children: pieces));
       } else if (children != null) {
@@ -1689,7 +1824,7 @@ List<InlineSpan> _highlightSearchSpans(List<InlineSpan> input, String query, Tex
           style: span.style,
           recognizer: span.recognizer,
           mouseCursor: span.mouseCursor,
-          children: _highlightSearchSpans(children, q, highlight),
+          children: _highlightSearchSpans(children, q, highlight, baseStyle: effectiveStyle, active: active),
         ));
       } else {
         out.add(span);
@@ -1699,6 +1834,87 @@ List<InlineSpan> _highlightSearchSpans(List<InlineSpan> input, String query, Tex
     }
   }
   return out;
+}
+
+/// Applies [MarkdownSearchScope] highlighting to [spans] for the widget at
+/// [slotKey], marking the active occurrence with [MarkdownSearchScope.activeMatchKey].
+List<InlineSpan> highlightSearchSpansForContext(
+  BuildContext context,
+  List<InlineSpan> spans,
+  TextStyle baseStyle, {
+  required Object slotKey,
+}) {
+  final MarkdownSearchScope? scope = MarkdownSearchScope.maybeOf(context);
+  final String query = scope?.query.trim() ?? '';
+  if (query.isEmpty || scope == null) return spans;
+  final int count = _countSearchMatchesInSpans(spans, query);
+  if (count == 0) return spans;
+
+  final DesktopPalette? pal = _mdPal(context);
+  final Color waitCol = pal?.waiting ?? Orbita.waiting;
+  final bool isLight = pal?.isLight ?? false;
+  final TextStyle passiveStyle = TextStyle(
+    backgroundColor: waitCol.withValues(alpha: isLight ? 0.34 : 0.28),
+    fontWeight: FontWeight.w700,
+    color: pal?.text ?? Orbita.text,
+  );
+
+  _ActiveMatchSlot? active;
+  final SearchMessageScope? msgScope = SearchMessageScope.maybeOf(context);
+  if (msgScope != null &&
+      msgScope.tracker != null &&
+      scope.activeMatchKey != null &&
+      scope.activeMessageId != null &&
+      msgScope.messageId == scope.activeMessageId) {
+    final int start = msgScope.tracker!.claimStart(slotKey, count);
+    if (scope.activeOccurrence >= start && scope.activeOccurrence < start + count) {
+      active = _ActiveMatchSlot(
+        cursor: start,
+        target: scope.activeOccurrence,
+        key: scope.activeMatchKey!,
+        bg: isLight ? const Color(0xFFFFB703) : const Color(0xFFF59E0B),
+        fg: const Color(0xFF0B0E14),
+        border: isLight ? const Color(0xFFB45309) : const Color(0xFFFEF08A),
+      );
+    }
+  }
+
+  return _highlightSearchSpans(
+    spans,
+    query,
+    passiveStyle,
+    baseStyle: baseStyle,
+    active: active,
+  );
+}
+
+/// Plain text widget that participates in in-chat `Ctrl+F` search highlighting
+/// and active-match centering (used by desktop user bubbles and edited text).
+class SearchablePlainText extends StatelessWidget {
+  const SearchablePlainText(this.text, {super.key, this.style, this.textAlign});
+
+  final String text;
+  final TextStyle? style;
+  final TextAlign? textAlign;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextStyle effective = style ?? DefaultTextStyle.of(context).style;
+    final String query = MarkdownSearchScope.queryOf(context);
+    if (query.trim().isEmpty) {
+      return Text(text, style: effective, textAlign: textAlign);
+    }
+    final List<InlineSpan> spans = highlightSearchSpansForContext(
+      context,
+      <InlineSpan>[TextSpan(text: text)],
+      effective,
+      slotKey: this,
+    );
+    return Text.rich(
+      TextSpan(style: effective, children: spans),
+      textAlign: textAlign,
+    );
+  }
 }
 
 /// Stateful rich text widget that memoizes `InlineSpan`s and properly disposes
@@ -1754,18 +1970,12 @@ class _RichMdTextState extends State<_RichMdText> {
 
   @override
   Widget build(BuildContext context) {
-    final String query = MarkdownSearchScope.queryOf(context);
-    final List<InlineSpan> shown = query.trim().isEmpty
-        ? _spans
-        : _highlightSearchSpans(
-            _spans,
-            query,
-            TextStyle(
-              backgroundColor: (_mdPal(context)?.waiting ?? Orbita.waiting).withValues(alpha: 0.36),
-              fontWeight: FontWeight.w700,
-              color: _mdPal(context)?.text ?? Orbita.text,
-            ),
-          );
+    final List<InlineSpan> shown = highlightSearchSpansForContext(
+      context,
+      _spans,
+      widget.style,
+      slotKey: this,
+    );
     return Text.rich(
       TextSpan(style: widget.style, children: shown),
       textAlign: widget.textAlign,
@@ -3037,11 +3247,13 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final int totalLines = allLines.length;
     final bool isDiff = _isDiffBlock(widget.lang, widget.code);
     final bool isShell = _isShellLang(widget.lang);
+    final String searchQ = MarkdownSearchScope.queryOf(context).trim().toLowerCase();
+    final bool searchMatchesHere = searchQ.isNotEmpty && widget.code.toLowerCase().contains(searchQ);
     final bool canFold = widget.foldLines != null &&
         (widget.foldLines == 0
             ? (widget.chipWhenFolded ? totalLines >= 2 : totalLines > 2)
             : totalLines > widget.foldLines!);
-    final bool folded = canFold && !_expanded;
+    final bool folded = canFold && !_expanded && !searchMatchesHere;
     final bool hideBody = folded && widget.foldLines == 0;
     final int visibleLines = folded ? widget.foldLines! : totalLines;
     final ({String file, int added, int removed}) diffStats =
@@ -3072,10 +3284,15 @@ class _CodeBlockViewState extends State<CodeBlockView> {
             : Text.rich(
                 TextSpan(
                   style: mono,
-                  children: <InlineSpan>[
-                    for (final (Tok kind, String piece) in _tokens())
-                      TextSpan(text: piece, style: codeTokenStyle(kind, mono, light: isLight, palette: pal)),
-                  ],
+                  children: highlightSearchSpansForContext(
+                    context,
+                    <InlineSpan>[
+                      for (final (Tok kind, String piece) in _tokens())
+                        TextSpan(text: piece, style: codeTokenStyle(kind, mono, light: isLight, palette: pal)),
+                    ],
+                    mono,
+                    slotKey: this,
+                  ),
                 ),
                 softWrap: _wrap,
               );
@@ -3578,7 +3795,10 @@ class _CodeBlockViewState extends State<CodeBlockView> {
     final double gutterColW = hasAnyNumbers ? ((maxDigits * 2 + 1) * scaledFont * 0.62 + 14).clamp(44, 120) : 0;
 
     final Widget textWidget = Text.rich(
-      TextSpan(style: mono, children: codeSpansList),
+      TextSpan(
+        style: mono,
+        children: highlightSearchSpansForContext(context, codeSpansList, mono, slotKey: this),
+      ),
       softWrap: _wrap,
     );
 
@@ -3711,7 +3931,13 @@ class _CodeBlockViewState extends State<CodeBlockView> {
           flat.addAll(perLine[i]);
         }
       }
-      final Widget body = Text.rich(TextSpan(style: mono, children: flat), softWrap: false);
+      final Widget body = Text.rich(
+        TextSpan(
+          style: mono,
+          children: highlightSearchSpansForContext(context, flat, mono, slotKey: this),
+        ),
+        softWrap: false,
+      );
       if (!showNumbers && !anyDollar) return body;
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3757,7 +3983,13 @@ class _CodeBlockViewState extends State<CodeBlockView> {
         if (i > 0) flat.add(const TextSpan(text: '\n'));
         flat.addAll(perLine[i]);
       }
-      return Text.rich(TextSpan(style: mono, children: flat), softWrap: true);
+      return Text.rich(
+        TextSpan(
+          style: mono,
+          children: highlightSearchSpansForContext(context, flat, mono, slotKey: this),
+        ),
+        softWrap: true,
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3795,7 +4027,20 @@ class _CodeBlockViewState extends State<CodeBlockView> {
                       child: Text(r'$', style: mono.copyWith(color: faint, fontWeight: FontWeight.w700)),
                     ),
                   ),
-                Expanded(child: Text.rich(TextSpan(style: mono, children: lineSpans), softWrap: true)),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      style: mono,
+                      children: highlightSearchSpansForContext(
+                        context,
+                        lineSpans,
+                        mono,
+                        slotKey: (this, i),
+                      ),
+                    ),
+                    softWrap: true,
+                  ),
+                ),
               ],
             );
           }),

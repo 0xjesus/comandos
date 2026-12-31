@@ -19,10 +19,131 @@ use std::{
 
 /// Nombre del archivo en `~/.claude/hooks`.
 pub const TOKEN_FILE: &str = "dash-token";
+/// Per-device revocable tokens file (`0600`) alongside `dash-token`.
+pub const DEVICE_TOKENS_FILE: &str = "dash-tokens.json";
 
 /// Ruta del token bajo el HOME dado (no se consulta el entorno).
 pub fn token_path(home: &Path) -> PathBuf {
     home.join(".claude/hooks").join(TOKEN_FILE)
+}
+
+/// Ruta del archivo de tokens por dispositivo bajo `hooks`.
+pub fn device_tokens_path(hooks: &Path) -> PathBuf {
+    hooks.join(DEVICE_TOKENS_FILE)
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceToken {
+    pub id: String,
+    pub label: String,
+    pub token: String,
+    pub created_at: u64,
+    pub expires_at: Option<u64>,
+    pub revoked: bool,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+pub fn load_device_tokens(path: &Path) -> Vec<DeviceToken> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&raw)
+    else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|v| {
+            let o = v.as_object()?;
+            Some(DeviceToken {
+                id: o.get("id")?.as_str()?.to_owned(),
+                label: o
+                    .get("label")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("device")
+                    .to_owned(),
+                token: o.get("token")?.as_str()?.to_owned(),
+                created_at: o.get("created_at").and_then(|x| x.as_u64()).unwrap_or(0),
+                expires_at: o.get("expires_at").and_then(|x| x.as_u64()),
+                revoked: o.get("revoked").and_then(|x| x.as_bool()).unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+pub fn save_device_tokens(path: &Path, tokens: &[DeviceToken]) -> io::Result<()> {
+    let arr: Vec<serde_json::Value> = tokens
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "id": t.id,
+                "label": t.label,
+                "token": t.token,
+                "created_at": t.created_at,
+                "expires_at": t.expires_at,
+                "revoked": t.revoked,
+            })
+        })
+        .collect();
+    let raw = serde_json::to_vec_pretty(&serde_json::Value::Array(arr))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(&raw)?;
+    Ok(())
+}
+
+pub fn mint_device_token(
+    hooks: &Path,
+    label: &str,
+    ttl_seconds: Option<u64>,
+) -> io::Result<DeviceToken> {
+    let path = device_tokens_path(hooks);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut id_bytes = [0u8; 9];
+    let mut tok_bytes = [0u8; 32];
+    getrandom::fill(&mut id_bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    getrandom::fill(&mut tok_bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    let now = unix_now();
+    let entry = DeviceToken {
+        id: base64_urlsafe(&id_bytes),
+        label: label.trim().chars().take(64).collect(),
+        token: base64_urlsafe(&tok_bytes),
+        created_at: now,
+        expires_at: ttl_seconds.filter(|&s| s > 0).map(|s| now.saturating_add(s)),
+        revoked: false,
+    };
+    let mut list = load_device_tokens(&path);
+    list.push(entry.clone());
+    save_device_tokens(&path, &list)?;
+    Ok(entry)
+}
+
+pub fn revoke_device_token(hooks: &Path, id: &str) -> io::Result<bool> {
+    let path = device_tokens_path(hooks);
+    let mut list = load_device_tokens(&path);
+    let mut found = false;
+    for item in &mut list {
+        if item.id == id && !item.revoked {
+            item.revoked = true;
+            found = true;
+        }
+    }
+    if found {
+        save_device_tokens(&path, &list)?;
+    }
+    Ok(found)
 }
 
 /// `access_token()` sobre `path`. Bloquea.
@@ -157,6 +278,39 @@ impl TokenCache {
     /// lectura (o la generación del Python).
     pub fn current(&self) -> Vec<u8> {
         self.current_with(SystemTime::now(), &|| {})
+    }
+
+    /// Resolves the expected token bytes to compare against `presented`:
+    /// checks the primary `dash-token` first, then any active non-expired
+    /// per-device token in `dash-tokens.json` (constant-time comparison).
+    pub fn match_or_primary(&self, presented: &[u8]) -> Vec<u8> {
+        let primary = self.current();
+        if presented.is_empty()
+            || comandos_core::dashboard_access::token_matches(presented, &primary)
+        {
+            return primary;
+        }
+        let Some(devices_path) = self
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(device_tokens_path)
+        else {
+            return primary;
+        };
+        let now = unix_now();
+        for item in load_device_tokens(&devices_path) {
+            if item.revoked {
+                continue;
+            }
+            if item.expires_at.is_some_and(|exp| exp <= now) {
+                continue;
+            }
+            if comandos_core::dashboard_access::token_matches(presented, item.token.as_bytes()) {
+                return item.token.into_bytes();
+            }
+        }
+        primary
     }
 
     fn current_with(&self, now: SystemTime, between: &dyn Fn()) -> Vec<u8> {
@@ -368,6 +522,29 @@ mod tests {
         // Otra petición que generó a la vez ganó la escritura: se lee el archivo.
         fs::write(&path, A).unwrap();
         assert_eq!(cache.current(), A.as_bytes());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn device_tokens_mint_match_expire_and_revoke() {
+        let dir = scratch("devices");
+        let path = dir.join(TOKEN_FILE);
+        fs::write(&path, A).unwrap();
+        let cache = TokenCache::new(A.as_bytes().to_vec(), Some(path)).unwrap();
+
+        let minted = mint_device_token(&dir, "iPhone Test", Some(3600)).unwrap();
+        assert_eq!(minted.label, "iPhone Test");
+        assert_eq!(minted.token.len(), 43);
+        // Active minted device token is accepted alongside primary token.
+        assert_eq!(cache.match_or_primary(minted.token.as_bytes()), minted.token.as_bytes());
+        assert_eq!(cache.match_or_primary(A.as_bytes()), A.as_bytes());
+        // Unknown token falls back to primary (which fails constant-time match).
+        assert_eq!(cache.match_or_primary(b"wrong-token"), A.as_bytes());
+
+        // Revoking rejects the device token without affecting primary.
+        assert!(revoke_device_token(&dir, &minted.id).unwrap());
+        assert_eq!(cache.match_or_primary(minted.token.as_bytes()), A.as_bytes());
+        assert_eq!(cache.match_or_primary(A.as_bytes()), A.as_bytes());
         let _ = fs::remove_dir_all(&dir);
     }
 }

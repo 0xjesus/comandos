@@ -92,6 +92,9 @@ pub const API_GET: &[&str] = &[
     "/usage/changes",
     "/usage/provider-compare",
     "/fs/dirs",
+    "/fs/find",
+    "/project-icons",
+    "/auth/",
     "/models/latest",
     "/news/latest",
     "/news/edition",
@@ -681,5 +684,28 @@ pub fn parsed_body_admission(parsed: Option<&Value>) -> Option<Rejection> {
             message: "El cuerpo debe ser un objeto JSON",
             close: false,
         }),
+    }
+}
+
+#[cfg(test)]
+mod security_audit_tests {
+    use super::*;
+
+    #[test]
+    fn fs_find_project_icons_and_auth_require_remote_token() {
+        let headers = [
+            ("Host", "host.tailnet.ts.net"),
+            ("X-Forwarded-For", "100.64.0.2"),
+        ];
+        for path in ["/fs/find?q=foo", "/project-icons", "/auth/tokens"] {
+            let req = Request {
+                method: Method::Get,
+                path,
+                peer_ip: Some("127.0.0.1"),
+                headers: &headers,
+            };
+            let err = request_admission(&req, b"secret-token", false).unwrap_err();
+            assert_eq!(err.status, 401, "expected 401 for unauthenticated {path}");
+        }
     }
 }

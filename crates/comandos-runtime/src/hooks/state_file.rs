@@ -99,7 +99,7 @@ pub fn write(dir: &Path, key: &[u8], target: &Path, state: &State) -> bool {
     let written = file.write_all(render(state).as_bytes()).is_ok();
     drop(file);
     if written {
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
         if fs::rename(&tmp, target).is_err() {
             let _ = fs::remove_file(&tmp);
         }

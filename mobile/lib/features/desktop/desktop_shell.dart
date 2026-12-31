@@ -842,12 +842,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         ],
       ),
     );
-    ctrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 300), ctrl.dispose);
     if (next == null || next.isEmpty || next == curLabel || !mounted) return;
     try {
       await api.renameTab(session: s, label: next);
       _tabs.poke();
       _feed.poke();
+      _toast('Pestaña renombrada a «$next»');
     } catch (e) {
       _toast('No se pudo renombrar: $e');
     }

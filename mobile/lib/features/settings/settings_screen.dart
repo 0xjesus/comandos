@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../app_navigator.dart';
 import '../../core/config/paired_server.dart';
 import '../../core/connection.dart';
+import '../../core/l10n.dart';
 import '../../core/locator.dart';
 import '../../core/outbox/outbox.dart';
 import '../../ui/format.dart';
@@ -29,7 +30,7 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Ajustes')),
+      appBar: AppBar(title: Text(tr(context, en: 'Settings', es: 'Ajustes'))),
       body: const PhoneSettingsBody(),
     );
   }
@@ -99,7 +100,52 @@ class PhoneSettingsBody extends StatelessWidget {
             child: Semantics(
               header: true,
               child: Text(
-                'CONEXIÓN EN ESTE TELÉFONO',
+                tr(context, en: 'LANGUAGE', es: 'IDIOMA'),
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
+                  color: brandCol,
+                ),
+              ),
+            ),
+          ),
+          ValueListenableBuilder<AppLanguage>(
+            valueListenable: LocaleController.instance,
+            builder: (BuildContext context, AppLanguage lang, Widget? _) {
+              return ListTile(
+                leading: const Icon(Icons.language_outlined),
+                title: Text(tr(context, en: 'App language', es: 'Idioma de la app')),
+                subtitle: Text(switch (lang) {
+                  AppLanguage.system => tr(context, en: 'System default', es: 'Predeterminado del sistema'),
+                  AppLanguage.en => 'English',
+                  AppLanguage.es => 'Español',
+                }),
+                trailing: SegmentedButton<AppLanguage>(
+                  showSelectedIcon: false,
+                  segments: const <ButtonSegment<AppLanguage>>[
+                    ButtonSegment<AppLanguage>(value: AppLanguage.system, label: Text('Auto')),
+                    ButtonSegment<AppLanguage>(value: AppLanguage.en, label: Text('EN')),
+                    ButtonSegment<AppLanguage>(value: AppLanguage.es, label: Text('ES')),
+                  ],
+                  selected: <AppLanguage>{lang},
+                  onSelectionChanged: (Set<AppLanguage> next) {
+                    if (next.isNotEmpty) {
+                      LocaleController.instance.setLanguage(next.first);
+                    }
+                  },
+                ),
+              );
+            },
+          ),
+          const Divider(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Semantics(
+              header: true,
+              child: Text(
+                tr(context, en: 'CONNECTION ON THIS DEVICE', es: 'CONEXIÓN EN ESTE TELÉFONO'),
                 style: TextStyle(
                   fontFamily: Orbita.mono,
                   fontSize: 10.5,
@@ -112,20 +158,28 @@ class PhoneSettingsBody extends StatelessWidget {
           ),
           ListTile(
             leading: const Icon(Icons.computer_outlined),
-            title: const Text('Equipo vinculado'),
-            subtitle: Text(server?.displayHost ?? 'Ninguno'),
+            title: Text(tr(context, en: 'Paired computer', es: 'Equipo vinculado')),
+            subtitle: Text(server?.displayHost ?? tr(context, en: 'None', es: 'Ninguno')),
           ),
           ListTile(
             leading: const Icon(Icons.qr_code_scanner),
-            title: const Text('Volver a vincular'),
-            subtitle: const Text('Escanea un código nuevo (por ejemplo, si cambió el token).'),
+            title: Text(tr(context, en: 'Pair again', es: 'Volver a vincular')),
+            subtitle: Text(tr(
+              context,
+              en: 'Scan a new QR code (for example, if the token changed).',
+              es: 'Escanea un código nuevo (por ejemplo, si cambió el token).',
+            )),
             onTap: () => _repair(context),
           ),
           if (server != null)
             ListTile(
               leading: Icon(Icons.link_off, color: errCol),
-              title: const Text('Desvincular'),
-              subtitle: const Text('Borra el token de este teléfono.'),
+              title: Text(tr(context, en: 'Unpair', es: 'Desvincular')),
+              subtitle: Text(tr(
+                context,
+                en: 'Deletes the access token stored on this device.',
+                es: 'Borra el token de este teléfono.',
+              )),
               onTap: () => _unpair(context),
             ),
           const Divider(),

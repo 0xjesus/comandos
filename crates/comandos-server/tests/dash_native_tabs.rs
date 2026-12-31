@@ -637,3 +637,46 @@ async fn corrupt_saved_result_is_the_python_400() {
         run.front.text()
     );
 }
+
+/// POST `/tab-rename` overwrites an already-registered tab's label in
+/// `app-tabs.json` and `GET /tabs` immediately returns the updated label.
+#[tokio::test]
+async fn rename_tab_overwrites_existing_label_and_surfaces_in_tabs() {
+    if !tmux_available() {
+        return;
+    }
+    let home = TestHome::new_short("tabs-rename");
+    seed(&home);
+    let legacy = support::FakeLegacy::start().await;
+    let fr = support::front(&home, legacy.port, options_for(&home)).await;
+
+    let res = support::request_body(
+        fr.port,
+        "POST",
+        "/tab-rename",
+        "",
+        r#"{"session":"g1","label":"Mi Pestaña Nueva"}"#,
+    )
+    .await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let body = json_of(&res.text());
+    assert_eq!(body["ok"], json!(true));
+    assert_eq!(body["label"], json!("Mi Pestaña Nueva"));
+
+    let tabs_file = json_of(&read_normalized(&home, "app-tabs.json").unwrap());
+    assert_eq!(tabs_file["g1"], json!("Mi Pestaña Nueva"));
+    assert_eq!(tabs_file["g2"], json!("Dos"));
+
+    let listed = support::request(fr.port, "GET", "/tabs", "").await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let arr = json_of(&listed.text());
+    let g1 = arr
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["session"] == "g1")
+        .expect("g1 in /tabs");
+    assert_eq!(g1["label"], json!("Mi Pestaña Nueva"));
+
+    fr.stop().await;
+}

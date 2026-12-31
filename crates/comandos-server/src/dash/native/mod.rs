@@ -1247,7 +1247,8 @@ mod scaffold_tests {
                     || matches!(entry.key, Key::Path("/chat/media")))
                     && (entry.verb != Verb::Delete
                         || matches!(entry.route, NativeRoute::Residue(_))
-                        || matches!(entry.key, Key::Raw("/push/subscription"))))
+                        || matches!(entry.key, Key::Raw("/push/subscription"))
+                        || matches!(entry.key, Key::Path("/auth/tokens"))))
         );
     }
 

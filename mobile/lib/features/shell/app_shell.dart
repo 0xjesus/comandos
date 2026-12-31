@@ -300,10 +300,10 @@ class _AppShellState extends State<AppShell> with RouteAware {
         ],
       ),
     );
-    ctrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 300), ctrl.dispose);
     if (next == null || next.isEmpty || next == curLabel || !mounted) return;
     try {
-      await api.requestOk('POST', '/tab-register', body: <String, Object?>{'session': session, 'label': next});
+      await api.requestOk('POST', '/tab-rename', body: <String, Object?>{'session': session, 'label': next});
       _tabs.poke();
       _feed.poke();
       if (mounted) showWebToast(context, 'Pestaña renombrada a «$next»');

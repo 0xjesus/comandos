@@ -681,7 +681,7 @@ class _MeBubble extends StatelessWidget {
               ],
             ),
             child: desktop
-                ? Text(plainOf(message), style: MeSurface.textStyle(dpal))
+                ? SearchablePlainText(plainOf(message), style: MeSurface.textStyle(dpal))
                 : MarkdownView(blocks, fontSize: 15, lineHeight: 1.55, me: true, style: style),
           );
         }

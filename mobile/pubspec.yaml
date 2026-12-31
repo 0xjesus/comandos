@@ -5,7 +5,7 @@ publish_to: 'none'
 # versionName+versionCode for Android.
 # Keep versionCode >= 10000 + build number (Dec 28 b2109 shipped versionCode 6109,
 # so anything <= 6109 triggers INSTALL_FAILED_VERSION_DOWNGRADE / "paquete no válido").
-version: 2.4.66+12129
+version: 2.4.67+12130
 
 environment:
   sdk: ^3.10.3
@@ -51,6 +51,11 @@ dependency_overrides:
   # underline cursors omitted `offset.dy` and rendered at y=0 (top of terminal).
   xterm:
     path: packages/xterm
+  # Desktop-only PTY: strips Android/iOS native plugin registrations so iOS
+  # never compiles forbidden `fork()`/`execvp()` calls for App Store builds and
+  # Android drops the unused libflutter_pty.so.
+  flutter_pty:
+    path: packages/flutter_pty
 
 dev_dependencies:
   flutter_test:

@@ -63,6 +63,9 @@ pub enum RemoteRoute {
     Off,
     WebtermOn,
     WebtermOff,
+    AuthTokensList,
+    AuthTokensMint,
+    AuthTokensRevoke,
 }
 
 pub const ROUTES: &[Entry] = &[
@@ -96,6 +99,21 @@ pub const ROUTES: &[Entry] = &[
         key: Key::Raw("/remote-webterm-off"),
         route: NativeRoute::Remote(RemoteRoute::WebtermOff),
     },
+    Entry {
+        verb: Verb::Get,
+        key: Key::Path("/auth/tokens"),
+        route: NativeRoute::Remote(RemoteRoute::AuthTokensList),
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/auth/tokens"),
+        route: NativeRoute::Remote(RemoteRoute::AuthTokensMint),
+    },
+    Entry {
+        verb: Verb::Delete,
+        key: Key::Path("/auth/tokens"),
+        route: NativeRoute::Remote(RemoteRoute::AuthTokensRevoke),
+    },
 ];
 
 /// `remote_state_cached(max_age=15)`.
@@ -123,7 +141,7 @@ const NOT_LOGGED_IN: &str = "Tailscale no ha iniciado sesion";
 const NO_HOST: &str = "No pude leer el host de Tailscale";
 const NO_QRENCODE: &str = "qrencode no esta instalado";
 
-pub async fn answer(native: &Arc<Native>, route: RemoteRoute, _request: &Request) -> Answer {
+pub async fn answer(native: &Arc<Native>, route: RemoteRoute, request: &Request) -> Answer {
     match route {
         RemoteRoute::State => {
             let state = cached(native).await?;
@@ -134,6 +152,85 @@ pub async fn answer(native: &Arc<Native>, route: RemoteRoute, _request: &Request
         RemoteRoute::Off => remote_off(native).await,
         RemoteRoute::WebtermOn => remote_webterm_on(native).await,
         RemoteRoute::WebtermOff => remote_webterm_off(native).await,
+        RemoteRoute::AuthTokensList => auth_tokens_list(native).await,
+        RemoteRoute::AuthTokensMint => auth_tokens_mint(native, request).await,
+        RemoteRoute::AuthTokensRevoke => auth_tokens_revoke(native, request).await,
+    }
+}
+
+async fn auth_tokens_list(native: &Native) -> Answer {
+    let hooks = native.options().hooks.clone();
+    let list = tokio::task::spawn_blocking(move || {
+        let path = super::super::token::device_tokens_path(&hooks);
+        super::super::token::load_device_tokens(&path)
+    })
+    .await
+    .map_err(|_| failure())?;
+    let items: Vec<Value> = list
+        .into_iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "label": t.label,
+                "createdAt": t.created_at,
+                "expiresAt": t.expires_at,
+                "revoked": t.revoked,
+            })
+        })
+        .collect();
+    reply(StatusCode::OK, &json!({ "tokens": items }))
+}
+
+async fn auth_tokens_mint(native: &Native, request: &Request) -> Answer {
+    let data = super::light::data(request)?;
+    let label = data
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("device")
+        .to_owned();
+    let ttl_seconds = data.get("ttlSeconds").and_then(Value::as_u64);
+    let hooks = native.options().hooks.clone();
+    let minted = tokio::task::spawn_blocking(move || {
+        super::super::token::mint_device_token(&hooks, &label, ttl_seconds)
+    })
+    .await
+    .map_err(|_| failure())?;
+    match minted {
+        Ok(entry) => reply(
+            StatusCode::CREATED,
+            &json!({
+                "id": entry.id,
+                "label": entry.label,
+                "token": entry.token,
+                "createdAt": entry.created_at,
+                "expiresAt": entry.expires_at,
+            }),
+        ),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn auth_tokens_revoke(native: &Native, request: &Request) -> Answer {
+    let data = super::light::data(request)?;
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    if id.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "id requerido");
+    }
+    let hooks = native.options().hooks.clone();
+    let revoked =
+        tokio::task::spawn_blocking(move || super::super::token::revoke_device_token(&hooks, &id))
+            .await
+            .map_err(|_| failure())?;
+    match revoked {
+        Ok(found) => reply(StatusCode::OK, &json!({ "ok": found })),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 
@@ -757,6 +854,45 @@ async fn serve_path(
     ))
 }
 
+/// Rejects modifying `tailscale serve` when `AllowFunnel` is active on port 443
+/// or on any ComandOS-owned handler, mirroring `cc-mobile` (`casa-aislada`).
+fn check_funnel_policy(serve_json: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(serve_json).ok()?;
+    let funnel = v.get("AllowFunnel")?.as_object()?;
+    for (hp, allow) in funnel {
+        if allow.as_bool() != Some(true) {
+            continue;
+        }
+        let is_443 = hp
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            == Some(443);
+        let owns_handler = v
+            .get("Web")
+            .and_then(|w| w.get(hp))
+            .and_then(|s| s.get("Handlers"))
+            .and_then(Value::as_object)
+            .is_some_and(|handlers| {
+                handlers.values().any(|h| {
+                    h.get("Proxy").and_then(Value::as_str).is_some_and(|p| {
+                        p == DASHBOARD_TARGET
+                            || p == TERM_TARGET
+                            || p == FALLBACK_TARGET
+                            || p.starts_with("http://127.0.0.1:4777")
+                            || p.starts_with("http://127.0.0.1:4779")
+                            || p.starts_with("http://127.0.0.1:4780")
+                    })
+                })
+            });
+        if is_443 || owns_handler {
+            return Some(format!(
+                "AllowFunnel activo en {hp}: se rechaza exponer ComandOS públicamente"
+            ));
+        }
+    }
+    None
+}
+
 /// `remote_dashboard_on()`.
 async fn dashboard_on(opts: &NativeOptions, tools: &Tools) -> Option<String> {
     let Some(tailscale) = tools.tailscale.as_deref() else {
@@ -772,6 +908,19 @@ async fn dashboard_on(opts: &NativeOptions, tools: &Tools) -> Option<String> {
     .await;
     if !status.ok {
         return Some(NOT_LOGGED_IN.to_owned());
+    }
+    let serve_cfg = run_quiet(
+        opts,
+        "tailscale",
+        Some(tailscale),
+        &["serve", "status", "--json"],
+        STATUS_SECONDS,
+    )
+    .await;
+    if serve_cfg.ok
+        && let Some(msg) = check_funnel_policy(&serve_cfg.stdout)
+    {
+        return Some(msg);
     }
     serve_path(opts, tools, "/", DASHBOARD_TARGET, "443").await
 }
@@ -1158,5 +1307,23 @@ mod tests {
     async fn closed_ports_are_unhealthy() {
         // Puerto 1: nadie escucha (nunca 4779/4780 reales).
         assert_eq!(webterm_health([1, 1]).await, (false, false));
+    }
+
+    #[test]
+    fn funnel_policy_blocks_443_and_owned_handlers() {
+        let on_443 = r#"{"AllowFunnel":{"host.ts.net:443":true}}"#;
+        assert!(check_funnel_policy(on_443).is_some());
+
+        let on_owned = r#"{
+            "AllowFunnel":{"host.ts.net:8443":true},
+            "Web":{"host.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4779"}}}}
+        }"#;
+        assert!(check_funnel_policy(on_owned).is_some());
+
+        let safe = r#"{
+            "AllowFunnel":{"host.ts.net:443":false,"host.ts.net:9443":true},
+            "Web":{"host.ts.net:9443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9000"}}}}
+        }"#;
+        assert!(check_funnel_policy(safe).is_none());
     }
 }

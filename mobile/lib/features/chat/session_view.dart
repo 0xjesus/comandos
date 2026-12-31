@@ -367,8 +367,10 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   final TextEditingController _searchCtrl = TextEditingController();
   final FocusNode _searchFocus = FocusNode(debugLabel: 'cv-search');
   String _searchQuery = '';
-  List<int> _searchMatches = const <int>[];
+  List<_SearchHit> _searchMatches = const <_SearchHit>[];
   int _searchCursor = 0;
+  int _searchGen = 0;
+  final GlobalKey _activeMatchKey = GlobalKey(debugLabel: 'cv-active-match');
 
   // Terminal Ops view filter (`all` | `commands` | `errors`).
   _TerminalOpsFilter _opsFilter = _TerminalOpsFilter.all;
@@ -1222,28 +1224,43 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     setState(() {
       _searchOpen = false;
       _searchQuery = '';
-      _searchMatches = const <int>[];
+      _searchMatches = const <_SearchHit>[];
       _searchCursor = 0;
+      _searchGen++;
     });
     _searchCtrl.clear();
   }
 
-  void _updateSearchQuery(String raw) {
-    final String q = raw.trim();
-    final List<int> matches = <int>[];
-    if (q.isNotEmpty) {
-      final String low = q.toLowerCase();
-      final ChatMarkdownStyle chatStyle = _activeChatStyle;
+  List<ChatMessage> _visibleSearchMessages() {
+    final ChatMarkdownStyle chatStyle = _activeChatStyle;
     final List<ChatMessage> rawMsgs = _chat.messages;
-    final List<ChatMessage> msgs = (chatStyle == ChatMarkdownStyle.terminal && _opsFilter != _TerminalOpsFilter.all)
+    return (chatStyle == ChatMarkdownStyle.terminal && _opsFilter != _TerminalOpsFilter.all)
         ? rawMsgs
             .where((ChatMessage m) =>
                 _opsFilter == _TerminalOpsFilter.errors ? messageHasError(m) : messageHasCommand(m))
             .toList()
         : rawMsgs;
+  }
+
+  void _updateSearchQuery(String raw) {
+    final String q = raw.trim();
+    final List<_SearchHit> matches = <_SearchHit>[];
+    if (q.isNotEmpty) {
+      final String low = q.toLowerCase();
+      final List<ChatMessage> msgs = _visibleSearchMessages();
       for (int i = 0; i < msgs.length; i++) {
-        if (plainOf(msgs[i]).toLowerCase().contains(low)) {
-          matches.add(i);
+        final String hay = plainOf(msgs[i]).toLowerCase();
+        final String effectiveId = msgs[i].id.isNotEmpty ? msgs[i].id : '#$i';
+        int at = hay.indexOf(low);
+        int occ = 0;
+        while (at >= 0) {
+          matches.add(_SearchHit(
+            msgIndex: i,
+            msgId: effectiveId,
+            occurrenceInMsg: occ,
+          ));
+          occ++;
+          at = hay.indexOf(low, at + low.length);
         }
       }
     }
@@ -1251,28 +1268,87 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       _searchQuery = q;
       _searchMatches = matches;
       _searchCursor = matches.isEmpty ? 0 : matches.length - 1;
+      _searchGen++;
     });
     if (matches.isNotEmpty) {
-      _jumpToMessageIndex(matches[_searchCursor]);
+      _jumpToSearchHit(matches[_searchCursor]);
     }
   }
 
   void _stepSearchMatch(int delta) {
     if (_searchMatches.isEmpty) return;
     final int next = (_searchCursor + delta) % _searchMatches.length;
-    setState(() => _searchCursor = next < 0 ? next + _searchMatches.length : next);
-    _jumpToMessageIndex(_searchMatches[_searchCursor]);
+    setState(() {
+      _searchCursor = next < 0 ? next + _searchMatches.length : next;
+      _searchGen++;
+    });
+    _jumpToSearchHit(_searchMatches[_searchCursor]);
+  }
+
+  void _centerActiveMatch({required int retries}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final BuildContext? matchCtx = _activeMatchKey.currentContext;
+      if (matchCtx != null && matchCtx.mounted) {
+        final bool reduced = MediaQuery.disableAnimationsOf(context);
+        unawaited(Scrollable.ensureVisible(
+          matchCtx,
+          alignment: 0.45,
+          duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+        ));
+        _syncJumpNav(activeScroll: true);
+        return;
+      }
+      if (retries > 0) {
+        _centerActiveMatch(retries: retries - 1);
+        return;
+      }
+      // Fallback if match sits in a non-searchable widget: center message top
+      // comfortably below the floating search bar instead of edge-pinning at 0.
+      if (_scroll.hasClients && _scroll.position.hasContentDimensions) {
+        final ScrollPosition p = _scroll.position;
+        final double centered = (0.0 - p.viewportDimension * 0.28)
+            .clamp(p.minScrollExtent, p.maxScrollExtent);
+        _scroll.jumpTo(centered);
+        _syncJumpNav(activeScroll: true);
+      }
+    });
+  }
+
+  void _jumpToSearchHit(_SearchHit hit) {
+    final List<ChatMessage> msgs = _visibleSearchMessages();
+    if (hit.msgIndex < 0 || hit.msgIndex >= msgs.length) return;
+    final ChatMessage targetMsg = msgs[hit.msgIndex];
+    final bool sameAnchor = _expanded &&
+        _anchor != null &&
+        (identical(_anchor, targetMsg) ||
+            (_anchor!.id.isNotEmpty && _anchor!.id == targetMsg.id));
+    _edits.finishOpen();
+    _manualFold = false;
+    _stick = false;
+    if (!sameAnchor) {
+      setState(() {
+        _expanded = true;
+        _anchor = targetMsg;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        final ScrollPosition p = _scroll.position;
+        if (p.hasContentDimensions) {
+          final double initial = (0.0 - p.viewportDimension * 0.28)
+              .clamp(p.minScrollExtent, p.maxScrollExtent);
+          _scroll.jumpTo(initial);
+        }
+        _centerActiveMatch(retries: 3);
+      });
+    } else {
+      _centerActiveMatch(retries: 2);
+    }
   }
 
   void _jumpToMessageIndex(int idx) {
-    final ChatMarkdownStyle chatStyle = _activeChatStyle;
-    final List<ChatMessage> rawMsgs = _chat.messages;
-    final List<ChatMessage> msgs = (chatStyle == ChatMarkdownStyle.terminal && _opsFilter != _TerminalOpsFilter.all)
-        ? rawMsgs
-            .where((ChatMessage m) =>
-                _opsFilter == _TerminalOpsFilter.errors ? messageHasError(m) : messageHasCommand(m))
-            .toList()
-        : rawMsgs;
+    final List<ChatMessage> msgs = _visibleSearchMessages();
     if (idx < 0 || idx >= msgs.length) return;
     _edits.finishOpen();
     _manualFold = false;
@@ -1283,7 +1359,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
-      _scroll.jumpTo(0);
+      final ScrollPosition p = _scroll.position;
+      if (p.hasContentDimensions) {
+        final double centered = (0.0 - p.viewportDimension * 0.22)
+            .clamp(p.minScrollExtent, p.maxScrollExtent);
+        _scroll.jumpTo(centered);
+      }
       _syncJumpNav(activeScroll: true);
     });
   }
@@ -2373,16 +2454,19 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                           final MediaQueryData mq = MediaQuery.of(ctx);
                                           final double curScale = mq.textScaler.scale(1.0);
                                           final double clamped = (curScale * factor).clamp(0.8, 2.0);
+                                          final _SearchHit? activeHit = (_searchOpen &&
+                                                  _searchMatches.isNotEmpty &&
+                                                  _searchCursor < _searchMatches.length)
+                                              ? _searchMatches[_searchCursor]
+                                              : null;
                                           final Widget body = ChatStyleScope(
                                             style: _activeChatStyle,
                                             child: MarkdownSearchScope(
                                               query: _searchOpen ? _searchQuery : '',
-                                              activeMessageId: (_searchOpen &&
-                                                      _searchMatches.isNotEmpty &&
-                                                      _searchCursor < _searchMatches.length &&
-                                                      _searchMatches[_searchCursor] < _chat.messages.length)
-                                                  ? _chat.messages[_searchMatches[_searchCursor]].id
-                                                  : null,
+                                              activeMessageId: activeHit?.msgId,
+                                              activeOccurrence: activeHit?.occurrenceInMsg ?? 0,
+                                              activeMatchKey: activeHit != null ? _activeMatchKey : null,
+                                              generation: _searchGen,
                                               child: child!,
                                             ),
                                           );
@@ -2435,7 +2519,12 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                                         : 10.0 + MediaQuery.paddingOf(ctx).right;
                                     final int totalMsgs = _chat.messages.length;
                                     final List<double> matchTicks = (_searchOpen && totalMsgs > 1 && _searchMatches.isNotEmpty)
-                                        ? <double>[for (final int idx in _searchMatches) idx / (totalMsgs - 1)]
+                                        ? <double>[
+                                            for (final int idx in <int>{
+                                              for (final _SearchHit h in _searchMatches) h.msgIndex,
+                                            })
+                                              idx / (totalMsgs - 1),
+                                          ]
                                         : const <double>[];
                                     return Positioned(
                                       right: rightOffset,
@@ -2989,7 +3078,21 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           : (i == from && lead == 1)
               ? math.max(turnGap, 8.0)
               : (dockedTool ? math.min(turnGap, 8.0) : turnGap);
-      return item(_view(msg), key: msgKey(msg), gap: msgGap, bounded: true);
+      final _SearchHit? activeHit = (_searchOpen &&
+              _searchMatches.isNotEmpty &&
+              _searchCursor < _searchMatches.length)
+          ? _searchMatches[_searchCursor]
+          : null;
+      final String effectiveId = msg.id.isNotEmpty ? msg.id : '#$i';
+      final bool isActiveSearchMsg = activeHit != null && effectiveId == activeHit.msgId;
+      final Widget body = _searchOpen && _searchQuery.isNotEmpty
+          ? SearchMessageScope(
+              messageId: effectiveId,
+              tracker: isActiveSearchMsg ? SearchMatchTracker() : null,
+              child: _view(msg),
+            )
+          : _view(msg);
+      return item(body, key: msgKey(msg), gap: msgGap, bounded: true);
     }
 
     // What follows the messages: a handful of pieces, built whole.
@@ -4582,6 +4685,19 @@ class _SearchTicksPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_SearchTicksPainter old) => old.fractions != fractions || old.color != color;
+}
+
+@immutable
+class _SearchHit {
+  const _SearchHit({
+    required this.msgIndex,
+    required this.msgId,
+    required this.occurrenceInMsg,
+  });
+
+  final int msgIndex;
+  final String msgId;
+  final int occurrenceInMsg;
 }
 
 class _ChatSearchBar extends StatelessWidget {

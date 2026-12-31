@@ -7,6 +7,7 @@ import 'app_navigator.dart';
 import 'core/bootstrap.dart';
 import 'core/connection.dart';
 import 'core/error_reporter.dart';
+import 'core/l10n.dart';
 import 'core/locator.dart';
 import 'core/outbox/drafts.dart';
 import 'core/outbox/outbox.dart';
@@ -36,6 +37,7 @@ class _ComandosAppState extends State<ComandosApp> {
   @override
   void initState() {
     super.initState();
+    unawaited(LocaleController.instance.load());
     _lifecycle = AppLifecycleListener(onStateChange: _onLifecycle);
     // The engine may have been running without UI (watch service): sync
     // visibility with the state the activity already reported.
@@ -84,43 +86,51 @@ class _ComandosAppState extends State<ComandosApp> {
 
   @override
   Widget build(BuildContext context) {
-    if (isDesktopPlatform) {
-      return ValueListenableBuilder<DesktopPalette>(
-        valueListenable: DesktopPaletteController.instance,
-        builder: (BuildContext context, DesktopPalette palette, Widget? _) {
-          final ThemeData themed = palette.toThemeData();
-          return MaterialApp(
-            title: 'ComandOS',
-            debugShowCheckedModeBanner: false,
-            theme: themed,
-            darkTheme: themed,
-            themeMode: palette.isLight ? ThemeMode.light : ThemeMode.dark,
-            locale: const Locale('es'),
-            supportedLocales: const <Locale>[Locale('es')],
-            localizationsDelegates: GlobalMaterialLocalizations.delegates,
-            navigatorKey: AppNavigator.key,
-            navigatorObservers: <NavigatorObserver>[AppNavigator.routes],
-            builder: (BuildContext context, Widget? child) =>
-                ErrorBoundaryBanner(child: child ?? const SizedBox.shrink()),
-            home: const _BootScreen(),
+    return ValueListenableBuilder<AppLanguage>(
+      valueListenable: LocaleController.instance,
+      builder: (BuildContext context, AppLanguage _, Widget? _) {
+        final Locale? overrideLocale = LocaleController.instance.localeOverride;
+        if (isDesktopPlatform) {
+          return ValueListenableBuilder<DesktopPalette>(
+            valueListenable: DesktopPaletteController.instance,
+            builder: (BuildContext context, DesktopPalette palette, Widget? _) {
+              final ThemeData themed = palette.toThemeData();
+              return MaterialApp(
+                title: 'ComandOS',
+                debugShowCheckedModeBanner: false,
+                theme: themed,
+                darkTheme: themed,
+                themeMode: palette.isLight ? ThemeMode.light : ThemeMode.dark,
+                locale: overrideLocale,
+                supportedLocales: LocaleController.supportedLocales,
+                localeResolutionCallback: LocaleController.resolveLocale,
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                navigatorKey: AppNavigator.key,
+                navigatorObservers: <NavigatorObserver>[AppNavigator.routes],
+                builder: (BuildContext context, Widget? child) =>
+                    ErrorBoundaryBanner(child: child ?? const SizedBox.shrink()),
+                home: const _BootScreen(),
+              );
+            },
           );
-        },
-      );
-    }
-    return MaterialApp(
-      title: 'ComandOS',
-      debugShowCheckedModeBanner: false,
-      theme: buildTheme(),
-      darkTheme: buildTheme(),
-      themeMode: ThemeMode.dark,
-      locale: const Locale('es'),
-      supportedLocales: const <Locale>[Locale('es')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      navigatorKey: AppNavigator.key,
-      navigatorObservers: <NavigatorObserver>[AppNavigator.routes],
-      builder: (BuildContext context, Widget? child) =>
-          ErrorBoundaryBanner(child: child ?? const SizedBox.shrink()),
-      home: const _BootScreen(),
+        }
+        return MaterialApp(
+          title: 'ComandOS',
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(),
+          darkTheme: buildTheme(),
+          themeMode: ThemeMode.dark,
+          locale: overrideLocale,
+          supportedLocales: LocaleController.supportedLocales,
+          localeResolutionCallback: LocaleController.resolveLocale,
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          navigatorKey: AppNavigator.key,
+          navigatorObservers: <NavigatorObserver>[AppNavigator.routes],
+          builder: (BuildContext context, Widget? child) =>
+              ErrorBoundaryBanner(child: child ?? const SizedBox.shrink()),
+          home: const _BootScreen(),
+        );
+      },
     );
   }
 }
