@@ -1830,6 +1830,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
                         onCloseSplit: widget.onCloseSplit,
                         onStartAiHere: widget.onStartAiHere,
                         onOpenExtensions: widget.onOpenExtensions,
+                        onRenameTab: widget.onRenameTab,
                         onActionDone: widget.onActionDone,
                       ),
                     ),

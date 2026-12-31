@@ -25,6 +25,7 @@ Future<void> showPeekCard(
   required double now,
   required double top,
   required VoidCallback onOpen,
+  VoidCallback? onRename,
 }) {
   return showGeneralDialog<void>(
     context: context,
@@ -33,17 +34,24 @@ Future<void> showPeekCard(
     barrierColor: Colors.transparent,
     transitionDuration: Duration.zero,
     pageBuilder: (BuildContext context, Animation<double> a, Animation<double> b) =>
-        _PeekCard(entry: entry, now: now, top: top, onOpen: onOpen),
+        _PeekCard(entry: entry, now: now, top: top, onOpen: onOpen, onRename: onRename),
   );
 }
 
 class _PeekCard extends StatelessWidget {
-  const _PeekCard({required this.entry, required this.now, required this.top, required this.onOpen});
+  const _PeekCard({
+    required this.entry,
+    required this.now,
+    required this.top,
+    required this.onOpen,
+    this.onRename,
+  });
 
   final SessionSummary entry;
   final double now;
   final double top;
   final VoidCallback onOpen;
+  final VoidCallback? onRename;
 
   List<AskOption> get _options => entry.state == SessionState.ask
       ? <AskOption>[
@@ -130,6 +138,42 @@ class _PeekCard extends StatelessWidget {
                               _Option(option: o, onTap: () => _choose(context, o)),
                             ],
                           ],
+                        ),
+                      ),
+                    if (onRename != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: WebButton(
+                            key: ValueKey<String>('peek-rename-${entry.session}'),
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              onRename!();
+                            },
+                            face: Orbita.panel,
+                            ink: Orbita.text,
+                            radius: 9,
+                            lip: 1,
+                            minHeight: 34,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.edit_outlined, size: 14, color: Orbita.dim),
+                                SizedBox(width: 6),
+                                Text(
+                                  'Renombrar pestaña',
+                                  style: TextStyle(
+                                    fontFamily: Orbita.sans,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Orbita.text,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                   ],

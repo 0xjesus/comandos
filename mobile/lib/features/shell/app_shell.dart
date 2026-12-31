@@ -249,7 +249,66 @@ class _AppShellState extends State<AppShell> with RouteAware {
     if (e == null) return;
     final RenderBox? nav = _navKey.currentContext?.findRenderObject() as RenderBox?;
     final double top = nav == null ? 120 : nav.localToGlobal(Offset(0, nav.size.height)).dy + 6;
-    unawaited(showPeekCard(context, entry: e, now: now, top: top, onOpen: () => _open(session, pane: e.pane)));
+    unawaited(
+      showPeekCard(
+        context,
+        entry: e,
+        now: now,
+        top: top,
+        onOpen: () => _open(session, pane: e.pane),
+        onRename: () => unawaited(_renameTab(session)),
+      ),
+    );
+  }
+
+  Future<void> _renameTab(String session) async {
+    final ComandosApi? api = _connection.api;
+    if (api == null) return;
+    final String curLabel = _tabs.find(session)?.label ?? _feed.entry(session)?.label ?? session;
+    final TextEditingController ctrl = TextEditingController(text: curLabel);
+    ctrl.selection = TextSelection(baseOffset: 0, extentOffset: curLabel.length);
+    final String? next = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: Orbita.panel2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Orbita.line2),
+        ),
+        title: const Text(
+          'Renombrar pestaña',
+          style: TextStyle(fontFamily: Orbita.sans, fontSize: 15, fontWeight: FontWeight.w700, color: Orbita.text),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          onSubmitted: (String v) => Navigator.of(ctx).pop(v.trim()),
+          style: const TextStyle(fontFamily: Orbita.sans, fontSize: 14, color: Orbita.text),
+          decoration: const InputDecoration(hintText: 'Nombre de la pestaña'),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancelar', style: TextStyle(color: Orbita.dim)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            style: FilledButton.styleFrom(backgroundColor: Orbita.brand, foregroundColor: Orbita.onBrand),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (next == null || next.isEmpty || next == curLabel || !mounted) return;
+    try {
+      await api.requestOk('POST', '/tab-register', body: <String, Object?>{'session': session, 'label': next});
+      _tabs.poke();
+      _feed.poke();
+      if (mounted) showWebToast(context, 'Pestaña renombrada a «$next»');
+    } catch (_) {
+      if (mounted) showWebToast(context, 'No se pudo renombrar la pestaña', error: true);
+    }
   }
 
   /// The tool of that split (the logo of the active chip).

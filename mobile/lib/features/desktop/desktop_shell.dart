@@ -798,12 +798,18 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
   }
 
   Future<void> _renameActiveTab() async {
-    final DesktopApi? api = _api;
     final String? s = _shell.active;
-    if (api == null || s == null || s.isEmpty) return;
+    if (s == null || s.isEmpty) return;
+    await _renameTab(s);
+  }
+
+  Future<void> _renameTab(String s) async {
+    final DesktopApi? api = _api;
+    if (api == null || s.isEmpty) return;
     final DesktopPalette pal = DesktopPalette.of(context);
     final String curLabel = _tabs.find(s)?.label ?? _feed.entry(s)?.label ?? s;
     final TextEditingController ctrl = TextEditingController(text: curLabel);
+    ctrl.selection = TextSelection(baseOffset: 0, extentOffset: curLabel.length);
     final String? next = await showDialog<String>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
@@ -1178,6 +1184,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                               focusShelfOpen: _focusShelfOpen,
                               onSelectTab: (String s) => _openSession(s),
                               onCloseTab: _closeTab,
+                              onRenameTab: (TabEntry t) => unawaited(_renameTab(t.session)),
                               onStepTab: _stepTab,
                               onToggleCatchUp: _toggleCatchUp,
                               onToggleMode: () => _setMode(chat: !_shell.chatMode),
@@ -2184,6 +2191,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           onSplitVertical: () => unawaited(_splitActivePane(horizontal: false)),
           onStartAiHere: _startAiHere,
           onOpenExtensions: _openExtensions,
+          onRenameTab: () => unawaited(_renameTab(session)),
           onActionDone: () {
             _feed.poke();
             _tabs.poke();
@@ -2253,6 +2261,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                 onSplitVertical: () => unawaited(_splitActivePane(horizontal: false, paneOverride: p.pane)),
                 onStartAiHere: () => _startAiHere(paneOverride: p.pane),
                 onOpenExtensions: _openExtensions,
+                onRenameTab: () => unawaited(_renameTab(session)),
                 onActionDone: () {
                   _feed.poke();
                   _tabs.poke();
@@ -2491,6 +2500,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
     required this.focusShelfOpen,
     required this.onSelectTab,
     required this.onCloseTab,
+    this.onRenameTab,
     required this.onStepTab,
     required this.onOpenSwitcher,
     required this.onToggleCatchUp,
@@ -2512,6 +2522,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
   final bool focusShelfOpen;
   final ValueChanged<String> onSelectTab;
   final ValueChanged<TabEntry> onCloseTab;
+  final ValueChanged<TabEntry>? onRenameTab;
   final ValueChanged<int> onStepTab;
   final VoidCallback onOpenSwitcher;
   final VoidCallback onToggleCatchUp;
@@ -2593,6 +2604,7 @@ class _WorkspaceTabStrip extends StatelessWidget {
         ),
         aiControl: sum?.aiControl,
         onTap: () => onSelectTab(tab.session),
+        onRename: onRenameTab == null ? null : () => onRenameTab!(tab),
         onClose: tab.closable ? () => onCloseTab(tab) : null,
       );
     }
@@ -3117,6 +3129,7 @@ class _SessionTabChip extends StatefulWidget {
     required this.onTap,
     this.accountLabel = '',
     this.aiControl,
+    this.onRename,
     this.onClose,
   });
 
@@ -3127,6 +3140,7 @@ class _SessionTabChip extends StatefulWidget {
   final String accountLabel;
   final AiControlInfo? aiControl;
   final VoidCallback onTap;
+  final VoidCallback? onRename;
   final VoidCallback? onClose;
 
   @override
@@ -3322,21 +3336,72 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                       )
                     : null;
 
+        Future<void> showTabContextMenu(Offset globalPos) async {
+          if (widget.onRename == null && widget.onClose == null) return;
+          final RenderBox? overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+          final Size size = overlay?.size ?? const Size(1280, 800);
+          final String? picked = await showMenu<String>(
+            context: context,
+            color: pal.panel2,
+            position: RelativeRect.fromLTRB(
+              globalPos.dx,
+              globalPos.dy,
+              size.width - globalPos.dx,
+              size.height - globalPos.dy,
+            ),
+            items: <PopupMenuEntry<String>>[
+              if (widget.onRename != null)
+                PopupMenuItem<String>(
+                  value: 'rename',
+                  height: 34,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.edit_outlined, size: 14, color: pal.dim),
+                      const SizedBox(width: 8),
+                      Text('Renombrar pestaña', style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.text)),
+                    ],
+                  ),
+                ),
+              if (widget.onClose != null)
+                PopupMenuItem<String>(
+                  value: 'close',
+                  height: 34,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.close_rounded, size: 14, color: pal.err),
+                      const SizedBox(width: 8),
+                      Text('Cerrar pestaña', style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, color: pal.err)),
+                    ],
+                  ),
+                ),
+            ],
+          );
+          if (!mounted || picked == null) return;
+          if (picked == 'rename') widget.onRename?.call();
+          if (picked == 'close') widget.onClose?.call();
+        }
+
         final Widget chipBody = Tooltip(
-            message: widget.tooltip,
+            message: widget.onRename != null ? '${widget.tooltip} · doble clic para renombrar' : widget.tooltip,
             waitDuration: const Duration(milliseconds: 400),
-            child: MouseRegion(
-              onEnter: (_) => setState(() => _hovered = true),
-              onExit: (_) => setState(() => _hovered = false),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minWidth: 92, maxWidth: widget.accountLabel.isNotEmpty ? 212 : 176),
-                // The tab's own Material: its ink paints here, inside the row's
-                // clip and over the face below (an Ink, not a filled box).
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    key: ValueKey<String>('desktop-tab-${widget.tab.session}'),
-                    onTap: widget.onTap,
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onSecondaryTapDown: (TapDownDetails d) => unawaited(showTabContextMenu(d.globalPosition)),
+              child: MouseRegion(
+                onEnter: (_) => setState(() => _hovered = true),
+                onExit: (_) => setState(() => _hovered = false),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minWidth: 92, maxWidth: widget.accountLabel.isNotEmpty ? 212 : 176),
+                  // The tab's own Material: its ink paints here, inside the row's
+                  // clip and over the face below (an Ink, not a filled box).
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      key: ValueKey<String>('desktop-tab-${widget.tab.session}'),
+                      onTap: widget.onTap,
+                      onDoubleTap: widget.onRename,
                     onFocusChange: (bool f) {
                       if (_focused != f && mounted) setState(() => _focused = f);
                     },
@@ -3515,6 +3580,7 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                 ),
               ),
             ),
+          ),
         );
         return working ? RepaintBoundary(child: chipBody) : chipBody;
       },

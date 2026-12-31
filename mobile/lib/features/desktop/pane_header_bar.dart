@@ -203,6 +203,7 @@ class PaneHeaderBar extends StatefulWidget {
     this.onCloseSplit,
     this.onStartAiHere,
     this.onOpenExtensions,
+    this.onRenameTab,
     this.onActionDone,
   });
 
@@ -221,6 +222,7 @@ class PaneHeaderBar extends StatefulWidget {
   final VoidCallback? onCloseSplit;
   final VoidCallback? onStartAiHere;
   final VoidCallback? onOpenExtensions;
+  final VoidCallback? onRenameTab;
   final VoidCallback? onActionDone;
 
   @override
@@ -834,22 +836,41 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     }
 
     if (w < 24) return const SizedBox.shrink();
+    final Widget titleWidget = Text(
+      titleText,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontFamily: Orbita.sans,
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+        color: pal.text,
+      ),
+    );
     return Row(
       children: <Widget>[
         if (showTitle) ...<Widget>[
           Flexible(
             flex: 2,
-            child: Text(
-              titleText,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: Orbita.sans,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: pal.text,
-              ),
-            ),
+            child: widget.onRenameTab == null
+                ? titleWidget
+                : Tooltip(
+                    message: 'Renombrar pestaña',
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        key: ValueKey<String>('pane-rename-title-${r.pane}'),
+                        onTap: widget.onRenameTab,
+                        borderRadius: BorderRadius.circular(5),
+                        hoverColor: pal.text.withValues(alpha: 0.08),
+                        focusColor: pal.text.withValues(alpha: 0.14),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          child: titleWidget,
+                        ),
+                      ),
+                    ),
+                  ),
           ),
           Container(
             width: 1,
