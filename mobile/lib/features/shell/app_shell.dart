@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app_navigator.dart';
+import '../../core/api/api_client.dart';
 import '../../core/api/api_errors.dart';
 import '../../core/connection.dart';
 import '../../core/locator.dart';
@@ -262,7 +263,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
   }
 
   Future<void> _renameTab(String session) async {
-    final ComandosApi? api = _connection.api;
+    final ComandosApi? api = sl.maybe<Connection>()?.api;
     if (api == null) return;
     final String curLabel = _tabs.find(session)?.label ?? _feed.entry(session)?.label ?? session;
     final TextEditingController ctrl = TextEditingController(text: curLabel);
