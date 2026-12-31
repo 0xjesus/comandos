@@ -66,6 +66,21 @@ pub const ROUTES: &[Entry] = &[
         key: Key::Path("/chat/search"),
         route: NativeRoute::ChatSearch,
     },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/chat/upload/presign"),
+        route: NativeRoute::ChatUploadPresign,
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/chat/upload/complete"),
+        route: NativeRoute::ChatUploadComplete,
+    },
+    Entry {
+        verb: Verb::Post,
+        key: Key::Path("/chat/upload/direct"),
+        route: NativeRoute::ChatUploadDirect,
+    },
 ];
 const TAIL: u64 = 1536 * 1024;
 /// A screenshot or a pasted image is one record of a megabyte or more, so a few of

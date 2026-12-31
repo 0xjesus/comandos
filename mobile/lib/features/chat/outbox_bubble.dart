@@ -193,7 +193,7 @@ class _OutboxBubbleState extends State<OutboxBubble> {
     final Widget timeTag = MessageTimeTag(
       tsMs: item.createdAtMs,
       fontSize: 11,
-      color: cFaint.withValues(alpha: 0.85),
+      color: pal != null ? cFaint.withValues(alpha: 0.85) : Orbita.dim,
     );
     if (reading) {
       return MeSurface(

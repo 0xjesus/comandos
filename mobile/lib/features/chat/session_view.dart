@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -400,6 +401,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
   bool _ctrlArmed = false;
   bool _direct = false;
   bool _dockKeysOpen = false;
+  bool _uploadingFile = false;
   String _lastText = '';
   String? _pushedPane;
   int _seenVersion = 0;
@@ -1689,6 +1691,50 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
     final String next = cur.trim().isEmpty ? path : '$cur $path';
     _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
     _focus.requestFocus();
+  }
+
+  Future<void> _attachMobileFile() async {
+    if (_uploadingFile) return;
+    final ComandosApi? api = _connection.api;
+    if (api == null) {
+      _say('Sin conexión con el equipo para subir archivos');
+      return;
+    }
+    PickedFile? picked;
+    try {
+      picked = await NativeChannel.instance.pickFile();
+    } on StateError catch (e) {
+      if (mounted) _say(e.message);
+      return;
+    } catch (_) {
+      if (mounted) _say('No se pudo abrir el selector de archivos');
+      return;
+    }
+    if (picked == null || !mounted) return;
+
+    final File localFile = File(picked.path);
+    setState(() => _uploadingFile = true);
+    _say('Subiendo ${picked.name} a R2…');
+    try {
+      final UploadedFile uploaded = await api.uploadFile(
+        file: localFile,
+        name: picked.name,
+        contentType: picked.mime,
+      );
+      if (!mounted) return;
+      final String cur = _text.text;
+      final String next = cur.trim().isEmpty ? uploaded.path : '$cur ${uploaded.path}';
+      _text.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+      _focus.requestFocus();
+      _say(uploaded.storage == 'r2' ? 'Subido a R2: ${uploaded.name}' : 'Adjuntado: ${uploaded.name}');
+    } on ApiException catch (e) {
+      if (mounted) _say('Error al subir: ${e.userMessage}');
+    } catch (_) {
+      if (mounted) _say('No se pudo subir ${picked.name}');
+    } finally {
+      unawaited(localFile.delete().catchError((Object _) => localFile));
+      if (mounted) setState(() => _uploadingFile = false);
+    }
   }
 
   /// Handles `Ctrl+V` in the desktop Chat composer: if the system clipboard
@@ -3679,6 +3725,8 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
                       hint: composerHint(rows, pane),
                       dockKeysOpen: _dockKeysOpen,
                       onToggleDockKeys: w.terminal ? null : () => setState(() => _dockKeysOpen = !_dockKeysOpen),
+                      onAttach: pal == null && !w.terminal ? () => unawaited(_attachMobileFile()) : null,
+                      attaching: _uploadingFile,
                       onSay: _say,
                       // A message typed into a pane showing a permission prompt
                       // could answer it: sending waits until the prompt is gone.

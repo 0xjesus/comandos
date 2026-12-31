@@ -1794,19 +1794,18 @@ class MarkdownView extends StatelessWidget {
     final DesktopPalette? pal = _mdPal(context);
     final ChatMarkdownStyle s = style ?? ChatStyleScope.of(context);
     final Color textCol = pal?.text ?? Orbita.text;
-    final Color onBrand = pal?.onBrand ?? Orbita.onBrand;
-    // Only mobile `Lectura` renders user prompts inside a solid `brand` bubble.
-    final bool onBrandSurface = me && s == ChatMarkdownStyle.lectura && pal == null;
+    // All styles (Lectura `MeSurface`, Documento, Terminal, Denso, and Tarjetas)
+    // render user prompts on a tinted panel surface, never on solid `brand`.
+    // Always use `textCol` + `MdInk.aiFor(pal)` so mobile dark user messages
+    // stay high-contrast (`#EAF0FB` on `#1A1E31` ≈ 14.3:1 AAA).
     final TextStyle base = TextStyle(
       fontFamily: me ? (s == ChatMarkdownStyle.terminal ? Orbita.mono : Orbita.sans) : s.fontFamily,
       fontFamilyFallback: me ? null : s.fontFamilyFallback,
       fontSize: fontSize ?? s.fontSize,
       height: lineHeight ?? s.lineHeight,
-      // In `Lectura` and `Documento` the prompt sits on its tinted surface in
-      // `textCol`; in `Tarjetas` it sits on `brand` in WCAG-AA `onBrand`.
-      color: onBrandSurface ? onBrand : textCol,
+      color: textCol,
     );
-    final MdInk ink = onBrandSurface ? MdInk.meFor(pal) : MdInk.aiFor(pal);
+    final MdInk ink = MdInk.aiFor(pal);
     return _blockColumn(context, blocks, base, ink, gap: me ? 8 : s.blockGap, me: me, style: s);
   }
 }

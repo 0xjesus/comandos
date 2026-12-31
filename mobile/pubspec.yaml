@@ -5,7 +5,7 @@ publish_to: 'none'
 # versionName+versionCode for Android.
 # Keep versionCode >= 10000 + build number (Dec 28 b2109 shipped versionCode 6109,
 # so anything <= 6109 triggers INSTALL_FAILED_VERSION_DOWNGRADE / "paquete no válido").
-version: 2.4.63+12126
+version: 2.4.64+12127
 
 environment:
   sdk: ^3.10.3

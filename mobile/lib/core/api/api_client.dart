@@ -413,9 +413,127 @@ class ComandosApi {
     return r.map;
   }
 
+  /// Uploads a local file from the phone to Cloudflare R2 (via
+  /// `POST /chat/upload/presign` → direct HTTPS `PUT` to R2 →
+  /// `POST /chat/upload/complete` so the paired host downloads it locally for
+  /// the coding agent and `/chat/media` preview). Falls back to
+  /// `POST /chat/upload/direct` when the paired host has no R2 credentials.
+  Future<UploadedFile> uploadFile({
+    required File file,
+    required String name,
+    String contentType = 'application/octet-stream',
+    Duration timeout = const Duration(minutes: 3),
+  }) async {
+    final int size = await file.length();
+    final ApiResponse presign = await requestOk(
+      'POST',
+      '/chat/upload/presign',
+      body: <String, Object?>{
+        'name': name,
+        'contentType': contentType,
+        'size': size,
+      },
+      timeout: ApiTimeouts.send,
+    );
+    final Map<String, Object?> data = presign.map;
+    final String mode = (data['mode'] as String? ?? '').trim();
+
+    if (mode == 'r2') {
+      final String putUrl = (data['putUrl'] as String? ?? '').trim();
+      final String key = (data['key'] as String? ?? '').trim();
+      if (putUrl.isEmpty || key.isEmpty) {
+        throw const BadResponseException();
+      }
+      final HttpClient r2Client = HttpClient()
+        ..connectionTimeout = ApiTimeouts.connect
+        ..userAgent = 'ComandOS-Android';
+      try {
+        final HttpClientRequest req = await r2Client.putUrl(Uri.parse(putUrl)).timeout(timeout);
+        req.headers.set(HttpHeaders.contentTypeHeader, contentType);
+        req.contentLength = size;
+        await req.addStream(file.openRead()).timeout(timeout);
+        final HttpClientResponse res = await req.close().timeout(timeout);
+        await res.drain<void>().timeout(const Duration(seconds: 15));
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          throw ServerException(status: res.statusCode);
+        }
+      } on TimeoutException {
+        throw const RequestTimeoutException();
+      } on SocketException {
+        throw const NetworkException();
+      } on HandshakeException {
+        throw const NetworkException();
+      } on TlsException {
+        throw const NetworkException();
+      } on HttpException {
+        throw const NetworkException();
+      } finally {
+        r2Client.close(force: true);
+      }
+
+      final ApiResponse complete = await requestOk(
+        'POST',
+        '/chat/upload/complete',
+        body: <String, Object?>{
+          'key': key,
+          'name': name,
+        },
+        timeout: timeout,
+      );
+      final Map<String, Object?> done = complete.map;
+      final String path = (done['path'] as String? ?? '').trim();
+      if (path.isEmpty) throw const BadResponseException();
+      return UploadedFile(
+        path: path,
+        name: (done['name'] as String?)?.trim().isNotEmpty == true ? (done['name'] as String).trim() : name,
+        size: (done['size'] as num?)?.toInt() ?? size,
+        storage: (done['storage'] as String?) ?? 'r2',
+        url: done['url'] as String?,
+      );
+    }
+
+    // Fallback when the paired host does not have R2 configured.
+    final Uint8List raw = await file.readAsBytes();
+    final ApiResponse direct = await requestOk(
+      'POST',
+      '/chat/upload/direct',
+      body: <String, Object?>{
+        'name': name,
+        'dataBase64': base64Encode(raw),
+      },
+      timeout: timeout,
+    );
+    final Map<String, Object?> done = direct.map;
+    final String path = (done['path'] as String? ?? '').trim();
+    if (path.isEmpty) throw const BadResponseException();
+    return UploadedFile(
+      path: path,
+      name: (done['name'] as String?)?.trim().isNotEmpty == true ? (done['name'] as String).trim() : name,
+      size: (done['size'] as num?)?.toInt() ?? size,
+      storage: (done['storage'] as String?) ?? 'direct',
+    );
+  }
+
   /// Releases the connection pool. The instance is unusable afterwards.
   void close() {
     _closed = true;
     _client.close();
   }
+}
+
+/// Result of uploading a file from mobile to R2 + paired host.
+class UploadedFile {
+  const UploadedFile({
+    required this.path,
+    required this.name,
+    required this.size,
+    required this.storage,
+    this.url,
+  });
+
+  final String path;
+  final String name;
+  final int size;
+  final String storage;
+  final String? url;
 }

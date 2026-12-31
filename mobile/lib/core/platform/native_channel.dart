@@ -335,4 +335,42 @@ class NativeChannel implements NotificationPlatform {
   @override
   Future<void> openSettings({bool notifications = false}) =>
       _call<void>('openSettings', <String, Object?>{'notifications': notifications});
+
+  /// Opens Android's system document picker (`ACTION_OPEN_DOCUMENT`) and copies
+  /// the chosen file to app cache so Dart can stream it to R2. Returns `null`
+  /// when the user cancels; throws [StateError] on error.
+  Future<PickedFile?> pickFile() async {
+    final Map<Object?, Object?>? r = await _call<Map<Object?, Object?>>('pickFile');
+    if (r == null) return null;
+    final Object? err = r['error'];
+    if (err is String && err.isNotEmpty) {
+      throw StateError(err);
+    }
+    final Object? path = r['path'];
+    if (path is! String || path.isEmpty) return null;
+    final Object? name = r['name'];
+    final Object? mime = r['mime'];
+    final Object? size = r['size'];
+    return PickedFile(
+      path: path,
+      name: name is String && name.isNotEmpty ? name : path.split('/').last,
+      mime: mime is String && mime.isNotEmpty ? mime : 'application/octet-stream',
+      size: size is int ? size : (size is num ? size.toInt() : 0),
+    );
+  }
+}
+
+/// A file selected from Android's document picker and cached locally for upload.
+class PickedFile {
+  const PickedFile({
+    required this.path,
+    required this.name,
+    required this.mime,
+    required this.size,
+  });
+
+  final String path;
+  final String name;
+  final String mime;
+  final int size;
 }

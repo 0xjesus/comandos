@@ -530,7 +530,7 @@ class _MeBubble extends StatelessWidget {
                 tsMs: message.tsMs!,
                 mono: style == ChatMarkdownStyle.terminal,
                 fontSize: style == ChatMarkdownStyle.denso ? 10.5 : 11,
-                color: (dpal?.faint ?? Orbita.faint).withValues(alpha: 0.85),
+                color: dpal != null ? dpal.faint.withValues(alpha: 0.85) : Orbita.dim,
               )
             : null;
         // A slash command the person sent: its name as a pill, then what

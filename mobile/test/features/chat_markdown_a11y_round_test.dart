@@ -509,4 +509,45 @@ Fórmula inline \(\frac{a+b}{c}\) y bloque:
     expect(find.byKey(const ValueKey<String>('tarjetas-tab-all')), findsNothing);
     expect(find.text('Respuesta breve sin código ni tablas.'), findsOneWidget);
   });
+
+  testWidgets('Mobile user messages in Lectura and all styles keep WCAG AAA contrast on dark MeSurface',
+      (WidgetTester tester) async {
+    final ChatMessage meMsg = ChatMessage(
+      ChatRole.user,
+      'Revisa el contraste de este mensaje con `codigo` inline',
+      id: 'me-contrast-1',
+      tsMs: 1798700000000,
+    );
+    final BubbleEdits edits = BubbleEdits();
+    addTearDown(edits.dispose);
+    final Color meFill = MeSurface.fill(null);
+
+    for (final ChatMarkdownStyle st in ChatMarkdownStyle.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
+            body: ChatStyleScope(
+              style: st,
+              child: SingleChildScrollView(child: MessageView(meMsg, edits: edits, desktop: false)),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final Finder rich = find.descendant(
+        of: find.byType(MarkdownView),
+        matching: find.byType(RichText),
+      );
+      expect(rich, findsWidgets, reason: '${st.id} must render RichText inside MarkdownView');
+      final RichText rt = tester.widget<RichText>(rich.first);
+      final Color? fg = rt.text.style?.color;
+      expect(fg, equals(Orbita.text), reason: '${st.id} mobile user text must use Orbita.text, not dark onBrand');
+      expect(
+        wcagContrastRatio(fg!, meFill),
+        greaterThanOrEqualTo(7.0),
+        reason: '${st.id} mobile user message contrast must pass WCAG AAA on MeSurface',
+      );
+    }
+  });
 }

@@ -48,6 +48,8 @@ class Composer extends StatefulWidget {
     this.onIntercept,
     this.onToggleDockKeys,
     this.dockKeysOpen = false,
+    this.onAttach,
+    this.attaching = false,
     this.slash,
     this.slashAgent,
     this.onKey,
@@ -100,6 +102,12 @@ class Composer extends StatefulWidget {
   /// Optional toggle for folding/unfolding the quick DockKeys row in Chat mode.
   final VoidCallback? onToggleDockKeys;
   final bool dockKeysOpen;
+
+  /// Optional file-attachment callback (mobile R2 uploader).
+  final VoidCallback? onAttach;
+
+  /// True while a selected file is uploading to R2.
+  final bool attaching;
 
   @override
   State<Composer> createState() => _ComposerState();
@@ -334,6 +342,28 @@ class _ComposerState extends State<Composer> {
                       size: 19,
                       color: widget.dockKeysOpen ? cBrand : cDim,
                     ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (widget.onAttach != null) ...<Widget>[
+                  WebButton(
+                    key: const ValueKey<String>('mobile-chat-attach'),
+                    palette: p,
+                    size: 42,
+                    radius: 12,
+                    lip: 2,
+                    face: cPanel,
+                    ink: widget.attaching ? cBrand : cDim,
+                    on: widget.attaching,
+                    tooltip: widget.attaching ? 'Subiendo archivo a R2…' : 'Adjuntar archivo (R2)',
+                    onTap: widget.attaching ? null : widget.onAttach,
+                    child: widget.attaching
+                        ? SizedBox(
+                            width: 17,
+                            height: 17,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: cBrand),
+                          )
+                        : Icon(Icons.attach_file_rounded, size: 19, color: cDim),
                   ),
                   const SizedBox(width: 6),
                 ],

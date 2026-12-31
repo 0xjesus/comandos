@@ -9,7 +9,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.provider.Settings
+import java.io.File
+import java.io.FileOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -36,6 +39,8 @@ class NativeBridge :
         private const val REQ_SCAN = 7101
         private const val REQ_NOTIF = 7102
         private const val REQ_BLUETOOTH = 7103
+        private const val REQ_PICK_FILE = 7104
+        private const val MAX_PICK_BYTES = 100L * 1024L * 1024L
         private const val PREFS = "comandos_car"
         private const val KEY_QUEUE = "replies"
 
@@ -276,6 +281,7 @@ class NativeBridge :
     private var binding: ActivityPluginBinding? = null
     private var pendingTap: Map<String, String>? = null
     private var scanResult: MethodChannel.Result? = null
+    private var pickFileResult: MethodChannel.Result? = null
     private var notifPermResult: MethodChannel.Result? = null
     private var btPermResult: MethodChannel.Result? = null
 
@@ -310,6 +316,8 @@ class NativeBridge :
         EngineHolder.activityAttached = false
         scanResult?.success(mapOf("error" to "cancelled"))
         scanResult = null
+        pickFileResult?.success(null)
+        pickFileResult = null
         notifPermResult?.success(false)
         notifPermResult = null
         btPermResult?.success(false)
@@ -339,16 +347,98 @@ class NativeBridge :
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQ_SCAN) return false
-        val r = scanResult ?: return true
-        scanResult = null
-        val text = data?.getStringExtra(ScanActivity.EXTRA_TEXT)
-        if (resultCode == Activity.RESULT_OK && text != null) {
-            r.success(mapOf("text" to text))
-        } else {
-            r.success(mapOf("error" to (data?.getStringExtra(ScanActivity.EXTRA_ERROR) ?: "cancelled")))
+        if (requestCode == REQ_SCAN) {
+            val r = scanResult ?: return true
+            scanResult = null
+            val text = data?.getStringExtra(ScanActivity.EXTRA_TEXT)
+            if (resultCode == Activity.RESULT_OK && text != null) {
+                r.success(mapOf("text" to text))
+            } else {
+                r.success(mapOf("error" to (data?.getStringExtra(ScanActivity.EXTRA_ERROR) ?: "cancelled")))
+            }
+            return true
         }
-        return true
+        if (requestCode == REQ_PICK_FILE) {
+            val r = pickFileResult ?: return true
+            pickFileResult = null
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                r.success(null)
+                return true
+            }
+            copyPickedUriToCache(uri, r)
+            return true
+        }
+        return false
+    }
+
+    private fun copyPickedUriToCache(uri: Uri, result: MethodChannel.Result) {
+        val main = Handler(Looper.getMainLooper())
+        Thread {
+            try {
+                val resolver = context.contentResolver
+                var displayName = "archivo"
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val candidate = c.getString(idx)?.trim().orEmpty()
+                            if (candidate.isNotEmpty()) displayName = candidate
+                        }
+                    }
+                }
+                val mime = resolver.getType(uri)?.trim().takeUnless { it.isNullOrEmpty() }
+                    ?: "application/octet-stream"
+                val safeName = displayName
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .trimStart('.')
+                    .take(100)
+                    .ifEmpty { "archivo" }
+                val dir = File(context.cacheDir, "picked_uploads").apply { mkdirs() }
+                val outFile = File(dir, "${System.currentTimeMillis()}_$safeName")
+                var total = 0L
+                val input = resolver.openInputStream(uri)
+                if (input == null) {
+                    main.post { result.success(mapOf("error" to "No se pudo leer el archivo seleccionado")) }
+                    return@Thread
+                }
+                input.use { src ->
+                    FileOutputStream(outFile).use { dst ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = src.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_PICK_BYTES) {
+                                outFile.delete()
+                                main.post { result.success(mapOf("error" to "El archivo rebasa el límite de 100 MB")) }
+                                return@Thread
+                            }
+                            dst.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (total == 0L) {
+                    outFile.delete()
+                    main.post { result.success(mapOf("error" to "El archivo seleccionado está vacío")) }
+                    return@Thread
+                }
+                main.post {
+                    result.success(
+                        mapOf(
+                            "path" to outFile.absolutePath,
+                            "name" to displayName,
+                            "mime" to mime,
+                            "size" to total,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                main.post {
+                    result.success(mapOf("error" to (e.message ?: "No se pudo copiar el archivo")))
+                }
+            }
+        }.start()
     }
 
     override fun onRequestPermissionsResult(
@@ -526,6 +616,27 @@ class NativeBridge :
                     else -> {
                         scanResult = result
                         activity.startActivityForResult(Intent(activity, ScanActivity::class.java), REQ_SCAN)
+                    }
+                }
+            }
+            "pickFile" -> {
+                val activity = binding?.activity
+                when {
+                    activity == null -> result.success(mapOf("error" to "No hay ventana activa para elegir archivo"))
+                    pickFileResult != null -> result.success(mapOf("error" to "Ya hay un selector de archivo abierto"))
+                    else -> {
+                        pickFileResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                        }
+                        try {
+                            activity.startActivityForResult(intent, REQ_PICK_FILE)
+                        } catch (_: Exception) {
+                            pickFileResult = null
+                            result.success(mapOf("error" to "No hay selector de archivos disponible"))
+                        }
                     }
                 }
             }
