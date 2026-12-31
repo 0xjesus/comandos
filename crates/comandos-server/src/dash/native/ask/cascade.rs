@@ -320,6 +320,58 @@ impl Pending {
         }
     }
 
+    /// Returns the index of the question matching [menu] (or `Some(questions.len())`
+    /// when on the final Submit/review tab).
+    fn active_tab_for(&self, menu: &Menu, visible: &str) -> Option<usize> {
+        let Pending::Questions(questions) = self else {
+            return None;
+        };
+        if questions.len() <= 1 {
+            return None;
+        }
+        if menu.rows.iter().any(|r| r.label.eq_ignore_ascii_case("submit answers")) {
+            return Some(questions.len());
+        }
+        if let Some(first) = menu.rows.iter().find(|r| r.kind == Kind::Option).map(|r| squash(&r.label)) {
+            if let Some(idx) = questions
+                .iter()
+                .position(|q| q.options.first().is_some_and(|(label, _)| squash(label) == first))
+            {
+                return Some(idx);
+            }
+        }
+        let asked = squash(&menu.question);
+        if asked.chars().count() >= 8
+            && let Some(idx) = questions.iter().position(|q| squash(&q.text).contains(&asked))
+        {
+            return Some(idx);
+        }
+        Self::active_question_index(questions, visible)
+    }
+
+    /// Synthesizes `(label, done)` tabs from `Pending::Questions` when the screen
+    /// reader recognized the menu rows but missed the terminal's tab bar format.
+    fn fallback_tabs(&self, active_idx: usize) -> Vec<Value> {
+        let Pending::Questions(questions) = self else {
+            return Vec::new();
+        };
+        if questions.len() <= 1 {
+            return Vec::new();
+        }
+        questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let label = if q.header.is_empty() {
+                    format!("{}/{}", i + 1, questions.len())
+                } else {
+                    q.header.clone()
+                };
+                serde_json::json!({"label": label, "done": i < active_idx})
+            })
+            .collect()
+    }
+
     /// Detects which question of a multi-question `Pending` is currently active
     /// on screen (e.g. AGY's `Question 2/3:` header or matching question text).
     fn active_question_index(questions: &[Question], visible: &str) -> Option<usize> {
@@ -406,6 +458,9 @@ impl Pending {
                 let full = questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n\n");
                 card["answerable"] = Value::Bool(answerable);
                 card["questionFull"] = Value::String(clip(&full, MAX_FULL));
+                if several {
+                    card["activeTab"] = Value::from(active_idx);
+                }
                 (card, labels)
             }
             Pending::Plan(plan) => {
@@ -505,6 +560,28 @@ pub(super) fn outcome(reading: &Reading, agent: &str, pending: Option<&Pending>)
         let mut card = to_json(menu);
         card["answerable"] = Value::Bool(true);
         card["questionFull"] = Value::String(pending.and_then(|p| p.full_for(menu)).unwrap_or_default());
+        let review_tab = menu.rows.iter().any(|r| r.label.eq_ignore_ascii_case("submit answers"));
+        let active_tab = pending
+            .and_then(|p| p.active_tab_for(menu, &reading.visible))
+            .or_else(|| {
+                if review_tab && !menu.tabs.is_empty() {
+                    Some(menu.tabs.len())
+                } else {
+                    None
+                }
+            });
+        if menu.tabs.is_empty()
+            && let Some(p) = pending
+            && let Some(idx) = active_tab
+        {
+            let fallback = p.fallback_tabs(idx);
+            if !fallback.is_empty() {
+                card["tabs"] = Value::Array(fallback);
+            }
+        }
+        if let Some(idx) = active_tab {
+            card["activeTab"] = Value::from(idx);
+        }
         return finish(card, reading.level.name(), false, true, Vec::new());
     }
     if let Some(pending) = pending.filter(|p| p.on_screen(&reading.visible, reading.deep.as_deref())) {

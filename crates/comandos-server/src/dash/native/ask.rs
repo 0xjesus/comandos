@@ -213,9 +213,12 @@ fn tabs_line(line: &str) -> Option<Vec<(String, bool)>> {
     let mut cur: Option<(String, bool)> = None;
     for c in inner.chars() {
         match c {
-            '☐' | '☒' | '✔' | '✓' | '■' | '□' => {
+            '☐' | '☑' | '☒' | '✔' | '✓' | '■' | '□' => {
                 if let Some((l, d)) = cur.take() {
-                    tabs.push((l.trim().to_owned(), d));
+                    let trimmed = l.trim();
+                    if !trimmed.is_empty() {
+                        tabs.push((trimmed.to_owned(), d));
+                    }
                 }
                 cur = Some((String::new(), c != '☐' && c != '□'));
             }
@@ -227,7 +230,27 @@ fn tabs_line(line: &str) -> Option<Vec<(String, bool)>> {
         }
     }
     if let Some((l, d)) = cur {
-        tabs.push((l.trim().to_owned(), d));
+        let trimmed = l.trim();
+        if !trimmed.is_empty() {
+            tabs.push((trimmed.to_owned(), d));
+        }
+    }
+    // Fallback for arrow-bordered tabs without Unicode checkbox glyphs
+    // (e.g. `←  Scope   Stack   Submit  →` or `←  [ ] A   [x] B   Submit  →`).
+    if tabs.is_empty() {
+        for raw in inner.split("  ").map(str::trim).filter(|p| !p.is_empty()) {
+            let (checked, clean) = checkbox(raw);
+            let done = checked.unwrap_or(false)
+                || clean.ends_with('✔')
+                || clean.ends_with('✓');
+            let label = clean
+                .trim_end_matches(['✔', '✓'])
+                .trim()
+                .to_owned();
+            if !label.is_empty() {
+                tabs.push((label, done));
+            }
+        }
     }
     tabs.retain(|(l, _)| !l.eq_ignore_ascii_case("submit"));
     (!tabs.is_empty()).then_some(tabs)

@@ -136,7 +136,7 @@ class AskCard extends StatelessWidget {
         liveRegion: risk == _DecisionRisk.destructive,
         child: _Frame(budget: maxHeight, risk: risk, children: <Widget>[
           _Title(title, risk: risk),
-          if (ask.tabs.length > 1) _tabs(),
+          if (ask.tabs.length > 1 || (ask.tabs.isNotEmpty && ask.activeTab == ask.tabs.length)) _tabs(),
           if (whole) ...<Widget>[
             if (ask.question.isNotEmpty) Text(ask.question, style: questionStyle),
           ] else if (question.isNotEmpty && !ask.opened)
@@ -219,7 +219,7 @@ class AskCard extends StatelessWidget {
               ),
           ],
         ),
-        if (ask.tabs.length > 1) _tabs(),
+        if (ask.tabs.length > 1 || (ask.tabs.isNotEmpty && ask.activeTab == ask.tabs.length)) _tabs(),
         if (detail.isNotEmpty)
           _Yield(
             child: _Boxed(
@@ -285,10 +285,27 @@ class AskCard extends StatelessWidget {
         (lines.any((String l) => l.startsWith('+')) && lines.any((String l) => l.startsWith('-')));
   }
 
-  /// The question tabs, with ‹ › that move between them when the pane can be
-  /// worked from here.
+  /// The question tabs, with ‹ › and directly clickable tab pills (including
+  /// the final Submit review tab) so every tab of a multi-question menu can be
+  /// traversed effortlessly in Markdown/Chat view.
   Widget _tabs() {
     final void Function(int step)? step = onTabStep;
+    final int total = ask.tabs.length;
+    final int? active = ask.activeTab;
+    final bool onSubmit = active != null && active >= total;
+
+    VoidCallback? onTapIndex(int target) {
+      if (step == null || busy) return null;
+      if (active != null) {
+        final int delta = target - active;
+        if (delta == 0) return null;
+        return () => step(delta);
+      }
+      // Without an active index from the server, clicking the first tab steps
+      // left and clicking later tabs (or Submit) steps right.
+      return () => step(target == 0 ? -1 : 1);
+    }
+
     return Wrap(
       spacing: 6,
       runSpacing: 6,
@@ -298,19 +315,51 @@ class AskCard extends StatelessWidget {
           _KeyChip(
             key: const ValueKey<String>('ask-tab-prev'),
             label: '‹',
-            tooltip: 'Pregunta anterior',
+            tooltip: 'Pregunta anterior (Alt+←)',
             dense: true,
             onTap: busy ? null : () => step(-1),
           ),
-        for (final (String label, bool done) in ask.tabs) _Tab(label: label, done: done),
+        for (final (int i, (String label, bool done)) in ask.tabs.indexed)
+          _Tab(
+            key: ValueKey<String>('ask-tab-$i'),
+            label: label,
+            done: done,
+            active: active == i,
+            onTap: onTapIndex(i),
+          ),
+        if (total > 1)
+          _Tab(
+            key: const ValueKey<String>('ask-tab-submit'),
+            label: 'Enviar',
+            done: false,
+            active: onSubmit,
+            isSubmit: true,
+            onTap: onTapIndex(total),
+          ),
         if (step != null)
           _KeyChip(
             key: const ValueKey<String>('ask-tab-next'),
             label: '›',
-            tooltip: 'Pregunta siguiente',
+            tooltip: 'Pregunta siguiente (Alt+→)',
             dense: true,
             onTap: busy ? null : () => step(1),
           ),
+        if (active != null && total > 1)
+          Builder(builder: (BuildContext ctx) {
+            final DesktopPalette? p = _pal(ctx);
+            final String badge = onSubmit ? 'Resumen' : '${active + 1}/$total';
+            return Text(
+              badge,
+              key: const ValueKey<String>('ask-tab-counter'),
+              style: TextStyle(
+                fontFamily: Orbita.mono,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: p?.dim ?? Orbita.dim,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            );
+          }),
       ],
     );
   }
@@ -1346,25 +1395,67 @@ class _Panel extends StatelessWidget {
 }
 
 class _Tab extends StatelessWidget {
-  const _Tab({required this.label, required this.done});
+  const _Tab({
+    super.key,
+    required this.label,
+    required this.done,
+    this.active = false,
+    this.isSubmit = false,
+    this.onTap,
+  });
+
   final String label;
   final bool done;
+  final bool active;
+  final bool isSubmit;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
+    final Color brand = p?.brand ?? Orbita.brand;
     final Color doneCol = p?.done ?? Orbita.done;
     final Color line2 = p?.line2 ?? Orbita.line2;
     final Color dim = p?.dim ?? Orbita.dim;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+    final Color textCol = p?.text ?? Orbita.text;
+    final Color fg = active
+        ? (isSubmit ? brand : textCol)
+        : (done ? doneCol : (isSubmit ? brand.withValues(alpha: 0.85) : dim));
+    final Color borderCol = active
+        ? brand
+        : (done ? doneCol.withValues(alpha: 0.55) : (isSubmit ? brand.withValues(alpha: 0.45) : line2));
+    final Color bg = active
+        ? brand.withValues(alpha: p?.isLight == true ? 0.14 : 0.22)
+        : (done ? doneCol.withValues(alpha: 0.08) : Colors.transparent);
+
+    final Widget pill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
+        color: bg,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: done ? doneCol.withValues(alpha: 0.5) : line2),
+        border: Border.all(color: borderCol, width: active ? 1.4 : 1.0),
       ),
       child: Text(
-        '${done ? '✓ ' : ''}$label',
-        style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, fontWeight: FontWeight.w600, color: done ? doneCol : dim),
+        '${done ? '✓ ' : (isSubmit ? '✔ ' : '')}$label',
+        style: TextStyle(
+          fontFamily: Orbita.sans,
+          fontSize: 12,
+          fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+          color: fg,
+        ),
+      ),
+    );
+    if (onTap == null) return pill;
+    return Tooltip(
+      message: isSubmit ? 'Ir a la pestaña de envío' : 'Ir a «$label»',
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(999),
+          hoverColor: brand.withValues(alpha: 0.12),
+          child: pill,
+        ),
       ),
     );
   }

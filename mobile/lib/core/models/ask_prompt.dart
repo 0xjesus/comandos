@@ -85,6 +85,7 @@ class AskPrompt {
     required this.options,
     this.detail = const <String>[],
     this.tabs = const <(String, bool)>[],
+    this.activeTab,
     this.multi = false,
     this.sig = '',
     this.opened = false,
@@ -103,6 +104,10 @@ class AskPrompt {
 
   /// The question tabs of a multi-question menu: (label, answered).
   final List<(String, bool)> tabs;
+
+  /// Active tab index (`0..tabs.length - 1`, or `tabs.length` on the final
+  /// Submit review tab), when known by the server.
+  final int? activeTab;
 
   /// A multiple choice (rows with checkboxes and a «Submit» row).
   final bool multi;
@@ -168,6 +173,8 @@ class AskPrompt {
       ..write(':')
       ..write(options.indexWhere((AskOption o) => o.highlighted))
       ..write(answerable ? '' : '!')
+      ..write('@')
+      ..write(activeTab ?? -1)
       // What is being approved (the command, the plan): two permissions with
       // the same question and rows are not the same card.
       ..write('|')
@@ -212,6 +219,8 @@ class AskPrompt {
       if (panel.isEmpty && !readOnly) return null;
       options.clear();
     }
+    final Object? rawActiveTab = m['activeTab'];
+    final int? activeTab = rawActiveTab is num ? rawActiveTab.toInt() : null;
     final Object? d = m['detail'];
     return AskPrompt(
       question: question,
@@ -220,6 +229,7 @@ class AskPrompt {
       tabs: <(String, bool)>[
         for (final Map<String, Object?> t in readMapList(m, 'tabs')) (readString(t, 'label'), readBool(t, 'done')),
       ],
+      activeTab: activeTab,
       multi: readBool(m, 'multi'),
       sig: readString(m, 'sig'),
       opened: readBool(m, 'opened'),

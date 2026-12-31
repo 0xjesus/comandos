@@ -1386,6 +1386,22 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
       _closeSearch();
       return KeyEventResult.handled;
     }
+    // Alt+Left / Alt+Right steps across multi-question AskCard tabs in Markdown view.
+    if (!w.terminal &&
+        HardwareKeyboard.instance.isAltPressed &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isMetaPressed &&
+        (_chat.ask?.tabs.length ?? 0) > 1) {
+      if (ev.logicalKey == LogicalKeyboardKey.arrowLeft) {
+        unawaited(_stepAskTab(-1));
+        return KeyEventResult.handled;
+      }
+      if (ev.logicalKey == LogicalKeyboardKey.arrowRight) {
+        unawaited(_stepAskTab(1));
+        return KeyEventResult.handled;
+      }
+    }
     // Alt+Shift+1..5 switches the active chat reading view quickly.
     if (!w.terminal &&
         HardwareKeyboard.instance.isAltPressed &&
@@ -2012,6 +2028,38 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
         : await _keys.httpKey(key, session: session, pane: _pane);
     if (e != null) _say(e);
     _chat.poke();
+    // TUI menus (Claude Code / AGY) take ~100–250ms to redraw the new tab or
+    // selection; follow-up pokes ensure AskCard updates immediately.
+    Future<void>.delayed(const Duration(milliseconds: 220), () {
+      if (mounted) _chat.poke();
+    });
+    Future<void>.delayed(const Duration(milliseconds: 520), () {
+      if (mounted) _chat.poke();
+    });
+  }
+
+  Future<void> _stepAskTab(int step) async {
+    if (step == 0) return;
+    final int count = step.abs().clamp(1, 12);
+    final TermKey dir = step < 0 ? TermKey.left : TermKey.right;
+    for (int i = 0; i < count; i++) {
+      final String? e = await _keys.press(dir, session: session, pane: _pane, split: _split);
+      if (e != null) {
+        _say(e);
+        break;
+      }
+      if (i + 1 < count) {
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+      }
+    }
+    if (!mounted) return;
+    _chat.poke();
+    Future<void>.delayed(const Duration(milliseconds: 220), () {
+      if (mounted) _chat.poke();
+    });
+    Future<void>.delayed(const Duration(milliseconds: 520), () {
+      if (mounted) _chat.poke();
+    });
   }
 
   void _onText() {
@@ -2647,7 +2695,7 @@ class _SessionBodyState extends State<_SessionBody> with RouteAware {
           },
           onDecideHub: (HubApproval h, bool approve) => unawaited(_decideHub(h, approve: approve)),
           onKey: (String key) => unawaited(_askKey(key)),
-          onTabStep: (int step) => unawaited(_askKey(step < 0 ? 'Left' : 'Right')),
+          onTabStep: (int step) => unawaited(_stepAskTab(step)),
           onOpenTerminal: w.onOpenTerminal,
           onAltDigit: _answerDigit,
           otherPaneLabel: other == null ? null : paneLabel(other),
