@@ -921,7 +921,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     if (e == null) return '';
     final String? p = savedPanes[s] ?? _shell.pane ?? e.pane;
     final String agent = splitAgent(e, p);
-    final String acc = splitAccount(e, p);
+    final String acc = splitAccountRaw(e, p);
     if (agent.isEmpty || acc.isEmpty) return '';
     return '$agent:$acc';
   }
@@ -1115,7 +1115,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                     SizedBox(
                       width: effectiveSbW,
                       child: ListenableBuilder(
-                        listenable: Listenable.merge(<Listenable>[_shell, panePicks]),
+                        listenable: Listenable.merge(<Listenable>[_shell, _feed, panePicks]),
                         builder: (BuildContext context, Widget? _) => DesktopSidebar(
                           feed: _feed,
                           activeSession: _shell.active,
@@ -2008,7 +2008,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       effort: activePaneSummary != null
           ? (activePaneSummary.agent.isEmpty ? '' : activePaneSummary.effort)
           : (e?.effort ?? ''),
-      account: activePaneSummary != null ? activePaneSummary.accountLabel : (e == null ? '' : splitAccount(e, activePane)),
+      account: activePaneSummary != null
+          ? (activePaneSummary.account.isNotEmpty ? activePaneSummary.account : activePaneSummary.accountLabel)
+          : (e == null ? '' : splitAccountRaw(e, activePane)),
       guardHealth: activeGuard,
     );
 
@@ -2217,7 +2219,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
         agent: p.agent,
         model: p.agent.isEmpty ? '' : p.model,
         effort: p.effort,
-        account: p.accountLabel,
+        account: p.account.isNotEmpty ? p.account : p.accountLabel,
         title: title,
         status: p.state.name,
         active: focused,
@@ -2573,18 +2575,20 @@ class _WorkspaceTabStrip extends StatelessWidget {
       final String? activePane = sum == null ? null : (savedPanes[tab.session] ?? sum.pane);
       final String? workFor =
           sum != null && mark == FeedMark.working ? splitWorkFor(sum, activePane, now) : null;
+      final String tabAccount = sum == null ? '' : splitAccount(sum, activePane);
       return _SessionTabChip(
         // The chip's state (hover) follows its session when tabs reorder.
         key: ValueKey<String>('desktop-tabchip-${tab.session}'),
         tab: tab,
         mark: mark,
         active: tab.session == activeSession,
+        accountLabel: tabAccount,
         tooltip: _tooltipOf(
           tab,
           mark,
           agent: sum == null ? '' : splitAgent(sum, activePane),
           model: modelLine(sum),
-          account: sum == null ? '' : splitAccount(sum, activePane),
+          account: tabAccount,
           workFor: workFor,
         ),
         aiControl: sum?.aiControl,
@@ -3111,6 +3115,7 @@ class _SessionTabChip extends StatefulWidget {
     required this.active,
     required this.tooltip,
     required this.onTap,
+    this.accountLabel = '',
     this.aiControl,
     this.onClose,
   });
@@ -3119,6 +3124,7 @@ class _SessionTabChip extends StatefulWidget {
   final FeedMark mark;
   final bool active;
   final String tooltip;
+  final String accountLabel;
   final AiControlInfo? aiControl;
   final VoidCallback onTap;
   final VoidCallback? onClose;
@@ -3323,7 +3329,7 @@ class _SessionTabChipState extends State<_SessionTabChip> {
               onEnter: (_) => setState(() => _hovered = true),
               onExit: (_) => setState(() => _hovered = false),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 92, maxWidth: 176),
+                constraints: BoxConstraints(minWidth: 92, maxWidth: widget.accountLabel.isNotEmpty ? 212 : 176),
                 // The tab's own Material: its ink paints here, inside the row's
                 // clip and over the face below (an Ink, not a filled box).
                 child: Material(
@@ -3395,6 +3401,52 @@ class _SessionTabChipState extends State<_SessionTabChip> {
                                     ],
                                   ),
                                 ),
+                                if (widget.accountLabel.isNotEmpty) ...<Widget>[
+                                  const SizedBox(width: 5),
+                                  Builder(builder: (BuildContext _) {
+                                    final bool isNamed = widget.accountLabel.toLowerCase() != 'main';
+                                    final Color bg = waiting
+                                        ? pal.onBrand.withValues(alpha: 0.16)
+                                        : isNamed
+                                            ? pal.brand.withValues(alpha: pal.isLight ? 0.13 : 0.18)
+                                            : pal.text.withValues(alpha: pal.isLight ? 0.06 : 0.08);
+                                    final Color fg = waiting
+                                        ? pal.onBrand
+                                        : isNamed
+                                            ? (pal.isLight ? Color.lerp(pal.text, pal.brand, 0.45)! : pal.text)
+                                            : pal.dim;
+                                    final Color bd = waiting
+                                        ? pal.onBrand.withValues(alpha: 0.35)
+                                        : isNamed
+                                            ? pal.brand.withValues(alpha: 0.38)
+                                            : pal.line2;
+                                    return Container(
+                                      key: ValueKey<String>('desktop-tab-account-${widget.tab.session}'),
+                                      padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: bg,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: bd, width: 0.75),
+                                      ),
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(maxWidth: 54),
+                                        child: Text(
+                                          widget.accountLabel,
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontFamily: Orbita.mono,
+                                            fontSize: 9.5,
+                                            fontWeight: isNamed ? FontWeight.w700 : FontWeight.w500,
+                                            height: 1.1,
+                                            color: fg,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  }),
+                                ],
                                 if (widget.aiControl != null) ...<Widget>[
                                   const SizedBox(width: 5),
                                   // Before the slot, never under it or under ×.

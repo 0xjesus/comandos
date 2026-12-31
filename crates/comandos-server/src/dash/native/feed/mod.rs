@@ -132,6 +132,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl FeedState {
+    /// Forces the next `/session-feed` read to recompute immediately (e.g.
+    /// right after an account or model switch confirms).
+    pub fn invalidate(&self) {
+        *lock(&self.last) = None;
+    }
+
     fn fresh(&self) -> Option<Arc<Vec<Draft>>> {
         lock(&self.last)
             .as_ref()
@@ -445,6 +451,7 @@ pub fn feed_json(now: f64, drafts: &[Draft], seen: &HashMap<String, f64>) -> Val
                 "reply": d.reply,
                 "ask": d.ask,
                 "workSince": since,
+                "account": d.account,
                 "accountLabel": d.account_label,
                 "guardHealth": d.guard_health,
                 "paneList": panes,
@@ -999,8 +1006,8 @@ mod tests {
             keys,
             [
                 "session", "label", "state", "unread", "ts", "seen", "pane", "panes", "agent",
-                "model", "effort", "prompt", "reply", "ask", "workSince", "accountLabel",
-                "guardHealth", "paneList"
+                "model", "effort", "prompt", "reply", "ask", "workSince", "account",
+                "accountLabel", "guardHealth", "paneList"
             ]
         );
         assert_eq!(entry["guardHealth"]["status"], "ok");

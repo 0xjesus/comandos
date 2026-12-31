@@ -147,6 +147,7 @@ class _DesktopSidebarState extends State<DesktopSidebar> {
                     activePane: widget.activePane,
                     activeAccountId: widget.activeAccountId,
                     onOpenBoard: widget.onOpenSettings,
+                    onAccountSwitched: widget.feed.poke,
                   ),
                 DesktopSidebarTab.servidores => _ServidoresPane(
                     feed: widget.feed,
@@ -1491,12 +1492,14 @@ class _ConsumosPane extends StatefulWidget {
     required this.activePane,
     required this.activeAccountId,
     this.onOpenBoard,
+    this.onAccountSwitched,
   });
 
   final String? activeSession;
   final String? activePane;
   final String activeAccountId;
   final VoidCallback? onOpenBoard;
+  final VoidCallback? onAccountSwitched;
 
   @override
   State<_ConsumosPane> createState() => _ConsumosPaneState();
@@ -1850,14 +1853,22 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
 
     setState(() => _switching = true);
     try {
-      await DesktopApi(rawApi).switchAccount(
+      final DesktopApi api = DesktopApi(rawApi);
+      final Map<String, Object?> init = await api.switchAccount(
         session: session,
         pane: widget.activePane,
         alias: alias,
         interrupt: true,
       );
+      await api.waitForOperation(
+        session: session,
+        pane: widget.activePane,
+        initialResponse: init,
+        timeout: const Duration(seconds: 60),
+      );
       if (!mounted) return;
       _toast('Pane cambiado a «$alias» en $session');
+      widget.onAccountSwitched?.call();
       _triggerRefresh();
     } catch (e) {
       if (mounted) _toast('No se pudo cambiar de cuenta: $e');

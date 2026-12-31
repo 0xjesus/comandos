@@ -767,7 +767,7 @@ class DesktopApi {
     Map<String, Object?>? initialResponse,
     String? operationId,
     String? operationKey,
-    Duration timeout = const Duration(seconds: 25),
+    Duration timeout = const Duration(seconds: 45),
     Duration pollInterval = const Duration(milliseconds: 350),
   }) async {
     final Map<String, Object?> init = initialResponse ?? const <String, Object?>{};
@@ -803,8 +803,26 @@ class DesktopApi {
         throw ServerException(status: 422, message: latest.errorMessage);
       }
       if (latest.state == 'confirmed' || latest.state == 'awaiting_confirmation' || (!latest.busy && latest.ok == true)) {
-        return latest;
+        if (latest.isFailed) {
+      throw ServerException(status: 422, message: latest.errorMessage);
+    }
+    if (latest.busy || (latest.state != 'confirmed' && latest.state != 'awaiting_confirmation' && latest.ok != true)) {
+      throw const ServerException(
+        status: 504,
+        message: 'El cambio tardó demasiado en confirmarse; revisa la terminal.',
+      );
+    }
+    return latest;
       }
+    }
+    if (latest.isFailed) {
+      throw ServerException(status: 422, message: latest.errorMessage);
+    }
+    if (latest.busy || (latest.state != 'confirmed' && latest.state != 'awaiting_confirmation' && latest.ok != true)) {
+      throw const ServerException(
+        status: 504,
+        message: 'El cambio tardó demasiado en confirmarse; revisa la terminal.',
+      );
     }
     return latest;
   }

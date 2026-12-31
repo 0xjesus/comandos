@@ -69,6 +69,14 @@ enum Role {
 }
 
 impl StatesCache {
+    /// Forces the next `/state` read to observe live tmux/process state
+    /// immediately (e.g. right after an account or model switch confirms).
+    pub fn invalidate(&self) {
+        let mut inner = self.lock();
+        inner.at_ms = 0;
+        inner.last = None;
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }

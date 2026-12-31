@@ -24,6 +24,7 @@ Future<void> showPaneChipPopover(
   required PaneRow row,
   required GuardHealth guardHealth,
   Map<String, Object?>? extSummary,
+  int? initialTab,
   VoidCallback? onActionDone,
   VoidCallback? onOpenExtensions,
 }) {
@@ -39,6 +40,7 @@ Future<void> showPaneChipPopover(
           row: row,
           guardHealth: guardHealth,
           initialSummary: extSummary,
+          initialTab: initialTab,
           onActionDone: onActionDone,
           onOpenExtensions: onOpenExtensions,
         ),
@@ -54,6 +56,7 @@ class PaneChipPopover extends StatefulWidget {
     required this.row,
     required this.guardHealth,
     this.initialSummary,
+    this.initialTab,
     this.onActionDone,
     this.onOpenExtensions,
   });
@@ -62,6 +65,7 @@ class PaneChipPopover extends StatefulWidget {
   final PaneRow row;
   final GuardHealth guardHealth;
   final Map<String, Object?>? initialSummary;
+  final int? initialTab;
   final VoidCallback? onActionDone;
   final VoidCallback? onOpenExtensions;
 
@@ -118,9 +122,11 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
   late final TabController _tabs = TabController(
     length: 4,
     vsync: this,
-    initialIndex: (widget.guardHealth.isWarn || widget.guardHealth.isDanger || widget.guardHealth.sleepActive) ? 0 : 1,
+    initialIndex: widget.initialTab ??
+        ((widget.guardHealth.isWarn || widget.guardHealth.isDanger || widget.guardHealth.sleepActive) ? 0 : 1),
   );
 
+  late String _activeAccount;
   Map<String, Object?>? _summary;
   List<AccountEntry> _accounts = const <AccountEntry>[];
   bool _loadingAccounts = false;
@@ -144,10 +150,19 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
   @override
   void initState() {
     super.initState();
+    _activeAccount = widget.row.account;
     _summary = widget.initialSummary;
     unawaited(_loadAccounts());
     if (_summary == null && extHarness(_harness)) {
       unawaited(_loadSummary());
+    }
+  }
+
+  @override
+  void didUpdateWidget(PaneChipPopover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.row.account != widget.row.account && widget.row.account.isNotEmpty) {
+      _activeAccount = widget.row.account;
     }
   }
 
@@ -264,10 +279,17 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
         session: widget.session,
         pane: widget.row.pane,
         initialResponse: init,
+        timeout: const Duration(seconds: 60),
       );
+      if (mounted) {
+        setState(() => _activeAccount = alias);
+      }
       _setFeedback('Cuenta cambiada a «$alias».');
       widget.onActionDone?.call();
       await _loadAccounts();
+      if (extHarness(_harness)) {
+        unawaited(_loadSummary());
+      }
     } catch (e) {
       _setFeedback('Error cambiando cuenta: $e', error: true);
     } finally {
@@ -593,8 +615,8 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
         const SizedBox(height: 8),
         if (_accounts.isEmpty && !_loadingAccounts)
           Text(
-            widget.row.account.isNotEmpty
-                ? 'Cuenta activa: ${widget.row.account}'
+            _activeAccount.isNotEmpty
+                ? 'Cuenta activa: $_activeAccount'
                 : 'Sin cuentas configuradas para $_harness.',
             style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: pal.dim),
           )
@@ -607,7 +629,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                 color: pal.panel2,
                 borderRadius: BorderRadius.circular(9),
                 border: Border.all(
-                  color: (acc.active || acc.alias == widget.row.account) ? pal.done : pal.line,
+                  color: (acc.active || acc.alias == _activeAccount) ? pal.done : pal.line,
                 ),
               ),
               child: Row(
@@ -626,7 +648,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                                 style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, fontWeight: FontWeight.w700, color: pal.text),
                               ),
                             ),
-                            if (acc.active || acc.alias == widget.row.account) ...<Widget>[
+                            if (acc.active || acc.alias == _activeAccount) ...<Widget>[
                               const SizedBox(width: 6),
                               Text('activa', style: TextStyle(fontFamily: Orbita.mono, fontSize: 10, color: pal.done)),
                             ],
@@ -642,7 +664,7 @@ class _PaneChipPopoverState extends State<PaneChipPopover> with SingleTickerProv
                       ],
                     ),
                   ),
-                  if (acc.selectable && acc.alias != widget.row.account)
+                  if (acc.selectable && acc.alias != _activeAccount)
                     TextButton(
                       onPressed: _busy != null ? null : () => unawaited(_switchAccount(acc.alias)),
                       child: const Text('Usar'),

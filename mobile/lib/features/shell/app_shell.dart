@@ -260,6 +260,16 @@ class _AppShellState extends State<AppShell> with RouteAware {
     return e == null ? null : splitAgent(e, savedPanes[a] ?? _shell.pane);
   }
 
+  /// The active account label of the active session's split.
+  String? _activeAccount() {
+    final String? a = _shell.panelOpen ? null : _shell.active;
+    if (a == null) return null;
+    final SessionSummary? e = _feed.entry(a);
+    if (e == null) return null;
+    final String acc = splitAccount(e, savedPanes[a] ?? _shell.pane);
+    return acc.isEmpty ? null : acc;
+  }
+
   // ---- build ----------------------------------------------------------------
 
   @override
@@ -304,6 +314,7 @@ class _AppShellState extends State<AppShell> with RouteAware {
                       feed: _feed.feed,
                       active: _shell.panelOpen ? null : _shell.active,
                       activeAgent: _activeAgent(),
+                      activeAccount: _activeAccount(),
                       activePane: _shell.pane,
                       onTap: (String s) {
                         // Picking a tab by hand leaves the queue.

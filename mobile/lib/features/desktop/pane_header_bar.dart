@@ -246,7 +246,8 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     super.didUpdateWidget(old);
     if (old.session != widget.session ||
         old.row.pane != widget.row.pane ||
-        old.row.agent != widget.row.agent) {
+        old.row.agent != widget.row.agent ||
+        old.row.account != widget.row.account) {
       _loadedSummary = null;
       _summaryKey = '';
       _maybeLoadSummary();
@@ -257,7 +258,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     if (widget.extSummary != null || !extHarness(widget.row.agent) || widget.row.pane.isEmpty) {
       return;
     }
-    final String key = '${widget.session}|${widget.row.pane}|${widget.row.agent}';
+    final String key = '${widget.session}|${widget.row.pane}|${widget.row.agent}|${widget.row.account}';
     if (_summaryKey == key) return;
     _summaryKey = key;
     final ComandosApi? raw = sl.maybe<Connection>()?.api;
@@ -641,6 +642,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     final double controlW = showTitle ? (w - dividerW) * 0.6 : w;
     final bool showModelText = showTitle || controlW - modelChromeW >= 28;
     final bool showEffortPill = !_switchingModel && showModelText && eff.isNotEmpty && controlW >= modelChromeW + effortChromeW + 32;
+    final bool showAccountPill = !isShell && r.account.isNotEmpty && showModelText && controlW >= modelChromeW + effortChromeW + 148;
     final bool startAiIconOnly = isShell && !showTitle && w < startAiW;
 
     final Widget control;
@@ -765,6 +767,72 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
       );
     }
 
+    Widget? accountPill;
+    if (showAccountPill) {
+      final bool isNamed = r.account.toLowerCase() != 'main';
+      final Color accent = isNamed ? pal.brand : pal.dim;
+      final Color pillBg = isNamed
+          ? accent.withValues(alpha: pal.isLight ? 0.11 : 0.15)
+          : (pal.isLight ? pal.panel2 : pal.bg.withValues(alpha: 0.55));
+      final Color pillBorder = isNamed ? accent.withValues(alpha: 0.42) : pal.line2;
+      final Color pillInk = isNamed ? (pal.isLight ? Color.lerp(pal.text, accent, 0.45)! : pal.text) : pal.dim;
+      accountPill = Tooltip(
+        message: 'Cuenta activa: ${r.account} · clic para cambiar',
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: ValueKey<String>('pane-account-pill-${r.pane}'),
+            onTap: () => unawaited(showPaneChipPopover(
+              context,
+              session: widget.session,
+              row: r,
+              guardHealth: widget.guardHealth,
+              extSummary: widget.extSummary ?? _loadedSummary,
+              initialTab: 1,
+              onActionDone: widget.onActionDone,
+              onOpenExtensions: widget.onOpenExtensions,
+            )),
+            borderRadius: BorderRadius.circular(6),
+            hoverColor: accent.withValues(alpha: 0.14),
+            focusColor: accent.withValues(alpha: 0.22),
+            child: Ink(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: pillBg,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: pillBorder),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.person_outline_rounded, size: 11.5, color: isNamed ? accent : pal.faint),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 96),
+                      child: Text(
+                        r.account,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: Orbita.mono,
+                          fontSize: 10.5,
+                          fontWeight: isNamed ? FontWeight.w700 : FontWeight.w600,
+                          color: pillInk,
+                          height: 1.15,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (w < 24) return const SizedBox.shrink();
     return Row(
       children: <Widget>[
@@ -790,7 +858,19 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
             color: pal.line2,
           ),
         ],
-        Flexible(flex: 3, child: control),
+        Flexible(
+          flex: 3,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Flexible(flex: 2, child: control),
+              if (accountPill != null) ...<Widget>[
+                const SizedBox(width: 6),
+                Flexible(child: accountPill),
+              ],
+            ],
+          ),
+        ),
       ],
     );
   }

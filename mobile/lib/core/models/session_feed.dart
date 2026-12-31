@@ -193,6 +193,7 @@ class SessionSummary {
     this.agent = '',
     this.model = '',
     this.effort = '',
+    this.account = '',
     this.accountLabel = '',
     this.prompt = '',
     this.reply = '',
@@ -218,6 +219,9 @@ class SessionSummary {
   final String agent;
   final String model;
   final String effort;
+
+  /// The raw account alias of its chosen [pane] («jesus-signara», «rod», «main»).
+  final String account;
 
   /// The short account name of its chosen [pane] («signara»); empty: not shown.
   final String accountLabel;
@@ -249,7 +253,7 @@ class SessionSummary {
   /// Everything a row shows. Equal signatures ⇒ the row need not rebuild.
   String get signature =>
       '$label\u0001${state.name}\u0001$unread\u0001${ts.floor()}\u0001$agent\u0001$model\u0001$effort'
-      '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince\u0001$accountLabel'
+      '\u0001$pane\u0001$reply\u0001${ask?.signature ?? ''}\u0001$workSince\u0001$account\u0001$accountLabel'
       '\u0001${guardHealth.signature}\u0001${aiControl?.signature ?? ''}'
       '\u0001${launchedByAi ? (launchedBy ?? 'ai') : ''}';
 
@@ -275,6 +279,7 @@ class SessionSummary {
       agent: readString(m, 'agent'),
       model: readString(m, 'model'),
       effort: readString(m, 'effort'),
+      account: readString(m, 'account'),
       accountLabel: readString(m, 'accountLabel'),
       prompt: readString(m, 'prompt'),
       reply: readString(m, 'reply'),

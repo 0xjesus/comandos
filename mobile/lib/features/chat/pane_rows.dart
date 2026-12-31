@@ -227,14 +227,26 @@ String? splitLabel(SessionSummary e, String? pane) {
 /// for a plain terminal.
 String splitAgent(SessionSummary e, String? pane) => _splitPane(e, pane).$3.agent;
 
-/// The short account name of the split [splitLabel] names («signara»), else
-/// the session's; empty when the server does not show one.
+/// The short account display name of the split [splitLabel] names («signara»,
+/// «rod», «main»), falling back to the raw alias when no shortened label exists.
 String splitAccount(SessionSummary e, String? pane) {
   final (int i, int n, _, _) = _splitPane(e, pane);
-  if (n == 0) return e.accountLabel;
+  if (n == 0) return e.accountLabel.isNotEmpty ? e.accountLabel : e.account;
   final List<PaneSummary> panes = <PaneSummary>[...e.paneList]
     ..sort((PaneSummary a, PaneSummary b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
-  return panes[i].accountLabel;
+  final PaneSummary p = panes[i];
+  return p.accountLabel.isNotEmpty ? p.accountLabel : p.account;
+}
+
+/// The exact raw account alias of the split [pane] («jesus-signara», «rod»,
+/// «main») used for matching `/accounts` aliases and Consumos card IDs.
+String splitAccountRaw(SessionSummary e, String? pane) {
+  final (int i, int n, _, _) = _splitPane(e, pane);
+  if (n == 0) return e.account.isNotEmpty ? e.account : e.accountLabel;
+  final List<PaneSummary> panes = <PaneSummary>[...e.paneList]
+    ..sort((PaneSummary a, PaneSummary b) => paneNumber(a.pane).compareTo(paneNumber(b.pane)));
+  final PaneSummary p = panes[i];
+  return p.account.isNotEmpty ? p.account : p.accountLabel;
 }
 
 /// The guard health of the split [pane] of [e], else the session's overall guard health.

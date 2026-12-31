@@ -469,6 +469,8 @@ fn notify(
     if ok && observed.get("confirmed").is_some_and(truthy) {
         let (sess, pane) = opkey.split_once('|').unwrap_or((opkey, ""));
         handle.block_on(record_runtime_config(native, sess, pane, &observed, route));
+        native.states.cache.invalidate();
+        native.feed.invalidate();
     }
 }
 

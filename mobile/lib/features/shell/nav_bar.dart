@@ -300,13 +300,21 @@ class _TabChipsState extends State<TabChips> {
             ? ''
             : splitAgent(e, savedPanes[t.session]);
     final String? pane = savedPanes[t.session] ?? (on ? widget.activePane : null);
+    final String? account = on && widget.activeAccount != null
+        ? widget.activeAccount
+        : (e == null
+            ? null
+            : (() {
+                final String acc = splitAccount(e, pane);
+                return acc.isEmpty ? null : acc;
+              })());
     return TabChip(
       key: _keys.putIfAbsent(t.session, GlobalKey.new),
       tab: t,
       mark: e == null ? FeedMark.none : feedMark(e),
       on: on,
       detail: on ? widget.activeDetail : null,
-      account: on ? widget.activeAccount : null,
+      account: account,
       agent: agent,
       workFor: e == null ? null : splitWorkFor(e, pane, widget.feed!.now),
       onTap: () => widget.onTap(t.session),
@@ -474,6 +482,52 @@ class TabChip extends StatelessWidget {
                             ),
                           ),
                         ),
+                      ],
+                      if (account case final String a when a.isNotEmpty) ...<Widget>[
+                        const SizedBox(width: 5),
+                        Builder(builder: (BuildContext _) {
+                          final bool isNamed = a.toLowerCase() != 'main';
+                          final Color fg = ask
+                              ? Orbita.onBrand
+                              : isNamed
+                                  ? Orbita.text
+                                  : Orbita.dim;
+                          final Color bg = ask
+                              ? Orbita.onBrand.withValues(alpha: 0.18)
+                              : isNamed
+                                  ? Orbita.brand.withValues(alpha: 0.20)
+                                  : Orbita.panel2;
+                          final Color bd = ask
+                              ? Orbita.onBrand.withValues(alpha: 0.45)
+                              : isNamed
+                                  ? Orbita.brand.withValues(alpha: 0.50)
+                                  : Orbita.line2;
+                          return Container(
+                            key: ValueKey<String>('mobile-tab-account-${tab.session}'),
+                            padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: bg,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: bd, width: 0.75),
+                            ),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 58),
+                              child: Text(
+                                a,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: Orbita.mono,
+                                  fontSize: 9.5,
+                                  fontWeight: isNamed ? FontWeight.w700 : FontWeight.w500,
+                                  height: 1.1,
+                                  color: fg,
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
                       ],
                       if (logo != null) ...<Widget>[
                         const SizedBox(width: 6),
