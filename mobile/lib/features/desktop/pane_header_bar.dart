@@ -198,6 +198,9 @@ class PaneHeaderBar extends StatefulWidget {
     this.extSummary,
     this.canCloseSplit = false,
     this.showChatStyle = false,
+    this.splitIndex,
+    this.splitTotal = 1,
+    this.splitFocused = false,
     this.onSplitHorizontal,
     this.onSplitVertical,
     this.onCloseSplit,
@@ -217,6 +220,13 @@ class PaneHeaderBar extends StatefulWidget {
   /// Chat mode: the reading style is chosen here (it had a bar of its own
   /// above the feed). The terminal has no use for it.
   final bool showChatStyle;
+
+  /// 1-based position of this pane when the session has multiple splits.
+  final int? splitIndex;
+  final int splitTotal;
+
+  /// True when this split pane currently has keyboard/active focus.
+  final bool splitFocused;
   final VoidCallback? onSplitHorizontal;
   final VoidCallback? onSplitVertical;
   final VoidCallback? onCloseSplit;
@@ -485,6 +495,9 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
         final bool compactChip = paneW < (widget.showChatStyle ? 500 : (fullTermZoom ? 640 : 460));
         final bool tight = paneW < 300;
         final bool splits = paneW >= 360 && (widget.onSplitHorizontal != null || widget.onSplitVertical != null);
+        final Color headerBg = (widget.splitTotal > 1 && widget.splitFocused)
+            ? Color.lerp(pal.panel, pal.brand, pal.isLight ? 0.08 : 0.11)!
+            : pal.panel;
         return Container(
           key: ValueKey<String>('pane-header-${widget.session}-${r.pane}'),
           // 35 px in every pane (34 + the hairline), with the 26 px split
@@ -492,8 +505,15 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
           constraints: BoxConstraints(minHeight: pal.isContrast ? 35.5 : 35),
           padding: EdgeInsets.symmetric(horizontal: tight ? 8 : 14, vertical: 4),
           decoration: BoxDecoration(
-            color: pal.panel,
-            border: Border(bottom: BorderSide(color: pal.line, width: pal.isContrast ? 1.5 : 1)),
+            color: headerBg,
+            border: Border(
+              bottom: BorderSide(
+                color: (widget.splitTotal > 1 && widget.splitFocused)
+                    ? pal.brand.withValues(alpha: 0.45)
+                    : pal.line,
+                width: pal.isContrast ? 1.5 : 1,
+              ),
+            ),
           ),
           // A Material of its own: without it the ink of every key below
           // painted under this opaque header and hover/focus were invisible.
@@ -836,6 +856,29 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     }
 
     if (w < 24) return const SizedBox.shrink();
+    final Widget? splitBadge = (widget.splitTotal > 1 && widget.splitIndex != null)
+        ? Container(
+            key: ValueKey<String>('pane-split-badge-${r.pane}'),
+            margin: const EdgeInsets.only(right: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: widget.splitFocused ? pal.brand : pal.panel2,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: widget.splitFocused ? pal.brand : pal.line2),
+            ),
+            child: Text(
+              '${widget.splitIndex}/${widget.splitTotal}',
+              style: TextStyle(
+                fontFamily: Orbita.mono,
+                fontSize: 10,
+                height: 1.1,
+                fontWeight: FontWeight.w800,
+                color: widget.splitFocused ? pal.onBrand : pal.dim,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          )
+        : null;
     final Widget titleWidget = Text(
       titleText,
       maxLines: 1,
@@ -849,6 +892,7 @@ class _PaneHeaderBarState extends State<PaneHeaderBar> {
     );
     return Row(
       children: <Widget>[
+        if (splitBadge != null) splitBadge,
         if (showTitle) ...<Widget>[
           Flexible(
             flex: 2,

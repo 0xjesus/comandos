@@ -39,6 +39,8 @@ class AskCard extends StatelessWidget {
     this.armedKey,
     this.armedHint = 'Enter para elegir',
     this.maxHeight = double.infinity,
+    this.availableWidth,
+    this.desktop = false,
     this.expanded = false,
     this.onToggleExpand,
   });
@@ -74,6 +76,15 @@ class AskCard extends StatelessWidget {
   /// screen takes what the title, the question and the rows or keys to answer
   /// with leave of it, and scrolls by itself: it is the part that gives way.
   final double maxHeight;
+
+  /// Optional outer width budget from the enclosing dock (used to switch
+  /// cleanly to a 2-column option grid on wide desktop panes without nesting a
+  /// `LayoutBuilder` inside `_CardColumn`, preserving intrinsic sizing).
+  final double? availableWidth;
+
+  /// Whether this card is rendered in a desktop shell (enables keyboard hint
+  /// strip and 2-column desktop option grid when wide enough).
+  final bool desktop;
 
   /// Whether the enclosing dock is currently expanded to give options more room.
   final bool expanded;
@@ -142,14 +153,14 @@ class AskCard extends StatelessWidget {
           : null;
       return Semantics(
         liveRegion: risk == _DecisionRisk.destructive,
-        child: _Frame(budget: maxHeight, expanded: expanded, risk: risk, children: <Widget>[
+        child: _Frame(budget: maxHeight, expanded: expanded, busy: busy, risk: risk, children: <Widget>[
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 8,
             runSpacing: 6,
             children: <Widget>[
-              _Title(title, risk: risk),
+              _Title(title, risk: risk, badge: busy ? 'Enviando…' : null),
               if (onToggleExpand != null) _expandChip(),
             ],
           ),
@@ -216,16 +227,23 @@ class AskCard extends StatelessWidget {
         ? codeSpans(detailLang, detailJoined, detailMono, light: isLight, palette: p)
         : <InlineSpan>[TextSpan(text: detailJoined, style: detailMono)];
 
+    final int choiceCount = ask.options
+        .where((AskOption o) => o.kind != AskKind.free && o.kind != AskKind.chat && o.kind != AskKind.submit)
+        .length;
+    final String? headerBadge = busy
+        ? 'Enviando…'
+        : (choiceCount >= 3 ? '$choiceCount opciones' : null);
+
     return Semantics(
       liveRegion: risk == _DecisionRisk.destructive,
-      child: _Frame(budget: maxHeight, expanded: expanded, risk: risk, children: <Widget>[
+      child: _Frame(budget: maxHeight, expanded: expanded, busy: busy, risk: risk, children: <Widget>[
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 8,
           runSpacing: 6,
           children: <Widget>[
-            _Title(title, risk: risk),
+            _Title(title, risk: risk, badge: headerBadge),
             if (onToggleExpand != null || onKey != null)
               Wrap(
                 spacing: 6,
@@ -263,45 +281,115 @@ class AskCard extends StatelessWidget {
               height: 1.4,
               color: textCol,
               fontWeight: FontWeight.w600,
+              letterSpacing: -0.15,
             ),
           ),
         ),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
-              if (i > 0) SizedBox(height: ask.options.length >= 4 ? 6 : 8),
-              if (o.kind == AskKind.free && ask.freeInTerminal)
-                _FreeInTerminal(key: ValueKey<String>('ask-opt-${o.row}'), onOpenTerminal: onOpenTerminal)
-              else if (o.kind == AskKind.free)
-                _Free(
-                  key: ValueKey<String>('ask-opt-${o.row}'),
-                  option: o,
-                  multi: ask.multi,
-                  enabled: !busy,
-                  onSend: (String t) => onAnswer(o, t),
-                  onFill: onFill == null ? null : (String t) => onFill!(o, t),
-                )
-              else
-                _Option(
-                  key: ValueKey<String>('ask-opt-${o.row}'),
-                  option: o,
-                  armed: armedKey != null && armedKey == o.key,
-                  lead: identical(o, lead),
-                  armedHint: armedHint,
-                  onTap: busy ? null : () => onAnswer(o, null),
-                ),
-            ],
-          ],
-        ),
+        _buildOptions(context, lead: lead, desktop: desktop),
         if (ask.multi)
           Text(
               ask.freeInTerminal
                   ? 'Marca las que quieras y al final toca el botón azul.'
                   : 'Marca las que quieras; lo que escribas en «Otra respuesta» también se marca. Al final toca el botón azul.',
               style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, color: help)),
+        if (desktop && maxHeight >= 240 && ask.options.isNotEmpty)
+          _KeyboardHintBar(
+            choiceCount: choiceCount,
+            hasTabs: ask.tabs.length > 1,
+          ),
       ]),
+    );
+  }
+
+  Widget _buildOptionTile(AskOption o, {required AskOption? lead}) {
+    if (o.kind == AskKind.free && ask.freeInTerminal) {
+      return _FreeInTerminal(key: ValueKey<String>('ask-opt-${o.row}'), onOpenTerminal: onOpenTerminal);
+    }
+    if (o.kind == AskKind.free) {
+      return _Free(
+        key: ValueKey<String>('ask-opt-${o.row}'),
+        option: o,
+        multi: ask.multi,
+        enabled: !busy,
+        onSend: (String t) => onAnswer(o, t),
+        onFill: onFill == null ? null : (String t) => onFill!(o, t),
+      );
+    }
+    return _Option(
+      key: ValueKey<String>('ask-opt-${o.row}'),
+      option: o,
+      armed: armedKey != null && armedKey == o.key,
+      lead: identical(o, lead),
+      armedHint: armedHint,
+      onTap: busy ? null : () => onAnswer(o, null),
+    );
+  }
+
+  Widget _buildOptions(BuildContext context, {required AskOption? lead, required bool desktop}) {
+    final List<AskOption> choices = <AskOption>[];
+    final List<AskOption> trailing = <AskOption>[];
+    for (final AskOption o in ask.options) {
+      if (o.kind == AskKind.free || o.kind == AskKind.chat || o.kind == AskKind.submit) {
+        trailing.add(o);
+      } else {
+        choices.add(o);
+      }
+    }
+    final double cardWidth = availableWidth ?? MediaQuery.sizeOf(context).width;
+    final bool compactEnoughForGrid = choices.length >= 4 &&
+        MediaQuery.textScalerOf(context).scale(14) <= 18 &&
+        choices.every((AskOption o) => o.label.length <= 88 && o.desc.join(' ').length <= 150);
+    final bool twoCol = desktop && compactEnoughForGrid && cardWidth >= 660;
+
+    if (!twoCol) {
+      final double gap = ask.options.length >= 4 ? 6 : 8;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (final (int i, AskOption o) in ask.options.indexed) ...<Widget>[
+            if (i > 0) SizedBox(height: gap),
+            _buildOptionTile(o, lead: lead),
+          ],
+        ],
+      );
+    }
+
+    // Balanced 2-column grid for choices on wide desktop panes; an odd last
+    // choice spans full width so there is never a dangling half-row.
+    final List<Widget> rows = <Widget>[];
+    for (int i = 0; i < choices.length; i += 2) {
+      if (i + 1 < choices.length) {
+        rows.add(
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Expanded(child: _buildOptionTile(choices[i], lead: lead)),
+                const SizedBox(width: 8),
+                Expanded(child: _buildOptionTile(choices[i + 1], lead: lead)),
+              ],
+            ),
+          ),
+        );
+      } else {
+        rows.add(_buildOptionTile(choices[i], lead: lead));
+      }
+    }
+    return Column(
+      key: const ValueKey<String>('ask-options-grid'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (final (int i, Widget r) in rows.indexed) ...<Widget>[
+          if (i > 0) const SizedBox(height: 7),
+          r,
+        ],
+        for (final AskOption o in trailing) ...<Widget>[
+          const SizedBox(height: 7),
+          _buildOptionTile(o, lead: lead),
+        ],
+      ],
     );
   }
 
@@ -912,7 +1000,7 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
 
     return Semantics(
       liveRegion: true,
-      child: _Frame(budget: widget.maxHeight, expanded: widget.expanded, risk: risk, children: <Widget>[
+      child: _Frame(budget: widget.maxHeight, expanded: widget.expanded, busy: widget.busy, risk: risk, children: <Widget>[
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -1111,18 +1199,21 @@ IconData _riskIcon(_DecisionRisk risk) => switch (risk) {
       _DecisionRisk.destructive => Icons.warning_amber_rounded,
     };
 
-/// `.cv-ask`: 16×18 padding, radius 16, risk-aware accent mixed into border and
-/// surface (`question`: subtle blue, `write`: amber, `destructive`: red 2 px).
+/// `.cv-ask`: sculpted decision-deck surface with subtle tonal gradient,
+/// crisp top risk accent rail (morphing into a progress bar when [busy]), and
+/// soft elevation over the feed.
 class _Frame extends StatelessWidget {
   const _Frame({
     required this.children,
     this.budget = double.infinity,
     this.expanded = false,
+    this.busy = false,
     this.risk = _DecisionRisk.write,
   });
   final List<Widget> children;
   final double budget;
   final bool expanded;
+  final bool busy;
   final _DecisionRisk risk;
 
   @override
@@ -1132,20 +1223,72 @@ class _Frame extends StatelessWidget {
     final Color panel = p?.panel ?? Orbita.panel;
     final Color line = p?.line ?? Orbita.line;
     final bool isLight = p?.isLight == true;
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
     final double tint = risk == _DecisionRisk.destructive ? (isLight ? .10 : .09) : (isLight ? .08 : .06);
     final double borderW = switch (risk) {
-      _DecisionRisk.destructive => 2.0,
-      _DecisionRisk.write => 1.5,
+      _DecisionRisk.destructive => 1.8,
+      _DecisionRisk.write => 1.35,
       _DecisionRisk.question => 1.0,
     };
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+    final Color topTint = webMix(accent, tint + (isLight ? .035 : .045), panel);
+    final Color bottomTint = webMix(accent, tint * .45, panel);
+    final Color borderCol = webMix(accent, risk == _DecisionRisk.destructive ? .75 : .52, line);
+
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: webMix(accent, tint, panel),
-        border: Border.all(color: webMix(accent, risk == _DecisionRisk.destructive ? .75 : .55, line), width: borderW),
         borderRadius: BorderRadius.circular(16),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: (isLight ? Colors.black : Colors.black).withValues(alpha: isLight ? 0.08 : 0.28),
+            blurRadius: isLight ? 16 : 22,
+            offset: const Offset(0, -3),
+            spreadRadius: -4,
+          ),
+        ],
       ),
-      child: _CardColumn(budget: budget - 28, expanded: expanded, children: children),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: <Color>[topTint, bottomTint],
+            ),
+            border: Border.all(color: borderCol, width: borderW),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (busy && !reduceMotion)
+                LinearProgressIndicator(
+                  key: const ValueKey<String>('ask-busy-bar'),
+                  minHeight: 2.5,
+                  color: accent,
+                  backgroundColor: accent.withValues(alpha: 0.18),
+                )
+              else
+                Container(
+                  height: 2.5,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: <Color>[
+                        accent.withValues(alpha: busy ? 0.95 : 0.85),
+                        accent.withValues(alpha: 0.22),
+                      ],
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                child: _CardColumn(budget: budget - 28, expanded: expanded, children: children),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1325,35 +1468,131 @@ class _RenderCardColumn extends RenderBox
   void paint(PaintingContext context, Offset offset) => defaultPaint(context, offset);
 }
 
-/// `.cv-ask-title`: risk-aware icon + title in capitals (never color-only).
+/// `.cv-ask-title`: risk-aware icon medallion + title in capitals + optional
+/// contextual count or status badge (never color-only).
 class _Title extends StatelessWidget {
-  const _Title(this.text, {this.risk = _DecisionRisk.write});
+  const _Title(this.text, {this.risk = _DecisionRisk.write, this.badge});
   final String text;
   final _DecisionRisk risk;
+  final String? badge;
 
   @override
   Widget build(BuildContext context) {
     final DesktopPalette? p = _pal(context);
     final Color accent = _riskAccent(risk, p);
     final Color textInk = p?.isLight == true && risk != _DecisionRisk.destructive ? p!.text : accent;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    final Color dim = p?.dim ?? Orbita.dim;
+    final Color line2 = p?.line2 ?? Orbita.line2;
+    return Wrap(
+      spacing: 7,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: <Widget>[
-        Icon(_riskIcon(risk), size: 15, color: accent),
-        const SizedBox(width: 6),
-        Flexible(
-          child: Text(
-            text.toUpperCase(),
-            style: TextStyle(
-                fontFamily: Orbita.sans,
-                fontSize: 12,
-                height: 1,
-                fontWeight: FontWeight.w700,
-                letterSpacing: .5,
-                color: textInk),
+        Container(
+          width: 22,
+          height: 22,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: p?.isLight == true ? 0.14 : 0.18),
+            shape: BoxShape.circle,
+            border: Border.all(color: accent.withValues(alpha: 0.35)),
           ),
+          child: Icon(_riskIcon(risk), size: 13.5, color: accent),
         ),
+        Text(
+          text.toUpperCase(),
+          style: TextStyle(
+              fontFamily: Orbita.sans,
+              fontSize: 11.5,
+              height: 1.1,
+              fontWeight: FontWeight.w800,
+              letterSpacing: .65,
+              color: textInk),
+        ),
+        if (badge != null)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+            decoration: BoxDecoration(
+              color: (p?.isLight == true ? p!.panel2 : (p?.bg ?? Orbita.bg)).withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: line2.withValues(alpha: 0.85)),
+            ),
+            child: Text(
+              badge!,
+              style: TextStyle(
+                fontFamily: Orbita.mono,
+                fontSize: 10.5,
+                height: 1.1,
+                fontWeight: FontWeight.w600,
+                color: dim,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
       ],
+    );
+  }
+}
+
+/// Quiet desktop keyboard shortcut bar along the bottom of [AskCard].
+class _KeyboardHintBar extends StatelessWidget {
+  const _KeyboardHintBar({required this.choiceCount, required this.hasTabs});
+  final int choiceCount;
+  final bool hasTabs;
+
+  @override
+  Widget build(BuildContext context) {
+    final DesktopPalette? p = _pal(context);
+    final Color faint = p?.dim ?? Orbita.dim;
+    final Color line = p?.line ?? Orbita.line;
+    final Color capBg = (p?.isLight == true ? p!.panel : (p?.bg ?? Orbita.bg)).withValues(alpha: 0.75);
+
+    Widget item(String keyLabel, String desc) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: capBg,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: line),
+              ),
+              child: Text(
+                keyLabel,
+                style: TextStyle(
+                  fontFamily: Orbita.mono,
+                  fontSize: 10.5,
+                  height: 1.15,
+                  fontWeight: FontWeight.w700,
+                  color: faint,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                desc,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontFamily: Orbita.sans, fontSize: 11, color: faint.withValues(alpha: 0.9)),
+              ),
+            ),
+          ],
+        );
+
+    final String digitRange = choiceCount <= 1 ? 'Alt+1' : 'Alt+1–${math.min(choiceCount, 9)}';
+    return ExcludeSemantics(
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          if (choiceCount > 0) item(digitRange, 'elegir'),
+          item('Enter', 'confirmar'),
+          if (hasTabs) item('Alt+←/→', 'pestañas'),
+          item('Esc', 'cerrar'),
+        ],
+      ),
     );
   }
 }
@@ -1532,10 +1771,11 @@ class _Tab extends StatelessWidget {
   }
 }
 
-/// `.cv-ask-opt b`: the row's number (☐/☑ in a multiple choice).
+/// `.cv-ask-opt b`: tactile keycap badge (☐/☑ in a multiple choice).
 class _Badge extends StatelessWidget {
-  const _Badge(this.mark);
+  const _Badge(this.mark, {this.active = false});
   final String mark;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
@@ -1545,6 +1785,7 @@ class _Badge extends StatelessWidget {
     final Color panel = p?.panel ?? Orbita.panel;
     final Color line2 = p?.line2 ?? Orbita.line2;
     final Color dim = p?.dim ?? Orbita.dim;
+    final bool isLight = p?.isLight == true;
     // A multiple choice: an empty box, or filled with a check when ticked.
     if (mark == '☑' || mark == '☐') {
       final bool on = mark == '☑';
@@ -1555,23 +1796,38 @@ class _Badge extends StatelessWidget {
         decoration: BoxDecoration(
           color: on ? brand : panel,
           borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: on ? brand : line2, width: 1.5),
+          border: Border.all(color: on ? brand : (active ? brand.withValues(alpha: 0.7) : line2), width: 1.5),
         ),
         child: on ? Icon(Icons.check_rounded, size: 17, color: onBrand) : null,
       );
     }
     return Container(
-      width: 24,
-      height: 24,
+      width: 25,
+      height: 25,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: panel,
+        color: active ? brand.withValues(alpha: isLight ? 0.14 : 0.22) : panel,
         borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: line2),
+        border: Border.all(color: active ? brand : line2, width: active ? 1.3 : 1.0),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: (active ? brand : Colors.black).withValues(alpha: active ? 0.18 : (isLight ? 0.08 : 0.25)),
+            offset: const Offset(0, 1),
+            blurRadius: 0,
+          ),
+        ],
       ),
-      child: Text(mark,
-          maxLines: 1,
-          style: TextStyle(fontFamily: Orbita.mono, fontSize: 12, height: 1, fontWeight: FontWeight.w600, color: dim)),
+      child: Text(
+        mark,
+        maxLines: 1,
+        style: TextStyle(
+          fontFamily: Orbita.mono,
+          fontSize: 12,
+          height: 1,
+          fontWeight: FontWeight.w700,
+          color: active ? (isLight ? p!.text : brand) : dim,
+        ),
+      ),
     );
   }
 }
@@ -1662,22 +1918,33 @@ class _OptionState extends State<_Option> {
         : o.checked == false
             ? '☐'
             : o.key;
+    final bool isLight = p?.isLight == true;
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final bool activeVisual = lit || o.highlighted;
     final Color border = submit || lit
         ? brand
         : o.highlighted
-            ? webMix(brand, .55, line2)
+            ? webMix(brand, .62, line2)
             : line2;
-    final Color face = submit ? brand : (lit ? panel2 : bg);
-    Widget box = Container(
-      constraints: BoxConstraints(minHeight: p != null ? 40 : 46),
-      padding: EdgeInsets.symmetric(horizontal: p != null ? 13 : 14, vertical: p != null ? 7 : 9),
+    final Color face = submit
+        ? brand
+        : lit
+            ? webMix(brand, isLight ? .09 : .14, panel2)
+            : o.highlighted
+                ? webMix(brand, isLight ? .05 : .08, bg)
+                : bg;
+    Widget box = AnimatedContainer(
+      duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 110),
+      curve: Curves.easeOutCubic,
+      constraints: BoxConstraints(minHeight: p != null ? 42 : 48),
+      padding: EdgeInsets.symmetric(horizontal: p != null ? 12 : 14, vertical: p != null ? 8 : 10),
       decoration: BoxDecoration(
         color: face,
         borderRadius: BorderRadius.circular(12),
         // The chat row draws its border dashed (below); same box either way.
         border: Border.all(
           color: chat && !_focused ? Colors.transparent : border,
-          width: _focused ? 2 : 1,
+          width: _focused ? 2 : (lit || o.highlighted ? 1.3 : 1),
         ),
       ),
       child: submit
@@ -1689,8 +1956,19 @@ class _OptionState extends State<_Option> {
           : Row(
               crossAxisAlignment: o.desc.isEmpty ? CrossAxisAlignment.center : CrossAxisAlignment.start,
               children: <Widget>[
-                _Badge(mark),
-                const SizedBox(width: 12),
+                if (!chat)
+                  AnimatedContainer(
+                    duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 110),
+                    width: 3,
+                    height: o.desc.isEmpty ? 20 : 28,
+                    margin: const EdgeInsets.only(right: 9, top: 2),
+                    decoration: BoxDecoration(
+                      color: activeVisual ? brand : Colors.transparent,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                _Badge(mark, active: activeVisual),
+                const SizedBox(width: 11),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1700,29 +1978,49 @@ class _OptionState extends State<_Option> {
                         chat ? 'Hablar de esto en el chat' : o.label,
                         style: TextStyle(
                             fontFamily: Orbita.sans,
-                            fontSize: 14,
-                            height: 1.4,
-                            fontWeight: FontWeight.w600,
+                            fontSize: 13.8,
+                            height: 1.36,
+                            fontWeight: activeVisual ? FontWeight.w700 : FontWeight.w600,
                             color: chat ? dim : textCol),
                       ),
                       for (final String d in o.desc)
                         Padding(
-                          padding: const EdgeInsets.only(top: 2),
+                          padding: const EdgeInsets.only(top: 2.5),
                           child: Text(d,
-                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.5, height: 1.35, color: dim)),
+                              style: TextStyle(fontFamily: Orbita.sans, fontSize: 12.2, height: 1.36, color: dim)),
                         ),
                     ],
                   ),
                 ),
                 if (widget.armed && enabled) ...<Widget>[
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Flexible(
-                    child: Text(
-                      widget.armedHint,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontFamily: Orbita.sans, fontSize: 12, height: 1.4, fontWeight: FontWeight.w600, color: brand),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: brand.withValues(alpha: isLight ? 0.14 : 0.22),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: brand.withValues(alpha: 0.5)),
+                      ),
+                      child: Text(
+                        widget.armedHint,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: Orbita.sans,
+                          fontSize: 11.5,
+                          height: 1.2,
+                          fontWeight: FontWeight.w700,
+                          color: isLight ? textCol : brand,
+                        ),
+                      ),
                     ),
+                  ),
+                ] else if (_hover && enabled && !chat) ...<Widget>[
+                  const SizedBox(width: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Icon(Icons.arrow_forward_rounded, size: 15, color: brand),
                   ),
                 ],
               ],

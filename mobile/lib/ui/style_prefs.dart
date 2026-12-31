@@ -106,87 +106,110 @@ enum ChatMarkdownStyle {
   }
 }
 
-/// The 5 user-selectable visual presets for the mobile live terminal view (persisted).
-/// Default: [linear] (4E).
+/// The 5 user-selectable visual presets for the live terminal view (persisted).
+/// Default: [linear] (4E). Each preset alters cached terminal palette tuning,
+/// font-size delta, line height, padding, and framing at zero per-frame cost.
 enum TerminalVisualStyle {
   linear(
     id: 'linear',
     label: 'Linear',
-    subtitle: 'Limpio y preciso con acento fino',
+    subtitle: 'Equilibrado y limpio para uso diario',
+    specTag: 'Base · 1.22×',
     surface: Color(0xFF0A0D13),
+    lightSurface: Color(0xFFF7F8FA),
     frameBg: Color(0xFF0D1119),
     border: Color(0xFF222A3A),
     accent: Orbita.brand,
     padding: EdgeInsets.all(4),
+    nativeInnerPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     radius: 6,
     leftAccent: 0,
     fontSizePx: 13,
+    nativeFontDelta: 0.0,
     lineHeight: 1.38,
-    nativeLineHeight: 1.2,
+    nativeLineHeight: 1.22,
     cssPaddingPx: 6,
-  ),
-  studio(
-    id: 'studio',
-    label: 'Studio',
-    subtitle: 'Marco oscuro elevado de alto contraste',
-    surface: Color(0xFF080A0F),
-    frameBg: Color(0xFF121722),
-    border: Color(0xFF2E3852),
-    accent: Orbita.working,
-    padding: EdgeInsets.all(8),
-    radius: 10,
-    leftAccent: 0,
-    fontSizePx: 13.5,
-    lineHeight: 1.42,
-    nativeLineHeight: 1.2,
-    cssPaddingPx: 10,
   ),
   editorial(
     id: 'editorial',
-    label: 'Editorial',
-    subtitle: 'Espaciado amplio para lectura cómoda',
-    surface: Color(0xFF0E131D),
-    frameBg: Color(0xFF161C29),
-    border: Color(0xFF222A3A),
+    label: 'Lectura',
+    subtitle: 'Letra más grande, interlineado amplio y fondo suave anti-fatiga',
+    specTag: '+1.5px · 1.30×',
+    surface: Color(0xFF13161E),
+    lightSurface: Color(0xFFFAF7F2),
+    frameBg: Color(0xFF181C26),
+    border: Color(0xFF2B3242),
     accent: Orbita.done,
     padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+    nativeInnerPadding: EdgeInsets.symmetric(horizontal: 18, vertical: 12),
     radius: 12,
     leftAccent: 0,
     fontSizePx: 14.5,
+    nativeFontDelta: 1.5,
     lineHeight: 1.55,
-    nativeLineHeight: 1.28,
+    nativeLineHeight: 1.30,
     cssPaddingPx: 12,
+    warmTone: true,
+  ),
+  studio(
+    id: 'studio',
+    label: 'Contraste',
+    subtitle: 'Obsidiana profunda, texto AAA y cursor/selección muy visibles',
+    specTag: '+0.5px · AAA',
+    surface: Color(0xFF06080C),
+    lightSurface: Color(0xFFFFFFFF),
+    frameBg: Color(0xFF0E121B),
+    border: Color(0xFF33415C),
+    accent: Orbita.working,
+    padding: EdgeInsets.all(8),
+    nativeInnerPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    radius: 10,
+    leftAccent: 0,
+    fontSizePx: 13.5,
+    nativeFontDelta: 0.5,
+    lineHeight: 1.42,
+    nativeLineHeight: 1.26,
+    cssPaddingPx: 10,
+    contrastBoost: true,
   ),
   bloques(
     id: 'bloques',
-    label: 'Bloques',
-    subtitle: 'Panel enmarcado con borde de acento',
-    surface: Color(0xFF0D1119),
-    frameBg: Color(0xFF121722),
+    label: 'Consola',
+    subtitle: 'Módulo técnico con riel lateral de acento para splits',
+    specTag: 'Riel · 1.24×',
+    surface: Color(0xFF0C1018),
+    lightSurface: Color(0xFFF3F5FA),
+    frameBg: Color(0xFF121826),
     border: Color(0xFF47417D),
     accent: Orbita.brand,
-    padding: EdgeInsets.all(8),
-    radius: 8,
-    leftAccent: 3,
+    padding: EdgeInsets.all(7),
+    nativeInnerPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    radius: 9,
+    leftAccent: 3.5,
     fontSizePx: 13,
+    nativeFontDelta: 0.0,
     lineHeight: 1.45,
-    nativeLineHeight: 1.2,
+    nativeLineHeight: 1.24,
     cssPaddingPx: 8,
   ),
   zen(
     id: 'zen',
-    label: 'Zen',
-    subtitle: 'Sin marcos, foco total en el texto',
+    label: 'Compacto',
+    subtitle: 'Sin bordes y compacto: +25% más líneas y columnas en pantalla',
+    specTag: '-1px · +25%',
     surface: Color(0xFF07090D),
+    lightSurface: Color(0xFFF8F9FB),
     frameBg: Color(0xFF07090D),
     border: Colors.transparent,
     accent: Orbita.dim,
     padding: EdgeInsets.zero,
+    nativeInnerPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
     radius: 0,
     leftAccent: 0,
-    fontSizePx: 13,
-    lineHeight: 1.35,
-    nativeLineHeight: 1.2,
+    fontSizePx: 12,
+    nativeFontDelta: -1.0,
+    lineHeight: 1.30,
+    nativeLineHeight: 1.15,
     cssPaddingPx: 2,
   );
 
@@ -194,40 +217,45 @@ enum TerminalVisualStyle {
     required this.id,
     required this.label,
     required this.subtitle,
+    required this.specTag,
     required this.surface,
+    required this.lightSurface,
     required this.frameBg,
     required this.border,
     required this.accent,
     required this.padding,
+    required this.nativeInnerPadding,
     required this.radius,
     required this.leftAccent,
     required this.fontSizePx,
+    required this.nativeFontDelta,
     required this.lineHeight,
     required this.nativeLineHeight,
     required this.cssPaddingPx,
+    this.warmTone = false,
+    this.contrastBoost = false,
   });
 
   final String id;
   final String label;
   final String subtitle;
+  final String specTag;
   final Color surface;
+  final Color lightSurface;
   final Color frameBg;
   final Color border;
   final Color accent;
   final EdgeInsets padding;
+  final EdgeInsets nativeInnerPadding;
   final double radius;
   final double leftAccent;
   final double fontSizePx;
+  final double nativeFontDelta;
   final double lineHeight;
-
-  /// Line height of the native desktop terminal (`NativeTerminalPane`).
-  ///
-  /// Kept near the 1.2 em the font's box-drawing glyphs are designed for:
-  /// the looser [lineHeight] (the CSS value of the mobile WebView terminal)
-  /// left a gap between rows that broke frames into dashes and cost about
-  /// one row in seven. Presets still differ by padding, radius and border.
   final double nativeLineHeight;
   final int cssPaddingPx;
+  final bool warmTone;
+  final bool contrastBoost;
 
   String get surfaceHex {
     final int r = (surface.r * 255.0).round().clamp(0, 255);

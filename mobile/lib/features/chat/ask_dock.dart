@@ -293,49 +293,52 @@ class _AskDockState extends State<AskDock> {
     if (ask == null && hub == null && other == null) return const SizedBox.shrink();
 
     final DesktopPalette? p = Theme.of(context).extension<DesktopPalette>();
-    final List<Widget> parts = <Widget>[
-      if (other != null)
-        _OtherPane(label: other, count: widget.otherPaneCount, onTap: widget.onOtherPane, palette: p),
-      if (ask != null)
-        if (_folded)
-          _foldedBar(ask, p)
-        else
-          _card(ask),
-      if (hub != null && _hubFolded)
-        _FoldedBar(
-          key: const ValueKey<String>('hub-folded'),
-          text: 'Aprobación pendiente · ${hub.server}/${hub.tool}',
-          palette: p,
-          onTap: () => setState(() => _hubOpenedFor = hub.id),
-        )
-      else if (hub != null)
-        HubApprovalCard(
-          key: ValueKey<String>('hub:${hub.id}'),
-          approval: hub,
-          busy: widget.busy,
-          maxHeight: widget.ask == null
-              ? math.max(0, _effectiveMaxHeight - (widget.desktop ? 10 : 14) - (_showDesktopHandle ? 14 : 0) - (widget.otherPaneLabel != null ? 44 : 0))
-              : _cardRoom,
-          expanded: _isExpanded,
-          onToggleExpand: _showExpandToggle ? _toggleExpand : null,
-          onDecide: (bool approve) => widget.onDecideHub(hub, approve),
-        ),
-    ];
-    final Widget column = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        for (final (int i, Widget w) in parts.indexed) ...<Widget>[
-          if (i > 0) const SizedBox(height: 8),
-          w,
-        ],
-      ],
-    );
     final bool showHandle = _showDesktopHandle;
     final double effMaxH = _effectiveMaxHeight;
-    final double scrollMaxH = math.max(0, effMaxH - (showHandle ? 14 : 0));
+    final bool showMoreCue = _canScrollDown && !_folded && effMaxH >= 200;
+    final double chromeH = (showHandle ? 14 : 0) + (showMoreCue ? 30 : 0);
+    final double scrollMaxH = math.max(0, effMaxH - chromeH);
     Widget body = LayoutBuilder(
       builder: (BuildContext ctx, BoxConstraints box) {
+        final double cardW = widget.desktop ? math.min(box.maxWidth, widget.maxWidth) : box.maxWidth;
+        final List<Widget> parts = <Widget>[
+          if (other != null)
+            _OtherPane(label: other, count: widget.otherPaneCount, onTap: widget.onOtherPane, palette: p),
+          if (ask != null)
+            if (_folded)
+              _foldedBar(ask, p)
+            else
+              _card(ask, availableWidth: cardW),
+          if (hub != null && _hubFolded)
+            _FoldedBar(
+              key: const ValueKey<String>('hub-folded'),
+              text: 'Aprobación pendiente · ${hub.server}/${hub.tool}',
+              palette: p,
+              onTap: () => setState(() => _hubOpenedFor = hub.id),
+            )
+          else if (hub != null)
+            HubApprovalCard(
+              key: ValueKey<String>('hub:${hub.id}'),
+              approval: hub,
+              busy: widget.busy,
+              maxHeight: widget.ask == null
+                  ? math.max(0, _effectiveMaxHeight - (widget.desktop ? 10 : 14) - (_showDesktopHandle ? 14 : 0) - (widget.otherPaneLabel != null ? 44 : 0))
+                  : _cardRoom,
+              expanded: _isExpanded,
+              onToggleExpand: _showExpandToggle ? _toggleExpand : null,
+              onDecide: (bool approve) => widget.onDecideHub(hub, approve),
+            ),
+        ];
+        final Widget column = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (final (int i, Widget w) in parts.indexed) ...<Widget>[
+              if (i > 0) const SizedBox(height: 8),
+              w,
+            ],
+          ],
+        );
         final double side = widget.desktop ? (box.maxWidth < 520 ? 12.0 : 28.0) : 12.0;
         final EdgeInsets pad = widget.desktop
             ? EdgeInsets.fromLTRB(side, showHandle ? 2 : 8, side, 2)
@@ -365,32 +368,55 @@ class _AskDockState extends State<AskDock> {
                   ),
                 ),
               ),
-              if (_canScrollDown && !_folded)
+              if (showMoreCue)
                 Positioned(
-                  right: side + 12,
-                  bottom: 6,
-                  child: _MoreBelowPill(
-                    key: const ValueKey<String>('ask-dock-more-below'),
-                    palette: p,
-                    onTap: () => _scrollDownStep(ctx),
+                  left: side,
+                  right: side,
+                  bottom: 0,
+                  height: 18,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: <Color>[
+                            (p?.bg ?? Orbita.bg).withValues(alpha: 0.0),
+                            (p?.bg ?? Orbita.bg).withValues(alpha: 0.78),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 ),
             ],
           ),
         );
-        Widget inner = !showHandle
+        Widget inner = (!showHandle && !showMoreCue)
             ? scroll
             : Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  _ResizeHandle(
-                    key: const ValueKey<String>('ask-dock-resize-handle'),
-                    palette: p,
-                    onDragUpdate: _onDragResize,
-                    onDoubleTap: _resetResize,
-                  ),
+                  if (showHandle)
+                    _ResizeHandle(
+                      key: const ValueKey<String>('ask-dock-resize-handle'),
+                      palette: p,
+                      onDragUpdate: _onDragResize,
+                      onDoubleTap: _resetResize,
+                    ),
                   scroll,
+                  if (showMoreCue)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, bottom: 2),
+                      child: Center(
+                        child: _MoreBelowPill(
+                          key: const ValueKey<String>('ask-dock-more-below'),
+                          palette: p,
+                          onTap: () => _scrollDownStep(ctx),
+                        ),
+                      ),
+                    ),
                 ],
               );
         if (widget.desktop) {
@@ -474,7 +500,7 @@ class _AskDockState extends State<AskDock> {
     };
   }
 
-  Widget _card(AskPrompt ask) {
+  Widget _card(AskPrompt ask, {required double availableWidth}) {
     Widget card(String? armedKey) => AskCard(
           key: ValueKey<String>(ask.signature),
           ask: ask,
@@ -482,6 +508,8 @@ class _AskDockState extends State<AskDock> {
           armedKey: armedKey,
           armedHint: widget.desktop ? 'Enter para elegir' : 'Enviar para elegir',
           maxHeight: _cardRoom,
+          availableWidth: availableWidth,
+          desktop: widget.desktop,
           expanded: _isExpanded,
           onToggleExpand: _showExpandToggle ? _toggleExpand : null,
           onAnswer: (AskOption o, String? text) {
@@ -701,30 +729,34 @@ class _MoreBelowPill extends StatelessWidget {
     return Semantics(
       button: true,
       label: 'Ver más opciones abajo',
-      child: Material(
-        color: brand,
-        elevation: 2,
-        borderRadius: BorderRadius.circular(999),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(Icons.arrow_downward_rounded, size: 13, color: onBrand),
-                const SizedBox(width: 4),
-                Text(
-                  'Más opciones',
-                  style: TextStyle(
-                    fontFamily: Orbita.sans,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: onBrand,
+      child: SizedBox(
+        height: 26,
+        child: Material(
+          color: brand,
+          elevation: 2,
+          borderRadius: BorderRadius.circular(999),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.arrow_downward_rounded, size: 13, color: onBrand),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Más opciones',
+                    style: TextStyle(
+                      fontFamily: Orbita.sans,
+                      fontSize: 11.5,
+                      height: 1.1,
+                      fontWeight: FontWeight.w700,
+                      color: onBrand,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

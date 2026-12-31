@@ -223,12 +223,90 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
+    FlutterError.onError = prev;
 
-    expect(errors, isEmpty, reason: 'zero RenderFlex overflow or layout errors at 360px + 2.0x text scale');
+    expect(
+      errors,
+      isEmpty,
+      reason: errors.isEmpty
+          ? 'zero RenderFlex overflow or layout errors at 360px + 2.0x text scale'
+          : errors.map((FlutterErrorDetails e) => e.exceptionAsString()).join('\n'),
+    );
+    expect(find.byKey(const ValueKey<String>('ask-options-grid')), findsNothing,
+        reason: '360px phone at 2.0x zoom stays single-column');
     expect(find.byKey(const ValueKey<String>('ask-dock-resize-handle')), findsNothing,
         reason: 'desktop mouse splitter bar hidden on phone');
     expect(find.byKey(const ValueKey<String>('ask-dock-expand')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('ask-cancel-esc')), findsOneWidget);
+  });
+
+  testWidgets('wide desktop pane lays out 6 options in a balanced 2-column grid with zero scroll and busy feedback', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1024, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    Widget buildDock({required bool busy}) => MaterialApp(
+          theme: DesktopPalette.noche.toThemeData(),
+          home: Scaffold(
+            body: Column(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                SizedBox(
+                  width: 900,
+                  child: AskDock(
+                    ask: AskPrompt.tryParse(<String, Object?>{
+                      'question': 'Elige el enfoque para la arquitectura',
+                      'sig': 'sig-6-grid',
+                      'options': <Object?>[
+                        for (int i = 1; i <= 6; i++)
+                          <String, Object?>{
+                            'key': '$i',
+                            'label': 'Opción $i',
+                            'desc': <Object?>['Resumen corto de la opción $i'],
+                            'on': i == 1,
+                          },
+                      ],
+                    }),
+                    hubApproval: null,
+                    busy: busy,
+                    maxHeight: 500,
+                    expandedMaxHeight: 680,
+                    maxWidth: 860,
+                    desktop: true,
+                    onAnswer: (_, _, _) {},
+                    onDecideHub: (_, _) {},
+                    onKey: (_) {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(buildDock(busy: false));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey<String>('ask-options-grid')), findsOneWidget,
+        reason: 'wide desktop pane renders 6 concise options in 2 columns');
+    expect(find.text('6 opciones'), findsOneWidget);
+    final Rect opt1 = tester.getRect(find.byTooltip('1. Opción 1'));
+    final Rect opt2 = tester.getRect(find.byTooltip('2. Opción 2'));
+    final Rect area = tester.getRect(find.byKey(dock));
+    expect((opt1.top - opt2.top).abs(), lessThan(2.0), reason: 'options 1 and 2 sit side by side');
+    expect(opt2.left, greaterThan(opt1.right), reason: 'option 2 is in the right column');
+    for (int i = 1; i <= 6; i++) {
+      final Rect r = tester.getRect(find.byTooltip('$i. Opción $i'));
+      expect(r.bottom, lessThanOrEqualTo(area.bottom + .5), reason: 'option $i visible without scroll');
+    }
+
+    // Busy state gives immediate progress bar + status feedback.
+    await tester.pumpWidget(buildDock(busy: true));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('ask-busy-bar')), findsOneWidget);
+    expect(find.text('Enviando…'), findsOneWidget);
   });
 
   testWidgets('desktop drag handle resizes AskDock and double-tap resets; HubApprovalCard has expand parity', (

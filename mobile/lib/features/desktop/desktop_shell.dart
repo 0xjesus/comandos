@@ -1718,28 +1718,50 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                               child: Ink(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                 decoration: BoxDecoration(
-                                  color: on ? pal.panel : (guardTone != null ? guardTone.withValues(alpha: 0.08) : Colors.transparent),
+                                  color: on
+                                      ? Color.lerp(pal.panel, guardTone ?? pal.brand, pal.isLight ? 0.09 : 0.14)
+                                      : (guardTone != null ? guardTone.withValues(alpha: 0.08) : Colors.transparent),
                                   borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                                   border: on
                                       // One color on the three sides: a rounded border
                                       // with two visible colors asserts in debug and
                                       // paints square corners in release.
                                       ? Border(
-                                          top: BorderSide(color: guardTone ?? pal.line2),
-                                          left: BorderSide(color: guardTone ?? pal.line2),
-                                          right: BorderSide(color: guardTone ?? pal.line2),
+                                          top: BorderSide(color: guardTone ?? pal.brand, width: 2.5),
+                                          left: BorderSide(color: guardTone ?? pal.brand, width: 1.0),
+                                          right: BorderSide(color: guardTone ?? pal.brand, width: 1.0),
                                         )
                                       : (guardTone != null
                                           ? Border(top: BorderSide(color: guardTone.withValues(alpha: 0.65)))
                                           : null),
                                 ),
                                 child: ConstrainedBox(
-                                  constraints: const BoxConstraints(minHeight: 24, maxWidth: 320),
+                                  constraints: const BoxConstraints(minHeight: 24, maxWidth: 340),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: <Widget>[
-                                      Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+                                      Container(
+                                        key: ValueKey<String>('desktop-subtab-index-${p.pane}'),
+                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: on ? pal.brand : pal.panel2,
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(color: on ? pal.brand : pal.line2),
+                                        ),
+                                        child: Text(
+                                          '${i + 1}',
+                                          style: TextStyle(
+                                            fontFamily: Orbita.mono,
+                                            fontSize: 10,
+                                            height: 1.05,
+                                            fontWeight: FontWeight.w800,
+                                            color: on ? pal.onBrand : pal.faint,
+                                          ),
+                                        ),
+                                      ),
                                       const SizedBox(width: 6),
+                                      Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+                                      const SizedBox(width: 5),
                                       if (p.agent.isNotEmpty) ...<Widget>[
                                         MotorIconBadge(agent: p.agent, size: 18, iconSize: 12),
                                         const SizedBox(width: 6),
@@ -1752,7 +1774,7 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
                                           style: TextStyle(
                                             fontFamily: Orbita.sans,
                                             fontSize: 12,
-                                            fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+                                            fontWeight: on ? FontWeight.w700 : FontWeight.w500,
                                             color: on ? pal.text : pal.dim,
                                           ),
                                         ),
@@ -2267,10 +2289,22 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
       ),
     );
 
-    final String headerTitle = (panes.length > 1 &&
-            activePaneSummary != null &&
-            activePaneSummary.label.isNotEmpty)
-        ? activePaneSummary.label
+    final int activeSplitIdx = panes.indexWhere((PaneSummary p) => p.pane == activePane);
+    final int resolvedSplitIdx = activeSplitIdx >= 0 ? activeSplitIdx : 0;
+    final String activeAgentDisplay = switch (activePaneRow.agent) {
+      'claude' => 'Claude',
+      'codex' => 'Codex',
+      'agy' => 'Antigravity',
+      'grok' => 'Grok',
+      'opencode' => 'OpenCode',
+      'omp' => 'Oh My Pi',
+      'muse' => 'Muse',
+      _ => activePaneRow.agent.isEmpty ? 'Terminal' : activePaneRow.agent,
+    };
+    final String headerTitle = panes.length > 1
+        ? ((activePaneSummary != null && activePaneSummary.label.isNotEmpty)
+            ? activePaneSummary.label
+            : '$title · $activeAgentDisplay')
         : title;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2283,6 +2317,9 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
           guardHealth: activeGuard,
           // The reading style is picked here; it had a 31 px bar over the feed.
           showChatStyle: true,
+          splitIndex: panes.length > 1 ? resolvedSplitIdx + 1 : null,
+          splitTotal: panes.length,
+          splitFocused: panes.length > 1,
           // No × here: in chat the pane is closed from its sub-tab, the one
           // control for it (the header and the pane chips repeated it).
           onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true)),
@@ -2326,6 +2363,17 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
     }
     Widget buildCell(PaneSummary p) {
       final bool focused = p.pane == activePane;
+      final int paneIdx = panes.indexWhere((PaneSummary x) => x.pane == p.pane);
+      final String cellAgent = switch (p.agent) {
+        'claude' => 'Claude',
+        'codex' => 'Codex',
+        'agy' => 'Antigravity',
+        'grok' => 'Grok',
+        'opencode' => 'OpenCode',
+        'omp' => 'Oh My Pi',
+        'muse' => 'Muse',
+        _ => p.agent.isEmpty ? 'Terminal' : p.agent,
+      };
       final PaneRow row = PaneRow(
         pane: p.pane,
         agent: p.agent,
@@ -2348,8 +2396,11 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
             border: Border(
               top: BorderSide(
                 color: focused ? pal.brand : Colors.transparent,
-                width: 2,
+                width: focused ? 3 : 2,
               ),
+              left: focused ? BorderSide(color: pal.brand.withValues(alpha: 0.42)) : BorderSide.none,
+              right: focused ? BorderSide(color: pal.brand.withValues(alpha: 0.42)) : BorderSide.none,
+              bottom: focused ? BorderSide(color: pal.brand.withValues(alpha: 0.42)) : BorderSide.none,
             ),
           ),
           child: Column(
@@ -2357,10 +2408,13 @@ class _DesktopShellState extends State<DesktopShell> with RouteAware {
             children: <Widget>[
               PaneHeaderBar(
                 session: session,
-                sessionTitle: p.label.isNotEmpty ? p.label : title,
+                sessionTitle: p.label.isNotEmpty ? p.label : '$title · $cellAgent',
                 row: row,
                 guardHealth: p.guardHealth,
                 showChatStyle: true,
+                splitIndex: paneIdx >= 0 ? paneIdx + 1 : null,
+                splitTotal: panes.length,
+                splitFocused: focused,
                 onSplitHorizontal: () => unawaited(_splitActivePane(horizontal: true, paneOverride: p.pane)),
                 onSplitVertical: () => unawaited(_splitActivePane(horizontal: false, paneOverride: p.pane)),
                 onStartAiHere: () => _startAiHere(paneOverride: p.pane),

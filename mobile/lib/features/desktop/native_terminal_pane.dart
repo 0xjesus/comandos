@@ -847,6 +847,11 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
 
   /// Same recipe as xterm's own painter (ten glyphs, the ambient text
   /// scaler, the cell snapped to whole device pixels), so the per-split bars
+  /// Effective font size combining user preference and the active terminal view
+  /// preset delta (e.g., `+1.5px` in Lectura, `-1.0px` in Compacto).
+  static double _effectiveFontSize(DesktopTerminalPrefs prefs, TerminalVisualStyle vista) =>
+      (prefs.fontSize + vista.nativeFontDelta).clamp(9.0, 28.0);
+
   /// land on the cells xterm really paints.
   Size _measureCellSize(
     DesktopTerminalPrefs prefs,
@@ -860,7 +865,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         text: 'mmmmmmmmmm',
         style: TextStyle(
           fontFamily: prefs.fontFamily,
-          fontSize: prefs.fontSize,
+          fontSize: _effectiveFontSize(prefs, vista),
           height: vista.nativeLineHeight,
           fontFamilyFallback: const <String>[
             'JetBrainsMono Nerd Font Mono',
@@ -891,7 +896,13 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
     TextScaler scaler,
     double devicePixelRatio,
   ) {
-    final Object key = (prefs.fontFamily, prefs.fontSize, vista.nativeLineHeight, scaler, devicePixelRatio);
+    final Object key = (
+      prefs.fontFamily,
+      _effectiveFontSize(prefs, vista),
+      vista.nativeLineHeight,
+      scaler,
+      devicePixelRatio,
+    );
     final Size? cached = _cell;
     if (cached != null && _cellFor == key) return cached;
     _cellFor = key;
@@ -899,16 +910,63 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
   }
 
   DesktopPalette? _themePalette;
+  TerminalVisualStyle? _themeVista;
   TerminalTheme? _baseTheme;
   TerminalTheme? _dimCursorTheme;
 
-  /// The two themes the terminal alternates between while the cursor blinks.
-  /// xterm drops its whole glyph cache when it gets a theme instance it has
-  /// not seen, so both are built once per palette instead of on every tick.
-  TerminalTheme _terminalTheme(DesktopPalette pal, {bool dimCursor = false}) {
-    if (_baseTheme == null || _themePalette != pal) {
+  /// Builds a cached [TerminalTheme] tailored to both [pal] and [vista].
+  /// xterm drops its whole glyph cache when it gets an unseen theme instance,
+  /// so both steady and dim-cursor themes are built once per `(pal, vista)`
+  /// pair — zero per-frame allocation and zero PTY slowdown.
+  TerminalTheme _terminalTheme(DesktopPalette pal, TerminalVisualStyle vista, {bool dimCursor = false}) {
+    if (_baseTheme == null || _themePalette != pal || _themeVista != vista) {
       _themePalette = pal;
-      _baseTheme = pal.toTerminalTheme();
+      _themeVista = vista;
+      final TerminalTheme raw = pal.toTerminalTheme();
+      if (vista == TerminalVisualStyle.linear) {
+        _baseTheme = raw;
+      } else {
+        final bool light = pal.isLight;
+        final Color targetBg = vista.contrastBoost
+            ? (light ? const Color(0xFFFFFFFF) : const Color(0xFF06080C))
+            : vista.warmTone
+                ? (light ? const Color(0xFFFAF7F2) : const Color(0xFF13161E))
+                : Color.lerp(raw.background, light ? vista.lightSurface : vista.surface, 0.55) ?? raw.background;
+        final Color targetFg = vista.contrastBoost
+            ? (light ? const Color(0xFF090C12) : const Color(0xFFF6F8FC))
+            : vista.warmTone
+                ? (light ? const Color(0xFF1F232B) : const Color(0xFFE7E3D8))
+                : raw.foreground;
+        final Color targetCursor = vista.contrastBoost ? pal.brand : raw.cursor;
+        final Color targetSelection = vista.contrastBoost
+            ? pal.brand.withValues(alpha: light ? 0.28 : 0.38)
+            : raw.selection;
+        _baseTheme = TerminalTheme(
+          cursor: targetCursor,
+          selection: targetSelection,
+          foreground: targetFg,
+          background: targetBg,
+          black: raw.black,
+          red: raw.red,
+          green: raw.green,
+          yellow: raw.yellow,
+          blue: raw.blue,
+          magenta: raw.magenta,
+          cyan: raw.cyan,
+          white: raw.white,
+          brightBlack: vista.contrastBoost ? (light ? const Color(0xFF475569) : const Color(0xFF94A3B8)) : raw.brightBlack,
+          brightRed: raw.brightRed,
+          brightGreen: raw.brightGreen,
+          brightYellow: raw.brightYellow,
+          brightBlue: raw.brightBlue,
+          brightMagenta: raw.brightMagenta,
+          brightCyan: raw.brightCyan,
+          brightWhite: vista.contrastBoost ? (light ? const Color(0xFF0F172A) : const Color(0xFFFFFFFF)) : raw.brightWhite,
+          searchHitBackground: raw.searchHitBackground,
+          searchHitBackgroundCurrent: raw.searchHitBackgroundCurrent,
+          searchHitForeground: raw.searchHitForeground,
+        );
+      }
       _dimCursorTheme = null;
     }
     final TerminalTheme base = _baseTheme!;
@@ -1532,8 +1590,8 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         final DesktopPalette pal = DesktopPalette.of(context);
         final DesktopTerminalPrefs prefs = DesktopPaletteController.instance.terminalPrefs.value;
         final TerminalVisualStyle vista = StylePrefs.instance.terminalStyle.value;
-        final TerminalTheme baseTermTheme = _terminalTheme(pal);
-        final TerminalTheme dimTermTheme = _terminalTheme(pal, dimCursor: true);
+        final TerminalTheme baseTermTheme = _terminalTheme(pal, vista);
+        final TerminalTheme dimTermTheme = _terminalTheme(pal, vista, dimCursor: true);
         final TerminalCursorType cursorType = switch (prefs.cursorStyle) {
           DesktopCursorStyle.block => TerminalCursorType.block,
           DesktopCursorStyle.ibeam => TerminalCursorType.verticalBar,
@@ -1542,7 +1600,7 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
         final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
         final TerminalStyle termStyle = TerminalStyle(
           fontFamily: prefs.fontFamily,
-          fontSize: prefs.fontSize,
+          fontSize: _effectiveFontSize(prefs, vista),
           height: vista.nativeLineHeight,
           fontFeatures: <FontFeature>[
             FontFeature('liga', prefs.ligatures ? 1 : 0),
@@ -1765,22 +1823,33 @@ class _NativeTerminalPaneState extends State<NativeTerminalPane> {
           );
         }
 
+        // Combine preset inner comfort padding with user prefs padding offset
+        // cleanly (8 px is the default in DesktopTerminalPrefs).
+        final double userPadDelta = prefs.padding - 8.0;
+        final EdgeInsets innerPad = EdgeInsets.symmetric(
+          horizontal: (vista.nativeInnerPadding.horizontal / 2 + userPadDelta).clamp(2.0, 44.0),
+          vertical: (vista.nativeInnerPadding.vertical / 2 + userPadDelta * 0.5).clamp(2.0, 36.0),
+        );
+        final Color frameBorderCol = vista.contrastBoost
+            ? pal.line2
+            : (vista.leftAccent > 0 ? pal.brand.withValues(alpha: 0.45) : pal.line);
+
         final Widget terminalSurface = Container(
           padding: vista.padding,
           color: pal.bg,
           child: Container(
-            padding: EdgeInsets.all(prefs.padding),
+            padding: innerPad,
             decoration: BoxDecoration(
               color: baseTermTheme.background.withValues(alpha: prefs.opacity),
               borderRadius: BorderRadius.circular(vista.radius),
               border: vista.border == Colors.transparent
                   ? null
                   : Border(
-                      top: BorderSide(color: pal.line),
-                      right: BorderSide(color: pal.line),
-                      bottom: BorderSide(color: pal.line),
+                      top: BorderSide(color: frameBorderCol),
+                      right: BorderSide(color: frameBorderCol),
+                      bottom: BorderSide(color: frameBorderCol),
                       left: BorderSide(
-                        color: vista.leftAccent > 0 ? pal.brand : pal.line,
+                        color: vista.leftAccent > 0 ? pal.brand : frameBorderCol,
                         width: vista.leftAccent > 0 ? vista.leftAccent : 1,
                       ),
                     ),
@@ -2014,11 +2083,19 @@ class _TerminalVistaMenu extends StatelessWidget {
     required this.onVista,
   });
 
-  /// Width the button takes at the end of the pane header row.
-  static const double slotWidth = 30;
+  /// Width the labeled vista pill takes at the end of the pane header row.
+  static const double slotWidth = 98;
 
   final TerminalVisualStyle vista;
   final ValueChanged<TerminalVisualStyle> onVista;
+
+  static IconData _iconFor(TerminalVisualStyle s) => switch (s) {
+        TerminalVisualStyle.linear => Icons.terminal_rounded,
+        TerminalVisualStyle.editorial => Icons.menu_book_rounded,
+        TerminalVisualStyle.studio => Icons.contrast_rounded,
+        TerminalVisualStyle.bloques => Icons.view_sidebar_rounded,
+        TerminalVisualStyle.zen => Icons.density_small_rounded,
+      };
 
   Future<void> _open(BuildContext context) async {
     final DesktopPalette pal = DesktopPalette.of(context);
@@ -2037,32 +2114,90 @@ class _TerminalVistaMenu extends StatelessWidget {
           PopupMenuItem<TerminalVisualStyle>(
             key: ValueKey<String>('desktop-vista-${s.id}'),
             value: s,
-            height: 42,
+            height: 52,
             child: Row(
               children: <Widget>[
-                Icon(Icons.check_rounded, size: 14, color: s == vista ? pal.brand : Colors.transparent),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        s.label,
-                        style: TextStyle(
-                          fontFamily: Orbita.sans,
-                          fontSize: 12.5,
-                          fontWeight: s == vista ? FontWeight.w600 : FontWeight.w500,
-                          color: pal.text,
-                        ),
-                      ),
-                      Text(
-                        s.subtitle,
-                        style: TextStyle(fontFamily: Orbita.sans, fontSize: 10.5, color: pal.dim),
-                      ),
-                    ],
+                Container(
+                  width: 24,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: pal.isLight ? s.lightSurface : s.surface,
+                    borderRadius: BorderRadius.circular(s.radius == 0 ? 2 : 5),
+                    border: Border.all(
+                      color: s == vista ? pal.brand : (s.border == Colors.transparent ? pal.line : s.border),
+                      width: s == vista ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: s.leftAccent > 0
+                        ? Container(
+                            width: 3,
+                            height: 16,
+                            margin: const EdgeInsets.only(left: 1),
+                            decoration: BoxDecoration(color: pal.brand, borderRadius: BorderRadius.circular(2)),
+                          )
+                        : Center(
+                            child: Icon(_iconFor(s), size: 12, color: s == vista ? pal.brand : s.accent),
+                          ),
                   ),
                 ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 230),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Flexible(
+                              child: Text(
+                                s.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: Orbita.sans,
+                                  fontSize: 12.5,
+                                  fontWeight: s == vista ? FontWeight.w700 : FontWeight.w600,
+                                  color: pal.text,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: (s == vista ? pal.brand : pal.line).withValues(alpha: s == vista ? 0.16 : 0.45),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                s.specTag,
+                                style: TextStyle(
+                                  fontFamily: Orbita.mono,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: s == vista ? (pal.isLight ? pal.text : pal.brand) : pal.dim,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          s.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontFamily: Orbita.sans, fontSize: 10.5, color: pal.dim),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(Icons.check_rounded, size: 14, color: s == vista ? pal.brand : Colors.transparent),
               ],
             ),
           ),
@@ -2074,19 +2209,47 @@ class _TerminalVistaMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final DesktopPalette pal = DesktopPalette.of(context);
+    final bool custom = vista != TerminalVisualStyle.linear;
     return Material(
       type: MaterialType.transparency,
       child: Tooltip(
-        message: 'Vista del terminal: ${vista.label}',
+        message: 'Vista del terminal: ${vista.label} (${vista.specTag}) · clic para cambiar',
         child: InkWell(
           key: const ValueKey<String>('desktop-term-vista'),
           onTap: () => unawaited(_open(context)),
-          borderRadius: BorderRadius.circular(5),
+          borderRadius: BorderRadius.circular(6),
           hoverColor: pal.text.withValues(alpha: 0.10),
-          focusColor: pal.text.withValues(alpha: 0.16),
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Icon(Icons.tune_rounded, size: 14, color: pal.dim),
+          focusColor: pal.brand.withValues(alpha: 0.18),
+          child: Container(
+            height: 24,
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            decoration: BoxDecoration(
+              color: custom ? pal.brand.withValues(alpha: pal.isLight ? 0.12 : 0.18) : pal.panel2,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: custom ? pal.brand.withValues(alpha: 0.6) : pal.line2),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(_iconFor(vista), size: 12, color: custom ? pal.brand : pal.dim),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    vista.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: Orbita.sans,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: custom ? pal.text : pal.dim,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(Icons.arrow_drop_down_rounded, size: 14, color: custom ? pal.brand : pal.faint),
+              ],
+            ),
           ),
         ),
       ),
