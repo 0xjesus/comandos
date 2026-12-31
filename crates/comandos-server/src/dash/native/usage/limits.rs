@@ -434,6 +434,32 @@ fn claude_twins(emails: &[(String, String)]) -> std::collections::BTreeMap<Strin
     twins
 }
 
+const CLAUDE_MESSAGES_PROBE_URL: &str = "https://api.anthropic.com/v1/messages";
+
+fn oauth_lacks_profile_scope(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let Some(oauth) = val.get("claudeAiOauth").and_then(Value::as_object) else {
+        return false;
+    };
+    if oauth.get("subscriptionTypeSource").and_then(Value::as_str) == Some("setup_token") {
+        return true;
+    }
+    let Some(scopes) = oauth.get("scopes").and_then(Value::as_array) else {
+        return false;
+    };
+    if scopes.is_empty() {
+        return false;
+    }
+    let has_profile = scopes.iter().any(|s| s.as_str() == Some("user:profile"));
+    let has_inference = scopes.iter().any(|s| s.as_str() == Some("user:inference"));
+    has_inference && !has_profile
+}
+
 /// `networked` pasa a `true` antes de la primera petición de red.
 async fn collect(
     cache: &Arc<LimitsCache>,
@@ -456,7 +482,8 @@ async fn collect(
             let mut accounts = Vec::new();
             for (alias, path) in lim::claude_account_creds(&home) {
                 let token = lim::oauth_token(&path)?;
-                accounts.push((alias, path, token));
+                let probe_only = oauth_lacks_profile_scope(&path);
+                accounts.push((alias, path, token, probe_only));
             }
             Ok((codex, accounts))
         }
@@ -467,7 +494,7 @@ async fn collect(
     let mut claude: Vec<Value> = Vec::new();
     let mut health = Map::new();
     let mut emails: Vec<(String, String)> = Vec::new();
-    for (alias, path, token) in accounts {
+    for (alias, path, token, probe_only) in accounts {
         let ts = secs(o);
         let mut h = Map::new();
         h.insert("provider".into(), "claude".into());
@@ -478,9 +505,12 @@ async fn collect(
         if !token.is_empty() {
             h.insert("configured".into(), true.into());
             *networked = true;
-            let call = o
-                .oauth
-                .get_json(lim::CLAUDE_OAUTH_USAGE_URL, token, OAUTH_TIMEOUT);
+            let url = if probe_only {
+                CLAUDE_MESSAGES_PROBE_URL
+            } else {
+                lim::CLAUDE_OAUTH_USAGE_URL
+            };
+            let call = o.oauth.get_json(url, token, OAUTH_TIMEOUT);
             match tokio::time::timeout(ACCOUNT_DEADLINE, call).await {
                 Ok(Ok(payload)) => {
                     h.insert("status".into(), "ok".into());
@@ -710,6 +740,9 @@ async fn fetch_json(
     url: &'static str,
     token: String,
 ) -> Result<Value, String> {
+    if url == CLAUDE_MESSAGES_PROBE_URL {
+        return probe_claude_unified_ratelimits(&client, &token).await;
+    }
     use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
     let parsed = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
     let host = parsed.host_str().unwrap_or_default().to_owned();
