@@ -410,6 +410,13 @@ class _SettingsUsageTabState extends State<SettingsUsageTab> {
           base = const Color(0xFFA78BFA);
         case 'opencode':
           base = const Color(0xFF38BDF8);
+        case 'muse':
+        case 'muse code':
+          base = const Color(0xFF4F8CFF);
+        case 'glm':
+        case 'glm · z.ai':
+        case 'z.ai':
+          base = const Color(0xFF10B981);
         default:
           base = pal.brand;
       }

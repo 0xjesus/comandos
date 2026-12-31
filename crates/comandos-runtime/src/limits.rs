@@ -1262,6 +1262,250 @@ pub fn email_for_dir(cache: &mut EmailCache, dir: &Path, agent: &str) -> Result<
     cache.email_for_dir(dir.as_os_str().as_bytes(), agent)
 }
 
+// ---------------------------------------------------------------- GLM (Z.ai) & Muse
+
+/// Official Z.ai / BigModel Coding Plan quota endpoints.
+pub const ZAI_QUOTA_URL: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
+pub const BIGMODEL_QUOTA_URL: &str = "https://open.bigmodel.cn/api/monitor/usage/quota/limit";
+
+/// Locates a Z.ai / GLM API key from env or local CLI auth files without
+/// printing or mutating credentials. Returns `(token, use_bigmodel_cn)`.
+pub fn read_glm_auth(home: &Path) -> Option<(String, bool)> {
+    for var in ["ZAI_API_KEY", "GLM_API_KEY", "ZHIPU_API_KEY"] {
+        if let Ok(raw) = std::env::var(var) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let cn = var == "ZHIPU_API_KEY";
+                return Some((trimmed.to_owned(), cn));
+            }
+        }
+    }
+    let candidates: [PathBuf; 4] = [
+        home.join(".config/glm/auth.json"),
+        home.join(".claude/hooks/glm-auth.json"),
+        home.join(".local/share/opencode/auth.json"),
+        home.join(".omp/agent/auth.json"),
+    ];
+    for path in candidates {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        // Flat file (`~/.config/glm/auth.json` or `~/.claude/hooks/glm-auth.json`).
+        for key_name in ["api_key", "key", "token", "access_token"] {
+            if let Some(tok) = map.get(key_name).and_then(Value::as_str).map(str::trim)
+                && !tok.is_empty()
+            {
+                let base = map
+                    .get("base_url")
+                    .or_else(|| map.get("api_base_url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                return Some((tok.to_owned(), base.contains("bigmodel.cn")));
+            }
+        }
+        // Multi-provider auth files (`opencode/auth.json`, `omp/agent/auth.json`).
+        for prov in ["zai-coding-plan", "zai", "z-ai", "zhipu", "glm", "bigmodel"] {
+            let Some(entry) = map.get(prov) else {
+                continue;
+            };
+            if let Some(tok) = entry.as_str().map(str::trim)
+                && !tok.is_empty()
+            {
+                return Some((tok.to_owned(), prov == "zhipu" || prov == "bigmodel"));
+            }
+            if let Some(obj) = entry.as_object() {
+                for key_name in ["key", "api_key", "token", "access_token"] {
+                    if let Some(tok) = obj.get(key_name).and_then(Value::as_str).map(str::trim)
+                        && !tok.is_empty()
+                    {
+                        let base = obj
+                            .get("base_url")
+                            .or_else(|| obj.get("api_base_url"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let cn = base.contains("bigmodel.cn") || prov == "zhipu" || prov == "bigmodel";
+                        return Some((tok.to_owned(), cn));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses Z.ai / BigModel Coding Plan `/api/monitor/usage/quota/limit` JSON into
+/// standard ComandOS limit rows (`5h` token window + `7d`/`30d` cycle window).
+pub fn glm_api_rows(payload: &Value, now: i64) -> Vec<Value> {
+    let data = payload
+        .get("data")
+        .and_then(Value::as_object)
+        .or_else(|| payload.as_object());
+    let Some(data) = data else {
+        return Vec::new();
+    };
+    let Some(limits) = data.get("limits").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let plan = data
+        .get("level")
+        .or_else(|| data.get("plan"))
+        .or_else(|| data.get("plan_type"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| Value::String(s.to_owned()))
+        .unwrap_or(Value::Null);
+    let mut rows = Vec::new();
+    for item in limits {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let kind = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let pct_raw = obj
+            .get("percentage")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                let used = obj.get("currentValue").or_else(|| obj.get("usage")).and_then(Value::as_f64)?;
+                let total = obj.get("usage").or_else(|| obj.get("number")).and_then(Value::as_f64)?;
+                if total > 0.0 { Some((used / total) * 100.0) } else { None }
+            });
+        let Some(pct) = pct_raw else {
+            continue;
+        };
+        let pct = round1(pct.clamp(0.0, 100.0));
+        let reset_raw = obj
+            .get("nextResetTime")
+            .or_else(|| obj.get("resets_at"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let resets_at = if reset_raw > 1_000_000_000_000 {
+            reset_raw / 1000
+        } else {
+            reset_raw
+        };
+        let (window, label, id_suffix) = match kind.as_str() {
+            "TOKENS_LIMIT" => ("5h", "Sesión 5 h", "5h"),
+            "TIME_LIMIT" => ("7d", "Semana", "7d"),
+            _ => continue,
+        };
+        let mut row = Row::new();
+        row.insert("id".into(), format!("glm_{id_suffix}").into());
+        row.insert("provider".into(), "glm".into());
+        row.insert("account".into(), "main".into());
+        row.insert("kind".into(), "window".into());
+        row.insert("label".into(), label.into());
+        row.insert("scope".into(), "".into());
+        row.insert("percent".into(), float_value(pct));
+        row.insert("resets_at".into(), resets_at.into());
+        row.insert("severity".into(), if pct >= 90.0 { "danger" } else if pct >= 75.0 { "warn" } else { "info" }.into());
+        row.insert("is_active".into(), true.into());
+        row.insert("window".into(), window.into());
+        row.insert("source".into(), "zai_api".into());
+        row.insert("confidence".into(), "exact".into());
+        row.insert("captured_at".into(), now.into());
+        row.insert("plan_type".into(), plan.clone());
+        rows.push(Value::Object(row));
+    }
+    rows
+}
+
+/// Reads a local `H/<provider>-quota.json` snapshot (`{"windows":[{"window":"5h","percent":12.5,"resets_at":...}]}`
+/// or `{"percent_5h": ..., "percent_7d": ...}`) for providers like `glm` or `muse`.
+pub fn read_simple_quota_bytes(provider: &str, bytes: &[u8], now: i64) -> Vec<Value> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let Ok(Value::Object(data)) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    if provider == "glm" && (data.contains_key("limits") || data.get("data").and_then(|d| d.get("limits")).is_some()) {
+        return glm_api_rows(&Value::Object(data), now);
+    }
+    let captured = data.get("captured_at").and_then(Value::as_i64).unwrap_or(now);
+    let plan = data
+        .get("plan_type")
+        .or_else(|| data.get("plan"))
+        .and_then(Value::as_str)
+        .map(|s| Value::String(s.to_owned()))
+        .unwrap_or(Value::Null);
+    let mut rows = Vec::new();
+    if let Some(windows) = data.get("windows").and_then(Value::as_array) {
+        for w in windows {
+            let Some(obj) = w.as_object() else { continue };
+            let Some(win) = obj.get("window").and_then(Value::as_str) else { continue };
+            let Some(pct) = obj.get("percent").and_then(Value::as_f64) else { continue };
+            let pct = round1(pct.clamp(0.0, 100.0));
+            let resets_at = obj.get("resets_at").and_then(Value::as_i64).unwrap_or(0);
+            let label = obj.get("label").and_then(Value::as_str).unwrap_or(match win {
+                "5h" => "Sesión 5 h",
+                "7d" => "Semana",
+                "30d" => "Mes",
+                _ => win,
+            });
+            let mut row = Row::new();
+            row.insert("id".into(), format!("{provider}_{win}").into());
+            row.insert("provider".into(), provider.into());
+            row.insert("account".into(), "main".into());
+            row.insert("kind".into(), "window".into());
+            row.insert("label".into(), label.into());
+            row.insert("scope".into(), obj.get("scope").and_then(Value::as_str).unwrap_or("").into());
+            row.insert("percent".into(), float_value(pct));
+            row.insert("resets_at".into(), resets_at.into());
+            row.insert("severity".into(), if pct >= 90.0 { "danger" } else if pct >= 75.0 { "warn" } else { "info" }.into());
+            row.insert("is_active".into(), true.into());
+            row.insert("window".into(), win.into());
+            row.insert("source".into(), format!("{provider}_quota_file").into());
+            row.insert("confidence".into(), "exact".into());
+            row.insert("captured_at".into(), captured.into());
+            row.insert("plan_type".into(), plan.clone());
+            rows.push(Value::Object(row));
+        }
+    }
+    rows
+}
+
+/// Builds a 7-day quota row from local measured tokens + user-configured
+/// `provider-quotas.json` (`<provider>.tokens_7d`), when no live API quota exists.
+pub fn measured_quota_rows(
+    provider: &str,
+    measured: Option<&Value>,
+    quota_tokens_7d: i64,
+    now: i64,
+) -> Vec<Value> {
+    let Some(m) = measured else {
+        return Vec::new();
+    };
+    let tokens_7d = m.get("tokens_7d").and_then(Value::as_i64).unwrap_or(0);
+    if quota_tokens_7d <= 0 || tokens_7d <= 0 {
+        return Vec::new();
+    }
+    let pct = round1(((tokens_7d as f64 / quota_tokens_7d as f64) * 100.0).clamp(0.0, 100.0));
+    let mut row = Row::new();
+    row.insert("id".into(), format!("{provider}_measured_7d").into());
+    row.insert("provider".into(), provider.into());
+    row.insert("account".into(), "main".into());
+    row.insert("kind".into(), "window".into());
+    row.insert("label".into(), "Semana".into());
+    row.insert("scope".into(), "".into());
+    row.insert("percent".into(), float_value(pct));
+    row.insert("resets_at".into(), 0.into());
+    row.insert("severity".into(), if pct >= 90.0 { "danger" } else if pct >= 75.0 { "warn" } else { "info" }.into());
+    row.insert("is_active".into(), true.into());
+    row.insert("window".into(), "7d".into());
+    row.insert("source".into(), "measured_quota".into());
+    row.insert("confidence".into(), "estimated".into());
+    row.insert("captured_at".into(), now.into());
+    row.insert("plan_type".into(), Value::Null);
+    vec![Value::Object(row)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1358,5 +1602,39 @@ mod tests {
         let short = grok_billing_lines_with(&path, 100, 800, 16, 1 << 20).unwrap();
         assert!(short.is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glm_api_rows_parses_zai_coding_plan_payload() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "data": {
+                "level": "Pro",
+                "limits": [
+                    { "type": "TOKENS_LIMIT", "percentage": 42.5, "nextResetTime": 1_799_000_000_000i64 },
+                    { "type": "TIME_LIMIT", "percentage": 18.0, "nextResetTime": 1_799_500_000_000i64 }
+                ]
+            }
+        });
+        let rows = glm_api_rows(&payload, 1_798_750_000);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["provider"], "glm");
+        assert_eq!(rows[0]["window"], "5h");
+        assert_eq!(rows[0]["percent"], 42.5);
+        assert_eq!(rows[0]["resets_at"], 1_799_000_000);
+        assert_eq!(rows[0]["plan_type"], "Pro");
+        assert_eq!(rows[1]["window"], "7d");
+        assert_eq!(rows[1]["percent"], 18.0);
+    }
+
+    #[test]
+    fn simple_quota_bytes_supports_muse_and_glm() {
+        let raw = br#"{"plan":"Meta AI","windows":[{"window":"5h","percent":25.0,"resets_at":1799000000}]}"#;
+        let rows = read_simple_quota_bytes("muse", raw, 1_798_750_000);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["provider"], "muse");
+        assert_eq!(rows[0]["window"], "5h");
+        assert_eq!(rows[0]["percent"], 25.0);
+        assert_eq!(rows[0]["plan_type"], "Meta AI");
     }
 }

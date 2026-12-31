@@ -333,6 +333,7 @@ pub fn logo(id: &str) -> &'static str {
         "agy" => include_str!("../../../dash/icons/logo-agy.svg").trim_end(),
         "omp" => include_str!("../../../dash/icons/logo-omp.svg").trim_end(),
         "muse" => include_str!("../../../dash/icons/logo-muse.svg").trim_end(),
+        "glm" => include_str!("../../../dash/icons/logo-glm.svg").trim_end(),
         _ => "",
     }
 }

@@ -19,8 +19,8 @@ pub const TZ: &str = "America/Mexico_City";
 pub const WINDOW_DAYS: i64 = 8;
 pub const GAP_S: f64 = 900.;
 pub const WASTE_CYCLES: usize = 4;
-const PROVIDERS: [&str; 4] = ["claude", "codex", "grok", "agy"];
-const CLI: [&str; 4] = ["Claude", "Codex", "Grok", "Antigravity"];
+const PROVIDERS: [&str; 6] = ["claude", "codex", "grok", "agy", "muse", "glm"];
+const CLI: [&str; 6] = ["Claude", "Codex", "Grok", "Antigravity", "Muse Code", "GLM · Z.ai"];
 const EXTRA_COLORS: [&str; 5] = ["#2fd3c0", "#FF6B5B", "#FFAE1A", "#FF9AD5", "#9AA6BF"];
 const WD: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
 const MON: [&str; 12] = [
@@ -784,6 +784,8 @@ fn build_accounts_in(input: &AccountsInput<'_>, tz: chrono_tz::Tz) -> Result<Vec
             ("codex", "main") => "#4CC2FF",
             ("grok", "main") => "#C5E35A",
             ("agy", "main") => "#5BD6A0",
+            ("muse", "main") => "#4F8CFF",
+            ("glm", "main") => "#10B981",
             _ => {
                 let color = EXTRA_COLORS[extra % 5];
                 extra += 1;
@@ -988,7 +990,7 @@ impl SidebarTurns {
         if !(self.now - 604800. <= finished && finished <= self.now) {
             return Ok(());
         }
-        let p = if row["agent"] == "opencode" {
+        let p = if row["agent"] == "opencode" && row["provider"] != "glm" {
             "opencode".into()
         } else {
             row["provider"].as_str().map_or_else(
@@ -1003,7 +1005,7 @@ impl SidebarTurns {
             )
         };
         let acc = account_id(&p, &row["account"])?;
-        let opencode = if matches!(p.as_str(), "opencode" | "omp") {
+        let opencode = if matches!(p.as_str(), "opencode" | "omp" | "muse" | "glm") {
             Some(account_of(&row["account"])?)
         } else {
             None
@@ -1100,7 +1102,12 @@ fn sidebar_in(accounts: &[Value], limits: &[Value], turns: &SidebarTurns) -> Res
     fresh.sort_by_key(|(_, o)| o.seq);
     for (acc, o) in fresh {
         by_id.insert(acc.clone(), out.len());
-        let (cli, color) = if o.provider == "omp" { ("Oh My Pi", "#f2a65a") } else { ("OpenCode", "#2fd3c0") };
+        let (cli, color) = match o.provider.as_str() {
+            "omp" => ("Oh My Pi", "#f2a65a"),
+            "muse" => ("Muse Code", "#4F8CFF"),
+            "glm" => ("GLM · Z.ai", "#10B981"),
+            _ => ("OpenCode", "#2fd3c0"),
+        };
         out.push(json!({"id":acc,"provider":o.provider,"cli":cli,"alias":o.alias,"color":color,"week":null,"model":null,"h5":null}));
     }
     for (acc, tally) in groups {

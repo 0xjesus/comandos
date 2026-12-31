@@ -268,6 +268,14 @@ async fn payload(native: &Native, offset: i64) -> Answer {
 /// whether a read is still in flight (`refreshing`) and in how many seconds the
 /// next one is due (`limitsNext`).
 async fn sidebar_payload(native: &Native, offset: i64, live: Option<bool>) -> Answer {
+    // Keep local consumption imports (OpenCode, Muse, GLM, OMP, Claude, Codex,
+    // AGY) up to date when the Consumos sidebar is actively polling — not only
+    // when `/usage/state` is called.
+    if live.is_some() {
+        native
+            .import
+            .maybe_start(native.import_deps(), native.usage.enabled(), None);
+    }
     if let Some(fresh) = live {
         let wait = if fresh { LIVE_FRESH_WAIT } else { LIVE_WAIT };
         if native.limits.kick(&native.refresh_deps(), fresh) {
@@ -433,6 +441,10 @@ pub async fn board(native: &Native, request: &Request) -> Answer {
     if !native.usage.enabled() {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Consumos no disponible");
     }
+    // Kick off throttled (60s) local consumption import when opening Settings › Consumos.
+    native
+        .import
+        .maybe_start(native.import_deps(), native.usage.enabled(), None);
     let query = Query::parse(&request.target).ok();
     let days: usize = query
         .as_ref()

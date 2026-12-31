@@ -658,11 +658,89 @@ async fn collect(
     .await
     .unwrap_or_default();
 
+    // GLM (Z.ai / BigModel): live Coding Plan quota API when authenticated,
+    // falling back to local `H/glm-quota.json` or `provider-quotas.json`.
+    let mut glm = Vec::new();
+    let glm_auth = blocking({
+        let home = home.clone();
+        move || lim::read_glm_auth(&home)
+    })
+    .await
+    .flatten();
+    if let Some((token, is_cn)) = glm_auth {
+        let url = if is_cn {
+            lim::BIGMODEL_QUOTA_URL
+        } else {
+            lim::ZAI_QUOTA_URL
+        };
+        let mut h = Map::new();
+        h.insert("checked_at".into(), secs(o).into());
+        *networked = true;
+        match o.oauth.get_json(url, token, OAUTH_TIMEOUT).await {
+            Ok(payload) => {
+                glm = lim::glm_api_rows(&payload, secs(o));
+                h.insert("status".into(), "ok".into());
+                h.insert("rows".into(), glm.len().into());
+            }
+            Err(err) => {
+                h.insert("status".into(), "error".into());
+                h.insert("error".into(), err.into());
+            }
+        }
+        health.insert("glm_quota".into(), Value::Object(h));
+    }
+    if glm.is_empty() {
+        glm = blocking({
+            let (home, hooks) = (o.home.clone(), o.hooks.clone());
+            let now = secs(o);
+            move || {
+                super::super::files::DomainDocument::new(&home, &hooks, "glm-quota.json")
+                    .ok()
+                    .and_then(|d| d.read_bytes().ok().flatten())
+                    .map_or_else(Vec::new, |bytes| {
+                        lim::read_simple_quota_bytes("glm", &bytes, now)
+                    })
+            }
+        })
+        .await
+        .unwrap_or_default();
+    }
+    if glm.is_empty() {
+        let glm_measured = measured(deps, "glm").await;
+        if let Ok(quota) = lim::quota_tokens_7d(&quotas, "glm") {
+            glm = lim::measured_quota_rows("glm", glm_measured.as_ref(), quota, secs(o));
+        }
+    }
+
+    // Muse Code: local `H/muse-quota.json` snapshot or `provider-quotas.json` + measured tokens.
+    let mut muse = blocking({
+        let (home, hooks) = (o.home.clone(), o.hooks.clone());
+        let now = secs(o);
+        move || {
+            super::super::files::DomainDocument::new(&home, &hooks, "muse-quota.json")
+                .ok()
+                .and_then(|d| d.read_bytes().ok().flatten())
+                .map_or_else(Vec::new, |bytes| {
+                    lim::read_simple_quota_bytes("muse", &bytes, now)
+                })
+        }
+    })
+    .await
+    .unwrap_or_default();
+    if muse.is_empty() {
+        let muse_measured = measured(deps, "muse").await;
+        if let Ok(quota) = lim::quota_tokens_7d(&quotas, "muse") {
+            muse = lim::measured_quota_rows("muse", muse_measured.as_ref(), quota, secs(o));
+        }
+    }
+
     let snapshot: Vec<Value> = claude
         .into_iter()
         .chain(codex)
         .chain(grok)
         .chain(agy)
+        .chain(glm)
+        .chain(muse)
         .collect();
     let rows = snapshot
         .iter()
@@ -757,11 +835,14 @@ async fn fetch_json(
     let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
         .map_err(|_| "Invalid header value for Authorization".to_owned())?;
     auth.set_sensitive(true);
-    let response = client
+    let mut req = client
         .get(url)
         .header(AUTHORIZATION, auth)
-        .header("anthropic-beta", "oauth-2025-04-20")
-        .header(CONTENT_TYPE, "application/json")
+        .header(CONTENT_TYPE, "application/json");
+    if host.ends_with("anthropic.com") {
+        req = req.header("anthropic-beta", "oauth-2025-04-20");
+    }
+    let response = req
         .send()
         .await
         .map_err(|e| python_error(&e))?;

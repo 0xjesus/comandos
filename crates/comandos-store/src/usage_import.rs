@@ -1937,6 +1937,21 @@ fn opencode_turns(
     })
 }
 
+fn is_glm_tag(provider: &str, model: &str) -> bool {
+    let probe = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("glm")
+            || lower.contains("zhipu")
+            || lower.contains("bigmodel")
+            || lower == "zai"
+            || lower == "z-ai"
+            || lower.starts_with("zai-")
+            || lower.starts_with("zai/")
+            || lower.starts_with("z-ai/")
+    };
+    probe(provider) || probe(model)
+}
+
 fn opencode_turn(
     msg: &Object,
     mid: &Value,
@@ -1972,6 +1987,8 @@ fn opencode_turn(
     let model_id = take!(usage_state::text(get(msg, "modelID")));
     let bucket = if provider_id == "groq" {
         "groq"
+    } else if is_glm_tag(&provider_id, &model_id) {
+        "glm"
     } else {
         "opencode"
     };
@@ -2758,6 +2775,8 @@ fn omp_turn(
     }
     let id = line.get("id").and_then(Value::as_str).unwrap_or_default();
     let model = holder.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let holder_provider = holder.get("provider").and_then(Value::as_str).unwrap_or_default();
+    let bucket = if is_glm_tag(holder_provider, &model) { "glm" } else { "omp" };
     let reasoning = usage.get("reasoningTokens").and_then(Value::as_i64);
     let mut raw = Object::new();
     raw.insert("session".into(), session.into());
@@ -2766,7 +2785,7 @@ fn omp_turn(
     raw.insert("usage".into(), Value::Object(usage.clone()));
     Some(Turn {
         id: format!("omp-{session}-{id}"),
-        provider: "omp".into(),
+        provider: bucket.into(),
         agent: "omp",
         tmux_session: txt(session),
         tmux_pane: txt(""),
