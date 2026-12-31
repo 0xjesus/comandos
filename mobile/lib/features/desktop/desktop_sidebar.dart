@@ -1705,6 +1705,44 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
       switchAccounts = l;
     }
 
+    // Ensure every authenticated/selectable account discovered by /accounts
+    // (e.g. a newly added setup-token or API-key Claude account with 0 recorded
+    // turns and no /api/oauth/usage scope) still appears in Consumos so the user
+    // can see and switch to it immediately.
+    if (switchAccounts.isNotEmpty) {
+      final Set<String> present = <String>{for (final UsageAccount a in quotaAccounts) a.id};
+      final List<UsageAccount> merged = List<UsageAccount>.of(quotaAccounts);
+      for (final AccountEntry e in switchAccounts) {
+        if (!e.selectable) continue;
+        final String id = '${e.harness}:${e.alias}';
+        if (present.contains(id)) continue;
+        present.add(id);
+        final String cli = switch (e.harness) {
+          'claude' => 'Claude',
+          'codex' => 'Codex',
+          'grok' => 'Grok',
+          _ => e.harness,
+        };
+        final UsageAccount synthetic = UsageAccount(
+          id: id,
+          provider: e.harness,
+          cli: cli,
+          alias: e.alias,
+          plan: e.identity.isNotEmpty ? e.identity : 'Token',
+          sessions: '0',
+          tokens: '0',
+          models: 'Lista para usar',
+        );
+        final int lastSame = merged.lastIndexWhere((UsageAccount a) => a.provider == e.harness);
+        if (lastSame >= 0) {
+          merged.insert(lastSame + 1, synthetic);
+        } else {
+          merged.add(synthetic);
+        }
+      }
+      quotaAccounts = merged;
+    }
+
     OpenRouterCredits? openRouter = _openRouter;
     if (fetchOpenRouter) {
       _orCheckedOnce = true;
@@ -1840,7 +1878,13 @@ class _ConsumosPaneState extends State<_ConsumosPane> {
     if (cur.isNotEmpty && acc.id == cur) return false;
     if (cur.isNotEmpty && cur.split(':').first != acc.provider) return false;
     if (!const <String>{'claude', 'codex', 'grok'}.contains(acc.provider)) return false;
-    if (acc.limits.isEmpty) return false;
+    if (acc.limits.isEmpty) {
+      // Token / API-key accounts (e.g. `claude setup-token`) have no OAuth quota
+      // rows, so check `/accounts` selectability instead of blocking switching.
+      return _switchAccounts.any(
+        (AccountEntry e) => e.harness == acc.provider && e.alias == acc.alias && e.selectable,
+      );
+    }
     return acc.limits.every((UsageLimit l) => l.used < 100);
   }
 
