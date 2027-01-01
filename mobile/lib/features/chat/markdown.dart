@@ -2587,6 +2587,7 @@ class _EdgeFadeScrollerState extends State<_EdgeFadeScroller> {
   final ScrollController _ctrl = ScrollController();
   bool _fadeLeft = false;
   bool _fadeRight = false;
+  bool _syncScheduled = false;
 
   void _sync() {
     if (!_ctrl.hasClients) return;
@@ -2601,13 +2602,20 @@ class _EdgeFadeScrollerState extends State<_EdgeFadeScroller> {
     }
   }
 
+  void _scheduleSync() {
+    if (_syncScheduled) return;
+    _syncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncScheduled = false;
+      if (mounted) _sync();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     _ctrl.addListener(_sync);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _sync();
-    });
+    _scheduleSync();
   }
 
   @override
@@ -2619,18 +2627,39 @@ class _EdgeFadeScrollerState extends State<_EdgeFadeScroller> {
 
   @override
   Widget build(BuildContext context) {
-    Widget scroller = SingleChildScrollView(
-      controller: _ctrl,
-      scrollDirection: Axis.horizontal,
-      padding: widget.padding,
-      child: widget.child,
+    final bool hasOverflow = _fadeLeft || _fadeRight;
+    final bool showBar = widget.showScrollbar && hasOverflow;
+    final EdgeInsetsGeometry effectivePadding = showBar
+        ? widget.padding.add(const EdgeInsets.only(bottom: 11))
+        : widget.padding;
+
+    Widget scroller = NotificationListener<ScrollMetricsNotification>(
+      onNotification: (ScrollMetricsNotification _) {
+        _scheduleSync();
+        return false;
+      },
+      child: SingleChildScrollView(
+        controller: _ctrl,
+        scrollDirection: Axis.horizontal,
+        padding: effectivePadding,
+        child: widget.child,
+      ),
     );
     if (widget.showScrollbar) {
-      scroller = Scrollbar(
+      final DesktopPalette? pal = _mdPal(context);
+      final bool isLight = pal?.isLight == true;
+      final Color thumbCol = (pal?.dim ?? Orbita.dim).withValues(alpha: isLight ? 0.38 : 0.45);
+      // Explicit RawScrollbar padding avoids inheriting MediaQuery.padding.bottom
+      // (Android 3-button / gesture nav inset would otherwise lift the horizontal
+      // scrollbar ~48dp up into the middle of the table).
+      scroller = RawScrollbar(
         controller: _ctrl,
-        thumbVisibility: _fadeLeft || _fadeRight,
-        thickness: 5,
+        thumbVisibility: hasOverflow,
+        interactive: true,
+        thickness: 4,
         radius: const Radius.circular(999),
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 3),
+        thumbColor: thumbCol,
         child: scroller,
       );
     }
@@ -2641,7 +2670,7 @@ class _EdgeFadeScrollerState extends State<_EdgeFadeScroller> {
           Positioned(
             left: 0,
             top: 0,
-            bottom: 0,
+            bottom: showBar ? 11 : 0,
             width: 18,
             child: IgnorePointer(
               child: DecoratedBox(
@@ -2657,7 +2686,7 @@ class _EdgeFadeScrollerState extends State<_EdgeFadeScroller> {
           Positioned(
             right: 0,
             top: 0,
-            bottom: 0,
+            bottom: showBar ? 11 : 0,
             width: 18,
             child: IgnorePointer(
               child: DecoratedBox(

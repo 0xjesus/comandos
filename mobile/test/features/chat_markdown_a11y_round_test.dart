@@ -550,4 +550,67 @@ Fórmula inline \(\frac{a+b}{c}\) y bloque:
       );
     }
   });
+
+  testWidgets('Table horizontal scrollbar ignores Android MediaQuery bottom inset and sits below last row',
+      (WidgetTester tester) async {
+    const String md = '''
+| Parte | Mi tiempo | Notas largas para forzar scroll horizontal |
+|---|---|---|
+| Catedral y atrio | 2–3 h | Con detalle completo en fachada y torres |
+| Los portales que faltan | 2–3 h | Geometría limpia y texturas ligeras |
+| Total | 6–9 h, alrededor de revisiones | Incluyendo medición en laptop y Signature |
+''';
+    final List<MdBlock> blocks = parseMarkdown(md);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(360, 780),
+            padding: EdgeInsets.only(top: 28, bottom: 48),
+          ),
+          child: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 320,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: MarkdownView(blocks, style: ChatMarkdownStyle.lectura),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final Finder sbFinder = find.descendant(
+      of: find.byType(MarkdownView),
+      matching: find.byType(RawScrollbar),
+    );
+    expect(sbFinder, findsOneWidget);
+    final RawScrollbar sb = tester.widget<RawScrollbar>(sbFinder);
+    expect(
+      sb.padding,
+      isNotNull,
+      reason: 'Table scrollbar must pass explicit padding so Android MediaQuery.padding.bottom never lifts it over rows',
+    );
+    final EdgeInsets resolved = sb.padding!.resolve(TextDirection.ltr);
+    expect(resolved.bottom, lessThanOrEqualTo(6));
+    expect(sb.thumbVisibility, isTrue);
+
+    // The SingleChildScrollView inside RawScrollbar reserves a bottom gutter
+    // so the thumb never overlaps the last table row ("Total").
+    final Finder scrollerFinder = find.descendant(
+      of: sbFinder,
+      matching: find.byType(SingleChildScrollView),
+    );
+    expect(scrollerFinder, findsOneWidget);
+    final SingleChildScrollView scroller = tester.widget<SingleChildScrollView>(scrollerFinder);
+    final EdgeInsets scrollerPad = (scroller.padding ?? EdgeInsets.zero).resolve(TextDirection.ltr);
+    expect(scrollerPad.bottom, greaterThanOrEqualTo(10));
+  });
 }

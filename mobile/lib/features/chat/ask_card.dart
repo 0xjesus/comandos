@@ -843,14 +843,21 @@ class _BoundedState extends State<_Bounded> {
   Widget build(BuildContext context) {
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: widget.maxHeight),
-      child: Scrollbar(
-        controller: _scroll,
-        child: SingleChildScrollView(
+      child: MediaQuery.removePadding(
+        context: context,
+        removeTop: true,
+        removeBottom: true,
+        removeLeft: true,
+        removeRight: true,
+        child: Scrollbar(
           controller: _scroll,
-          primary: false,
-          reverse: widget.end,
-          padding: widget.padding,
-          child: widget.child,
+          child: SingleChildScrollView(
+            controller: _scroll,
+            primary: false,
+            reverse: widget.end,
+            padding: widget.padding,
+            child: widget.child,
+          ),
         ),
       ),
     );
@@ -1126,14 +1133,21 @@ class _HubApprovalCardState extends State<HubApprovalCard> {
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: line),
               ),
-              child: Scrollbar(
-                controller: _previewScroll,
-                thumbVisibility: true,
-                child: SingleChildScrollView(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                removeBottom: true,
+                removeLeft: true,
+                removeRight: true,
+                child: Scrollbar(
                   controller: _previewScroll,
-                  child: SelectableText(
-                    preview,
-                    style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: textCol),
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    controller: _previewScroll,
+                    child: SelectableText(
+                      preview,
+                      style: TextStyle(fontFamily: Orbita.mono, fontSize: 12.5, height: 1.45, color: textCol),
+                    ),
                   ),
                 ),
               ),

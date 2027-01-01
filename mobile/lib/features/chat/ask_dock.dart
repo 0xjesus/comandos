@@ -357,13 +357,20 @@ class _AskDockState extends State<AskDock> {
                     if (n.depth == 0) _updateScrollFlags(n.metrics);
                     return false;
                   },
-                  child: Scrollbar(
-                    controller: _scroll,
-                    child: SingleChildScrollView(
-                      key: const ValueKey<String>('ask-dock-scroll'),
+                  child: MediaQuery.removePadding(
+                    context: context,
+                    removeTop: true,
+                    removeBottom: true,
+                    removeLeft: true,
+                    removeRight: true,
+                    child: Scrollbar(
                       controller: _scroll,
-                      padding: pad,
-                      child: column,
+                      child: SingleChildScrollView(
+                        key: const ValueKey<String>('ask-dock-scroll'),
+                        controller: _scroll,
+                        padding: pad,
+                        child: column,
+                      ),
                     ),
                   ),
                 ),
